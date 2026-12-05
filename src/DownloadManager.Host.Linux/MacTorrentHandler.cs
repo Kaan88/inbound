@@ -12,7 +12,7 @@ namespace DownloadManager.Host;
 /// start: a default the user has since given another app stays theirs. The helper and the state file are given, so
 /// tests never touch the real defaults.
 /// </summary>
-public sealed class MacTorrentHandler(string statePath, Func<IReadOnlyList<string>, HelperRun?> runHelper)
+public sealed class MacTorrentHandler(string statePath, Func<IReadOnlyList<string>, MacTorrentHandler.HelperRun?> runHelper)
 {
     public const string StateFileName = "mac-torrent-handler.json";
 
