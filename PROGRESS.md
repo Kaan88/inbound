@@ -26,6 +26,13 @@
   build with the zoom fix merged in: "it works without issues"; merged into `main`.** `MacTorrentHandlerTests`
   pass on the Mac with a scratch .NET 10 SDK (with the Linux handler and menu-bar tests, 24); the Host and the Uno
   window build there. The first CI run failed at the Host (CS0246, fixed in `3480a9f4`).
+- **MAC.5 checked against another torrent app (2026-12-06):** a throwaway stand-in app (rank Owner for both types)
+  was made the default; the installed helper's `--handler on` reported it as the previous app and, after the owner
+  chose Inbound in macOS's dialog, both opened with Inbound; `--handler off` gave both back to it. macOS asks only
+  when an existing default would change (no dialog when Inbound already resolved). A seeming bug (the `.torrent`
+  default unchanged after the owner's first run) was not one: LaunchServices writes its LSHandlers file seconds after
+  it answers, and the earlier test copy was "launch-disabled", so macOS already resolved Inbound and had nothing to
+  change. Inbound is the default for both on the owner's Mac; the stand-in and the test copy are removed.
 
 ## Android 0.1.4 published; owner decisions, 2026-11-23
 
