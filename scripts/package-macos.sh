@@ -126,6 +126,12 @@ iconutil -c icns "$iconset" -o "$app/Contents/Resources/AppIcon.icns"
 cp "$app/Contents/Resources/AppIcon.icns" "$menu_app/Contents/Resources/AppIcon.icns"
 rm -rf "$iconset"
 
+# InboundLauncher is a script, so LaunchServices can't read its architecture and assumes Rosetta: without Rosetta,
+# opening the app from Finder fails with -10669 (kLSNoRosettaEnvironmentErr). Naming arm64 lets it start natively.
+# LSRequiresNativeExecution does not help here; LSArchitecturePriority does.
+arch_priority=""
+[ "$arch" = arm64 ] && arch_priority="<key>LSArchitecturePriority</key><array><string>arm64</string></array>"
+
 cat > "$app/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -138,6 +144,7 @@ cat > "$app/Contents/Info.plist" <<EOF
   <key>CFBundleShortVersionString</key><string>$version</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleExecutable</key><string>InboundLauncher</string>
+  $arch_priority
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>LSMinimumSystemVersion</key><string>12.0</string>
   <key>NSHighResolutionCapable</key><true/>
