@@ -13,7 +13,7 @@
   merged:** a zoomed window is saved as maximized; `WindowPlacement.Track` maximized it before it was shown, and Uno's
   `uno_window_activate` only zooms a maximized window, so it was never ordered front (seen: the window process ran
   with its window off screen; with `maximized: false` it showed). On macOS it is now maximized on its first Activated.
-  Waits for the owner to try the CI build.
+  The owner tried the CI build (2026-12-06): works; merged into `main` with MAC.5.
 - **MAC.5, magnet links and .torrent files open in Inbound (branch `macos-torrent-handler`):** the menu-bar helper's
   Info.plist declares the `magnet` scheme and `org.bittorrent.torrent` (rank Alternate); the helper takes the open
   events and opens Inbound.app with `--open-torrent`. Options › Torrents offers the setting on a Mac; the Host runs
@@ -21,8 +21,9 @@
   had them in `mac-torrent-handler.json` and gives them back when cleared. macOS asks the user to confirm each default,
   so it runs only when the setting changes. Tried on the owner's Mac with a test copy (own helper bundle id): the
   defaults were set after the owner confirmed macOS's two questions, and `open magnet:...` started the helper cold,
-  which opened the window with the magnet. Not yet tried: the torrent dialog seen on screen, a .torrent file, the
-  Host-driven setting in the real app, clearing it with another torrent app installed. `MacTorrentHandlerTests`
+  which opened the window with the magnet. Before the owner's run, not tried by Claude: the torrent dialog seen on screen, a .torrent file, the
+  Host-driven setting in the real app, clearing it with another torrent app installed. **Owner, 2026-12-06, on the CI
+  build with the zoom fix merged in: "it works without issues"; merged into `main`.** `MacTorrentHandlerTests`
   pass on the Mac with a scratch .NET 10 SDK (with the Linux handler and menu-bar tests, 24); the Host and the Uno
   window build there. The first CI run failed at the Host (CS0246, fixed in `3480a9f4`).
 
