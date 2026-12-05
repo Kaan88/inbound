@@ -74,7 +74,27 @@ internal static class WindowPlacement
                 appWindow.Move(new PointInt32 { X = saved.X, Y = saved.Y });
 #endif
             }
-            if (restoreSize && saved.Maximized && appWindow.Presenter is OverlappedPresenter presenter) presenter.Maximize();
+            if (restoreSize && saved.Maximized && appWindow.Presenter is OverlappedPresenter presenter)
+            {
+#if HAS_UNO
+                // Uno's macOS window stays ordered out until it is activated, and uno_window_activate only zooms a
+                // maximized one: maximized before that, it is zoomed while hidden and never comes on screen (a window
+                // zoomed by a double-click on its title bar opened invisible next time). Maximized once shown instead,
+                // after Restore above, which was added to Activated first.
+                if (OperatingSystem.IsMacOS())
+                {
+                    void Maximize(object sender, WindowActivatedEventArgs args)
+                    {
+                        window.Activated -= Maximize;
+                        presenter.Maximize();
+                    }
+                    window.Activated += Maximize;
+                }
+                else presenter.Maximize();
+#else
+                presenter.Maximize();
+#endif
+            }
         }
 
         var timer = window.DispatcherQueue.CreateTimer();
