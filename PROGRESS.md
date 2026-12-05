@@ -22,8 +22,9 @@
   so it runs only when the setting changes. Tried on the owner's Mac with a test copy (own helper bundle id): the
   defaults were set after the owner confirmed macOS's two questions, and `open magnet:...` started the helper cold,
   which opened the window with the magnet. Not yet tried: the torrent dialog seen on screen, a .torrent file, the
-  Host-driven setting in the real app, clearing it with another torrent app installed. Unit tests
-  (`MacTorrentHandlerTests`) not run locally (no .NET SDK on the Mac).
+  Host-driven setting in the real app, clearing it with another torrent app installed. `MacTorrentHandlerTests`
+  pass on the Mac with a scratch .NET 10 SDK (with the Linux handler and menu-bar tests, 24); the Host and the Uno
+  window build there. The first CI run failed at the Host (CS0246, fixed in `3480a9f4`).
 
 ## Android 0.1.4 published; owner decisions, 2026-11-23
 
