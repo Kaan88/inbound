@@ -81,6 +81,39 @@ cat > "$menu_app/Contents/Info.plist" <<EOF
       <key>NSRequiredContext</key><dict/>
     </dict>
   </array>
+  <!-- MAC.5: magnet links and .torrent files, taken here because the window's process (Uno) never gets the Apple events
+       that open them. Rank Alternate: only listed under Open With until Options › Torrents makes Inbound the default. -->
+  <key>CFBundleURLTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleURLName</key><string>Magnet link</string>
+      <key>CFBundleURLSchemes</key><array><string>magnet</string></array>
+      <key>CFBundleTypeRole</key><string>Viewer</string>
+      <key>LSHandlerRank</key><string>Alternate</string>
+    </dict>
+  </array>
+  <key>CFBundleDocumentTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleTypeName</key><string>BitTorrent file</string>
+      <key>CFBundleTypeRole</key><string>Viewer</string>
+      <key>LSHandlerRank</key><string>Alternate</string>
+      <key>LSItemContentTypes</key><array><string>org.bittorrent.torrent</string></array>
+    </dict>
+  </array>
+  <key>UTImportedTypeDeclarations</key>
+  <array>
+    <dict>
+      <key>UTTypeIdentifier</key><string>org.bittorrent.torrent</string>
+      <key>UTTypeDescription</key><string>BitTorrent file</string>
+      <key>UTTypeConformsTo</key><array><string>public.data</string></array>
+      <key>UTTypeTagSpecification</key>
+      <dict>
+        <key>public.filename-extension</key><array><string>torrent</string></array>
+        <key>public.mime-type</key><array><string>application/x-bittorrent</string></array>
+      </dict>
+    </dict>
+  </array>
 </dict>
 </plist>
 EOF

@@ -208,7 +208,7 @@ internal static class Program
         using var updateMonitor = new HostUpdateMonitor(service, log.Info);
         service.UpdateShutdownRequested += (_, _) => platform.RequestShutdown();
         InstallMenuEntry(log);
-        var torrentHandler = new TorrentHandlerSync(log);
+        var torrentHandler = new TorrentHandlerSync(log, paths.Root);
         torrentHandler.Apply(service.TorrentsAvailable && currentSettings.TorrentsEnabled && currentSettings.TorrentHandler);
         service.SettingsChanged += (_, _) =>
         {
@@ -543,7 +543,7 @@ internal static class Program
     /// T4: the magnet and .torrent handler follows Options › Torrents, as on Windows. Applied once at start and when the
     /// wanted state changes; a failed write is tried again on the next settings change.
     /// </summary>
-    private sealed class TorrentHandlerSync(FileLogger log)
+    private sealed class TorrentHandlerSync(FileLogger log, string dataRoot)
     {
         private readonly Lock _sync = new();
         private bool? _applied;
@@ -552,9 +552,12 @@ internal static class Program
         {
             // A sandbox data folder (tests, a second profile) must not change the real handler.
             if (!string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("DOWNLOADMANAGER_DATA"))) return;
-            // macOS opens files and links through the bundle's Info.plist and Apple events, not desktop files; the
-            // window doesn't offer the setting there (not built yet), so nothing is written for it.
-            if (OperatingSystem.IsMacOS()) return;
+            if (OperatingSystem.IsMacOS())
+            {
+                ApplyMac(wanted);
+                return;
+            }
+
             lock (_sync)
             {
                 if (_applied == wanted) return;
@@ -582,6 +585,73 @@ internal static class Program
                 {
                     log.Warn($"Could not update the magnet and .torrent handler: {ex.GetType().Name}");
                 }
+            }
+        }
+
+        private Task _macQueue = Task.CompletedTask;
+
+        /// <summary>
+        /// MAC.5: through the menu-bar helper (<see cref="MacTorrentHandler"/>). macOS asks the user to confirm each
+        /// default, which can take minutes, so it runs off the settings event, one change at a time, in order.
+        /// </summary>
+        private void ApplyMac(bool wanted)
+        {
+            lock (_sync)
+            {
+                _macQueue = _macQueue.ContinueWith(_ => ApplyMacNow(wanted), CancellationToken.None,
+                    TaskContinuationOptions.None, TaskScheduler.Default);
+            }
+        }
+
+        private void ApplyMacNow(bool wanted)
+        {
+            if (_applied == wanted) return;
+            if (MacMenuBar.FindHelper(AppContext.BaseDirectory) is not { } helper)
+            {
+                if (wanted) log.Warn("The magnet and .torrent handler wasn't set up: the menu-bar helper isn't in the bundle.");
+                return;
+            }
+
+            var handler = new MacTorrentHandler(Path.Combine(dataRoot, MacTorrentHandler.StateFileName), arguments => RunHelper(helper, arguments));
+            try
+            {
+                string? failure;
+                var changed = wanted ? handler.Register(out failure) : handler.Remove(out failure);
+                _applied = wanted;
+                if (failure is not null) log.Warn($"The magnet and .torrent handler was {(wanted ? "set up" : "given back")} in part: {failure}");
+                else if (changed) log.Info(wanted ? "Set up the magnet and .torrent handler." : "Gave magnet links and .torrent files back.");
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                log.Warn($"Could not update the magnet and .torrent handler: {ex.Message}");
+            }
+        }
+
+        private MacTorrentHandler.HelperRun? RunHelper(string helper, IReadOnlyList<string> arguments)
+        {
+            try
+            {
+                var start = new System.Diagnostics.ProcessStartInfo(helper) { UseShellExecute = false, RedirectStandardOutput = true };
+                start.ArgumentList.Add("--handler");
+                foreach (var argument in arguments) start.ArgumentList.Add(argument);
+                using var process = System.Diagnostics.Process.Start(start);
+                if (process is null) return null;
+                var output = process.StandardOutput.ReadToEndAsync();
+                // The helper waits up to two minutes for each of the user's two answers.
+                if (!process.WaitForExit(TimeSpan.FromMinutes(5)))
+                {
+                    try { process.Kill(); }
+                    catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception) { }
+                    return null;
+                }
+
+                var lines = output.GetAwaiter().GetResult().Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+                return new MacTorrentHandler.HelperRun(process.ExitCode, lines);
+            }
+            catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException or IOException)
+            {
+                log.Warn($"The menu-bar helper could not be run: {ex.GetType().Name}");
+                return null;
             }
         }
 

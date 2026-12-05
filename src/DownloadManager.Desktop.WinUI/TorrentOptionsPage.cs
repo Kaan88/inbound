@@ -192,9 +192,12 @@ internal sealed class TorrentOptionsPage
             const string handlerText = "Open magnet links and .torrent files with Inbound";
             _handler = new CheckBox { Content = handlerText, IsChecked = settings.TorrentHandler, Margin = new Thickness(28, 0, 0, 0) };
             AutomationProperties.SetName(_handler, handlerText);
+            // MAC.5: macOS asks to confirm each default (MacTorrentHandler); cleared, the apps that had them get them back.
             handlerHelp = SettingsWindow.Hint(OperatingSystem.IsWindows()
                 ? "If another app still opens them, choose Inbound in Windows Settings › Apps › Default apps."
-                : "If another app still opens them, choose Inbound in your desktop's default applications settings.");
+                : OperatingSystem.IsMacOS()
+                    ? "macOS asks you to confirm each. Cleared, the app that opened them before gets them back."
+                    : "If another app still opens them, choose Inbound in your desktop's default applications settings.");
             handlerHelp.Margin = new Thickness(28, 0, 0, 0);
             dependent.Add(_handler);
             dependent.Add(handlerHelp);

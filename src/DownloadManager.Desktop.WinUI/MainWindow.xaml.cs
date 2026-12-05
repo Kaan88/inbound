@@ -4280,7 +4280,7 @@ public sealed partial class MainWindow : Window
                 // The handler is this PC's: only the local Host registers it, for this PC's window.
                 // T3: the peer, privacy and connection settings only where the Host has them; the proxy as this window has it now.
                 await _connection.ProbeTorrentControlsAsync();
-                torrentPage = new TorrentOptionsPage(settings, TorrentProviderName(), offerHandler: !_connection.IsRemote && (OperatingSystem.IsWindows() || OperatingSystem.IsLinux()), _remote,
+                torrentPage = new TorrentOptionsPage(settings, TorrentProviderName(), offerHandler: !_connection.IsRemote && (OperatingSystem.IsWindows() || OperatingSystem.IsLinux() || OperatingSystem.IsMacOS()), _remote,
                     withControls: TorrentControls, useLastFolder: !_connection.IsRemote,
                     proxy: () => (proxyMode.SelectedIndex switch { 1 => "system", 2 => "manual", _ => "none" },
                         proxyMode.SelectedIndex == 2 ? ProxyAddress.Compose(proxyProtocol.SelectedIndex, proxyAddress.Text) : null));

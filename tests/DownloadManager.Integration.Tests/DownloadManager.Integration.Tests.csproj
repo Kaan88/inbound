@@ -32,6 +32,7 @@
     <Compile Include="..\..\src\DownloadManager.Host.Linux\MacDesktop.cs" Link="MacDesktop.cs" />
     <Compile Include="..\..\src\DownloadManager.Host.Linux\MacKeychainKeyStore.cs" Link="MacKeychainKeyStore.cs" />
     <Compile Include="..\..\src\DownloadManager.Host.Linux\MacMenuBar.cs" Link="MacMenuBar.cs" />
+    <Compile Include="..\..\src\DownloadManager.Host.Linux\MacTorrentHandler.cs" Link="MacTorrentHandler.cs" />
     <Compile Include="..\..\src\DownloadManager.Host.Linux\LinuxTrayActions.cs" Link="LinuxTrayActions.cs" />
     <Compile Include="..\..\src\DownloadManager.Host\UpdatePostponement.cs" Link="UpdatePostponement.cs" />
     <Compile Include="..\..\src\DownloadManager.Host\HostPostDownloadHook.cs" Link="HostPostDownloadHook.cs" />

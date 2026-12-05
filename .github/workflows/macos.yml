@@ -202,6 +202,12 @@ jobs:
           fi
           # MAC.6: the menu-bar helper is its own app with the Services entry, and the Host started it.
           plutil -p "$app/Contents/Helpers/Inbound Menu.app/Contents/Info.plist" | grep -E 'NSMenuItem|downloadWithInbound|LSUIElement' -A1 | head -12
+          # MAC.5: the helper declares magnet links and .torrent files (the window's process can't take them).
+          menu_plist="$app/Contents/Helpers/Inbound Menu.app/Contents/Info.plist"
+          if [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleURLTypes:0:CFBundleURLSchemes:0' "$menu_plist" 2>/dev/null)" = magnet ] \
+            && [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleDocumentTypes:0:LSItemContentTypes:0' "$menu_plist" 2>/dev/null)" = org.bittorrent.torrent ]; then
+            echo "--- the menu-bar helper declares magnet links and .torrent files"
+          else echo "::error::the menu-bar helper's Info.plist lacks the magnet or .torrent type"; ok=1; fi
           grep -h 'Menu-bar icon\|menu-bar helper' "$DOWNLOADMANAGER_DATA"/logs/* 2>/dev/null | cut -c1-160
           echo "--- Host output"; cat "$RUNNER_TEMP/host.log"
           echo "--- Host logs"; find "$DOWNLOADMANAGER_DATA" -maxdepth 2 | head -40; cat "$DOWNLOADMANAGER_DATA"/logs/* 2>/dev/null | tail -80

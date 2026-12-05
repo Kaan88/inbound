@@ -14,8 +14,15 @@
 //   When the Host ends, stdin closes and this ends too.
 // - Started by macOS for Services > Download with Inbound while no Host-run copy is up: no icon; it hands the text
 //   to the CLI beside the Host and quits.
+//
+// MAC.5: this bundle also declares magnet links and .torrent files (its Info.plist), because the window's process
+// (Uno) never takes the Apple events that open them. Whichever copy gets one, the Host's or one macOS starts, opens
+// Inbound.app with --open-torrent, as the Host does for a finished .torrent download (TorrentOpenRequests).
+// Run as "inbound-menu --handler on|off" by the Host, it makes this bundle the default for both, or gives them back
+// (MacTorrentHandler.cs), and ends.
 import AppKit
 import Network
+import UniformTypeIdentifiers
 import UserNotifications
 
 func send(_ line: String) {
@@ -308,6 +315,25 @@ final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNoti
         power()
     }
 
+    // MARK: magnet links and .torrent files (MAC.5)
+
+    func application(_ application: NSApplication, open urls: [URL]) {
+        let inputs = torrentInputs(urls)
+        guard !inputs.isEmpty else {
+            if !hosted { NSApp.terminate(nil) }
+            return
+        }
+        // As the Host opens the window (LinuxHostPlatform.LaunchUi): through Inbound.app, a new process each time, which
+        // hands the request to a window already open and ends. The launcher starts the Host if it isn't running.
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.createsNewApplicationInstance = true
+        configuration.activates = true
+        configuration.arguments = inputs.flatMap { ["--open-torrent", $0] }
+        NSWorkspace.shared.openApplication(at: mainAppURL(), configuration: configuration) { _, _ in
+            if !self.hosted { DispatchQueue.main.async { NSApp.terminate(nil) } }
+        }
+    }
+
     // MARK: Services > Download with Inbound
 
     @objc func downloadWithInbound(_ board: NSPasteboard, userData: String?, error: AutoreleasingUnsafeMutablePointer<NSString?>) {
@@ -355,7 +381,121 @@ func webLinks(_ text: String) -> [String] {
     }
 }
 
+/// Inbound.app around this helper (Inbound.app/Contents/Helpers/Inbound Menu.app).
+func mainAppURL() -> URL {
+    Bundle.main.bundleURL.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+}
+
+/// What the window's --open-torrent takes from opened URLs: magnet links as they are, .torrent files by their path.
+func torrentInputs(_ urls: [URL]) -> [String] {
+    var inputs: [String] = []
+    for url in urls {
+        let input: String
+        if url.isFileURL {
+            guard url.pathExtension.lowercased() == "torrent" else { continue }
+            input = url.path
+        } else {
+            guard url.scheme?.lowercased() == "magnet" else { continue }
+            input = url.absoluteString
+        }
+        if !input.isEmpty, input.utf8.count <= 65536, !inputs.contains(input) { inputs.append(input) }
+    }
+    return inputs
+}
+
+// MARK: --handler on|off (run by the Host, MacTorrentHandler.cs)
+
+let magnetProbe = URL(string: "magnet:?xt=urn:btih:0000000000000000000000000000000000000000")!
+
+/// The .torrent type: the one other torrent apps declare, which this bundle imports.
+func torrentType() -> UTType? {
+    UTType("org.bittorrent.torrent") ?? UTType(filenameExtension: "torrent")
+}
+
+func currentHandlers() -> (magnet: URL?, torrent: URL?) {
+    (NSWorkspace.shared.urlForApplication(toOpen: magnetProbe), torrentType().flatMap { NSWorkspace.shared.urlForApplication(toOpen: $0) })
+}
+
+func isThisBundle(_ url: URL?) -> Bool {
+    guard let url, let bundle = Bundle(url: url) else { return false }
+    return bundle.bundleIdentifier == Bundle.main.bundleIdentifier
+}
+
+/// Sets one default and waits for macOS to answer; nil when it was set, else what went wrong. The answer can come on the
+/// main thread (macOS may first ask the user to confirm), so the main run loop runs while it waits, never a semaphore.
+func setDefault(_ apply: (@escaping (Error?) -> Void) -> Void) -> String? {
+    var answered = false
+    var failure: String?
+    apply { error in
+        DispatchQueue.main.async {
+            if let error { failure = (error as NSError).localizedDescription }
+            answered = true
+        }
+    }
+    let deadline = Date().addingTimeInterval(120)
+    while !answered && Date() < deadline { RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.1)) }
+    return answered ? failure : "no answer within 2 minutes"
+}
+
+func setHandlers(magnet: URL, torrent: URL) -> [String] {
+    var failures: [String] = []
+    if let failure = setDefault({ NSWorkspace.shared.setDefaultApplication(at: magnet, toOpenURLsWithScheme: "magnet", completion: $0) }) {
+        failures.append("magnet: " + failure)
+    }
+    if let type = torrentType() {
+        if let failure = setDefault({ NSWorkspace.shared.setDefaultApplication(at: torrent, toOpen: type, completion: $0) }) {
+            failures.append("torrent: " + failure)
+        }
+    } else {
+        failures.append("torrent: the .torrent type is unknown")
+    }
+    return failures
+}
+
+/// "on": prints "previous magnet|torrent <path or ->" (the apps that had them, for "off"), makes this bundle the
+/// default for both and prints "ok" or "failed <why>". "off <magnet> <torrent>": where this bundle is still the
+/// default, gives each back to the app named ("-" or a missing app: kept, macOS has no "no default").
+func runHandler(_ arguments: [String]) -> Int32 {
+    guard arguments.count >= 1 else { return 2 }
+    let me = Bundle.main.bundleURL
+    switch arguments[0] {
+    case "on":
+        // Known to LaunchServices before it is made a default (the Host also registers it, for Services).
+        LSRegisterURL(me as CFURL, true)
+        let before = currentHandlers()
+        for (name, url) in [("magnet", before.magnet), ("torrent", before.torrent)] {
+            send("previous \(name) " + (url.flatMap { isThisBundle($0) ? nil : $0.path } ?? "-"))
+        }
+        let failures = setHandlers(magnet: me, torrent: me)
+        send(failures.isEmpty ? "ok" : "failed " + failures.joined(separator: "; "))
+        return failures.isEmpty ? 0 : 1
+    case "off":
+        guard arguments.count >= 3 else { return 2 }
+        let now = currentHandlers()
+        var failures: [String] = []
+        func back(_ path: String) -> URL? {
+            guard path != "-", FileManager.default.fileExists(atPath: path) else { return nil }
+            return URL(fileURLWithPath: path)
+        }
+        if isThisBundle(now.magnet), let previous = back(arguments[1]),
+           let failure = setDefault({ NSWorkspace.shared.setDefaultApplication(at: previous, toOpenURLsWithScheme: "magnet", completion: $0) }) {
+            failures.append("magnet: " + failure)
+        }
+        if isThisBundle(now.torrent), let previous = back(arguments[2]), let type = torrentType(),
+           let failure = setDefault({ NSWorkspace.shared.setDefaultApplication(at: previous, toOpen: type, completion: $0) }) {
+            failures.append("torrent: " + failure)
+        }
+        send(failures.isEmpty ? "ok" : "failed " + failures.joined(separator: "; "))
+        return failures.isEmpty ? 0 : 1
+    default:
+        return 2
+    }
+}
+
 signal(SIGPIPE, SIG_IGN)
+if let index = CommandLine.arguments.firstIndex(of: "--handler") {
+    exit(runHandler(Array(CommandLine.arguments.dropFirst(index + 1))))
+}
 let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
 let delegate = MenuBar()

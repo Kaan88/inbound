@@ -1,5 +1,30 @@
 # Progress - session handoff
 
+## macOS fixes and magnet/.torrent opening, 2026-12-05/06 (owner's Mac, Apple silicon, macOS 26.5.1, no Rosetta)
+
+- **Rosetta prompt, fixed (`7d75df75`, on `main`):** opening Inbound.app from Finder failed with -10669
+  (kLSNoRosettaEnvironmentErr) because `InboundLauncher` is a script, whose architecture LaunchServices can't read.
+  `package-macos.sh` now sets `LSArchitecturePriority = [arm64]` in the arm64 build (`LSRequiresNativeExecution` was
+  tried and does not help). Checked on the owner's Mac with test bundles and a patched copy of the 0.9.1 app. The
+  v0.9.1 arm64 .dmg was rebuilt from the released one with only that key and a new ad-hoc signature (SHA-256
+  `49068e7e19468b46d01a19c75e6326779b1b06d7a06aff9bfdf9c524c9506162`) for the owner to replace on the release; the
+  .zip (the updater's, under the signed manifest) keeps the old plist until the next tagged release.
+- **Window opened invisible after a title-bar zoom, fixed on branch `macos-zoomed-window-hidden` (`899db016`), not yet
+  merged:** a zoomed window is saved as maximized; `WindowPlacement.Track` maximized it before it was shown, and Uno's
+  `uno_window_activate` only zooms a maximized window, so it was never ordered front (seen: the window process ran
+  with its window off screen; with `maximized: false` it showed). On macOS it is now maximized on its first Activated.
+  Waits for the owner to try the CI build.
+- **MAC.5, magnet links and .torrent files open in Inbound (branch `macos-torrent-handler`):** the menu-bar helper's
+  Info.plist declares the `magnet` scheme and `org.bittorrent.torrent` (rank Alternate); the helper takes the open
+  events and opens Inbound.app with `--open-torrent`. Options › Torrents offers the setting on a Mac; the Host runs
+  `inbound-menu --handler on|off` (`MacTorrentHandler`), which sets the defaults with NSWorkspace, keeps the apps that
+  had them in `mac-torrent-handler.json` and gives them back when cleared. macOS asks the user to confirm each default,
+  so it runs only when the setting changes. Tried on the owner's Mac with a test copy (own helper bundle id): the
+  defaults were set after the owner confirmed macOS's two questions, and `open magnet:...` started the helper cold,
+  which opened the window with the magnet. Not yet tried: the torrent dialog seen on screen, a .torrent file, the
+  Host-driven setting in the real app, clearing it with another torrent app installed. Unit tests
+  (`MacTorrentHandlerTests`) not run locally (no .NET SDK on the Mac).
+
 ## Android 0.1.4 published; owner decisions, 2026-11-23
 
 - **Released:** [android-v0.1.4](https://github.com/Kaan88/inbound/releases/tag/android-v0.1.4) from `d6834dca`
