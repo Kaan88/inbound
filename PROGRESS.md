@@ -1,5 +1,37 @@
 # Progress - session handoff
 
+## Uno 7 feasibility and the Uno 7.2 Wayland test, 2026-12-08 (branch `claude/uno72-wayland-test`, not for main)
+
+Owner, 2026-12-08: "see if upgrading to uno 7 feasible", "any wayland work on 7?", then "yeah, just make a test version".
+Status: **partial** (test branch only).
+
+- **Uno 7.0.22 (newest stable; 7.1 is branched but unreleased) on main's sources, Linux:** three compile errors, the same
+  as Dependabot PR #24 and branch `macos-uno-mica`: `FeatureConfiguration.Rendering.UseOpenGLOnX11` removed (Uno 7 sets it
+  per host: `.UseX11(b => b.ForceRenderingBackend(X11RenderingBackend.Software))`, namespace `Uno.UI.Hosting`), and
+  `WindowActivatedEventArgs.WindowActivationState` is WinUI's enum now (`MainWindow.AddFlows.cs`, `SchedulerWindow.cs`:
+  the `#if HAS_UNO` branch goes). With those it builds, same warnings as 6.7. Packages were renamed
+  (`Uno.WinUI.Runtime.X11` etc., Uno.WinUI 7.0.65) and a WebGPU/Vulkan backend comes in.
+  Short X11 run in a private nested KWin (500 jobs, 0 and 8 active, 20 s, one run each, machine NOT quiet, load 3 to 6):
+  idle 0.05% on both; with 8 active, default renderer 26.4% (7.0.22) against 14.4% (6.7), software 13.6% against 26.8%;
+  first frame with the list about the same. Too noisy to read beyond "no large change".
+- **Wayland:** Uno PR 25503 (native Wayland host) was merged into Uno master on 2026-12-04. It ships only in master builds,
+  `Uno.Sdk.Private` / `Uno.WinUI.Runtime.Wayland` 7.2.0-dev.x (dev.33 used), and the SDK adds the Wayland runtime itself.
+  Upstream has the trial's scissor fix (`GLRetainedFramebuffer.BlitToDefault`) but still draws surfaceless on NVIDIA
+  (the trial's second fault, `scripts/uno-wayland-trial.patch` on `claude/uno-wayland-trial-a4dd4e`).
+- **The test version:** branch `claude/uno72-wayland-test` from main `9ab6e611`: `Uno.Sdk.Private` 7.2.0-dev.33
+  (global.json), `.UseWayland()` before `.UseX11()`, `DOWNLOADMANAGER_UNO_SOFTWARE=1` forces software on either host, the
+  window prints the host it took on stderr. `scripts/uno72-wayland-test.sh` builds the window-only
+  `artifacts/linux/Inbound-0.9.1-uno72-wayland-test-x86_64.AppImage` (connects to the normal Inbound's Host). No private
+  Uno build, no patch.
+- **Owner, on the real desktop (KDE Plasma Wayland, NVIDIA), default GPU drawing, 2026-12-08:** "it's a flickery mess with
+  missing features." The screenshot shows the category sidebar empty (only "Categories"), the speed graph area empty and
+  Uno's own caption buttons in the title bar; list, toolbar and status bar draw. The empty sidebar is the same Uno 7.x
+  regression seen on 7.0.22 (macOS, MAC.2) and 7.1-dev (D7.W trial), so it is Uno 7's, not the Wayland host's.
+- **Conclusion:** Uno 7 is not feasible for the Linux window yet: the compile fixes are trivial, but the Uno 7 base loses
+  the category sidebar (and on macOS the list's context-menu selection), and the Wayland host flickers on NVIDIA. Stay on
+  Uno 6.7; look again at the first stable 7.x with the Wayland host (7.2), after Uno's ListView/VirtualizingStackPanel
+  port settles (Uno issues 26974, 26979).
+
 ## macOS fixes and magnet/.torrent opening, 2026-12-05/06 (owner's Mac, Apple silicon, macOS 26.5.1, no Rosetta)
 
 - **Rosetta prompt, fixed (`7d75df75`, on `main`):** opening Inbound.app from Finder failed with -10669

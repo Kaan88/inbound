@@ -1,4 +1,7 @@
-<Project Sdk="Uno.Sdk">
+<!-- UNO 7.2 WAYLAND TEST BRANCH ONLY, do not merge: main uses Uno.Sdk 6.7 (global.json). This branch builds on Uno's
+     published master build Uno.Sdk.Private 7.2.0-dev.33, which has the native Wayland host (Uno PR 25503, merged
+     2026-12-04; Uno.WinUI.Runtime.Wayland comes in implicitly). Not in any stable Uno release yet. -->
+<Project Sdk="Uno.Sdk.Private">
   <!-- D7 prototype: the WinUI window's own sources compiled by Uno Platform's Skia desktop head (Windows, Linux X11).
        Every .cs/.xaml of src\DownloadManager.Desktop.WinUI is linked, not copied; Uno-only differences are #if HAS_UNO
        in those files or shims in this folder. -->
