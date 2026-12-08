@@ -27,8 +27,14 @@ Status: **partial** (test branch only).
   missing features." The screenshot shows the category sidebar empty (only "Categories"), the speed graph area empty and
   Uno's own caption buttons in the title bar; list, toolbar and status bar draw. The empty sidebar is the same Uno 7.x
   regression seen on 7.0.22 (macOS, MAC.2) and 7.1-dev (D7.W trial), so it is Uno 7's, not the Wayland host's.
+- **Owner, X11 fallback (`WAYLAND_DISPLAY=`), default GPU drawing, 2026-12-08:** "Inbound window host:
+  X11ApplicationHost", then a segmentation fault. The core dump's crashing thread is in NVIDIA's
+  `libnvidia-glcore.so.620.85.02`; the other window crashes that day are in the same driver (`libnvidia-egl-wayland2` on
+  Wayland, `libnvidia-glcore` aborts). Owner, with software drawing (`DOWNLOADMANAGER_UNO_SOFTWARE=1`): "it was gpu
+  rendering. x11 and wayland the same that way": no flicker or crash in software on either host; the Uno 7 losses
+  (category sidebar) stay. Which GPU backend (Vulkan, OpenGL, OpenGL ES) crashes was not separated.
 - **Conclusion:** Uno 7 is not feasible for the Linux window yet: the compile fixes are trivial, but the Uno 7 base loses
-  the category sidebar (and on macOS the list's context-menu selection), and the Wayland host flickers on NVIDIA. Stay on
+  the category sidebar (and on macOS the list's context-menu selection), and its GPU drawing flickers (Wayland) or crashes (X11) on NVIDIA 620.85. Stay on
   Uno 6.7; look again at the first stable 7.x with the Wayland host (7.2), after Uno's ListView/VirtualizingStackPanel
   port settles (Uno issues 26974, 26979).
 
