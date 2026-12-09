@@ -49,6 +49,8 @@ public static class NativeBridgePolicy
         // EXT.R13: the popup's double-click on a finished download, from the native host only like job.reveal. The Host
         // shows a program or script in its folder instead of starting it.
         MessageTypes.JobOpen,
+        // Issue #68: the popup's Drag button, from the native host only like job.reveal (the tile shows on this PC).
+        MessageTypes.JobDrag,
     };
 
     private static readonly HashSet<string> ToExtensionTypes = new(StringComparer.Ordinal)
@@ -72,12 +74,12 @@ public static class NativeBridgePolicy
     /// allows it to the Host before passing one of these on; otherwise the window opens behind the browser.
     /// </summary>
     public static bool ShowsWindow(string? messageType) =>
-        messageType is MessageTypes.JobReveal or MessageTypes.JobOpen or MessageTypes.HostPickFolder or MessageTypes.HostOpenUi;
+        messageType is MessageTypes.JobReveal or MessageTypes.JobOpen or MessageTypes.JobDrag or MessageTypes.HostPickFolder or MessageTypes.HostOpenUi;
 
     public static bool AllowFrom(BridgeRole role, string? messageType) => role switch
     {
         BridgeRole.BrowserExtension => messageType is not null && FromExtensionTypes.Contains(messageType),
-        BridgeRole.ServerExtension => messageType is not null && messageType is not (MessageTypes.JobReveal or MessageTypes.JobOpen) &&
+        BridgeRole.ServerExtension => messageType is not null && messageType is not (MessageTypes.JobReveal or MessageTypes.JobOpen or MessageTypes.JobDrag) &&
             (FromExtensionTypes.Contains(messageType) || messageType == MessageTypes.FoldersBrowse),
         _ => false,
     };
@@ -157,6 +159,7 @@ public static class NativeBridgePolicy
     {
         [MessageTypes.JobReveal] = null,
         [MessageTypes.JobOpen] = null,
+        [MessageTypes.JobDrag] = null,
         [MessageTypes.JobRedownload] = null,
         [MessageTypes.JobUpdate] = "newFileName",
     };

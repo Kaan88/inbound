@@ -55,6 +55,13 @@ public static class MessageTypes
     /// </summary>
     public const string JobOpen = "job.open";
     /// <summary>
+    /// Issue #68: shows a small "drag tile" for one finished download's file near the pointer on the Host's machine, from
+    /// which the user drags the file into a folder or a program (the extension popup can't start an OS file drag itself).
+    /// A <see cref="JobActionRequest"/> with <c>jobId</c>; answered with <see cref="HostActionResult"/>. Only where the
+    /// platform can (<c>SupportsFileDrag</c>, hello capability <c>fileDrag</c>), never for a web session.
+    /// </summary>
+    public const string JobDrag = "job.drag";
+    /// <summary>
     /// EXT.R11: adds one download again from its address, into its folder under a new name when the file is there (the
     /// conflict policy is always rename), as the desktop's Redownload does. A <see cref="JobActionRequest"/> with
     /// <c>jobId</c>; answered with <see cref="JobActionResult"/> holding the new download.

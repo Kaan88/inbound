@@ -113,6 +113,8 @@ public sealed partial class HostCommandDispatcher
         capabilities.Add("queueIdentity");
         capabilities.Add(JobQueueRequest.UnqueuedPreconditionCapability);
         capabilities.Add(JobActionRequest.StopUnfinishedCapability);
+        // Issue #68: job.drag, only for the person at this machine.
+        if (rights.Capabilities.SupportsFileDrag && rights.Scope is null) capabilities.Add(FileDragCapability);
         return capabilities;
     }
 
@@ -564,6 +566,12 @@ public sealed partial class HostCommandDispatcher
                         .ConfigureAwait(false);
                     break;
 
+                case MessageTypes.JobDrag:
+                    await Reply(client, message, MessageTypes.HostActionResult,
+                        await DragAsync(message.GetPayload<JobActionRequest>().JobId, platform, caller, cancellationToken).ConfigureAwait(false))
+                        .ConfigureAwait(false);
+                    break;
+
                 case MessageTypes.JobRedownload:
                     var redownload = message.GetPayload<JobActionRequest>();
                     await Reply(client, message, MessageTypes.JobActionResult,
@@ -944,6 +952,57 @@ public sealed partial class HostCommandDispatcher
             // The check goes on by itself; a late answer still opens the folder, which is what was asked.
             _ = reveal.ContinueWith(static task => _ = task.Exception, TaskScheduler.Default);
             return new HostActionResult { Ok = false, Message = "The download's folder didn't answer in time." };
+        }
+    }
+
+    /// <summary>Issue #68: the hello capability for <c>job.drag</c>.</summary>
+    public const string FileDragCapability = "fileDrag";
+
+    /// <summary>Said when this Host can't show a drag tile (Linux, macOS, a server, a web session).</summary>
+    public const string DragUnavailable = "Dragging files is not supported on this system.";
+
+    /// <summary>How long <c>job.drag</c> waits for the file check and the tile (a share that is gone can hang a while).</summary>
+    private static readonly TimeSpan DragTimeout = TimeSpan.FromSeconds(10);
+
+    /// <summary>
+    /// Issue #68: <c>job.drag</c>. Only one finished download's own single file that is on this machine, never a path a
+    /// client names and never a folder (a multi-file torrent). The tile is shown off the dispatcher's thread, with a
+    /// time limit, as <see cref="RevealAsync"/> does.
+    /// </summary>
+    private async Task<HostActionResult> DragAsync(Guid jobId, PlatformCapabilities platform, CallerScope? caller, CancellationToken cancellationToken)
+    {
+        if (!platform.SupportsFileDrag || caller is not null) return new HostActionResult { Ok = false, Message = DragUnavailable };
+        if (_service.GetJob(jobId) is not { } job) return new HostActionResult { Ok = false, Message = "Job not found." };
+        if (!string.Equals(job.State, "completed", StringComparison.OrdinalIgnoreCase))
+            return new HostActionResult { Ok = false, Message = "This download hasn't finished." };
+        var path = job.FinalFilePath;
+        if (string.IsNullOrWhiteSpace(path) || job.FileRemovedAfterExtraction)
+            return new HostActionResult { Ok = false, Message = "The file isn't there any more." };
+
+        var drag = Task.Run(async () =>
+        {
+            if (Directory.Exists(path)) return new HostActionResult { Ok = false, Message = "A folder can't be dragged from here; open its folder instead." };
+            if (!File.Exists(path)) return new HostActionResult { Ok = false, Message = "The file isn't there any more." };
+            await _platform.ShowDragTileAsync(path, cancellationToken).ConfigureAwait(false);
+            return new HostActionResult { Ok = true, Message = "Drag the file from the tile next to the pointer." };
+        }, cancellationToken);
+        try
+        {
+            return await drag.WaitAsync(DragTimeout, cancellationToken).ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
+            _ = drag.ContinueWith(static task => _ = task.Exception, TaskScheduler.Default);
+            return new HostActionResult { Ok = false, Message = "The download's folder didn't answer in time." };
+        }
+        catch (NotSupportedException)
+        {
+            return new HostActionResult { Ok = false, Message = DragUnavailable };
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _log.Warn($"Could not show the drag tile: {ex.Message}");
+            return new HostActionResult { Ok = false, Message = "The drag tile could not be shown." };
         }
     }
 

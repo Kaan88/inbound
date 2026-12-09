@@ -169,6 +169,32 @@ public sealed class HostController : IHostPlatform
         using var _ = ShellActions.Start(Directory.Exists(path) ? ShellActions.OpenFolder(path) : ShellActions.OpenFile(path));
     }
 
+    /// <summary>
+    /// Issue #68: the drag tile for <paramref name="path"/>, on the tray's STA thread (OLE drag needs it). Done once the
+    /// tile is shown. The native host allowed this process the foreground first, so the tile comes in front of the browser.
+    /// </summary>
+    public Task ShowDragTileAsync(string path, CancellationToken cancellationToken)
+    {
+        var context = UiContext;
+        if (context is null) throw new InvalidOperationException("The desktop Host is not ready. Try again.");
+        var shown = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        context.Post(_ =>
+        {
+            try
+            {
+                if (cancellationToken.IsCancellationRequested) { shown.TrySetCanceled(cancellationToken); return; }
+                DragTile.ShowFor(path);
+                shown.TrySetResult();
+            }
+            catch (Exception ex)
+            {
+                _log.Error($"Could not show the drag tile: {ex.Message}");
+                shown.TrySetException(ex);
+            }
+        }, null);
+        return shown.Task;
+    }
+
     public void RequestShutdown()
     {
         _log.Info("Exit requested from the tray or IPC.");

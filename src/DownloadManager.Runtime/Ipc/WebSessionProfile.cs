@@ -75,6 +75,7 @@ public sealed class WebSessionProfile : IDisposable
         SupportsProgramSettings = false,
         SupportsCompletionActions = false,
         SupportsReveal = false,
+        SupportsFileDrag = false,
         SupportsFolderBrowse = true,
     };
 

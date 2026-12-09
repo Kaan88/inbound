@@ -71,6 +71,12 @@ public sealed record PlatformCapabilities
     /// </summary>
     public bool SupportsReveal { get; init; }
 
+    /// <summary>
+    /// Issue #68: <c>job.drag</c> shows a drag tile for a download's file on this machine's screen. Only the Windows
+    /// desktop Host so far; the hello lists <c>fileDrag</c> when on.
+    /// </summary>
+    public bool SupportsFileDrag { get; init; }
+
     /// <summary>The hello's <c>hostKind</c> (<see cref="HostKinds"/>). Null leaves it out.</summary>
     public string? HostKind { get; init; }
 
@@ -88,6 +94,7 @@ public sealed record PlatformCapabilities
         SupportsProgramSettings = true,
         SupportsCompletionActions = true,
         SupportsReveal = true,
+        SupportsFileDrag = true,
         HostKind = HostKinds.Windows,
     };
 }
@@ -125,6 +132,14 @@ public interface IHostPlatform
     /// warning), so the dispatcher calls it off its thread. Only called when <see cref="PlatformCapabilities.SupportsReveal"/>.
     /// </summary>
     void OpenFile(string path) => throw new NotSupportedException("Opening files is not available here.");
+
+    /// <summary>
+    /// Issue #68: shows a drag tile for <paramref name="path"/>, an existing file the dispatcher has checked, near the
+    /// pointer; the user drags the file from it. Returns once the tile is shown (not when it closes). Only called when
+    /// <see cref="PlatformCapabilities.SupportsFileDrag"/>.
+    /// </summary>
+    Task ShowDragTileAsync(string path, CancellationToken cancellationToken) =>
+        throw new NotSupportedException("Dragging files is not supported on this system.");
 
     /// <summary>
     /// T10: opens the window's torrent dialog with these finished .torrent files (full paths), as the Explorer association
