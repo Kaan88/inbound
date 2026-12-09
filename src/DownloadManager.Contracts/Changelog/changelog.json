@@ -1,6 +1,31 @@
 {
   "versions": [
     {
+      "version": "0.9.2",
+      "date": "2026-12-10",
+      "sections": [
+        {
+          "title": "New",
+          "items": [
+            { "text": "Drag a finished download out of the extension's popup: Drag (or Drag file in the row menu) lifts the row into a small tile you can drop on a folder, the desktop or an app such as an email, like any file.", "tags": ["extension",  "windows"] },
+            { "text": "When a drop moves the file to another folder on the same drive, the download follows it; moved elsewhere or deleted, it shows that the file isn't in its folder.", "tags": ["windows"] },
+            { "text": "On a Mac, magnet links and .torrent files can open in Inbound; Options > Torrents turns it on.", "tags": ["macos",  "torrents"] }
+          ]
+        },
+        {
+          "title": "Fixes",
+          "items": [
+            { "text": "Options can't be edited or closed while Apply or OK is saving, so a change made during a save is no longer lost, and the keyboard focus comes back where it was.", "tags": ["desktop",  "webui",  "extension"] },
+            { "text": "The extension's Options no longer says your changes weren't saved when many tabs are open.", "tags": ["extension"] },
+            { "text": "Closing a remote's or a transfer's menu in Remote files puts the keyboard focus back on its row.", "tags": ["webui"] },
+            { "text": "Dialogs in the web UI open without zooming when the system asks for less motion.", "tags": ["webui"] },
+            { "text": "A window that was maximized opens again at the next start instead of staying hidden.", "tags": ["macos"] },
+            { "text": "The Mac app runs natively on Apple silicon without asking for Rosetta.", "tags": ["macos"] }
+          ]
+        }
+      ]
+    },
+    {
       "version": "0.9.1",
       "date": "2026-11-23",
       "sections": [
