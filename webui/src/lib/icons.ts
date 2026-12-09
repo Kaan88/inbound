@@ -12,6 +12,8 @@ export const iconPaths: Record<string, string> = {
     calendar: 'M5 6.5h14v12.5H5zM5 10h14M9 4v4M15 4v4',
     chart: 'M5 19V5M5 19h14M9 16v-4M13 16V8M17 16v-6',
     folder: 'M3.5 7V5.5h6l1.8 2H20.5V18.5h-17z',
+    // Issue #68: the extension popup's Drag button (four arrows).
+    move: 'M12 3v18M3 12h18M9 6l3-3 3 3M9 18l3 3 3-3M6 9l-3 3 3 3M18 9l3 3-3 3',
     'folder-plus': 'M3.5 7V5.5h6l1.8 2H20.5V18.5h-17zM12 10.5v5M9.5 13h5',
     cloud: 'M7.5 18.5h9.5a3.8 3.8 0 0 0 .4-7.6 5.4 5.4 0 0 0-10.4-1A4.3 4.3 0 0 0 7.5 18.5z',
     key: 'M8.5 15.5a3.5 3.5 0 1 1 3-5.3H21v3h-2v2.3h-2.6v-2.3h-4.9a3.5 3.5 0 0 1-3 2.3z',

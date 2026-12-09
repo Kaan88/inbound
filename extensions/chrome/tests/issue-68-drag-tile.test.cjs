@@ -1,0 +1,113 @@
+// Issue #68: the popup's Drag button and "Drag file" menu entry ask the app for a drag tile by the pointer (job.drag),
+// only for a finished download of this PC; the popup closes on success and explains an app too old for it.
+const assert = require('node:assert/strict');
+const test = require('node:test');
+const { installDom, flush } = require('./dom-harness.cjs');
+const { sendRuntimeMessage, answerNative, withBackground, capturingChrome, catching, ownPage } = require('./harness.cjs');
+
+const JOB = '6f1c3c2e-8a4b-4c7d-9e2f-1a2b3c4d5e6f';
+const finished = (overrides = {}) => ({
+  id: JOB, target: 'local', fileName: 'report.pdf', state: 'completed', receivedBytes: 4, totalBytes: 4,
+  url: 'https://files.example.test/report.pdf', createdAt: '2026-11-10T10:00:00Z', canPause: false, canResume: false, ...overrides,
+});
+
+test('issue #68: Drag is offered only for a finished download of this PC whose file is there', () => {
+  const page = installDom('popup.html');
+  try {
+    const { rowMenuEntries, showsDragButton, jobCommandOutcome } = page.load('job-list.ts');
+    const hasDrag = (job) => rowMenuEntries(job).some((entry) => entry.id === 'drag');
+    assert.equal(showsDragButton(finished()), true);
+    assert.equal(hasDrag(finished()), true);
+    for (const job of [finished({ target: 'server' }), finished({ state: 'downloading' }), finished({ fileRemovedAfterExtraction: true })]) {
+      assert.equal(showsDragButton(job), false, JSON.stringify(job));
+      assert.equal(hasDrag(job), false, JSON.stringify(job));
+    }
+    assert.deepEqual(jobCommandOutcome('drag', { ok: false, message: 'The browser extension cannot send this message.' }),
+      { ok: false, error: 'Update Inbound to drag files from here.' });
+    assert.deepEqual(jobCommandOutcome('drag', { ok: false, message: 'Unknown message type job.drag' }),
+      { ok: false, error: 'Update Inbound to drag files from here.' });
+    assert.deepEqual(jobCommandOutcome('drag', { ok: false, message: 'Dragging files is not supported on this system.' }),
+      { ok: false, error: 'Dragging files is not supported on this system.' });
+  } finally { page.restore(); }
+});
+
+test('issue #68: the Drag button sits left of the folder button and calls its handler', () => {
+  const page = installDom('popup.html');
+  try {
+    const { renderPopupRows } = page.load('popup-list.ts');
+    const list = page.document.getElementById('jobs');
+    const dragged = [];
+    renderPopupRows(list, [finished(), finished({ id: 'run', fileName: 'run.zip', state: 'downloading', canPause: true })],
+      { paired: false, serverName: '', groupsOk: {} },
+      { onAction() {}, onOpen() {}, onReveal() {}, onDrag: (job) => dragged.push(job.id), onMenu() {} });
+    const buttons = (name) => [...[...list.querySelectorAll('.job')].find((row) => row.textContent.includes(name))
+      .querySelectorAll('.job-actions button')];
+    assert.deepEqual(buttons('report.pdf').map((button) => button.dataset.action), ['drag', 'reveal', 'remove']);
+    assert.deepEqual(buttons('run.zip').map((button) => button.dataset.action), ['pause', 'remove']);
+    const drag = buttons('report.pdf')[0];
+    assert.equal(drag.title, 'Drag file');
+    assert.equal(drag.getAttribute('aria-label'), 'Drag file report.pdf');
+    drag.click();
+    assert.deepEqual(dragged, [JOB]);
+  } finally { page.restore(); }
+});
+
+async function openPopup(jobs, handlers = {}) {
+  const status = { ok: true, enabled: true, autoIntercept: true, automaticSending: true, connected: true, lastError: '', localMissing: false,
+    server: null, automaticTarget: 'local', pauseUntil: 0, settings: { enabled: true, autoIntercept: true }, leftInBrowser: [], jobs };
+  const page = installDom('popup.html', { handlers: {
+    'dm.status': async () => status,
+    'dm.jobs': async () => ({ ok: true, jobs }),
+    'dm.askQueue': async () => ({ ok: true, items: [] }),
+    ...handlers,
+  } });
+  page.load('popup.ts');
+  await page.ready();
+  await flush(12);
+  return page;
+}
+
+test('issue #68: the popup sends drag and closes on success, and shows the refusal otherwise', async () => {
+  let answer = { ok: true, message: 'Drag the file from the tile next to the pointer.' };
+  const page = await openPopup([finished()], { 'dm.jobCommand': async () => answer });
+  let closed = 0;
+  // The harness closes the window on restore, so the popup's own close is counted, then put back.
+  const realClose = page.window.close;
+  page.window.close = () => { closed++; };
+  try {
+    const doc = page.document;
+    const row = () => doc.querySelector('.job');
+    row().querySelector('[data-action="drag"]').click();
+    await flush();
+    assert.deepEqual(page.sent.filter((m) => m.type === 'dm.jobCommand').at(-1), { type: 'dm.jobCommand', command: 'drag', jobId: JOB, target: 'local' });
+    assert.equal(closed, 1);
+
+    answer = { ok: false, error: 'Update Inbound to drag files from here.' };
+    row().dispatchEvent(new page.window.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 20, clientY: 20, button: 2 }));
+    const item = [...doc.querySelectorAll('.popup-menu .menu-item')].find((entry) => entry.textContent === 'Drag file');
+    assert.ok(item, 'the menu has Drag file');
+    item.click();
+    await flush();
+    assert.equal(doc.getElementById('errorText').textContent, 'Update Inbound to drag files from here.');
+    assert.equal(closed, 1, 'a refusal keeps the popup open');
+  } finally { page.window.close = realClose; page.restore(); }
+});
+
+test('issue #68: the background sends job.drag with only the job id, never for the server', async () => {
+  const { harness } = capturingChrome(catching);
+  await withBackground(harness, async () => {
+    const reply = sendRuntimeMessage(harness, { type: 'dm.jobCommand', command: 'drag', jobId: JOB, target: 'local', path: 'C:\\x' }, ownPage('popup.html'));
+    const request = await answerNative(harness, 'job.drag', { ok: true, message: 'Drag the file from the tile next to the pointer.' });
+    assert.deepEqual(request.payload, { jobId: JOB });
+    assert.equal((await reply).ok, true);
+
+    const old = sendRuntimeMessage(harness, { type: 'dm.jobCommand', command: 'drag', jobId: JOB }, ownPage('popup.html'));
+    await answerNative(harness, 'job.drag', { ok: false, message: 'The browser extension cannot send this message.' });
+    assert.deepEqual(await old, { ok: false, error: 'Update Inbound to drag files from here.' });
+
+    const before = harness.nativeMessages.length;
+    assert.equal((await sendRuntimeMessage(harness, { type: 'dm.jobCommand', command: 'drag', jobId: JOB, target: 'server' },
+      ownPage('popup.html'))).ok, false);
+    assert.equal(harness.nativeMessages.length, before);
+  });
+});

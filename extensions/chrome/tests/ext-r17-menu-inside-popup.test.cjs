@@ -179,7 +179,7 @@ test('EXT.R17: the row menu of the popup itself is placed inside it, the popup\'
     assert.equal(menu.style.maxHeight, `${240 - 8}px`);
     assert.equal(doc.documentElement.style.minHeight, '', 'the popup is not made taller');
     assert.deepEqual([...menu.querySelectorAll('.menu-item')].map((item) => item.textContent),
-      ['Show in app', 'Open containing folder', 'Copy download link', 'Redownload', 'Rename…', 'Delete…']);
+      ['Show in app', 'Open containing folder', 'Drag file', 'Copy download link', 'Redownload', 'Rename…', 'Delete…']);
     assert.ok(menu.contains(doc.activeElement), 'the menu has the focus');
     // Pressing outside closes it; the root is still untouched.
     row.dispatchEvent(new page.window.MouseEvent('pointerdown', { bubbles: true }));

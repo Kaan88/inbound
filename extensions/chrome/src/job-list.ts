@@ -56,13 +56,15 @@ export const JOB_ACTION_MESSAGES: Record<JobAction, string> = {
  * is job.update with a new file name only; reveal goes to this PC only. EXT.R13, EXT.R18: open is a row's click (or
  * Enter) on a finished download of this PC; the app shows a program in its folder instead of starting it.
  */
-export type JobCommand = "reveal" | "rename" | "redownload" | "show" | "open";
+export type JobCommand = "reveal" | "rename" | "redownload" | "show" | "open" | "drag";
 
 export const JOB_COMMAND_MESSAGES: Record<JobCommand, string> = {
   // EXT.R12: the app's main window at this download (host.openUi with its id; an older app opens the window only).
   show: "host.openUi",
   reveal: "job.reveal",
   open: "job.open",
+  // Issue #68: a tile next to the pointer on this PC, to drag the file from.
+  drag: "job.drag",
   rename: "job.update",
   redownload: "job.redownload",
 };
@@ -70,6 +72,8 @@ export const JOB_COMMAND_MESSAGES: Record<JobCommand, string> = {
 /** Said when the app or server answering is older than these commands. */
 export const UPDATE_APP_FOR_COMMAND = "Update Inbound to use this.";
 export const UPDATE_SERVER_FOR_COMMAND = "Update the Inbound server to use this.";
+/** Issue #68: said when the app is older than job.drag. */
+export const UPDATE_APP_FOR_DRAG = "Update Inbound to drag files from here.";
 
 /** An older native host, Host or server refuses a message it doesn't know, in one of these words. */
 function refusedAsUnknown(text: string): boolean {
@@ -94,7 +98,7 @@ export function jobCommandOutcome(command: JobCommand, result: any, options: { n
   const update = options.server ? UPDATE_SERVER_FOR_COMMAND : UPDATE_APP_FOR_COMMAND;
   if (result?.ok !== true) {
     const text = String(result?.error || result?.message || "");
-    if (refusedAsUnknown(text)) return { ok: false, error: update };
+    if (refusedAsUnknown(text)) return { ok: false, error: command === "drag" && !options.server ? UPDATE_APP_FOR_DRAG : update };
     return { ok: false, error: text || "The app did not do that." };
   }
   const job = result.job as JobSummary | undefined;
@@ -105,7 +109,7 @@ export function jobCommandOutcome(command: JobCommand, result: any, options: { n
 }
 
 /** What the row menu offers (GitHub #4). Open file is the row's click (EXT.R13, EXT.R18), not a menu entry. */
-export type RowMenuChoice = "show" | "reveal" | "copyLink" | "redownload" | "rename" | "remove";
+export type RowMenuChoice = "show" | "reveal" | "drag" | "copyLink" | "redownload" | "rename" | "remove";
 
 export interface RowMenuEntry {
   id: RowMenuChoice;
@@ -158,6 +162,14 @@ export function showsFolderButton(job: JobSummary): boolean {
 }
 
 /**
+ * Issue #68: the Drag button beside the folder button: a finished download on this PC whose file is still there (not
+ * a file removed after extraction). The app shows a tile by the pointer to drag the file from.
+ */
+export function showsDragButton(job: JobSummary): boolean {
+  return showsFolderButton(job) && job.fileRemovedAfterExtraction !== true;
+}
+
+/**
  * The right-click menu of a row, in order. "Show in app" and the folder only for this PC: a server's downloads have no
  * app window on this screen (its web page is the row's own click).
  */
@@ -165,6 +177,7 @@ export function rowMenuEntries(job: JobSummary): RowMenuEntry[] {
   const entries: RowMenuEntry[] = [];
   if (onThisPc(job)) entries.push({ id: "show", label: "Show in app", enabled: true });
   if (onThisPc(job)) entries.push({ id: "reveal", label: "Open containing folder", enabled: true });
+  if (showsDragButton(job)) entries.push({ id: "drag", label: "Drag file", enabled: true });
   entries.push({ id: "copyLink", label: "Copy download link", enabled: hasUsableLink(job),
     title: hasUsableLink(job) ? undefined : "This download has no link that can be copied." });
   entries.push({ id: "redownload", label: "Redownload", enabled: canRedownload(job), title: REDOWNLOAD_NOTE });

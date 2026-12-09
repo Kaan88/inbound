@@ -315,7 +315,7 @@ function drawList(): void {
     return;
   }
   const shown = renderPopupRows(list, jobs, listView(), {
-    onAction: runJobAction, onOpen: openJob, onReveal: (job) => void revealJob(job), onMenu: openRowMenu,
+    onAction: runJobAction, onOpen: openJob, onReveal: (job) => void revealJob(job), onDrag: (job) => void dragJob(job), onMenu: openRowMenu,
   });
   if (shown === 0 && !checking) {
     list.classList.add("hidden");
@@ -451,6 +451,13 @@ async function revealJob(job: JobSummary): Promise<void> {
   else if (result) say(result.message || `Opened the folder of ${job.fileName}`);
 }
 
+/** Issue #68: the app shows a tile by the pointer to drag the file from; the popup closes so the tile is in reach. */
+async function dragJob(job: JobSummary): Promise<void> {
+  const result = await sendCommand(job, "drag");
+  if (result && !result.ok) showError(result.error || "Could not show the file to drag.");
+  else if (result) window.close();
+}
+
 async function copyLink(job: JobSummary): Promise<void> {
   clearError();
   try {
@@ -506,6 +513,7 @@ async function showInApp(job: JobSummary): Promise<void> {
 function runMenuChoice(job: JobSummary, choice: RowMenuChoice): void {
   if (choice === "show") void showInApp(job);
   else if (choice === "reveal") void revealJob(job);
+  else if (choice === "drag") void dragJob(job);
   else if (choice === "copyLink") void copyLink(job);
   else if (choice === "redownload") void redownloadJob(job);
   else if (choice === "rename") void renameJob(job);

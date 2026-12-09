@@ -7,7 +7,7 @@
 import { bytes, duration, speed, statusText, tone } from "../../../webui/src/lib/format";
 import type { Job } from "../../../webui/src/lib/types";
 import { fileIcon, icon } from "./ui/icon";
-import { actionsFor, groupLabel, latestJobs, opensFile, POPUP_JOB_LIMIT, showsFolderButton, waitsInApp, type JobAction, type JobSummary, type RowAction } from "./job-list";
+import { actionsFor, groupLabel, latestJobs, opensFile, POPUP_JOB_LIMIT, showsDragButton, showsFolderButton, waitsInApp, type JobAction, type JobSummary, type RowAction } from "./job-list";
 
 export interface PopupListView {
   /** A server is paired and this PC is used too: rows come in two groups. */
@@ -43,9 +43,14 @@ export interface PopupListHandlers {
   onOpen: (job: JobSummary) => void;
   /** EXT.R11: the folder button (Explorer with the file selected). */
   onReveal?: (job: JobSummary) => void;
+  /** Issue #68: the Drag button (a tile by the pointer in the app, to drag the file from). */
+  onDrag?: (job: JobSummary) => void;
   /** EXT.R11: the row's menu, from a right-click (at the pointer) or the Menu key / Shift+F10 (under the row). */
   onMenu?: (job: JobSummary, row: HTMLElement, at?: { x: number; y: number }) => void;
 }
+
+/** Issue #68: the Drag button's words. */
+export const DRAG_LABEL = "Drag file";
 
 /** The folder button's words (GitHub #4). */
 export const REVEAL_LABEL = "Open containing folder";
@@ -271,7 +276,8 @@ function updateRow(parts: RowParts, job: JobSummary, handlers: PopupListHandlers
 
   const actions = actionsFor(job);
   const folder = showsFolderButton(job) && !!handlers.onReveal;
-  const signature = (folder ? "reveal," : "") + actions.join(",") + `|${name}`;
+  const drag = folder && showsDragButton(job) && !!handlers.onDrag;
+  const signature = (folder ? "reveal," : "") + (drag ? "drag," : "") + actions.join(",") + `|${name}`;
   if (signature !== parts.signature) {
     parts.signature = signature;
     const buttons = actions.map((action) => {
@@ -297,6 +303,18 @@ function updateRow(parts: RowParts, job: JobSummary, handlers: PopupListHandlers
       reveal.append(icon("folder", 16));
       reveal.addEventListener("click", () => handlers.onReveal?.(parts.job));
       buttons.splice(Math.max(0, buttons.length - 1), 0, reveal);
+      if (drag) {
+        // Issue #68: next to the folder button. The popup can't drag the file itself, so the app shows a tile to drag from.
+        const dragButton = document.createElement("button");
+        dragButton.type = "button";
+        dragButton.className = "btn-icon tint-neutral";
+        dragButton.dataset.action = "drag";
+        dragButton.title = DRAG_LABEL;
+        dragButton.setAttribute("aria-label", `${DRAG_LABEL} ${name}`);
+        dragButton.append(icon("move", 16));
+        dragButton.addEventListener("click", () => handlers.onDrag?.(parts.job));
+        buttons.splice(buttons.indexOf(reveal), 0, dragButton);
+      }
     }
     parts.actions.replaceChildren(...buttons);
   }
