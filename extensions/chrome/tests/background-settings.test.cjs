@@ -168,6 +168,12 @@ test('folder picker rejects page senders and forwards extension requests to the 
   }
 });
 
+/** Waits for a condition the queued tab sync will make true (it no longer blocks the save's reply). */
+async function waitFor(condition) {
+  for (let i = 0; i < 500 && !condition(); i++) await new Promise(resolve => setImmediate(resolve));
+  assert.ok(condition(), 'the tab sync did not finish');
+}
+
 test('page scripts are told whenever automatic sending changes', async () => {
   const settings = { enabled: true, autoIntercept: false, startMode: 'now',
     interceptedExtensions: [], excludedExtensions: [], excludedHosts: [], notifications: false };
@@ -186,18 +192,18 @@ test('page scripts are told whenever automatic sending changes', async () => {
     assert.equal((await sendRuntimeMessage(harness, { type: 'dm.status' })).settings.autoIntercept, false);
 
     await sendRuntimeMessage(harness, { type: 'dm.saveSettings', settings: { ...settings, autoIntercept: true } });
-    await new Promise(resolve => setTimeout(resolve, 5));
+    await waitFor(() => pageAutoSend === true);
     assert.equal(pageAutoSend, true);
 
     await sendRuntimeMessage(harness, { type: 'dm.saveSettings', settings: { ...settings, autoIntercept: false } });
-    await new Promise(resolve => setTimeout(resolve, 5));
+    await waitFor(() => pageAutoSend === false);
     assert.equal(pageAutoSend, false);
 
     await sendRuntimeMessage(harness, { type: 'dm.saveSettings', settings: { ...settings, autoIntercept: true } });
-    await new Promise(resolve => setTimeout(resolve, 5));
+    await waitFor(() => pageAutoSend === true);
     assert.equal(pageAutoSend, true);
     await sendRuntimeMessage(harness, { type: 'dm.saveSettings', settings: { ...settings, enabled: false, autoIntercept: true } });
-    await new Promise(resolve => setTimeout(resolve, 5));
+    await waitFor(() => pageAutoSend === false);
     assert.equal(pageAutoSend, false);
   } finally {
     global.chrome = oldChrome;
@@ -263,8 +269,8 @@ test('latest automatic sending choice wins when tab synchronization overlaps', a
 
     releaseEnable();
     await Promise.all([enabling, disabling]);
-    // The save no longer waits for the tab sync (F02), so let the queued passes finish.
-    await new Promise(resolve => setTimeout(resolve, 20));
+    // The save no longer waits for the tab sync (F02): wait for the queued pass that sends the latest choice.
+    await waitFor(() => harness.tabMessages.some(entry => entry.message.autoSend === false));
     assert.equal(harness.values.settings.autoIntercept, false);
     assert.equal(pageAutoSend, false);
   } finally {

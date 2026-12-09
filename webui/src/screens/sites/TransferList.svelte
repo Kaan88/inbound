@@ -30,7 +30,12 @@
     const back = menuOpener;
     menuOpener = null;
     menuAt = null;
-    void tick().then(() => { if (back?.isConnected && !document.querySelector('[role="dialog"]')) back.focus(); });
+    void tick().then(() => {
+      // Closed by a choice, Escape or Tab: the focus goes back. Closed by a scroll, resize or blur, or when something
+      // else took the focus already (a dialog), it stays where it is.
+      if (document.activeElement && document.activeElement !== document.body) return;
+      if (back?.isConnected) back.focus({ preventScroll: true });
+    });
   }
 
   // A phone (R7, the mockup): one list without tabs or tick boxes, a header that counts, one button per card.

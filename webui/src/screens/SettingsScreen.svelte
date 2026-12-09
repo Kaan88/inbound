@@ -280,7 +280,7 @@
   });
 
   function keydown(event: KeyboardEvent) {
-    if (event.key !== 'Escape' || event.defaultPrevented || leaveTo) return;
+    if (event.key !== 'Escape' || event.defaultPrevented || leaveTo || saving) return;
     if (document.querySelector('[role="dialog"]') || (event.target as HTMLElement | null)?.tagName === 'SELECT') return;
     cancel();
   }
@@ -830,7 +830,7 @@
     {#if message}<p class="tone-failed" role="alert">{message}</p>{:else if dirty}<p class="text-muted" role="status">You have changes that are not saved.</p>{/if}
   </div>
   <button class="btn-primary min-w-20" type="button" disabled={saving} onclick={() => void ok()}>OK</button>
-  <button class="btn min-w-20" type="button" onclick={cancel}>Cancel</button>
+  <button class="btn min-w-20" type="button" disabled={saving} onclick={cancel}>Cancel</button>
   <button class="btn min-w-20" type="button" disabled={saving} onclick={() => void save()}>Apply</button>
 </footer>
 </div>
