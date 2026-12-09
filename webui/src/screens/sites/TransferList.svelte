@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tick } from 'svelte';
   import ContextMenu, { type MenuItem } from '../../components/ContextMenu.svelte';
   import Dialog from '../../components/Dialog.svelte';
   import { LongPress } from '../../lib/longpress';
@@ -23,6 +24,19 @@
 
   let selected = $state<Set<string>>(new Set());
   let menuAt = $state<{ items: MenuItem[]; x: number; y: number } | null>(null);
+  // The menu closes on Escape, Tab or a choice: the focus goes back to what opened it (as in the file browser).
+  let menuOpener: HTMLElement | null = null;
+  function closeMenu() {
+    const back = menuOpener;
+    menuOpener = null;
+    menuAt = null;
+    void tick().then(() => {
+      // Closed by a choice, Escape or Tab: the focus goes back. Closed by a scroll, resize or blur, or when something
+      // else took the focus already (a dialog), it stays where it is.
+      if (document.activeElement && document.activeElement !== document.body) return;
+      if (back?.isConnected) back.focus({ preventScroll: true });
+    });
+  }
 
   // A phone (R7, the mockup): one list without tabs or tick boxes, a header that counts, one button per card.
   let phone = $state(typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(max-width: 767px)').matches);
@@ -90,6 +104,7 @@
       if (items.length) items.push({ separator: true });
       for (const command of group) items.push({ label: commandLabel(command), onselect: () => void run(command, target), hint: command === 'stop' || command === 'resume' ? 'Space' : command === 'retry' ? 'F5' : command === 'remove' ? 'Delete' : undefined });
     }
+    menuOpener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     menuAt = { items, x, y };
   }
 
@@ -219,7 +234,7 @@
       </div>
     </Dialog>
   {/if}
-  {#if menuAt}<ContextMenu items={menuAt.items} x={menuAt.x} y={menuAt.y} label="Transfer actions" onclose={() => (menuAt = null)} />{/if}
+  {#if menuAt}<ContextMenu items={menuAt.items} x={menuAt.x} y={menuAt.y} label="Transfer actions" onclose={closeMenu} />{/if}
 </div>
 
 <style>

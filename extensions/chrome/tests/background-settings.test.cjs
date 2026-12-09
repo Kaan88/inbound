@@ -168,6 +168,12 @@ test('folder picker rejects page senders and forwards extension requests to the 
   }
 });
 
+/** Waits for a condition the queued tab sync will make true (it no longer blocks the save's reply). */
+async function waitFor(condition) {
+  for (let i = 0; i < 500 && !condition(); i++) await new Promise(resolve => setImmediate(resolve));
+  assert.ok(condition(), 'the tab sync did not finish');
+}
+
 test('page scripts are told whenever automatic sending changes', async () => {
   const settings = { enabled: true, autoIntercept: false, startMode: 'now',
     interceptedExtensions: [], excludedExtensions: [], excludedHosts: [], notifications: false };
@@ -186,15 +192,41 @@ test('page scripts are told whenever automatic sending changes', async () => {
     assert.equal((await sendRuntimeMessage(harness, { type: 'dm.status' })).settings.autoIntercept, false);
 
     await sendRuntimeMessage(harness, { type: 'dm.saveSettings', settings: { ...settings, autoIntercept: true } });
+    await waitFor(() => pageAutoSend === true);
     assert.equal(pageAutoSend, true);
 
     await sendRuntimeMessage(harness, { type: 'dm.saveSettings', settings: { ...settings, autoIntercept: false } });
+    await waitFor(() => pageAutoSend === false);
     assert.equal(pageAutoSend, false);
 
     await sendRuntimeMessage(harness, { type: 'dm.saveSettings', settings: { ...settings, autoIntercept: true } });
+    await waitFor(() => pageAutoSend === true);
     assert.equal(pageAutoSend, true);
     await sendRuntimeMessage(harness, { type: 'dm.saveSettings', settings: { ...settings, enabled: false, autoIntercept: true } });
+    await waitFor(() => pageAutoSend === false);
     assert.equal(pageAutoSend, false);
+  } finally {
+    global.chrome = oldChrome;
+  }
+});
+
+test('F02: saving settings replies once stored, even when a tab never answers the sync message', async () => {
+  const settings = { enabled: true, autoIntercept: false, startMode: 'now',
+    interceptedExtensions: [], excludedExtensions: [], excludedHosts: [], notifications: false };
+  const harness = makeChrome(settings, {
+    id: 'unused', url: '', userAgent: '', isAutoIntercept: false, createdAt: 0,
+  }, new Map([[4, () => new Promise(() => undefined)]]));
+  const oldChrome = global.chrome;
+  global.chrome = harness.chrome;
+  try {
+    await startBackground(path.join(__dirname, '..', 'src', 'background.ts'));
+    const reply = await Promise.race([
+      sendRuntimeMessage(harness, { type: 'dm.saveSettings', settings: { ...settings, autoIntercept: true } }),
+      new Promise(resolve => setTimeout(() => resolve('timeout'), 1000)),
+    ]);
+    assert.notEqual(reply, 'timeout');
+    assert.equal(reply.ok, true);
+    assert.equal(reply.settings.autoIntercept, true);
   } finally {
     global.chrome = oldChrome;
   }
@@ -237,6 +269,8 @@ test('latest automatic sending choice wins when tab synchronization overlaps', a
 
     releaseEnable();
     await Promise.all([enabling, disabling]);
+    // The save no longer waits for the tab sync (F02): wait for the queued pass that sends the latest choice.
+    await waitFor(() => harness.tabMessages.some(entry => entry.message.autoSend === false));
     assert.equal(harness.values.settings.autoIntercept, false);
     assert.equal(pageAutoSend, false);
   } finally {

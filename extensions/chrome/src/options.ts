@@ -228,10 +228,42 @@ function dirty(): boolean {
   return loaded && Object.keys(changesFrom(collect(), stored)).length > 0;
 }
 
+let focusBeforeSave: HTMLElement | null = null;
+let formLocked = false;
+
+/** F01: no edits while a save is in flight, so what is stored matches what the form holds afterwards. */
+function lockForm(on: boolean): void {
+  const main = document.querySelector<HTMLElement>("main.options-page");
+  if (!main || on === formLocked) return;
+  formLocked = on;
+  if (on) focusBeforeSave = document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null;
+  main.toggleAttribute("inert", on);
+  main.setAttribute("aria-busy", String(on));
+  for (const field of main.querySelectorAll<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement | HTMLButtonElement>("input, select, textarea, button")) {
+    if (on) {
+      if (!field.disabled) { field.disabled = true; field.dataset.savingLock = "1"; }
+    } else if (field.dataset.savingLock) {
+      field.disabled = false; delete field.dataset.savingLock;
+    }
+  }
+  // Disabled states that follow the page's own state, not the lock.
+  if (!on) byId<HTMLSelectElement>("defaultTarget").disabled = !pairedServer;
+}
+
 function renderFooter(): void {
+  lockForm(saving);
   byId<HTMLButtonElement>("apply").disabled = !loaded || saving || !dirty();
   byId<HTMLButtonElement>("ok").disabled = !loaded || saving;
+  byId<HTMLButtonElement>("cancel").disabled = saving;
   renderFolderFields();
+  if (!saving && focusBeforeSave) {
+    // A locked page drops the focus: back to what had it (the footer buttons included), or the first usable button.
+    const back = focusBeforeSave;
+    focusBeforeSave = null;
+    const apply = byId<HTMLButtonElement>("apply");
+    const target = back.isConnected && !(back as HTMLButtonElement).disabled ? back : (apply.disabled ? byId<HTMLButtonElement>("ok") : apply);
+    target.focus();
+  }
 }
 
 function footerMessage(text: string, error = false): void {
@@ -390,48 +422,50 @@ async function apply(): Promise<boolean> {
     footerMessage(badFolder, true);
     return false;
   }
-  const unconfirmed = await confirmTypedFolders(form);
-  if (unconfirmed) {
-    location.hash = "general";
-    showPage("general");
-    footerMessage(unconfirmed, true);
-    return false;
-  }
-  const changes = changesFrom(form, stored);
-  if (Object.keys(changes).length === 0) {
-    footerMessage("");
-    return true;
-  }
+  // The page is locked from here, so nothing typed while the folder dialog or the save runs is lost.
   saving = true;
   renderFooter();
-  footerMessage("Saving…");
   try {
-    // U-EX-17: a save that gets no answer says so instead of staying on "Saving…".
-    const response = await Promise.race([
-      chrome.runtime.sendMessage({ type: "dm.saveSettings", changes }) as Promise<{ ok?: boolean; error?: string; settings?: Settings }>,
-      new Promise<{ ok: false; error: string }>((resolve) => setTimeout(
-        () => resolve({ ok: false, error: "The extension did not answer. Your changes are not saved; try Apply again." }), saveTimeoutMs())),
-    ]);
-    if (!response?.ok) {
-      footerMessage(response?.error || "Save failed.", true);
+    const unconfirmed = await confirmTypedFolders(form);
+    if (unconfirmed) {
+      location.hash = "general";
+      showPage("general");
+      footerMessage(unconfirmed, true);
       return false;
     }
-    stored = { ...DEFAULT_SETTINGS, ...(response.settings ?? { ...stored, ...changes }) };
-    fill(stored);
-    applyTheme(stored.theme);
-    showServerName();
-    footerMessage("Saved.");
-    return true;
-  } catch (error) {
-    footerMessage(error instanceof Error ? error.message : String(error), true);
-    return false;
+    const changes = changesFrom(form, stored);
+    if (Object.keys(changes).length === 0) {
+      footerMessage("");
+      return true;
+    }
+    footerMessage("Saving…");
+    try {
+      // U-EX-17: a save that gets no answer says so instead of staying on "Saving…".
+      const response = await Promise.race([
+        chrome.runtime.sendMessage({ type: "dm.saveSettings", changes }) as Promise<{ ok?: boolean; error?: string; settings?: Settings }>,
+        new Promise<{ ok: false; error: string }>((resolve) => setTimeout(
+          () => resolve({ ok: false, error: "The extension did not answer. Your changes are not saved; try Apply again." }), saveTimeoutMs())),
+      ]);
+      if (!response?.ok) {
+        footerMessage(response?.error || "Save failed.", true);
+        return false;
+      }
+      stored = { ...DEFAULT_SETTINGS, ...(response.settings ?? { ...stored, ...changes }) };
+      fill(stored);
+      applyTheme(stored.theme);
+      showServerName();
+      footerMessage("Saved.");
+      return true;
+    } catch (error) {
+      footerMessage(error instanceof Error ? error.message : String(error), true);
+      return false;
+    }
   } finally {
     saving = false;
     renderFooter();
   }
 }
 
-/** Folders the desktop app's own dialog returned on this page (Choose…, or the confirmation on Apply). */
 const pickedHere = new Set<string>();
 
 /**

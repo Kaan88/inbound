@@ -1,5 +1,9 @@
 # Roadmap and executable work
 
+## UI audit 2026-12-07 fixes (F01 desktop/web/extension, F02, F04, F05 web)
+
+Done 2026-12-10 on branch `ui-audit-fixes` (see PROGRESS). Deferred Android follow-ups: F03 (reduced-motion tab cross-fade race, `MainActivity.cs:340-387`, `Support.cs:39-56`) and F05 Android (predictive back ignores `Motion.Reduced`, `Navigator.cs:187-199`). Owner-decision proposals: F06 (settings search by task and scope), F07 (Android copy of read-only values), F08 (first-use flow).
+
 ## Current Android roadmap
 
 | Milestone | State and next outcome |

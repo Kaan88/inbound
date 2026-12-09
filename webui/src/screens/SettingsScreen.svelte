@@ -165,6 +165,7 @@
   async function save(): Promise<boolean> {
     if (!form || saving) return false;
     message = '';
+    const focusBefore = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     saving = true;
     try {
       const draft = $state.snapshot(form) as OptionsForm;
@@ -213,6 +214,8 @@
       return true;
     } finally {
       saving = false;
+      // An inert page drops the focus; put it back on the control that had it.
+      void tick().then(() => { if (focusBefore?.isConnected && document.activeElement === document.body) focusBefore.focus(); });
     }
   }
 
@@ -277,7 +280,7 @@
   });
 
   function keydown(event: KeyboardEvent) {
-    if (event.key !== 'Escape' || event.defaultPrevented || leaveTo) return;
+    if (event.key !== 'Escape' || event.defaultPrevented || leaveTo || saving) return;
     if (document.querySelector('[role="dialog"]') || (event.target as HTMLElement | null)?.tagName === 'SELECT') return;
     cancel();
   }
@@ -449,7 +452,8 @@
     </ul>
   </nav>
 
-  <section class="min-w-0">
+  <!-- F01: no edits while a save is in flight, so what is saved is what the form holds afterwards. -->
+  <section class="min-w-0" inert={saving} aria-busy={saving}>
     {#if !form}
       <p class="text-muted">Loading…</p>
     {:else if page === 'general'}
@@ -826,7 +830,7 @@
     {#if message}<p class="tone-failed" role="alert">{message}</p>{:else if dirty}<p class="text-muted" role="status">You have changes that are not saved.</p>{/if}
   </div>
   <button class="btn-primary min-w-20" type="button" disabled={saving} onclick={() => void ok()}>OK</button>
-  <button class="btn min-w-20" type="button" onclick={cancel}>Cancel</button>
+  <button class="btn min-w-20" type="button" disabled={saving} onclick={cancel}>Cancel</button>
   <button class="btn min-w-20" type="button" disabled={saving} onclick={() => void save()}>Apply</button>
 </footer>
 </div>

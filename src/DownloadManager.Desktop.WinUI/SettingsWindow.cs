@@ -94,8 +94,12 @@ internal sealed class SettingsWindow : Window
         Content = _root;
         WindowLayout.ApplyChrome(this, _root);
         Closed += (_, _) => _closed.TrySetResult();
+        // F01: a window that closes mid-save would lose the save's error, so closing waits until the save ends.
+        AppWindow.Closing += (_, args) => { if (_saving) args.Cancel = true; };
+        // And no key reaches the page while it is saving, even before the page is greyed.
+        _root.PreviewKeyDown += (_, args) => { if (_saving) args.Handled = true; };
         _root.KeyboardAcceleratorPlacementMode = Microsoft.UI.Xaml.Input.KeyboardAcceleratorPlacementMode.Hidden;
-        _root.KeyboardAccelerators.Add(Accelerator(Windows.System.VirtualKey.Escape, () => Close()));
+        _root.KeyboardAccelerators.Add(Accelerator(Windows.System.VirtualKey.Escape, () => { if (!_saving) Close(); }));
     }
 
     public Task WaitClosedAsync() => _closed.Task;
@@ -271,10 +275,26 @@ internal sealed class SettingsWindow : Window
         Width = 220,
     };
 
+    private bool _saving;
+
+    private async Task GreyOutAfterDelayAsync(CancellationToken token)
+    {
+        try { await Task.Delay(250, token); }
+        catch (OperationCanceledException) { return; }
+        if (_saving) _page.IsEnabled = _nav.IsEnabled = false;
+    }
+
     private async Task<bool> RunSaveAsync()
     {
         if (Save is null) return true;
-        _ok.IsEnabled = _apply.IsEnabled = false;
+        // F01: nothing can be edited while the save runs, so the values saved are the values the page holds afterwards.
+        var focusBefore = _root.XamlRoot is { } xamlRoot ? Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(xamlRoot) as Control : null;
+        _saving = true;
+        _ok.IsEnabled = _apply.IsEnabled = _cancel.IsEnabled = false;
+        // Input stops at once; the pages grey out only if the save takes a moment, so a quick Apply doesn't flash.
+        _page.IsHitTestVisible = _nav.IsHitTestVisible = false;
+        using var greyOut = new CancellationTokenSource();
+        _ = GreyOutAfterDelayAsync(greyOut.Token);
         _error.Show(string.Empty);
         try
         {
@@ -298,7 +318,13 @@ internal sealed class SettingsWindow : Window
         }
         finally
         {
-            _ok.IsEnabled = _apply.IsEnabled = true;
+            greyOut.Cancel();
+            _saving = false;
+            _page.IsHitTestVisible = _nav.IsHitTestVisible = true;
+            _ok.IsEnabled = _apply.IsEnabled = _cancel.IsEnabled = _page.IsEnabled = _nav.IsEnabled = true;
+            // A disabled page drops the keyboard focus: put it back where it was, or on Apply.
+            var back = focusBefore is { IsEnabled: true } ? focusBefore : _apply;
+            back.Focus(FocusState.Programmatic);
         }
     }
 

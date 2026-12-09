@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tick } from 'svelte';
   import ContextMenu, { type MenuItem } from '../../components/ContextMenu.svelte';
   import Icon from '../../components/Icon.svelte';
   import { store } from '../../lib/store.svelte';
@@ -29,6 +30,24 @@
   let opening = $state(false);
   let problem = $state('');
   let menuAt = $state<{ items: MenuItem[]; x: number; y: number } | null>(null);
+  // The menu closes on Escape, Tab or a choice: the focus goes back to what opened it (as in the file browser).
+  let menuOpener: HTMLElement | null = null;
+  /** The shown row of a remote (the grid's or the phone's line), or the first one when it is gone (removed). */
+  function rowElement(id: string | null): HTMLElement | null {
+    const shown = [...document.querySelectorAll<HTMLElement>('[data-remote-row]')].filter((element) => element.getClientRects().length > 0);
+    return shown.find((element) => element.dataset.remoteRow === id) ?? shown[0] ?? null;
+  }
+  function closeMenu() {
+    const back = menuOpener;
+    menuOpener = null;
+    menuAt = null;
+    void tick().then(() => {
+      // Closed by a choice, Escape or Tab: the focus goes back. Closed by a scroll, resize or blur, or when something
+      // else took the focus already (a dialog), it stays where it is.
+      if (document.activeElement && document.activeElement !== document.body) return;
+      (back?.isConnected ? back : rowElement(focused))?.focus({ preventScroll: true });
+    });
+  }
   let focused = $state<string | null>(null);
 
   const rows = $derived(listed(sites));
@@ -69,18 +88,23 @@
   }
 
   function items(site: Site): MenuItem[] {
+    // A choice that opens a dialog gives the focus back to the opener first, so the dialog records it as the control to
+    // return to (the menu's own entry is gone by then).
+    const opener = menuOpener;
+    const dialog = (action: () => void) => () => { (opener?.isConnected ? opener : rowElement(site.id))?.focus({ preventScroll: true }); action(); };
     const list: MenuItem[] = [{ label: 'Open', onselect: () => onopen(site), hint: 'Enter' }];
-    if (canEdit(site)) list.push({ label: 'Edit remote', onselect: () => onedit(site), hint: 'F2' });
+    if (canEdit(site)) list.push({ label: 'Edit remote', onselect: dialog(() => onedit(site)), hint: 'F2' });
     list.push({ label: testing === site.id ? 'Testing…' : 'Test', disabled: testing === site.id, onselect: () => ontest(site) });
-    if (site.capabilities.includes('signIn') && !site.signedIn) list.push({ label: 'Sign in…', onselect: () => onsignin(site) });
+    if (site.capabilities.includes('signIn') && !site.signedIn) list.push({ label: 'Sign in…', onselect: dialog(() => onsignin(site)) });
     if (site.unsaved) list.push({ label: 'Remember', onselect: () => onkeep(site) });
-    if (site.trustedCertificates.length) list.push({ label: 'Forget the certificate', onselect: () => onforget(site) });
-    list.push({ separator: true }, { label: site.unsaved ? 'Close' : 'Remove', onselect: () => onremove(site), hint: 'Delete' });
+    if (site.trustedCertificates.length) list.push({ label: 'Forget the certificate', onselect: dialog(() => onforget(site)) });
+    list.push({ separator: true }, { label: site.unsaved ? 'Close' : 'Remove', onselect: dialog(() => onremove(site)), hint: 'Delete' });
     return list;
   }
 
   function menu(site: Site, x: number, y: number) {
     focused = site.id;
+    menuOpener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     menuAt = { items: items(site), x, y };
   }
 
@@ -120,7 +144,7 @@
     {#each rows as site (site.id)}
       {@const b = badge(transfers, site.id)}
       <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_click_events_have_key_events -->
-      <div class="rh-grid group border-b border-divider/60 text-[13px] last:border-b-0 {focused === site.id ? 'bg-selected' : 'hover:bg-hover'}" role="row" tabindex="0"
+      <div class="rh-grid group border-b border-divider/60 text-[13px] last:border-b-0 {focused === site.id ? 'bg-selected' : 'hover:bg-hover'}" role="row" tabindex="0" data-remote-row={site.id}
         onfocus={() => (focused = site.id)} onclick={() => (focused = site.id)} ondblclick={() => onopen(site)}
         onkeydown={(event) => key(event, site)}
         oncontextmenu={(event) => { event.preventDefault(); menu(site, event.clientX, event.clientY); }}>
@@ -141,7 +165,7 @@
     {#each rows as site (site.id)}
       {@const b = badge(transfers, site.id)}
       <li class="flex items-center border-b border-divider last:border-b-0">
-        <button class="min-w-0 flex-1 px-3 py-2.5 text-left" onclick={() => onopen(site)}>
+        <button class="min-w-0 flex-1 px-3 py-2.5 text-left" data-remote-row={site.id} onclick={() => onopen(site)}>
           <span class="flex items-center gap-2">{@render dot(site)}<span class="min-w-0 flex-1 truncate text-[14px] font-medium">{site.name}</span>
             {#if arrowsText(b)}<span class="tabular text-[12.5px] text-icon-info" aria-label={activityWords(b) ?? undefined}>{arrowsText(b)}</span>
             {:else if b.waiting}<span class="tone-waiting text-[12.5px]">{b.waiting} waiting</span>{/if}
@@ -158,7 +182,7 @@
 <button class="btn-primary mt-3 md:hidden" onclick={onadd}><Icon name="add" size={15} /> {addRemote}</button>
 <p class="mt-2 text-[12px] text-muted max-md:hidden">{footerText(rows.filter((site) => !site.unsaved).length)}{rows.some((site) => site.unsaved) ? ` · ${rows.filter((site) => site.unsaved).length} opened once` : ''}</p>
 
-{#if menuAt}<ContextMenu items={menuAt.items} x={menuAt.x} y={menuAt.y} label="Remote actions" onclose={() => (menuAt = null)} />{/if}
+{#if menuAt}<ContextMenu items={menuAt.items} x={menuAt.x} y={menuAt.y} label="Remote actions" onclose={closeMenu} />{/if}
 
 <style>
   .rh-grid { display: grid; align-items: center; column-gap: 12px; padding: 7px 10px 7px 14px; grid-template-columns: minmax(160px, 1.4fr) 100px minmax(160px, 2fr) 120px minmax(150px, 1fr); }
