@@ -1,5 +1,22 @@
 # Progress - session handoff
 
+## EXT.R19 drag tile prototype (GitHub #68), 2026-12-09 (branch `issue-68-drag-tile`)
+
+Status: **partial / unverified**; a prototype the owner has not tried. The real drag was not exercised (no interactive
+desktop in the agent session).
+
+- Contracts: `job.drag` (`MessageTypes.JobDrag`), allowed from the browser's native host only with exactly a `jobId`,
+  refused from a paired browser, and in `NativeBridgePolicy.ShowsWindow` so the native host lets the Host take the foreground.
+- Runtime: `HostCommandDispatcher.DragAsync` (finished download, single file present; refuses unfinished, missing,
+  folder, unknown job, web session); `PlatformCapabilities.SupportsFileDrag` (Desktop only) and the hello capability
+  `fileDrag`; `IHostPlatform.ShowDragTileAsync` defaults to "not supported", so the Linux/macOS Host and the server refuse cleanly.
+- Windows Host: `DragTile` (WinForms on the tray's STA thread; tool window, topmost, per-monitor DPI, clamped to the
+  work area, one at a time, closes after a drop, Esc, deactivation or 30 s idle). A Move leaves the job at its old path (follow-up).
+- Extension: Drag button left of the folder button and "Drag file" in the row menu for finished This PC downloads;
+  the popup closes on success; an older app gives "Update Inbound to drag files from here."; refused for the server.
+- Tests: Integration `HostCommandDispatcherDragTests` (4) plus the hello-capability expectations; extension
+  `tests/issue-68-drag-tile.test.cjs` (4) and the updated EXT.R11 menu expectations.
+
 ## macOS fixes and magnet/.torrent opening, 2026-12-05/06 (owner's Mac, Apple silicon, macOS 26.5.1, no Rosetta)
 
 - **Rosetta prompt, fixed (`7d75df75`, on `main`):** opening Inbound.app from Finder failed with -10669
