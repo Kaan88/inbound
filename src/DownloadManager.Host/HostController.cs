@@ -173,7 +173,7 @@ public sealed class HostController : IHostPlatform
     /// Issue #68: the drag tile for <paramref name="path"/>, on the tray's STA thread (OLE drag needs it). Done once the
     /// tile is shown. The native host allowed this process the foreground first, so the tile comes in front of the browser.
     /// </summary>
-    public Task ShowDragTileAsync(string path, CancellationToken cancellationToken)
+    public Task ShowDragTileAsync(Guid jobId, string path, CancellationToken cancellationToken)
     {
         var context = UiContext;
         if (context is null) throw new InvalidOperationException("The desktop Host is not ready. Try again.");
@@ -183,7 +183,7 @@ public sealed class HostController : IHostPlatform
             try
             {
                 if (cancellationToken.IsCancellationRequested) { shown.TrySetCanceled(cancellationToken); return; }
-                DragTile.ShowFor(path);
+                DragTile.ShowFor(path, (identity, moved) => FollowDraggedFile(jobId, identity, moved));
                 shown.TrySetResult();
             }
             catch (Exception ex)
@@ -193,6 +193,27 @@ public sealed class HostController : IHostPlatform
             }
         }, null);
         return shown.Task;
+    }
+
+    /// <summary>
+    /// Issue #68: after a drop, the job follows its file when the drop moved it on the same volume, or gets the missing-file
+    /// note when it went to another volume or the Recycle Bin. Off the UI thread (the search can take seconds); a failure
+    /// is only logged.
+    /// </summary>
+    private void FollowDraggedFile(Guid jobId, FileIdentity? identity, bool dropSaidMove)
+    {
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                var result = await _service.FollowDraggedFileAsync(jobId, identity, dropSaidMove).ConfigureAwait(false);
+                if (!result.Ok) _log.Warn($"After a drag, the download's file could not be followed: {result.Error}");
+            }
+            catch (Exception ex)
+            {
+                _log.Error($"After a drag, the download's file could not be followed: {ex.Message}");
+            }
+        });
     }
 
     public void RequestShutdown()

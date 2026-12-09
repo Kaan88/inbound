@@ -983,7 +983,7 @@ public sealed partial class HostCommandDispatcher
         {
             if (Directory.Exists(path)) return new HostActionResult { Ok = false, Message = "A folder can't be dragged from here; open its folder instead." };
             if (!File.Exists(path)) return new HostActionResult { Ok = false, Message = "The file isn't there any more." };
-            await _platform.ShowDragTileAsync(path, cancellationToken).ConfigureAwait(false);
+            await _platform.ShowDragTileAsync(job.Id, path, cancellationToken).ConfigureAwait(false);
             return new HostActionResult { Ok = true, Message = "Drag the file from the tile next to the pointer." };
         }, cancellationToken);
         try

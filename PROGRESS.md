@@ -11,7 +11,13 @@ desktop in the agent session).
   folder, unknown job, web session); `PlatformCapabilities.SupportsFileDrag` (Desktop only) and the hello capability
   `fileDrag`; `IHostPlatform.ShowDragTileAsync` defaults to "not supported", so the Linux/macOS Host and the server refuse cleanly.
 - Windows Host: `DragTile` (WinForms on the tray's STA thread; tool window, topmost, per-monitor DPI, clamped to the
-  work area, one at a time, closes after a drop, Esc, deactivation or 30 s idle). A Move leaves the job at its old path (follow-up).
+  work area, one at a time, closes after a drop, Esc, deactivation or 30 s idle). After a drop that moved the file
+  (Move effect, or the file gone), `HostController` calls `DownloadManagerService.FollowDraggedFileAsync` off the UI
+  thread with the identity `MovedFileFinder.Capture` took before the drag (branch `issue-68-moved-file`, merged): the
+  job follows a same-volume move, else gets the missing-file note. Failures are logged only.
+- One-step drag ruled out: the owner tested on 2026-12-09, with a spike program, a press in the popup followed ~150 ms
+  later by the native process calling DoDragDrop while the button was still held in the browser. It did not work
+  (nothing could be dragged while it waited), so the two-step tile stays.
 - Extension: Drag button left of the folder button and "Drag file" in the row menu for finished This PC downloads;
   the popup closes on success; an older app gives "Update Inbound to drag files from here."; refused for the server.
 - Tests: Integration `HostCommandDispatcherDragTests` (4) plus the hello-capability expectations; extension

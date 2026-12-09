@@ -698,7 +698,7 @@ public sealed partial class HostCommandDispatcherTests : IAsyncLifetime
         /// <summary>Issue #68: files a drag tile was shown for.</summary>
         public List<string> Dragged { get; } = [];
 
-        public Task ShowDragTileAsync(string path, CancellationToken cancellationToken)
+        public Task ShowDragTileAsync(Guid jobId, string path, CancellationToken cancellationToken)
         {
             lock (Dragged) Dragged.Add(path);
             lock (timeline) timeline.Add("platform:drag");

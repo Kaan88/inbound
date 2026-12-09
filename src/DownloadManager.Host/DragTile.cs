@@ -24,6 +24,7 @@ internal sealed class DragTile : Form
     private static readonly Color Accent = ColorTranslator.FromHtml("#4AA3F0");
 
     private readonly string _path;
+    private readonly Action<DownloadManager.Runtime.FileIdentity?, bool> _dragEnded;
     private readonly Icon? _icon;
     private readonly Font _nameFont;
     private readonly Font _hintFont;
@@ -34,10 +35,10 @@ internal sealed class DragTile : Form
     private bool _hover;
 
     /// <summary>Shows a tile for <paramref name="path"/> near the pointer, replacing any tile shown before. UI thread only.</summary>
-    public static void ShowFor(string path)
+    public static void ShowFor(string path, Action<DownloadManager.Runtime.FileIdentity?, bool> dragEnded)
     {
         _current?.Close();
-        var tile = new DragTile(path);
+        var tile = new DragTile(path, dragEnded);
         _current = tile;
         tile.FormClosed += (_, _) => { if (ReferenceEquals(_current, tile)) _current = null; };
         tile.Show();
@@ -45,9 +46,10 @@ internal sealed class DragTile : Form
         SetForegroundWindow(tile.Handle);
     }
 
-    private DragTile(string path)
+    private DragTile(string path, Action<DownloadManager.Runtime.FileIdentity?, bool> dragEnded)
     {
         _path = path;
+        _dragEnded = dragEnded;
         var cursor = Cursor.Position;
         _scale = DpiOf(cursor) / 96f;
 
@@ -157,6 +159,8 @@ internal sealed class DragTile : Form
             return;
         }
 
+        // Who the file is before the drop, so a move can be followed to its new place afterwards.
+        var identity = DownloadManager.Runtime.MovedFileFinder.Capture(_path);
         _dragging = true;
         DragDropEffects effect;
         try
@@ -169,10 +173,12 @@ internal sealed class DragTile : Form
             _dragging = false;
         }
 
-        // A drop that moved the file (effect Move, or Explorer's optimized move that reports None while the file is gone)
-        // leaves the job pointing at the old path. Updating the job to the new place is a follow-up (issue #68); for now
-        // the job is left as it is and the tile just closes.
-        if (effect != DragDropEffects.None || !File.Exists(_path)) Close();
+        // A drop that moved the file (effect Move, or Explorer's optimized move that reports None while the file is gone):
+        // the Host follows it off this thread (HostController.FollowDraggedFile), so the job points at the new place on the
+        // same volume, or carries the missing-file note when it went elsewhere or to the Recycle Bin.
+        var gone = !File.Exists(_path);
+        if (effect.HasFlag(DragDropEffects.Move) || gone) _dragEnded(identity, effect.HasFlag(DragDropEffects.Move));
+        if (effect != DragDropEffects.None || gone) Close();
         else RestartIdle();
     }
 
