@@ -8,7 +8,8 @@ using DownloadManager.Runtime.Ipc;
 namespace DownloadManager.Host;
 
 /// <summary>
-/// Issue #68: a small borderless, topmost tile near the pointer that shows one finished download's file, from which the
+/// Issue #68: a small borderless, topmost tile over the popup's row (<see cref="DragTilePlacement"/>; by the pointer when
+/// the row isn't known) that shows one finished download's file, from which the
 /// user starts a real OLE file drag (CF_HDROP through WinForms' <see cref="DataObject"/>) into Explorer, a mail or any
 /// program. The browser popup can't start an OS file drag for a file it didn't download, so the Host does. Copy, Move
 /// and Link are all allowed, so the target applies its normal rules (same-volume move, cross-volume copy, Ctrl/Shift).
@@ -148,28 +149,15 @@ internal sealed class DragTile : Form
         using (var edge = new Pen(_hover ? Accent : Edge, Math.Max(1, S(1))))
             g.DrawRectangle(edge, 0, 0, Width - 1, Height - 1);
 
-        // A short row (the popup's) gets one line: icon, name, and the hint at the right while there's room.
-        var oneLine = Height < S(56);
-        var iconSize = oneLine ? Math.Clamp(Height - S(16), S(16), S(32)) : S(32);
-        var iconBox = new Rectangle(oneLine ? S(10) : S(14), (Height - iconSize) / 2, iconSize, iconSize);
+        // Icon, then the name over the hint (the popup's row is 57 CSS pixels, tall enough for two lines; owner-accepted).
+        var iconSize = S(32);
+        var iconBox = new Rectangle(S(14), (Height - iconSize) / 2, iconSize, iconSize);
         if (_icon is not null) g.DrawIcon(_icon, iconBox);
 
-        var textLeft = iconBox.Right + (oneLine ? S(10) : S(12));
+        var textLeft = iconBox.Right + S(12);
         var textWidth = Width - textLeft - S(12);
         var flags = TextFormatFlags.Left | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix;
         const string hint = "Drag to a folder or app";
-        if (oneLine)
-        {
-            var center = TextFormatFlags.VerticalCenter;
-            var hintWidth = TextRenderer.MeasureText(g, hint, _hintFont, Size.Empty, TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix).Width;
-            var withHint = textWidth - hintWidth - S(12) >= S(90);
-            var nameWidth = withHint ? textWidth - hintWidth - S(12) : textWidth;
-            TextRenderer.DrawText(g, Path.GetFileName(_path), _nameFont, new Rectangle(textLeft, 0, nameWidth, Height), Primary, flags | center);
-            if (withHint)
-                TextRenderer.DrawText(g, hint, _hintFont, new Rectangle(Width - S(12) - hintWidth, 0, hintWidth, Height), Secondary, flags | center);
-            return;
-        }
-
         // Name and hint (41 logical pixels together) centred in the tile's height.
         var blockTop = (Height - S(41)) / 2 - S(1);
         TextRenderer.DrawText(g, Path.GetFileName(_path), _nameFont, new Rectangle(textLeft, blockTop, textWidth, S(20)), Primary, flags);

@@ -63,7 +63,7 @@ export const JOB_COMMAND_MESSAGES: Record<JobCommand, string> = {
   show: "host.openUi",
   reveal: "job.reveal",
   open: "job.open",
-  // Issue #68: a tile next to the pointer on this PC, to drag the file from.
+  // Issue #68: a tile over the popup row on this PC (bounds, and anchor after a click), to drag the file from.
   drag: "job.drag",
   rename: "job.update",
   redownload: "job.redownload",
@@ -227,7 +227,7 @@ export function showsFolderButton(job: JobSummary): boolean {
 
 /**
  * Issue #68: the Drag button beside the folder button: a finished download on this PC whose file is still there (not
- * a file removed after extraction). The app shows a tile by the pointer to drag the file from.
+ * a file removed after extraction). The app shows a tile over the row to drag the file from.
  */
 export function showsDragButton(job: JobSummary): boolean {
   return showsFolderButton(job) && job.fileRemovedAfterExtraction !== true;

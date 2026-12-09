@@ -43,7 +43,7 @@ export interface PopupListHandlers {
   onOpen: (job: JobSummary) => void;
   /** EXT.R11: the folder button (Explorer with the file selected). */
   onReveal?: (job: JobSummary) => void;
-  /** Issue #68: the Drag button (a tile by the pointer in the app, to drag the file from). */
+  /** Issue #68: the Drag button (a tile over the row in the app, to drag the file from); the row and the click go along. */
   onDrag?: (job: JobSummary, row?: HTMLElement, pointer?: MouseEvent) => void;
   /** EXT.R11: the row's menu, from a right-click (at the pointer) or the Menu key / Shift+F10 (under the row). */
   onMenu?: (job: JobSummary, row: HTMLElement, at?: { x: number; y: number }) => void;

@@ -296,8 +296,9 @@ Firefox is required (owner decision 2026-11-06, ROADMAP EXT.E1). The same source
 - **Drag tile (EXT.R19, GitHub #68, prototype):** a finished This PC download has a Drag button left of the folder
   button and "Drag file" in its row menu. The popup can't start an OS file drag for a file the app downloaded
   (`chrome.downloads.drag` only knows the browser's own downloads, and Firefox has nothing), so it sends `job.drag`
-  (native host only, exactly a `jobId`) and closes; the Windows Host shows a small tile by the pointer to drag the file
-  from into a folder or a program. Other Hosts answer "Dragging files is not supported on this system."
+  (native host only: a `jobId`, the row's `bounds` in physical screen pixels and, after a click, `anchor`, the pointer
+  within the row) and closes; the Windows Host shows a small tile over that row (placed from the pointer when there is an
+  anchor, else from the bounds; by the pointer when neither fits a monitor) to drag the file from into a folder or a program. Other Hosts answer "Dragging files is not supported on this system."
 - **Row menu and folder button (EXT.R11, GitHub #4):** a right-click on a row, the Menu key or Shift+F10 opens
   Open containing folder (This PC only), Copy download link (off for a provider's file or a hidden key), Redownload
   (finished, failed or stopped downloads; it saves a new copy and keeps the existing file), Rename… (finished

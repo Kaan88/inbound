@@ -55,9 +55,11 @@ public static class MessageTypes
     /// </summary>
     public const string JobOpen = "job.open";
     /// <summary>
-    /// Issue #68: shows a small "drag tile" for one finished download's file near the pointer on the Host's machine, from
-    /// which the user drags the file into a folder or a program (the extension popup can't start an OS file drag itself).
-    /// A <see cref="JobActionRequest"/> with <c>jobId</c>; answered with <see cref="HostActionResult"/>. Only where the
+    /// Issue #68: shows a small "drag tile" for one finished download's file over the popup's row on the Host's machine
+    /// (by the pointer when the row isn't known), from which the user drags the file into a folder or a program (the
+    /// extension popup can't start an OS file drag itself). A payload with <c>jobId</c> and optionally <c>bounds</c>
+    /// (<see cref="ScreenBounds"/>, the row in physical screen pixels) and <c>anchor</c> (<see cref="ScreenPoint"/>, the
+    /// pointer within the row after a click), read leniently by <c>DragTilePlacement.Read</c>; answered with <see cref="HostActionResult"/>. Only where the
     /// platform can (<c>SupportsFileDrag</c>, hello capability <c>fileDrag</c>), never for a web session.
     /// </summary>
     public const string JobDrag = "job.drag";
