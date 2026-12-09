@@ -1,5 +1,18 @@
 # Progress - session handoff
 
+## UI audit 2026-12-07 fixes (F01 desktop/web/extension, F02, F04, F05 web), 2026-12-10 (branch `ui-audit-fixes`)
+
+An outside UI audit was checked against the code; these confirmed defects are fixed. Built and tested automatically; not clicked through in the running apps.
+
+- F01: while a settings save is in flight the whole form is locked, so nothing typed during the save is recorded as saved. Desktop `SettingsWindow.RunSaveAsync` disables the page, the page list and Cancel as well as OK/Apply, then restores the focus; web `SettingsScreen` makes the form section `inert`; extension Options marks `main` inert and disables its fields until the save ends.
+- F02: the extension's `dm.saveSettings` replies once `chrome.storage.local.set` has succeeded; the tab sync runs afterwards without blocking (errors are logged), so a slow tab no longer shows "not saved" for a saved change.
+- F04: the web Remote Files menus (`RemotesHome`, `TransferList`) return the focus to what opened them on Escape, Tab or a choice.
+- F05 (web): `Dialog` does not fade or scale under `prefers-reduced-motion`.
+- Tests: extension 398 pass (new: F01 locked form, F02 reply not blocked), webui 858 pass (new `ui-audit-2026-12-07.test.ts`), `svelte-check` clean, solution build 0 errors.
+
+Deferred Android follow-ups (not touched here): F03, the reduced-motion tab cross-fade race (`MainActivity.cs:340-387`, `Support.cs:39-56`); F05 Android, predictive back ignores `Motion.Reduced` (`Navigator.cs:187-199`).
+Owner-decision proposals, nothing built: F06 settings searchable by task with the scope stated; F07 precise copying of read-only values on Android details; F08 first use organized around the first successful transfer.
+
 ## EXT.R19 drag tile prototype (GitHub #68), 2026-12-09 (branch `issue-68-drag-tile`)
 
 Owner check, 2026-12-10: the owner built and installed the branch and tried the drag tile from the popup; it "works really well". PR #69.

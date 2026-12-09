@@ -2368,7 +2368,8 @@ async function handleRuntimeMessage(message: any, sender?: chrome.runtime.Messag
       if (settings.askStartsOn !== "last") await chrome.storage.local.set({ [LAST_FOLDERS_KEY]: {} }).catch(() => undefined);
       settingsLoaded = true;
       updateBadge();
-      await syncAutoSendWithTabs();
+      // F02: the save is done; reply now. Telling the tabs can be slow and must not turn a saved Options page into "not saved".
+      void syncAutoSendWithTabs().catch((error) => console.warn("Tab sync after saving settings failed", error));
       return { ok: true, settings };
     }
 

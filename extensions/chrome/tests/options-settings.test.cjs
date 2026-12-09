@@ -157,3 +157,22 @@ test('U-EX-17: a save that is never answered says so instead of staying on "Savi
     assert.equal(doc.getElementById('apply').disabled, false, 'Apply can be tried again');
   } finally { delete global.__inboundSaveTimeoutMs; page.restore(); }
 });
+
+test('F01: the form cannot be edited while a save is in flight, and is back afterwards', async () => {
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const { page, doc } = await openOptions({ save: async (message) => { await gate; return { ok: true, settings: { ...stored(), ...message.changes } }; } });
+  try {
+    const box = doc.getElementById('notifications');
+    box.checked = !box.checked;
+    box.dispatchEvent(new page.window.Event('change', { bubbles: true }));
+    doc.getElementById('apply').click();
+    await flush();
+    assert.equal(box.disabled, true, 'a checkbox is locked during the save');
+    assert.equal(doc.querySelector('main.options-page').hasAttribute('inert'), true);
+    release();
+    await flush(10);
+    assert.equal(box.disabled, false, 'unlocked afterwards');
+    assert.equal(doc.querySelector('main.options-page').hasAttribute('inert'), false);
+  } finally { page.restore(); }
+});

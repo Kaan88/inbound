@@ -274,7 +274,9 @@ internal sealed class SettingsWindow : Window
     private async Task<bool> RunSaveAsync()
     {
         if (Save is null) return true;
-        _ok.IsEnabled = _apply.IsEnabled = false;
+        // F01: nothing can be edited while the save runs, so the values saved are the values the page holds afterwards.
+        var focusBefore = _root.XamlRoot is { } xamlRoot ? Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(xamlRoot) as Control : null;
+        _ok.IsEnabled = _apply.IsEnabled = _cancel.IsEnabled = _page.IsEnabled = _nav.IsEnabled = false;
         _error.Show(string.Empty);
         try
         {
@@ -298,7 +300,10 @@ internal sealed class SettingsWindow : Window
         }
         finally
         {
-            _ok.IsEnabled = _apply.IsEnabled = true;
+            _ok.IsEnabled = _apply.IsEnabled = _cancel.IsEnabled = _page.IsEnabled = _nav.IsEnabled = true;
+            // A disabled page drops the keyboard focus: put it back where it was, or on Apply.
+            var back = focusBefore is { IsEnabled: true } ? focusBefore : _apply;
+            back.Focus(FocusState.Programmatic);
         }
     }
 

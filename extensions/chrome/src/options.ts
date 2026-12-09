@@ -228,7 +228,24 @@ function dirty(): boolean {
   return loaded && Object.keys(changesFrom(collect(), stored)).length > 0;
 }
 
+let focusBeforeSave: HTMLElement | null = null;
+
 function renderFooter(): void {
+  // F01: no edits while a save is in flight, so what is stored matches what the form holds afterwards.
+  const main = document.querySelector<HTMLElement>("main.options-page");
+  if (main) {
+    if (saving && !main.hasAttribute("inert")) focusBeforeSave = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    main.toggleAttribute("inert", saving);
+    main.setAttribute("aria-busy", String(saving));
+    for (const field of main.querySelectorAll<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement | HTMLButtonElement>("input, select, textarea, button")) {
+      if (saving) {
+        if (!field.disabled) { field.disabled = true; field.dataset.savingLock = "1"; }
+      } else if (field.dataset.savingLock) {
+        field.disabled = false; delete field.dataset.savingLock;
+      }
+    }
+    if (!saving && focusBeforeSave) { const back = focusBeforeSave; focusBeforeSave = null; if (back.isConnected && main.contains(back)) back.focus(); }
+  }
   byId<HTMLButtonElement>("apply").disabled = !loaded || saving || !dirty();
   byId<HTMLButtonElement>("ok").disabled = !loaded || saving;
   renderFolderFields();

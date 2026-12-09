@@ -165,6 +165,7 @@
   async function save(): Promise<boolean> {
     if (!form || saving) return false;
     message = '';
+    const focusBefore = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     saving = true;
     try {
       const draft = $state.snapshot(form) as OptionsForm;
@@ -213,6 +214,8 @@
       return true;
     } finally {
       saving = false;
+      // An inert page drops the focus; put it back on the control that had it.
+      void tick().then(() => { if (focusBefore?.isConnected && document.activeElement === document.body) focusBefore.focus(); });
     }
   }
 
@@ -449,7 +452,8 @@
     </ul>
   </nav>
 
-  <section class="min-w-0">
+  <!-- F01: no edits while a save is in flight, so what is saved is what the form holds afterwards. -->
+  <section class="min-w-0" inert={saving} aria-busy={saving}>
     {#if !form}
       <p class="text-muted">Loading…</p>
     {:else if page === 'general'}

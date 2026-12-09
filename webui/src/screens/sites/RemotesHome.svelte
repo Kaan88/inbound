@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tick } from 'svelte';
   import ContextMenu, { type MenuItem } from '../../components/ContextMenu.svelte';
   import Icon from '../../components/Icon.svelte';
   import { store } from '../../lib/store.svelte';
@@ -29,6 +30,14 @@
   let opening = $state(false);
   let problem = $state('');
   let menuAt = $state<{ items: MenuItem[]; x: number; y: number } | null>(null);
+  // The menu closes on Escape, Tab or a choice: the focus goes back to what opened it (as in the file browser).
+  let menuOpener: HTMLElement | null = null;
+  function closeMenu() {
+    const back = menuOpener;
+    menuOpener = null;
+    menuAt = null;
+    void tick().then(() => { if (back?.isConnected && !document.querySelector('[role="dialog"]')) back.focus(); });
+  }
   let focused = $state<string | null>(null);
 
   const rows = $derived(listed(sites));
@@ -81,6 +90,7 @@
 
   function menu(site: Site, x: number, y: number) {
     focused = site.id;
+    menuOpener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     menuAt = { items: items(site), x, y };
   }
 
@@ -158,7 +168,7 @@
 <button class="btn-primary mt-3 md:hidden" onclick={onadd}><Icon name="add" size={15} /> {addRemote}</button>
 <p class="mt-2 text-[12px] text-muted max-md:hidden">{footerText(rows.filter((site) => !site.unsaved).length)}{rows.some((site) => site.unsaved) ? ` · ${rows.filter((site) => site.unsaved).length} opened once` : ''}</p>
 
-{#if menuAt}<ContextMenu items={menuAt.items} x={menuAt.x} y={menuAt.y} label="Remote actions" onclose={() => (menuAt = null)} />{/if}
+{#if menuAt}<ContextMenu items={menuAt.items} x={menuAt.x} y={menuAt.y} label="Remote actions" onclose={closeMenu} />{/if}
 
 <style>
   .rh-grid { display: grid; align-items: center; column-gap: 12px; padding: 7px 10px 7px 14px; grid-template-columns: minmax(160px, 1.4fr) 100px minmax(160px, 2fr) 120px minmax(150px, 1fr); }
