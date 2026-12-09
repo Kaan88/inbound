@@ -116,7 +116,7 @@ export const UPDATE_SERVER_FOR_COMMAND = "Update the Inbound server to use this.
 export const UPDATE_APP_FOR_DRAG = "Update Inbound to drag files from here.";
 
 /** An older native host, Host or server refuses a message it doesn't know, in one of these words. */
-export function refusedAsUnknown(text: string): boolean {
+function refusedAsUnknown(text: string): boolean {
   return text === "The browser extension cannot send this message." ||
     text.startsWith("Unknown message type") ||
     text.startsWith("A paired browser can't send");

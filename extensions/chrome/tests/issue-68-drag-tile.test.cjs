@@ -39,7 +39,7 @@ test('issue #68: the Drag button sits left of the folder button and calls its ha
     const dragged = [];
     renderPopupRows(list, [finished(), finished({ id: 'run', fileName: 'run.zip', state: 'downloading', canPause: true })],
       { paired: false, serverName: '', groupsOk: {} },
-      { onAction() {}, onOpen() {}, onReveal() {}, onDrag: (job) => dragged.push(job.id), onMenu() {} });
+      { onAction() {}, onOpen() {}, onReveal() {}, onDrag: (job, row) => dragged.push([job.id, row]), onMenu() {} });
     const buttons = (name) => [...[...list.querySelectorAll('.job')].find((row) => row.textContent.includes(name))
       .querySelectorAll('.job-actions button')];
     assert.deepEqual(buttons('report.pdf').map((button) => button.dataset.action), ['drag', 'reveal', 'remove']);
@@ -48,7 +48,9 @@ test('issue #68: the Drag button sits left of the folder button and calls its ha
     assert.equal(drag.title, 'Drag file');
     assert.equal(drag.getAttribute('aria-label'), 'Drag file report.pdf');
     drag.click();
-    assert.deepEqual(dragged, [JOB]);
+    assert.equal(dragged.length, 1);
+    assert.equal(dragged[0][0], JOB);
+    assert.ok(dragged[0][1]?.classList.contains('job'), 'the row goes with it (review of #70, F10)');
   } finally { page.restore(); }
 });
 
@@ -156,7 +158,7 @@ test('issue #68: the row\'s place on the screen, in physical pixels, only when t
   } finally { page.restore(); }
 });
 
-test('issue #68: the background sends the row\'s bounds, drops bad ones, and asks an app older than bounds once more without', async () => {
+test('issue #68: the background sends the row\'s bounds, drops bad ones, and asks only once', async () => {
   const { harness } = capturingChrome(catching);
   const bounds = { x: 2262, y: 151, width: 516, height: 78 };
   await withBackground(harness, async () => {
@@ -170,25 +172,38 @@ test('issue #68: the background sends the row\'s bounds, drops bad ones, and ask
     assert.deepEqual(request.payload, { jobId: JOB, bounds });
     assert.equal((await reply).ok, true);
 
-    // An app of 0.9.1 refuses the extra property; the second ask, without it, gets the tile by the pointer.
+    // An app of 0.9.1 knows no job.drag at all (job.drag never shipped without bounds): "Update Inbound", asked once.
+    let before = harness.nativeMessages.length;
     reply = sendRuntimeMessage(harness, { type: 'dm.jobCommand', command: 'drag', jobId: JOB, target: 'local', bounds }, ownPage('popup.html'));
-    request = await answerNative(harness, 'job.drag', { ok: false, message: 'The browser extension cannot send this message.' });
-    assert.deepEqual(request.payload, { jobId: JOB, bounds });
-    request = await answerNative(harness, 'job.drag', { ok: true });
-    assert.deepEqual(request.payload, { jobId: JOB });
-    assert.equal((await reply).ok, true);
-
-    // An app older than job.drag refuses both: "Update Inbound".
-    reply = sendRuntimeMessage(harness, { type: 'dm.jobCommand', command: 'drag', jobId: JOB, target: 'local', bounds }, ownPage('popup.html'));
-    await answerNative(harness, 'job.drag', { ok: false, message: 'The browser extension cannot send this message.' });
     await answerNative(harness, 'job.drag', { ok: false, message: 'The browser extension cannot send this message.' });
     assert.deepEqual(await reply, { ok: false, error: 'Update Inbound to drag files from here.' });
+    assert.equal(harness.nativeMessages.length, before + 1);
 
     // Any other refusal is not asked again.
-    const before = harness.nativeMessages.length;
+    before = harness.nativeMessages.length;
     reply = sendRuntimeMessage(harness, { type: 'dm.jobCommand', command: 'drag', jobId: JOB, target: 'local', bounds }, ownPage('popup.html'));
     await answerNative(harness, 'job.drag', { ok: false, message: 'Dragging files is not supported on this system.' });
     assert.deepEqual(await reply, { ok: false, error: 'Dragging files is not supported on this system.' });
     assert.equal(harness.nativeMessages.length, before + 1);
   });
+});
+
+test('review of #70, F10: the button and the menu both send the row bounds when the popup place is known', async () => {
+  const page = await openPopup([finished()], { 'dm.jobCommand': async () => ({ ok: false, error: 'kept open' }) });
+  try {
+    const win = page.window;
+    for (const [name, value] of [['screenX', 500], ['screenY', 300], ['devicePixelRatio', 2]]) Object.defineProperty(win, name, { value, configurable: true });
+    const doc = page.document;
+    const row = () => doc.querySelector('.job');
+    row().getBoundingClientRect = () => ({ left: 4, top: 10, width: 300, height: 48, right: 304, bottom: 58 });
+    const last = () => page.sent.filter((m) => m.type === 'dm.jobCommand').at(-1);
+    row().querySelector('[data-action="drag"]').click();
+    await flush();
+    assert.deepEqual(last().bounds, { x: 1008, y: 620, width: 600, height: 96 });
+    row().dispatchEvent(new win.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 20, clientY: 20, button: 2 }));
+    [...doc.querySelectorAll('.popup-menu .menu-item')].find((entry) => entry.textContent === 'Drag file').click();
+    await flush();
+    assert.equal(page.sent.filter((m) => m.type === 'dm.jobCommand').length, 2);
+    assert.deepEqual(last().bounds, { x: 1008, y: 620, width: 600, height: 96 });
+  } finally { page.restore(); }
 });

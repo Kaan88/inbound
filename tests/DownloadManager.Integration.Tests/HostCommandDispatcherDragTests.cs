@@ -107,6 +107,8 @@ public sealed partial class HostCommandDispatcherTests
             """{"jobId":"ID","bounds":{"x":1,"y":2,"width":3,"height":4,"path":"C:\\x"}}""",
             """{"jobId":"ID","bounds":{"x":1,"y":2,"width":3,"height":4,"X":5}}""",
             """{"jobId":"ID","bounds":{"x":1.5,"y":2,"width":3,"height":4}}""",
+            """{"jobId":"ID","bounds":{"x":1.0,"y":2,"width":3,"height":4}}""",
+            """{"jobId":"ID","bounds":{"x":1e2,"y":2,"width":3,"height":4}}""",
             """{"jobId":"ID","bounds":{"x":"1","y":2,"width":3,"height":4}}""",
             """{"jobId":"ID","bounds":{"x":1,"y":2,"width":0,"height":4}}""",
             """{"jobId":"ID","bounds":{"x":1,"y":2,"width":3,"height":4001}}""",
@@ -135,6 +137,76 @@ public sealed partial class HostCommandDispatcherTests
         var near = (await AskAsync(dispatcher, Session(), MessageTypes.JobDrag, new { jobId = jobs[0].Id })).GetPayload<HostActionResult>();
         Assert.True(near.Ok, near.Message);
         Assert.Equal([new ScreenBounds(100, 200, 344, 52), null], platform.DragBounds);
+    }
+
+    /// <summary>Review of #70, F2 and F11: the Host reads any spelling, and goes by the pointer for bounds out of range.</summary>
+    [Fact]
+    public async Task DragReadsAnySpellingAndDropsBoundsOutOfRange()
+    {
+        var (service, jobs) = await SeededAsync(Finished("range.pdf"));
+        var platform = new FakePlatform(PlatformCapabilities.Desktop, _timeline);
+        var dispatcher = Dispatcher(service, platform);
+        var session = Session();
+        async Task Ask(string json)
+        {
+            var payload = System.Text.Json.JsonDocument.Parse(json.Replace("ID", jobs[0].Id.ToString())).RootElement.Clone();
+            var reply = (await AskAsync(dispatcher, session, MessageTypes.JobDrag, payload)).GetPayload<HostActionResult>();
+            Assert.True(reply.Ok, reply.Message);
+        }
+        await Ask("""{"JobId":"ID","Bounds":{"X":-10,"Y":20,"Width":300,"Height":48}}""");
+        await Ask("""{"jobId":"ID","bounds":{"x":1,"y":2,"width":300}}""");
+        await Ask("""{"jobId":"ID","bounds":{"x":1,"y":2,"width":4001,"height":48}}""");
+        await Ask("""{"jobId":"ID","bounds":{"x":2000000,"y":2,"width":300,"height":48}}""");
+        await Ask("""{"jobId":"ID","bounds":{"x":1,"y":2,"width":-5,"height":48}}""");
+        Assert.Equal([new ScreenBounds(-10, 20, 300, 48), null, null, null, null], platform.DragBounds);
+    }
+
+    // Review of #70, F4: where the tile goes over a row. Two 1920x1080 monitors, A at 100% (taskbar 48 high at the
+    // bottom), B to its right at 150% (taskbar 72 high).
+    private static readonly MonitorArea MonitorA = new(new ScreenBounds(0, 0, 1920, 1080), new ScreenBounds(0, 0, 1920, 1032), 96);
+    private static readonly MonitorArea MonitorB = new(new ScreenBounds(1920, 0, 1920, 1080), new ScreenBounds(1920, 0, 1920, 1008), 144);
+    private static readonly MonitorArea[] Monitors = [MonitorA, MonitorB];
+
+    [Fact]
+    public void TheTileCoversTheRowOnTheMonitorOfItsCentre()
+    {
+        Assert.Equal(new DragTilePlace(new ScreenBounds(1500, 100, 344, 52), 96), DragTilePlacement.OverRow(new ScreenBounds(1500, 100, 344, 52), Monitors));
+        Assert.Equal(new DragTilePlace(new ScreenBounds(2500, 100, 516, 78), 144), DragTilePlacement.OverRow(new ScreenBounds(2500, 100, 516, 78), Monitors));
+        // Spanning both, its centre on B (a sliver on A must not win): B's DPI, clamped into B.
+        Assert.Equal(new DragTilePlace(new ScreenBounds(1920, 100, 516, 78), 144), DragTilePlacement.OverRow(new ScreenBounds(1700, 100, 516, 78), Monitors));
+        // Centre off every monitor (above them), most of it over A.
+        Assert.Equal(new DragTilePlace(new ScreenBounds(100, 0, 344, 52), 96), DragTilePlacement.OverRow(new ScreenBounds(100, -40, 344, 52), Monitors));
+    }
+
+    [Fact]
+    public void ARowOffEveryMonitorOrOutOfRangeGoesByThePointer()
+    {
+        Assert.Null(DragTilePlacement.OverRow(new ScreenBounds(5000, 100, 344, 52), Monitors));
+        Assert.Null(DragTilePlacement.OverRow(new ScreenBounds(100, 2000, 344, 52), Monitors));
+        Assert.Null(DragTilePlacement.OverRow(new ScreenBounds(100, 100, 0, 52), Monitors));
+        Assert.Null(DragTilePlacement.OverRow(new ScreenBounds(100, 100, 344, 4001), Monitors));
+        Assert.Null(DragTilePlacement.OverRow(new ScreenBounds(2_000_000, 100, 344, 52), Monitors));
+        Assert.Null(DragTilePlacement.OverRow(new ScreenBounds(100, 100, 344, 52), []));
+    }
+
+    [Fact]
+    public void TheTileKeepsItsMinimumAndMaximumSize()
+    {
+        // At 100%: at least 200x36; at 150%: at least 300x54; never taller than 120 logical.
+        Assert.Equal(new ScreenBounds(10, 10, 200, 36), DragTilePlacement.OverRow(new ScreenBounds(10, 10, 50, 10), Monitors)!.Bounds);
+        Assert.Equal(new ScreenBounds(2000, 10, 300, 54), DragTilePlacement.OverRow(new ScreenBounds(2000, 10, 50, 10), Monitors)!.Bounds);
+        Assert.Equal(new ScreenBounds(10, 10, 344, 120), DragTilePlacement.OverRow(new ScreenBounds(10, 10, 344, 400), Monitors)!.Bounds);
+        Assert.Equal(new ScreenBounds(2000, 10, 344, 180), DragTilePlacement.OverRow(new ScreenBounds(2000, 10, 344, 400), Monitors)!.Bounds);
+        // Wider than the monitor: its width, from its left edge.
+        Assert.Equal(new ScreenBounds(0, 10, 1920, 52), DragTilePlacement.OverRow(new ScreenBounds(-100, 10, 4000, 52), [MonitorA])!.Bounds);
+    }
+
+    [Fact]
+    public void ARowOverTheTaskbarIsLiftedIntoTheWorkArea()
+    {
+        // Review of #70, F13: the row counts by the monitor's full bounds and is clamped to its work area.
+        Assert.Equal(new DragTilePlace(new ScreenBounds(300, 980, 344, 52), 96), DragTilePlacement.OverRow(new ScreenBounds(300, 1040, 344, 52), Monitors));
+        Assert.Equal(new ScreenBounds(2300, 930, 516, 78), DragTilePlacement.OverRow(new ScreenBounds(2300, 1000, 516, 78), Monitors)!.Bounds);
     }
 
     /// <summary>Review of #69, item 5: a tile that isn't shown by the deadline is called off, so it never appears late.</summary>

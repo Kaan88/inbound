@@ -2,6 +2,9 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Runtime.InteropServices;
 
+using DownloadManager.Contracts;
+using DownloadManager.Runtime.Ipc;
+
 namespace DownloadManager.Host;
 
 /// <summary>
@@ -76,12 +79,12 @@ internal sealed class DragTile : Form
         _dragEnded = dragEnded;
         var cursor = Cursor.Position;
         // Issue #68: over the popup's row when the row is on a monitor, so the row itself seems to lift off.
-        var rowArea = row is { Width: > 0, Height: > 0 } rect
-            ? Screen.AllScreens.Select(screen => screen.WorkingArea).FirstOrDefault(area => area.IntersectsWith(rect))
-            : Rectangle.Empty;
-        var overRow = !rowArea.IsEmpty;
-        var center = overRow ? new Point(row!.Value.X + row.Value.Width / 2, row.Value.Y + row.Value.Height / 2) : cursor;
-        _scale = DpiOf(center) / 96f;
+        var place = row is { } rect
+            ? DragTilePlacement.OverRow(new ScreenBounds(rect.X, rect.Y, rect.Width, rect.Height), Screen.AllScreens.Select(screen =>
+                new MonitorArea(Of(screen.Bounds), Of(screen.WorkingArea),
+                    DpiOf(new Point(screen.Bounds.X + screen.Bounds.Width / 2, screen.Bounds.Y + screen.Bounds.Height / 2)))).ToList())
+            : null;
+        _scale = (place?.Dpi ?? DpiOf(cursor)) / 96f;
 
         FormBorderStyle = FormBorderStyle.None;
         ShowInTaskbar = false;
@@ -98,14 +101,9 @@ internal sealed class DragTile : Form
         _nameFont = new Font("Segoe UI", 13.5f * _scale, FontStyle.Regular, GraphicsUnit.Pixel);
         _hintFont = new Font("Segoe UI", 12f * _scale, FontStyle.Regular, GraphicsUnit.Pixel);
 
-        if (overRow)
+        if (place is { Bounds: var over })
         {
-            // The row's place and size, kept big enough for the icon and some of the name, and inside its monitor.
-            var width = Math.Min(Math.Max(row!.Value.Width, S(200)), rowArea.Width);
-            var height = Math.Min(Math.Max(row.Value.Height, S(36)), Math.Min(rowArea.Height, S(120)));
-            var left = Math.Clamp(row.Value.X, rowArea.Left, Math.Max(rowArea.Left, rowArea.Right - width));
-            var top = Math.Clamp(row.Value.Y, rowArea.Top, Math.Max(rowArea.Top, rowArea.Bottom - height));
-            Bounds = new Rectangle(left, top, width, height);
+            Bounds = new Rectangle(over.X, over.Y, over.Width, over.Height);
         }
         else
         {
@@ -126,6 +124,8 @@ internal sealed class DragTile : Form
         var y = Math.Clamp(cursor.Y - size.Height / 2, area.Top, Math.Max(area.Top, area.Bottom - size.Height));
         Bounds = new Rectangle(x, y, size.Width, size.Height);
     }
+
+    private static ScreenBounds Of(Rectangle r) => new(r.X, r.Y, r.Width, r.Height);
 
     private int S(int logical) => (int)Math.Round(logical * _scale);
 
@@ -170,8 +170,10 @@ internal sealed class DragTile : Form
             return;
         }
 
-        TextRenderer.DrawText(g, Path.GetFileName(_path), _nameFont, new Rectangle(textLeft, S(12), textWidth, S(20)), Primary, flags);
-        TextRenderer.DrawText(g, hint, _hintFont, new Rectangle(textLeft, S(33), textWidth, S(18)), Secondary, flags);
+        // Name and hint (41 logical pixels together) centred in the tile's height.
+        var blockTop = (Height - S(41)) / 2 - S(1);
+        TextRenderer.DrawText(g, Path.GetFileName(_path), _nameFont, new Rectangle(textLeft, blockTop, textWidth, S(20)), Primary, flags);
+        TextRenderer.DrawText(g, hint, _hintFont, new Rectangle(textLeft, blockTop + S(21), textWidth, S(18)), Secondary, flags);
     }
 
     protected override void OnMouseEnter(EventArgs e)

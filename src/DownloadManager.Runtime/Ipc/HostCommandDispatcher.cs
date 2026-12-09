@@ -993,8 +993,10 @@ public sealed partial class HostCommandDispatcher
             if (Directory.Exists(path)) return new HostActionResult { Ok = false, Message = "A folder can't be dragged from here; open its folder instead." };
             if (!File.Exists(path)) return new HostActionResult { Ok = false, Message = "The file isn't there any more." };
             deadline.Token.ThrowIfCancellationRequested();
-            await _platform.ShowDragTileAsync(job.Id, path, request.Bounds, deadline.Token).ConfigureAwait(false);
-            return new HostActionResult { Ok = true, Message = request.Bounds is null ? "Drag the file from the tile next to the pointer." : "Drag the file from the tile." };
+            // Review of #70, F2: a pipe client other than the native host isn't held to the policy's ranges; out of them, by the pointer.
+            var bounds = request.Bounds is { } given && DragTilePlacement.InRange(given) ? given : null;
+            await _platform.ShowDragTileAsync(job.Id, path, bounds, deadline.Token).ConfigureAwait(false);
+            return new HostActionResult { Ok = true, Message = "Drag the file from the tile." };
         }, cancellationToken);
         try
         {
