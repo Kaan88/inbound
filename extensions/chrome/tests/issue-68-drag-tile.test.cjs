@@ -200,10 +200,54 @@ test('review of #70, F10: the button and the menu both send the row bounds when 
     row().querySelector('[data-action="drag"]').click();
     await flush();
     assert.deepEqual(last().bounds, { x: 1008, y: 620, width: 600, height: 96 });
+    assert.equal(last().anchor, undefined, 'a keyboard press (detail 0) has no pointer');
+    // A real click: the pointer's place in the row, in physical pixels.
+    row().querySelector('[data-action="drag"]').dispatchEvent(new win.MouseEvent('click', { bubbles: true, detail: 1, clientX: 254, clientY: 30 }));
+    await flush();
+    assert.deepEqual(last().anchor, { x: 500, y: 40 });
+    // The popup's place unknown (0,0): the size still goes with the anchor, as the app places the row from the pointer.
+    for (const name of ['screenX', 'screenY']) Object.defineProperty(win, name, { value: 0, configurable: true });
+    row().querySelector('[data-action="drag"]').dispatchEvent(new win.MouseEvent('click', { bubbles: true, detail: 1, clientX: 254, clientY: 30 }));
+    await flush();
+    assert.deepEqual([last().bounds, last().anchor], [{ x: 8, y: 20, width: 600, height: 96 }, { x: 500, y: 40 }]);
+    for (const [name, value] of [['screenX', 500], ['screenY', 300]]) Object.defineProperty(win, name, { value, configurable: true });
     row().dispatchEvent(new win.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 20, clientY: 20, button: 2 }));
     [...doc.querySelectorAll('.popup-menu .menu-item')].find((entry) => entry.textContent === 'Drag file').click();
     await flush();
-    assert.equal(page.sent.filter((m) => m.type === 'dm.jobCommand').length, 2);
+    assert.equal(page.sent.filter((m) => m.type === 'dm.jobCommand').length, 4);
     assert.deepEqual(last().bounds, { x: 1008, y: 620, width: 600, height: 96 });
+    assert.equal(last().anchor, undefined, 'the menu has no pointer on the row');
   } finally { page.restore(); }
+});
+
+test('review of #70: the pointer place in the row for a click, and the background passes only a sane anchor', async () => {
+  const page = installDom('popup.html');
+  try {
+    const { rowAnchor, validAnchor } = page.load('job-list.ts');
+    const rect = { left: 4, top: 10, width: 300, height: 48 };
+    assert.deepEqual(rowAnchor(rect, { clientX: 254, clientY: 30, detail: 1 }, 2), { x: 500, y: 40 });
+    assert.deepEqual(rowAnchor(rect, { clientX: 4.4, clientY: 57.9, detail: 1 }, 1.25), { x: 0, y: 59 });
+    assert.equal(rowAnchor(rect, { clientX: 254, clientY: 30, detail: 0 }, 2), undefined, 'keyboard');
+    assert.equal(rowAnchor(rect, { clientX: 400, clientY: 30, detail: 1 }, 1), undefined, 'outside the row');
+    assert.equal(rowAnchor(rect, undefined, 1), undefined);
+    const b = { x: 0, y: 0, width: 600, height: 96 };
+    assert.equal(validAnchor({ x: 599, y: 95 }, b), true);
+    for (const bad of [null, { x: 600, y: 1 }, { x: 1, y: 96 }, { x: -1, y: 1 }, { x: 1.5, y: 1 }, { x: 1 }, { x: 1, y: 1, z: 1 }]) {
+      assert.equal(validAnchor(bad, b), false, JSON.stringify(bad));
+    }
+  } finally { page.restore(); }
+
+  const { harness } = capturingChrome(catching);
+  const bounds = { x: 2262, y: 151, width: 516, height: 78 };
+  await withBackground(harness, async () => {
+    let reply = sendRuntimeMessage(harness, { type: 'dm.jobCommand', command: 'drag', jobId: JOB, bounds, anchor: { x: 10, y: 20 } }, ownPage('popup.html'));
+    assert.deepEqual((await answerNative(harness, 'job.drag', { ok: true })).payload, { jobId: JOB, bounds, anchor: { x: 10, y: 20 } });
+    await reply;
+    reply = sendRuntimeMessage(harness, { type: 'dm.jobCommand', command: 'drag', jobId: JOB, bounds, anchor: { x: 516, y: 20 } }, ownPage('popup.html'));
+    assert.deepEqual((await answerNative(harness, 'job.drag', { ok: true })).payload, { jobId: JOB, bounds }, 'outside the row');
+    await reply;
+    reply = sendRuntimeMessage(harness, { type: 'dm.jobCommand', command: 'drag', jobId: JOB, anchor: { x: 10, y: 20 } }, ownPage('popup.html'));
+    assert.deepEqual((await answerNative(harness, 'job.drag', { ok: true })).payload, { jobId: JOB }, 'no anchor without bounds');
+    await reply;
+  });
 });

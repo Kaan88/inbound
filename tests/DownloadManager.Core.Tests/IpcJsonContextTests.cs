@@ -40,6 +40,7 @@ public sealed class IpcJsonContextTests
         "DownloadGroupSummary",           // computed for display
         "NativeHostRegistrationState",    // registry check result
         "JobListEntry", "TorrentListEntry", // saved-list file: JobListJsonContext (web defaults), not IpcJson
+        "ScreenBounds", "ScreenPoint",   // job.drag's row: read leniently from the payload (DragTilePlacement.Read), never serialised
         "PlainHttpNotConfirmedException", "RemotePairingEndedException", "RemoteServerException",
         "ServerCertificateInfo",          // a certificate shown at pairing (ANDROID.7), never sent over IPC
         "SiteAddress",                    // SITES.11: the typed address read on the Host; the address travels as a string

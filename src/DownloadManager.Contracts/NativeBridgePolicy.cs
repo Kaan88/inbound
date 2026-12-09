@@ -174,7 +174,10 @@ public static class NativeBridgePolicy
         var namesOneJob = false;
         var named = nameProperty is null;
         var seenName = false;
+        (int Width, int Height)? bounds = null;
+        (int X, int Y)? anchor = null;
         var seenBounds = false;
+        var seenAnchor = false;
         foreach (var property in body.EnumerateObject())
         {
             if (property.Name.Equals("jobId", StringComparison.OrdinalIgnoreCase))
@@ -194,8 +197,16 @@ public static class NativeBridgePolicy
             else if (allowBounds && property.Name.Equals("bounds", StringComparison.OrdinalIgnoreCase))
             {
                 // Issue #68: job.drag's popup row on the screen, so the tile covers it.
-                if (seenBounds || !IsScreenBounds(property.Value)) return false;
+                if (seenBounds || ScreenBoundsOf(property.Value) is not { } size) return false;
                 seenBounds = true;
+                bounds = size;
+            }
+            else if (allowBounds && property.Name.Equals("anchor", StringComparison.OrdinalIgnoreCase))
+            {
+                // Review of #70: where in the row the pointer was (physical pixels from its top-left), after a click.
+                if (seenAnchor || IntegersOf(property.Value, "x", "y") is not { } point) return false;
+                seenAnchor = true;
+                anchor = (point[0], point[1]);
             }
             else
             {
@@ -203,6 +214,8 @@ public static class NativeBridgePolicy
             }
         }
 
+        // An anchor only with bounds, and inside them.
+        if (anchor is { } at && (bounds is not { } row || at.X < 0 || at.X >= row.Width || at.Y < 0 || at.Y >= row.Height)) return false;
         return namesOneJob && named;
     }
 
@@ -213,22 +226,26 @@ public static class NativeBridgePolicy
     /// Issue #68: exactly <c>x</c>, <c>y</c>, <c>width</c> and <c>height</c>, each once and an integer (the position within
     /// ±1,000,000), the sides 1..<see cref="MaxDragBoundsSide"/>; nothing else.
     /// </summary>
-    private static bool IsScreenBounds(JsonElement value)
+    private static (int Width, int Height)? ScreenBoundsOf(JsonElement value)
     {
-        if (value.ValueKind != JsonValueKind.Object) return false;
-        int? x = null, y = null, width = null, height = null;
+        if (IntegersOf(value, "x", "y", "width", "height") is not [var x, var y, var width, var height]) return null;
+        return x is >= -1_000_000 and <= 1_000_000 && y is >= -1_000_000 and <= 1_000_000 &&
+            width is >= 1 and <= MaxDragBoundsSide && height is >= 1 and <= MaxDragBoundsSide ? (width, height) : null;
+    }
+
+    /// <summary>An object of exactly these members (any spelling, each once), each an integer; null otherwise.</summary>
+    private static int[]? IntegersOf(JsonElement value, params string[] names)
+    {
+        if (value.ValueKind != JsonValueKind.Object) return null;
+        var found = new int?[names.Length];
         foreach (var property in value.EnumerateObject())
         {
-            if (property.Value.ValueKind != JsonValueKind.Number || !property.Value.TryGetInt32(out var number)) return false;
-            if (property.Name.Equals("x", StringComparison.OrdinalIgnoreCase)) { if (x is not null) return false; x = number; }
-            else if (property.Name.Equals("y", StringComparison.OrdinalIgnoreCase)) { if (y is not null) return false; y = number; }
-            else if (property.Name.Equals("width", StringComparison.OrdinalIgnoreCase)) { if (width is not null) return false; width = number; }
-            else if (property.Name.Equals("height", StringComparison.OrdinalIgnoreCase)) { if (height is not null) return false; height = number; }
-            else return false;
+            if (property.Value.ValueKind != JsonValueKind.Number || !property.Value.TryGetInt32(out var number)) return null;
+            var index = Array.FindIndex(names, name => property.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+            if (index < 0 || found[index] is not null) return null;
+            found[index] = number;
         }
-
-        return x is >= -1_000_000 and <= 1_000_000 && y is >= -1_000_000 and <= 1_000_000 &&
-            width is >= 1 and <= MaxDragBoundsSide && height is >= 1 and <= MaxDragBoundsSide;
+        return found.All(n => n is not null) ? found.Select(n => n!.Value).ToArray() : null;
     }
 
     public static bool AllowToExtension(string? messageType) => AllowTo(BridgeRole.BrowserExtension, messageType);

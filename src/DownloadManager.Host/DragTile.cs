@@ -60,7 +60,7 @@ internal sealed class DragTile : Form
     /// <paramref name="icon"/> and <paramref name="identity"/> were read off the UI thread (a slow share must not freeze
     /// the tray); the tile owns the icon.
     /// </summary>
-    public static void ShowFor(string path, Icon? icon, DownloadManager.Runtime.FileIdentity? identity, Rectangle? row, DragEnded dragEnded)
+    public static void ShowFor(string path, Icon? icon, DownloadManager.Runtime.FileIdentity? identity, DragTileRow? row, DragEnded dragEnded)
     {
         _current?.CloseSoon();
         var tile = new DragTile(path, icon, identity, row, dragEnded);
@@ -71,7 +71,7 @@ internal sealed class DragTile : Form
         SetForegroundWindow(tile.Handle);
     }
 
-    private DragTile(string path, Icon? icon, DownloadManager.Runtime.FileIdentity? identity, Rectangle? row, DragEnded dragEnded)
+    private DragTile(string path, Icon? icon, DownloadManager.Runtime.FileIdentity? identity, DragTileRow? row, DragEnded dragEnded)
     {
         _path = path;
         _icon = icon;
@@ -79,8 +79,8 @@ internal sealed class DragTile : Form
         _dragEnded = dragEnded;
         var cursor = Cursor.Position;
         // Issue #68: over the popup's row when the row is on a monitor, so the row itself seems to lift off.
-        var place = row is { } rect
-            ? DragTilePlacement.OverRow(new ScreenBounds(rect.X, rect.Y, rect.Width, rect.Height), Screen.AllScreens.Select(screen =>
+        var place = row is not null
+            ? DragTilePlacement.OverRow(row, new ScreenPoint(cursor.X, cursor.Y), Screen.AllScreens.Select(screen =>
                 new MonitorArea(Of(screen.Bounds), Of(screen.WorkingArea),
                     DpiOf(new Point(screen.Bounds.X + screen.Bounds.Width / 2, screen.Bounds.Y + screen.Bounds.Height / 2)))).ToList())
             : null;

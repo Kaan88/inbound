@@ -702,9 +702,9 @@ public sealed partial class HostCommandDispatcherTests : IAsyncLifetime
         public Func<CancellationToken, Task>? DragGate { get; set; }
 
         /// <summary>Issue #68: the bounds each tile was asked to cover.</summary>
-        public List<ScreenBounds?> DragBounds { get; } = [];
+        public List<DragTileRow?> DragBounds { get; } = [];
 
-        public async Task ShowDragTileAsync(Guid jobId, string path, ScreenBounds? bounds, CancellationToken cancellationToken)
+        public async Task ShowDragTileAsync(Guid jobId, string path, DragTileRow? bounds, CancellationToken cancellationToken)
         {
             if (DragGate is { } gate)
             {

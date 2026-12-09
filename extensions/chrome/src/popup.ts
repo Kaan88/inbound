@@ -11,7 +11,7 @@ import { fillIcons, icon } from "./ui/icon";
 import { menuOpen, openMenu } from "./ui/menu";
 import { applyTheme, followThemeChanges, type ThemeChoice } from "./ui/theme";
 import {
-  badFileName, deleteAsksAboutFile, deleteFileFor, opensFile, REDOWNLOAD_NOTE, rowMenuEntries, rowScreenBounds, type JobAction, type JobCommand, type JobSummary,
+  badFileName, deleteAsksAboutFile, deleteFileFor, opensFile, REDOWNLOAD_NOTE, rowAnchor, rowMenuEntries, rowScreenBounds, type JobAction, type JobCommand, type JobSummary,
   type RowMenuChoice,
 } from "./job-list";
 
@@ -315,7 +315,7 @@ function drawList(): void {
     return;
   }
   const shown = renderPopupRows(list, jobs, listView(), {
-    onAction: runJobAction, onOpen: openJob, onReveal: (job) => void revealJob(job), onDrag: (job, row) => void dragJob(job, row), onMenu: openRowMenu,
+    onAction: runJobAction, onOpen: openJob, onReveal: (job) => void revealJob(job), onDrag: (job, row, pointer) => void dragJob(job, row, pointer), onMenu: openRowMenu,
   });
   if (shown === 0 && !checking) {
     list.classList.add("hidden");
@@ -455,9 +455,14 @@ async function revealJob(job: JobSummary): Promise<void> {
  * Issue #68: the app shows a tile to drag the file from, over this row when its place on the screen is known (else by
  * the pointer); the popup closes so the tile is in reach.
  */
-async function dragJob(job: JobSummary, row?: HTMLElement): Promise<void> {
-  const bounds = row ? rowScreenBounds(row.getBoundingClientRect(), window as any) : undefined;
-  const result = await sendCommand(job, "drag", bounds ? { bounds } : {});
+async function dragJob(job: JobSummary, row?: HTMLElement, pointer?: MouseEvent): Promise<void> {
+  const rect = row?.getBoundingClientRect();
+  // Review of #70: from a click, the pointer's place in the row, which the app trusts over the screen sum. With it the
+  // app needs only the row's size, so it goes even when the popup's place isn't known (then at 0,0).
+  const anchor = rect ? rowAnchor(rect, pointer, window.devicePixelRatio) : undefined;
+  const bounds = rect ? rowScreenBounds(rect, window as any) ??
+    (anchor ? rowScreenBounds(rect, { screenX: 0, screenY: 0, devicePixelRatio: window.devicePixelRatio }, true) : undefined) : undefined;
+  const result = await sendCommand(job, "drag", bounds ? (anchor ? { bounds, anchor } : { bounds }) : {});
   if (result && !result.ok) showError(result.error || "Could not show the file to drag.");
   else if (result) window.close();
 }

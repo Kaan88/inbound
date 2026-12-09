@@ -81,14 +81,16 @@ export const MAX_BOUNDS_SIDE = 4000;
  * the frameless popup window's corner, in DIPs). Both are scaled by devicePixelRatio (a zoomed popup is slightly off; the
  * app then keeps the tile on a monitor). Undefined when the popup's place isn't known (0,0 is what a browser says when it
  * doesn't tell) or the row has no size; the app then shows the tile by the pointer.
+ * With originKnown, 0,0 is taken as given: an anchored row's place comes from the pointer, only its size counts.
  */
 export function rowScreenBounds(rect: { left: number; top: number; width: number; height: number },
-  view: { screenX?: number; screenY?: number; mozInnerScreenX?: number; mozInnerScreenY?: number; devicePixelRatio?: number }): ScreenBounds | undefined {
+  view: { screenX?: number; screenY?: number; mozInnerScreenX?: number; mozInnerScreenY?: number; devicePixelRatio?: number },
+  originKnown = false): ScreenBounds | undefined {
   const moz = Number.isFinite(view.mozInnerScreenX) && Number.isFinite(view.mozInnerScreenY);
   const left = moz ? view.mozInnerScreenX! : view.screenX;
   const top = moz ? view.mozInnerScreenY! : view.screenY;
   const scale = view.devicePixelRatio && Number.isFinite(view.devicePixelRatio) && view.devicePixelRatio > 0 ? view.devicePixelRatio : 1;
-  if (!Number.isFinite(left) || !Number.isFinite(top) || (left === 0 && top === 0)) return undefined;
+  if (!Number.isFinite(left) || !Number.isFinite(top) || (left === 0 && top === 0 && !originKnown)) return undefined;
   if (![rect.left, rect.top, rect.width, rect.height].every(Number.isFinite)) return undefined;
   const bounds = {
     x: Math.round((left! + rect.left) * scale),
@@ -97,6 +99,28 @@ export function rowScreenBounds(rect: { left: number; top: number; width: number
     height: Math.round(rect.height * scale),
   };
   return validScreenBounds(bounds) ? bounds : undefined;
+}
+
+/**
+ * Review of #70: where in the row the pointer was, in physical pixels from the row's top-left, for a click on the Drag
+ * button. The app then puts the row where the pointer says, exact whatever the zoom or monitor (screenX is in DIPs and
+ * is off with zoom or mixed DPI). Undefined for a keyboard press (no pointer) or a point outside the row.
+ */
+export function rowAnchor(rect: { left: number; top: number; width: number; height: number },
+  pointer: { clientX: number; clientY: number; detail?: number } | undefined, devicePixelRatio?: number): { x: number; y: number } | undefined {
+  if (!pointer || pointer.detail === 0) return undefined;
+  const scale = devicePixelRatio && Number.isFinite(devicePixelRatio) && devicePixelRatio > 0 ? devicePixelRatio : 1;
+  const x = Math.floor((pointer.clientX - rect.left) * scale);
+  const y = Math.floor((pointer.clientY - rect.top) * scale);
+  const width = Math.round(rect.width * scale), height = Math.round(rect.height * scale);
+  return Number.isSafeInteger(x) && Number.isSafeInteger(y) && x >= 0 && y >= 0 && x < width && y < height ? { x, y } : undefined;
+}
+
+/** An anchor the app's policy lets through: exactly x and y, integers inside the bounds. */
+export function validAnchor(value: any, bounds: ScreenBounds): value is { x: number; y: number } {
+  if (!value || typeof value !== "object" || Array.isArray(value) || Object.keys(value).sort().join(",") !== "x,y") return false;
+  return Number.isSafeInteger(value.x) && Number.isSafeInteger(value.y) && value.x >= 0 && value.y >= 0 &&
+    value.x < bounds.width && value.y < bounds.height;
 }
 
 /** Four integers, the sides 1..MAX_BOUNDS_SIDE: what the app's policy lets through. */

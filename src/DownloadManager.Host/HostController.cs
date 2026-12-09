@@ -173,7 +173,7 @@ public sealed class HostController : IHostPlatform
     /// Issue #68: the drag tile for <paramref name="path"/>, on the tray's STA thread (OLE drag needs it). Done once the
     /// tile is shown. The native host allowed this process the foreground first, so the tile comes in front of the browser.
     /// </summary>
-    public Task ShowDragTileAsync(Guid jobId, string path, ScreenBounds? bounds, CancellationToken cancellationToken)
+    public Task ShowDragTileAsync(Guid jobId, string path, DragTileRow? row, CancellationToken cancellationToken)
     {
         var context = UiContext;
         if (context is null) throw new InvalidOperationException("The desktop Host is not ready. Try again.");
@@ -195,7 +195,6 @@ public sealed class HostController : IHostPlatform
                     shown.TrySetCanceled(cancellationToken);
                     return;
                 }
-                var row = bounds is null ? (Rectangle?)null : new Rectangle(bounds.X, bounds.Y, bounds.Width, bounds.Height);
                 DragTile.ShowFor(path, icon, identity, row, (tile, captured, effect) => FollowDraggedFile(jobId, path, tile, captured, effect));
                 shown.TrySetResult();
             }

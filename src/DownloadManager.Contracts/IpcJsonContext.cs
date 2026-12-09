@@ -105,7 +105,6 @@ public sealed class ErrorPayload
 [JsonSerializable(typeof(HostStatusDto))]
 [JsonSerializable(typeof(IncompatibleDto))]
 [JsonSerializable(typeof(JobActionRequest))]
-[JsonSerializable(typeof(JobDragRequest))]
 [JsonSerializable(typeof(JobActionResponse))]
 [JsonSerializable(typeof(JobCompletionOptionsDto))]
 [JsonSerializable(typeof(JobDto))]

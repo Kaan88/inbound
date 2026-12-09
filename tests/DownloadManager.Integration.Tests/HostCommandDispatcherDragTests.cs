@@ -99,6 +99,8 @@ public sealed partial class HostCommandDispatcherTests
         Assert.True(Allowed("""{"jobId":"ID","bounds":{"x":2262,"y":151,"width":516,"height":78}}"""));
         Assert.True(Allowed("""{"jobId":"ID","bounds":{"x":-1900,"y":-20,"width":1,"height":4000}}"""));
         Assert.True(Allowed("""{"jobId":"ID","Bounds":{"X":0,"Y":0,"Width":10,"Height":10}}"""));
+        Assert.True(Allowed("""{"jobId":"ID","bounds":{"x":0,"y":0,"width":600,"height":96},"anchor":{"x":599,"y":0}}"""));
+        Assert.True(Allowed("""{"jobId":"ID","anchor":{"X":0,"Y":95},"bounds":{"x":0,"y":0,"width":600,"height":96}}"""));
         foreach (var bad in new[]
         {
             """{"jobId":"ID","bounds":null}""",
@@ -115,6 +117,15 @@ public sealed partial class HostCommandDispatcherTests
             """{"jobId":"ID","bounds":{"x":3000000,"y":2,"width":3,"height":4}}""",
             """{"jobId":"ID","bounds":{"x":1,"y":2,"width":3,"height":4},"bounds":{"x":1,"y":2,"width":3,"height":4}}""",
             """{"bounds":{"x":1,"y":2,"width":3,"height":4}}""",
+            """{"jobId":"ID","anchor":{"x":1,"y":1}}""",
+            """{"jobId":"ID","bounds":{"x":0,"y":0,"width":600,"height":96},"anchor":{"x":600,"y":1}}""",
+            """{"jobId":"ID","bounds":{"x":0,"y":0,"width":600,"height":96},"anchor":{"x":1,"y":96}}""",
+            """{"jobId":"ID","bounds":{"x":0,"y":0,"width":600,"height":96},"anchor":{"x":-1,"y":1}}""",
+            """{"jobId":"ID","bounds":{"x":0,"y":0,"width":600,"height":96},"anchor":{"x":1.5,"y":1}}""",
+            """{"jobId":"ID","bounds":{"x":0,"y":0,"width":600,"height":96},"anchor":{"x":1}}""",
+            """{"jobId":"ID","bounds":{"x":0,"y":0,"width":600,"height":96},"anchor":{"x":1,"y":1,"z":1}}""",
+            """{"jobId":"ID","bounds":{"x":0,"y":0,"width":600,"height":96},"anchor":{"x":1,"y":1},"anchor":{"x":1,"y":1}}""",
+            """{"jobId":"ID","bounds":{"x":0,"y":0,"width":600,"height":96},"anchor":null}""",
         })
         {
             Assert.False(Allowed(bad), bad);
@@ -136,7 +147,7 @@ public sealed partial class HostCommandDispatcherTests
         Assert.True(over.Ok, over.Message);
         var near = (await AskAsync(dispatcher, Session(), MessageTypes.JobDrag, new { jobId = jobs[0].Id })).GetPayload<HostActionResult>();
         Assert.True(near.Ok, near.Message);
-        Assert.Equal([new ScreenBounds(100, 200, 344, 52), null], platform.DragBounds);
+        Assert.Equal([new DragTileRow(new ScreenBounds(100, 200, 344, 52), null), null], platform.DragBounds);
     }
 
     /// <summary>Review of #70, F2 and F11: the Host reads any spelling, and goes by the pointer for bounds out of range.</summary>
@@ -158,7 +169,17 @@ public sealed partial class HostCommandDispatcherTests
         await Ask("""{"jobId":"ID","bounds":{"x":1,"y":2,"width":4001,"height":48}}""");
         await Ask("""{"jobId":"ID","bounds":{"x":2000000,"y":2,"width":300,"height":48}}""");
         await Ask("""{"jobId":"ID","bounds":{"x":1,"y":2,"width":-5,"height":48}}""");
-        Assert.Equal([new ScreenBounds(-10, 20, 300, 48), null, null, null, null], platform.DragBounds);
+        // Review of #70: types that don't fit an integer don't fail the drag either.
+        await Ask("""{"jobId":"ID","bounds":{"x":1.5,"y":2,"width":300,"height":48}}""");
+        await Ask("""{"jobId":"ID","bounds":{"x":3000000000,"y":2,"width":300,"height":48}}""");
+        await Ask("""{"jobId":"ID","bounds":{"x":"1","y":2,"width":300,"height":48}}""");
+        await Ask("""{"jobId":"ID","bounds":"row"}""");
+        // An anchor is kept only inside the row.
+        await Ask("""{"jobId":"ID","bounds":{"x":1,"y":2,"width":300,"height":48},"anchor":{"x":299,"y":47}}""");
+        await Ask("""{"jobId":"ID","bounds":{"x":1,"y":2,"width":300,"height":48},"anchor":{"x":300,"y":"a"}}""");
+        Assert.Equal([new DragTileRow(new ScreenBounds(-10, 20, 300, 48), null), null, null, null, null, null, null, null, null,
+            new DragTileRow(new ScreenBounds(1, 2, 300, 48), new ScreenPoint(299, 47)), new DragTileRow(new ScreenBounds(1, 2, 300, 48), null)],
+            platform.DragBounds);
     }
 
     // Review of #70, F4: where the tile goes over a row. Two 1920x1080 monitors, A at 100% (taskbar 48 high at the
@@ -167,46 +188,77 @@ public sealed partial class HostCommandDispatcherTests
     private static readonly MonitorArea MonitorB = new(new ScreenBounds(1920, 0, 1920, 1080), new ScreenBounds(1920, 0, 1920, 1008), 144);
     private static readonly MonitorArea[] Monitors = [MonitorA, MonitorB];
 
+    /// <summary>A row without an anchor, the pointer on its centre.</summary>
+    private static DragTilePlace? Place(ScreenBounds row, IReadOnlyList<MonitorArea> monitors) =>
+        DragTilePlacement.OverRow(new DragTileRow(row, null), new ScreenPoint(row.X + row.Width / 2, row.Y + row.Height / 2), monitors);
+
+    /// <summary>Review of #70: with an anchor the row goes where the pointer says, whatever the popup's own sum was.</summary>
+    [Fact]
+    public void AnAnchoredRowIsPlacedFromThePointerOnEitherMonitor()
+    {
+        // The popup's sum said x=0,y=0 (unknown, or off by zoom); the pointer at 1600,300 on A, 500,40 into the row.
+        Assert.Equal(new DragTilePlace(new ScreenBounds(1100, 260, 600, 96), 96),
+            DragTilePlacement.OverRow(new DragTileRow(new ScreenBounds(0, 0, 600, 96), new ScreenPoint(500, 40)), new ScreenPoint(1600, 300), Monitors));
+        // On B at 150%: B's DPI and minimum (300x54) apply.
+        Assert.Equal(new DragTilePlace(new ScreenBounds(2900, 480, 300, 54), 144),
+            DragTilePlacement.OverRow(new DragTileRow(new ScreenBounds(5, 5, 200, 30), new ScreenPoint(100, 20)), new ScreenPoint(3000, 500), Monitors));
+        // The row crosses onto B by its centre: B, clamped into it.
+        Assert.Equal(new DragTilePlace(new ScreenBounds(1920, 380, 516, 78), 144),
+            DragTilePlacement.OverRow(new DragTileRow(new ScreenBounds(0, 0, 516, 78), new ScreenPoint(10, 20)), new ScreenPoint(1900, 400), Monitors));
+        // An anchor outside the row is ignored: the sum is used, and here the pointer is far from it, so by the pointer.
+        Assert.Null(DragTilePlacement.OverRow(new DragTileRow(new ScreenBounds(0, 0, 600, 96), new ScreenPoint(600, 40)), new ScreenPoint(1600, 300), Monitors));
+    }
+
+    /// <summary>Review of #70: without an anchor (keyboard, menu), a sum far from the pointer is not trusted.</summary>
+    [Fact]
+    public void AnUnanchoredRowFarFromThePointerGoesByThePointer()
+    {
+        var row = new DragTileRow(new ScreenBounds(1000, 100, 344, 52), null);
+        Assert.NotNull(DragTilePlacement.OverRow(row, new ScreenPoint(1000 + 344 + 299, 100), Monitors));
+        Assert.Null(DragTilePlacement.OverRow(row, new ScreenPoint(1000 + 344 + 301, 100), Monitors));
+        Assert.Null(DragTilePlacement.OverRow(row, new ScreenPoint(1100, 100 + 52 + 301), Monitors));
+    }
+
     [Fact]
     public void TheTileCoversTheRowOnTheMonitorOfItsCentre()
     {
-        Assert.Equal(new DragTilePlace(new ScreenBounds(1500, 100, 344, 52), 96), DragTilePlacement.OverRow(new ScreenBounds(1500, 100, 344, 52), Monitors));
-        Assert.Equal(new DragTilePlace(new ScreenBounds(2500, 100, 516, 78), 144), DragTilePlacement.OverRow(new ScreenBounds(2500, 100, 516, 78), Monitors));
+        Assert.Equal(new DragTilePlace(new ScreenBounds(1500, 100, 344, 52), 96), Place(new ScreenBounds(1500, 100, 344, 52), Monitors));
+        Assert.Equal(new DragTilePlace(new ScreenBounds(2500, 100, 516, 78), 144), Place(new ScreenBounds(2500, 100, 516, 78), Monitors));
         // Spanning both, its centre on B (a sliver on A must not win): B's DPI, clamped into B.
-        Assert.Equal(new DragTilePlace(new ScreenBounds(1920, 100, 516, 78), 144), DragTilePlacement.OverRow(new ScreenBounds(1700, 100, 516, 78), Monitors));
+        Assert.Equal(new DragTilePlace(new ScreenBounds(1920, 100, 516, 78), 144), Place(new ScreenBounds(1700, 100, 516, 78), Monitors));
         // Centre off every monitor (above them), most of it over A.
-        Assert.Equal(new DragTilePlace(new ScreenBounds(100, 0, 344, 52), 96), DragTilePlacement.OverRow(new ScreenBounds(100, -40, 344, 52), Monitors));
+        Assert.Equal(new DragTilePlace(new ScreenBounds(100, 0, 344, 52), 96), Place(new ScreenBounds(100, -40, 344, 52), Monitors));
     }
 
     [Fact]
     public void ARowOffEveryMonitorOrOutOfRangeGoesByThePointer()
     {
-        Assert.Null(DragTilePlacement.OverRow(new ScreenBounds(5000, 100, 344, 52), Monitors));
-        Assert.Null(DragTilePlacement.OverRow(new ScreenBounds(100, 2000, 344, 52), Monitors));
-        Assert.Null(DragTilePlacement.OverRow(new ScreenBounds(100, 100, 0, 52), Monitors));
-        Assert.Null(DragTilePlacement.OverRow(new ScreenBounds(100, 100, 344, 4001), Monitors));
-        Assert.Null(DragTilePlacement.OverRow(new ScreenBounds(2_000_000, 100, 344, 52), Monitors));
-        Assert.Null(DragTilePlacement.OverRow(new ScreenBounds(100, 100, 344, 52), []));
+        Assert.Null(Place(new ScreenBounds(5000, 100, 344, 52), Monitors));
+        Assert.Null(Place(new ScreenBounds(100, 2000, 344, 52), Monitors));
+        Assert.Null(Place(new ScreenBounds(100, 100, 0, 52), Monitors));
+        Assert.Null(Place(new ScreenBounds(100, 100, 344, 4001), Monitors));
+        Assert.Null(Place(new ScreenBounds(2_000_000, 100, 344, 52), Monitors));
+        Assert.Null(Place(new ScreenBounds(100, 100, 344, 52), []));
     }
 
     [Fact]
     public void TheTileKeepsItsMinimumAndMaximumSize()
     {
         // At 100%: at least 200x36; at 150%: at least 300x54; never taller than 120 logical.
-        Assert.Equal(new ScreenBounds(10, 10, 200, 36), DragTilePlacement.OverRow(new ScreenBounds(10, 10, 50, 10), Monitors)!.Bounds);
-        Assert.Equal(new ScreenBounds(2000, 10, 300, 54), DragTilePlacement.OverRow(new ScreenBounds(2000, 10, 50, 10), Monitors)!.Bounds);
-        Assert.Equal(new ScreenBounds(10, 10, 344, 120), DragTilePlacement.OverRow(new ScreenBounds(10, 10, 344, 400), Monitors)!.Bounds);
-        Assert.Equal(new ScreenBounds(2000, 10, 344, 180), DragTilePlacement.OverRow(new ScreenBounds(2000, 10, 344, 400), Monitors)!.Bounds);
+        Assert.Equal(new ScreenBounds(10, 10, 200, 36), Place(new ScreenBounds(10, 10, 50, 10), Monitors)!.Bounds);
+        Assert.Equal(new ScreenBounds(2000, 10, 300, 54), Place(new ScreenBounds(2000, 10, 50, 10), Monitors)!.Bounds);
+        Assert.Equal(new ScreenBounds(10, 150, 344, 120), Place(new ScreenBounds(10, 10, 344, 400), Monitors)!.Bounds);
+        Assert.Equal(new ScreenBounds(2000, 120, 344, 180), Place(new ScreenBounds(2000, 10, 344, 400), Monitors)!.Bounds);
         // Wider than the monitor: its width, from its left edge.
-        Assert.Equal(new ScreenBounds(0, 10, 1920, 52), DragTilePlacement.OverRow(new ScreenBounds(-100, 10, 4000, 52), [MonitorA])!.Bounds);
+        Assert.Equal(new ScreenBounds(0, 10, 1920, 52), Place(new ScreenBounds(-100, 10, 4000, 52), [MonitorA])!.Bounds);
     }
 
     [Fact]
     public void ARowOverTheTaskbarIsLiftedIntoTheWorkArea()
     {
         // Review of #70, F13: the row counts by the monitor's full bounds and is clamped to its work area.
-        Assert.Equal(new DragTilePlace(new ScreenBounds(300, 980, 344, 52), 96), DragTilePlacement.OverRow(new ScreenBounds(300, 1040, 344, 52), Monitors));
-        Assert.Equal(new ScreenBounds(2300, 930, 516, 78), DragTilePlacement.OverRow(new ScreenBounds(2300, 1000, 516, 78), Monitors)!.Bounds);
+        Assert.Equal(new DragTilePlace(new ScreenBounds(300, 980, 344, 52), 96), Place(new ScreenBounds(300, 1040, 344, 52), Monitors));
+        Assert.Equal(new ScreenBounds(2300, 930, 516, 78), Place(new ScreenBounds(2300, 1000, 516, 78), Monitors)!.Bounds);
     }
 
     /// <summary>Review of #69, item 5: a tile that isn't shown by the deadline is called off, so it never appears late.</summary>
