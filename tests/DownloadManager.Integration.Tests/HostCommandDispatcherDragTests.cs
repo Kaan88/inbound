@@ -87,6 +87,56 @@ public sealed partial class HostCommandDispatcherTests
         Assert.False(NativeBridgePolicy.AllowFromExtension(IpcMessage.Create(MessageTypes.JobDrag, new { jobId = id, path = @"C:\x"})));
     }
 
+    /// <summary>Issue #68: job.drag may carry the popup row's bounds, four integers in range, and nothing more.</summary>
+    [Fact]
+    public void DragMayCarryTheRowsBoundsAndNothingElse()
+    {
+        var id = Guid.NewGuid().ToString();
+        static IpcMessage Message(string type, string json) =>
+            new(Protocol.Version, type, "m", null, System.Text.Json.JsonDocument.Parse(json).RootElement.Clone());
+        bool Allowed(string json) => NativeBridgePolicy.AllowFromExtension(Message(MessageTypes.JobDrag, json.Replace("ID", id)));
+
+        Assert.True(Allowed("""{"jobId":"ID","bounds":{"x":2262,"y":151,"width":516,"height":78}}"""));
+        Assert.True(Allowed("""{"jobId":"ID","bounds":{"x":-1900,"y":-20,"width":1,"height":4000}}"""));
+        Assert.True(Allowed("""{"jobId":"ID","Bounds":{"X":0,"Y":0,"Width":10,"Height":10}}"""));
+        foreach (var bad in new[]
+        {
+            """{"jobId":"ID","bounds":null}""",
+            """{"jobId":"ID","bounds":[1,2,3,4]}""",
+            """{"jobId":"ID","bounds":{"x":1,"y":2,"width":3}}""",
+            """{"jobId":"ID","bounds":{"x":1,"y":2,"width":3,"height":4,"path":"C:\\x"}}""",
+            """{"jobId":"ID","bounds":{"x":1,"y":2,"width":3,"height":4,"X":5}}""",
+            """{"jobId":"ID","bounds":{"x":1.5,"y":2,"width":3,"height":4}}""",
+            """{"jobId":"ID","bounds":{"x":"1","y":2,"width":3,"height":4}}""",
+            """{"jobId":"ID","bounds":{"x":1,"y":2,"width":0,"height":4}}""",
+            """{"jobId":"ID","bounds":{"x":1,"y":2,"width":3,"height":4001}}""",
+            """{"jobId":"ID","bounds":{"x":3000000,"y":2,"width":3,"height":4}}""",
+            """{"jobId":"ID","bounds":{"x":1,"y":2,"width":3,"height":4},"bounds":{"x":1,"y":2,"width":3,"height":4}}""",
+            """{"bounds":{"x":1,"y":2,"width":3,"height":4}}""",
+        })
+        {
+            Assert.False(Allowed(bad), bad);
+        }
+
+        // Only job.drag takes bounds.
+        Assert.False(NativeBridgePolicy.AllowFromExtension(Message(MessageTypes.JobReveal,
+            $$$"""{"jobId":"{{{id}}}","bounds":{"x":1,"y":2,"width":3,"height":4}}""")));
+    }
+
+    [Fact]
+    public async Task DragPassesTheRowsBoundsToThePlatform()
+    {
+        var (service, jobs) = await SeededAsync(Finished("row.pdf"));
+        var platform = new FakePlatform(PlatformCapabilities.Desktop, _timeline);
+        var dispatcher = Dispatcher(service, platform);
+        var over = (await AskAsync(dispatcher, Session(), MessageTypes.JobDrag,
+            new { jobId = jobs[0].Id, bounds = new { x = 100, y = 200, width = 344, height = 52 } })).GetPayload<HostActionResult>();
+        Assert.True(over.Ok, over.Message);
+        var near = (await AskAsync(dispatcher, Session(), MessageTypes.JobDrag, new { jobId = jobs[0].Id })).GetPayload<HostActionResult>();
+        Assert.True(near.Ok, near.Message);
+        Assert.Equal([new ScreenBounds(100, 200, 344, 52), null], platform.DragBounds);
+    }
+
     /// <summary>Review of #69, item 5: a tile that isn't shown by the deadline is called off, so it never appears late.</summary>
     [Fact]
     public async Task ADragThatTimesOutNeverShowsItsTileLater()

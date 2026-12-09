@@ -44,7 +44,7 @@ export interface PopupListHandlers {
   /** EXT.R11: the folder button (Explorer with the file selected). */
   onReveal?: (job: JobSummary) => void;
   /** Issue #68: the Drag button (a tile by the pointer in the app, to drag the file from). */
-  onDrag?: (job: JobSummary) => void;
+  onDrag?: (job: JobSummary, row?: HTMLElement) => void;
   /** EXT.R11: the row's menu, from a right-click (at the pointer) or the Menu key / Shift+F10 (under the row). */
   onMenu?: (job: JobSummary, row: HTMLElement, at?: { x: number; y: number }) => void;
 }
@@ -312,7 +312,7 @@ function updateRow(parts: RowParts, job: JobSummary, handlers: PopupListHandlers
         dragButton.title = DRAG_LABEL;
         dragButton.setAttribute("aria-label", `${DRAG_LABEL} ${name}`);
         dragButton.append(icon("move", 16));
-        dragButton.addEventListener("click", () => handlers.onDrag?.(parts.job));
+        dragButton.addEventListener("click", () => handlers.onDrag?.(parts.job, parts.item));
         buttons.splice(buttons.indexOf(reveal), 0, dragButton);
       }
     }

@@ -701,7 +701,10 @@ public sealed partial class HostCommandDispatcherTests : IAsyncLifetime
         /// <summary>Review of #69, item 5: when set, the tile waits for this before it shows (a slow UI thread).</summary>
         public Func<CancellationToken, Task>? DragGate { get; set; }
 
-        public async Task ShowDragTileAsync(Guid jobId, string path, CancellationToken cancellationToken)
+        /// <summary>Issue #68: the bounds each tile was asked to cover.</summary>
+        public List<ScreenBounds?> DragBounds { get; } = [];
+
+        public async Task ShowDragTileAsync(Guid jobId, string path, ScreenBounds? bounds, CancellationToken cancellationToken)
         {
             if (DragGate is { } gate)
             {
@@ -709,7 +712,7 @@ public sealed partial class HostCommandDispatcherTests : IAsyncLifetime
                 // What the Host does right before it shows the tile.
                 if (cancellationToken.IsCancellationRequested) return;
             }
-            lock (Dragged) Dragged.Add(path);
+            lock (Dragged) { Dragged.Add(path); DragBounds.Add(bounds); }
             lock (timeline) timeline.Add("platform:drag");
         }
     }

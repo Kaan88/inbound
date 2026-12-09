@@ -69,6 +69,46 @@ export const JOB_COMMAND_MESSAGES: Record<JobCommand, string> = {
   redownload: "job.redownload",
 };
 
+/** Issue #68 (tile over the row): a popup row's place on the screen, in physical pixels. */
+export interface ScreenBounds { x: number; y: number; width: number; height: number; }
+
+/** The sides of a row the app accepts (its policy refuses anything else). */
+export const MAX_BOUNDS_SIDE = 4000;
+
+/**
+ * Issue #68: where a popup row is on the screen, in physical pixels, so the app's drag tile covers that row. The popup's
+ * own place comes from mozInnerScreenX/Y (Firefox: the content area's corner, in CSS pixels) or screenX/Y (Chrome and Edge:
+ * the frameless popup window's corner, in DIPs). Both are scaled by devicePixelRatio (a zoomed popup is slightly off; the
+ * app then keeps the tile on a monitor). Undefined when the popup's place isn't known (0,0 is what a browser says when it
+ * doesn't tell) or the row has no size; the app then shows the tile by the pointer.
+ */
+export function rowScreenBounds(rect: { left: number; top: number; width: number; height: number },
+  view: { screenX?: number; screenY?: number; mozInnerScreenX?: number; mozInnerScreenY?: number; devicePixelRatio?: number }): ScreenBounds | undefined {
+  const moz = Number.isFinite(view.mozInnerScreenX) && Number.isFinite(view.mozInnerScreenY);
+  const left = moz ? view.mozInnerScreenX! : view.screenX;
+  const top = moz ? view.mozInnerScreenY! : view.screenY;
+  const scale = view.devicePixelRatio && Number.isFinite(view.devicePixelRatio) && view.devicePixelRatio > 0 ? view.devicePixelRatio : 1;
+  if (!Number.isFinite(left) || !Number.isFinite(top) || (left === 0 && top === 0)) return undefined;
+  if (![rect.left, rect.top, rect.width, rect.height].every(Number.isFinite)) return undefined;
+  const bounds = {
+    x: Math.round((left! + rect.left) * scale),
+    y: Math.round((top! + rect.top) * scale),
+    width: Math.round(rect.width * scale),
+    height: Math.round(rect.height * scale),
+  };
+  return validScreenBounds(bounds) ? bounds : undefined;
+}
+
+/** Four integers, the sides 1..MAX_BOUNDS_SIDE: what the app's policy lets through. */
+export function validScreenBounds(value: any): value is ScreenBounds {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const keys = Object.keys(value).sort().join(",");
+  if (keys !== "height,width,x,y") return false;
+  const { x, y, width, height } = value;
+  return [x, y, width, height].every((n) => Number.isSafeInteger(n) && Math.abs(n) <= 1_000_000) &&
+    width >= 1 && width <= MAX_BOUNDS_SIDE && height >= 1 && height <= MAX_BOUNDS_SIDE;
+}
+
 /** Said when the app or server answering is older than these commands. */
 export const UPDATE_APP_FOR_COMMAND = "Update Inbound to use this.";
 export const UPDATE_SERVER_FOR_COMMAND = "Update the Inbound server to use this.";
@@ -76,7 +116,7 @@ export const UPDATE_SERVER_FOR_COMMAND = "Update the Inbound server to use this.
 export const UPDATE_APP_FOR_DRAG = "Update Inbound to drag files from here.";
 
 /** An older native host, Host or server refuses a message it doesn't know, in one of these words. */
-function refusedAsUnknown(text: string): boolean {
+export function refusedAsUnknown(text: string): boolean {
   return text === "The browser extension cannot send this message." ||
     text.startsWith("Unknown message type") ||
     text.startsWith("A paired browser can't send");

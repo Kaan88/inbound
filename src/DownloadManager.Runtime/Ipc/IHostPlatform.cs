@@ -135,11 +135,12 @@ public interface IHostPlatform
 
     /// <summary>
     /// Issue #68: shows a drag tile for <paramref name="path"/>, download <paramref name="jobId"/>'s existing file the
-    /// dispatcher has checked, near the pointer; the user drags the file from it. Returns once the tile is shown (not when
+    /// dispatcher has checked, over <paramref name="bounds"/> (the popup row, physical screen pixels) when given and on a
+    /// monitor, else near the pointer; the user drags the file from it. Returns once the tile is shown (not when
     /// it closes). After a drop the platform follows a moved file itself (<c>DownloadManagerService.FollowDraggedFileAsync</c>).
     /// Only called when <see cref="PlatformCapabilities.SupportsFileDrag"/>.
     /// </summary>
-    Task ShowDragTileAsync(Guid jobId, string path, CancellationToken cancellationToken) =>
+    Task ShowDragTileAsync(Guid jobId, string path, ScreenBounds? bounds, CancellationToken cancellationToken) =>
         throw new NotSupportedException("Dragging files is not supported on this system.");
 
     /// <summary>

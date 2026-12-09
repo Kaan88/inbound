@@ -52,14 +52,15 @@ internal sealed class DragTile : Form
     public delegate void DragEnded(DragTile tile, DownloadManager.Runtime.FileIdentity? identity, DragDropEffects effect);
 
     /// <summary>
-    /// Shows a tile for <paramref name="path"/> near the pointer, replacing any tile shown before. UI thread only.
+    /// Shows a tile for <paramref name="path"/> over <paramref name="row"/> (the browser popup's row, physical screen
+    /// pixels) when it is on a monitor, else near the pointer, replacing any tile shown before. UI thread only.
     /// <paramref name="icon"/> and <paramref name="identity"/> were read off the UI thread (a slow share must not freeze
     /// the tray); the tile owns the icon.
     /// </summary>
-    public static void ShowFor(string path, Icon? icon, DownloadManager.Runtime.FileIdentity? identity, DragEnded dragEnded)
+    public static void ShowFor(string path, Icon? icon, DownloadManager.Runtime.FileIdentity? identity, Rectangle? row, DragEnded dragEnded)
     {
         _current?.CloseSoon();
-        var tile = new DragTile(path, icon, identity, dragEnded);
+        var tile = new DragTile(path, icon, identity, row, dragEnded);
         _current = tile;
         tile.FormClosed += (_, _) => { if (ReferenceEquals(_current, tile)) _current = null; };
         tile.Show();
@@ -67,14 +68,20 @@ internal sealed class DragTile : Form
         SetForegroundWindow(tile.Handle);
     }
 
-    private DragTile(string path, Icon? icon, DownloadManager.Runtime.FileIdentity? identity, DragEnded dragEnded)
+    private DragTile(string path, Icon? icon, DownloadManager.Runtime.FileIdentity? identity, Rectangle? row, DragEnded dragEnded)
     {
         _path = path;
         _icon = icon;
         _identity = identity;
         _dragEnded = dragEnded;
         var cursor = Cursor.Position;
-        _scale = DpiOf(cursor) / 96f;
+        // Issue #68: over the popup's row when the row is on a monitor, so the row itself seems to lift off.
+        var rowArea = row is { Width: > 0, Height: > 0 } rect
+            ? Screen.AllScreens.Select(screen => screen.WorkingArea).FirstOrDefault(area => area.IntersectsWith(rect))
+            : Rectangle.Empty;
+        var overRow = !rowArea.IsEmpty;
+        var center = overRow ? new Point(row!.Value.X + row.Value.Width / 2, row.Value.Y + row.Value.Height / 2) : cursor;
+        _scale = DpiOf(center) / 96f;
 
         FormBorderStyle = FormBorderStyle.None;
         ShowInTaskbar = false;
@@ -91,16 +98,33 @@ internal sealed class DragTile : Form
         _nameFont = new Font("Segoe UI", 13.5f * _scale, FontStyle.Regular, GraphicsUnit.Pixel);
         _hintFont = new Font("Segoe UI", 12f * _scale, FontStyle.Regular, GraphicsUnit.Pixel);
 
+        if (overRow)
+        {
+            // The row's place and size, kept big enough for the icon and some of the name, and inside its monitor.
+            var width = Math.Min(Math.Max(row!.Value.Width, S(200)), rowArea.Width);
+            var height = Math.Min(Math.Max(row.Value.Height, S(36)), Math.Min(rowArea.Height, S(120)));
+            var left = Math.Clamp(row.Value.X, rowArea.Left, Math.Max(rowArea.Left, rowArea.Right - width));
+            var top = Math.Clamp(row.Value.Y, rowArea.Top, Math.Max(rowArea.Top, rowArea.Bottom - height));
+            Bounds = new Rectangle(left, top, width, height);
+        }
+        else
+        {
+            PlaceByPointer(cursor);
+        }
+
+        _idle = new System.Windows.Forms.Timer { Interval = (int)IdleTime.TotalMilliseconds };
+        _idle.Tick += (_, _) => CloseSoon();
+        _idle.Start();
+    }
+
+    private void PlaceByPointer(Point cursor)
+    {
         var size = new Size(S(300), S(64));
         // The pointer lands on the tile, a little inside its left edge, so the user can press and drag straight away.
         var area = Screen.FromPoint(cursor).WorkingArea;
         var x = Math.Clamp(cursor.X - S(32), area.Left, Math.Max(area.Left, area.Right - size.Width));
         var y = Math.Clamp(cursor.Y - size.Height / 2, area.Top, Math.Max(area.Top, area.Bottom - size.Height));
         Bounds = new Rectangle(x, y, size.Width, size.Height);
-
-        _idle = new System.Windows.Forms.Timer { Interval = (int)IdleTime.TotalMilliseconds };
-        _idle.Tick += (_, _) => CloseSoon();
-        _idle.Start();
     }
 
     private int S(int logical) => (int)Math.Round(logical * _scale);
@@ -124,15 +148,30 @@ internal sealed class DragTile : Form
         using (var edge = new Pen(_hover ? Accent : Edge, Math.Max(1, S(1))))
             g.DrawRectangle(edge, 0, 0, Width - 1, Height - 1);
 
-        var iconSize = S(32);
-        var iconBox = new Rectangle(S(14), (Height - iconSize) / 2, iconSize, iconSize);
+        // A short row (the popup's) gets one line: icon, name, and the hint at the right while there's room.
+        var oneLine = Height < S(56);
+        var iconSize = oneLine ? Math.Clamp(Height - S(16), S(16), S(32)) : S(32);
+        var iconBox = new Rectangle(oneLine ? S(10) : S(14), (Height - iconSize) / 2, iconSize, iconSize);
         if (_icon is not null) g.DrawIcon(_icon, iconBox);
 
-        var textLeft = iconBox.Right + S(12);
+        var textLeft = iconBox.Right + (oneLine ? S(10) : S(12));
         var textWidth = Width - textLeft - S(12);
         var flags = TextFormatFlags.Left | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix;
+        const string hint = "Drag to a folder or app";
+        if (oneLine)
+        {
+            var center = TextFormatFlags.VerticalCenter;
+            var hintWidth = TextRenderer.MeasureText(g, hint, _hintFont, Size.Empty, TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix).Width;
+            var withHint = textWidth - hintWidth - S(12) >= S(90);
+            var nameWidth = withHint ? textWidth - hintWidth - S(12) : textWidth;
+            TextRenderer.DrawText(g, Path.GetFileName(_path), _nameFont, new Rectangle(textLeft, 0, nameWidth, Height), Primary, flags | center);
+            if (withHint)
+                TextRenderer.DrawText(g, hint, _hintFont, new Rectangle(Width - S(12) - hintWidth, 0, hintWidth, Height), Secondary, flags | center);
+            return;
+        }
+
         TextRenderer.DrawText(g, Path.GetFileName(_path), _nameFont, new Rectangle(textLeft, S(12), textWidth, S(20)), Primary, flags);
-        TextRenderer.DrawText(g, "Drag to a folder or app", _hintFont, new Rectangle(textLeft, S(33), textWidth, S(18)), Secondary, flags);
+        TextRenderer.DrawText(g, hint, _hintFont, new Rectangle(textLeft, S(33), textWidth, S(18)), Secondary, flags);
     }
 
     protected override void OnMouseEnter(EventArgs e)

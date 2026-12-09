@@ -568,7 +568,7 @@ public sealed partial class HostCommandDispatcher
 
                 case MessageTypes.JobDrag:
                     await Reply(client, message, MessageTypes.HostActionResult,
-                        await DragAsync(message.GetPayload<JobActionRequest>().JobId, platform, caller, cancellationToken).ConfigureAwait(false))
+                        await DragAsync(message.GetPayload<JobDragRequest>(), platform, caller, cancellationToken).ConfigureAwait(false))
                         .ConfigureAwait(false);
                     break;
 
@@ -972,10 +972,10 @@ public sealed partial class HostCommandDispatcher
     /// client names and never a folder (a multi-file torrent). The tile is shown off the dispatcher's thread, with a
     /// time limit, as <see cref="RevealAsync"/> does.
     /// </summary>
-    private async Task<HostActionResult> DragAsync(Guid jobId, PlatformCapabilities platform, CallerScope? caller, CancellationToken cancellationToken)
+    private async Task<HostActionResult> DragAsync(JobDragRequest request, PlatformCapabilities platform, CallerScope? caller, CancellationToken cancellationToken)
     {
         if (!platform.SupportsFileDrag || caller is not null) return new HostActionResult { Ok = false, Message = DragUnavailable };
-        if (_service.GetJob(jobId) is not { } job) return new HostActionResult { Ok = false, Message = "Job not found." };
+        if (_service.GetJob(request.JobId) is not { } job) return new HostActionResult { Ok = false, Message = "Job not found." };
         if (!string.Equals(job.State, "completed", StringComparison.OrdinalIgnoreCase))
             return new HostActionResult { Ok = false, Message = "This download hasn't finished." };
         // A torrent's file can't be followed after a move (the service refuses to relocate one, and it may still seed).
@@ -993,8 +993,8 @@ public sealed partial class HostCommandDispatcher
             if (Directory.Exists(path)) return new HostActionResult { Ok = false, Message = "A folder can't be dragged from here; open its folder instead." };
             if (!File.Exists(path)) return new HostActionResult { Ok = false, Message = "The file isn't there any more." };
             deadline.Token.ThrowIfCancellationRequested();
-            await _platform.ShowDragTileAsync(job.Id, path, deadline.Token).ConfigureAwait(false);
-            return new HostActionResult { Ok = true, Message = "Drag the file from the tile next to the pointer." };
+            await _platform.ShowDragTileAsync(job.Id, path, request.Bounds, deadline.Token).ConfigureAwait(false);
+            return new HostActionResult { Ok = true, Message = request.Bounds is null ? "Drag the file from the tile next to the pointer." : "Drag the file from the tile." };
         }, cancellationToken);
         try
         {

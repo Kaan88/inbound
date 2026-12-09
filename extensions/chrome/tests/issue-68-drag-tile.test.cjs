@@ -131,3 +131,64 @@ test('issue #68: with a live server pairing, a server download is still never dr
     });
   } finally { global.fetch = oldFetch; }
 });
+
+test('issue #68: the row\'s place on the screen, in physical pixels, only when the popup\'s place is known', () => {
+  const page = installDom('popup.html');
+  try {
+    const { rowScreenBounds, validScreenBounds } = page.load('job-list.ts');
+    const rect = { left: 8, top: 40.4, width: 344, height: 52 };
+    // Chrome and Edge: the popup window's corner, scaled.
+    assert.deepEqual(rowScreenBounds(rect, { screenX: 1500, screenY: 60, devicePixelRatio: 1.5 }), { x: 2262, y: 151, width: 516, height: 78 });
+    // Firefox: the content area's corner wins over screenX.
+    assert.deepEqual(rowScreenBounds(rect, { screenX: 1, screenY: 1, mozInnerScreenX: 100, mozInnerScreenY: 200, devicePixelRatio: 1 }),
+      { x: 108, y: 240, width: 344, height: 52 });
+    // A monitor left of the main one.
+    assert.deepEqual(rowScreenBounds(rect, { screenX: -1200, screenY: 10 }), { x: -1192, y: 50, width: 344, height: 52 });
+    assert.equal(rowScreenBounds(rect, { screenX: 0, screenY: 0, devicePixelRatio: 1 }), undefined, '0,0 is unknown');
+    assert.equal(rowScreenBounds({ ...rect, width: 0 }, { screenX: 10, screenY: 10 }), undefined);
+    assert.equal(rowScreenBounds({ ...rect, height: 5000 }, { screenX: 10, screenY: 10 }), undefined);
+    assert.equal(rowScreenBounds(rect, { screenX: NaN, screenY: 10 }), undefined);
+    assert.equal(validScreenBounds({ x: 1, y: 2, width: 3, height: 4 }), true);
+    for (const bad of [null, [], { x: 1, y: 2, width: 3 }, { x: 1, y: 2, width: 3, height: 4, z: 1 }, { x: 1.5, y: 2, width: 3, height: 4 },
+      { x: 1, y: 2, width: 0, height: 4 }, { x: 1, y: 2, width: 3, height: 4001 }, { x: '1', y: 2, width: 3, height: 4 }]) {
+      assert.equal(validScreenBounds(bad), false, JSON.stringify(bad));
+    }
+  } finally { page.restore(); }
+});
+
+test('issue #68: the background sends the row\'s bounds, drops bad ones, and asks an app older than bounds once more without', async () => {
+  const { harness } = capturingChrome(catching);
+  const bounds = { x: 2262, y: 151, width: 516, height: 78 };
+  await withBackground(harness, async () => {
+    let reply = sendRuntimeMessage(harness, { type: 'dm.jobCommand', command: 'drag', jobId: JOB, target: 'local', bounds: { ...bounds, z: 1 } }, ownPage('popup.html'));
+    let request = await answerNative(harness, 'job.drag', { ok: true });
+    assert.deepEqual(request.payload, { jobId: JOB }, 'bounds with anything else are not sent');
+    await reply;
+
+    reply = sendRuntimeMessage(harness, { type: 'dm.jobCommand', command: 'drag', jobId: JOB, target: 'local', bounds }, ownPage('popup.html'));
+    request = await answerNative(harness, 'job.drag', { ok: true });
+    assert.deepEqual(request.payload, { jobId: JOB, bounds });
+    assert.equal((await reply).ok, true);
+
+    // An app of 0.9.1 refuses the extra property; the second ask, without it, gets the tile by the pointer.
+    reply = sendRuntimeMessage(harness, { type: 'dm.jobCommand', command: 'drag', jobId: JOB, target: 'local', bounds }, ownPage('popup.html'));
+    request = await answerNative(harness, 'job.drag', { ok: false, message: 'The browser extension cannot send this message.' });
+    assert.deepEqual(request.payload, { jobId: JOB, bounds });
+    request = await answerNative(harness, 'job.drag', { ok: true });
+    assert.deepEqual(request.payload, { jobId: JOB });
+    assert.equal((await reply).ok, true);
+
+    // An app older than job.drag refuses both: "Update Inbound".
+    reply = sendRuntimeMessage(harness, { type: 'dm.jobCommand', command: 'drag', jobId: JOB, target: 'local', bounds }, ownPage('popup.html'));
+    await answerNative(harness, 'job.drag', { ok: false, message: 'The browser extension cannot send this message.' });
+    await answerNative(harness, 'job.drag', { ok: false, message: 'The browser extension cannot send this message.' });
+    assert.deepEqual(await reply, { ok: false, error: 'Update Inbound to drag files from here.' });
+
+    // Any other refusal is not asked again.
+    const before = harness.nativeMessages.length;
+    reply = sendRuntimeMessage(harness, { type: 'dm.jobCommand', command: 'drag', jobId: JOB, target: 'local', bounds }, ownPage('popup.html'));
+    await answerNative(harness, 'job.drag', { ok: false, message: 'Dragging files is not supported on this system.' });
+    assert.deepEqual(await reply, { ok: false, error: 'Dragging files is not supported on this system.' });
+    assert.equal(harness.nativeMessages.length, before + 1);
+  });
+});

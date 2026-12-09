@@ -114,7 +114,7 @@ public static class NativeBridgePolicy
     public static bool AllowFrom(BridgeRole role, IpcMessage message)
     {
         if (!AllowFrom(role, message.Type)) return false;
-        if (ExactJobMessages.TryGetValue(message.Type, out var named)) return NamesExactly(message.Payload, named);
+        if (ExactJobMessages.TryGetValue(message.Type, out var named)) return NamesExactly(message.Payload, named, allowBounds: message.Type == MessageTypes.JobDrag);
         if (role is not (BridgeRole.BrowserExtension or BridgeRole.ServerExtension) || !SingleJobActions.Contains(message.Type)) return true;
         if (message.Payload is not { ValueKind: JsonValueKind.Object } payload) return false;
 
@@ -168,12 +168,13 @@ public static class NativeBridgePolicy
     /// An object with one <c>jobId</c> (a GUID, not empty) and, when <paramref name="nameProperty"/> is given, that one
     /// property as a non-empty string; nothing else, in any spelling. Whether the name is a good one is the Host's to say.
     /// </summary>
-    private static bool NamesExactly(JsonElement? payload, string? nameProperty)
+    private static bool NamesExactly(JsonElement? payload, string? nameProperty, bool allowBounds = false)
     {
         if (payload is not { ValueKind: JsonValueKind.Object } body) return false;
         var namesOneJob = false;
         var named = nameProperty is null;
         var seenName = false;
+        var seenBounds = false;
         foreach (var property in body.EnumerateObject())
         {
             if (property.Name.Equals("jobId", StringComparison.OrdinalIgnoreCase))
@@ -190,6 +191,12 @@ public static class NativeBridgePolicy
                 named = property.Value.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(property.Value.GetString());
                 if (!named) return false;
             }
+            else if (allowBounds && property.Name.Equals("bounds", StringComparison.OrdinalIgnoreCase))
+            {
+                // Issue #68: job.drag's popup row on the screen, so the tile covers it.
+                if (seenBounds || !IsScreenBounds(property.Value)) return false;
+                seenBounds = true;
+            }
             else
             {
                 return false;
@@ -197,6 +204,31 @@ public static class NativeBridgePolicy
         }
 
         return namesOneJob && named;
+    }
+
+    /// <summary>The widest or tallest <c>job.drag</c> bounds let through, in physical pixels.</summary>
+    public const int MaxDragBoundsSide = 4000;
+
+    /// <summary>
+    /// Issue #68: exactly <c>x</c>, <c>y</c>, <c>width</c> and <c>height</c>, each once and an integer (the position within
+    /// ±1,000,000), the sides 1..<see cref="MaxDragBoundsSide"/>; nothing else.
+    /// </summary>
+    private static bool IsScreenBounds(JsonElement value)
+    {
+        if (value.ValueKind != JsonValueKind.Object) return false;
+        int? x = null, y = null, width = null, height = null;
+        foreach (var property in value.EnumerateObject())
+        {
+            if (property.Value.ValueKind != JsonValueKind.Number || !property.Value.TryGetInt32(out var number)) return false;
+            if (property.Name.Equals("x", StringComparison.OrdinalIgnoreCase)) { if (x is not null) return false; x = number; }
+            else if (property.Name.Equals("y", StringComparison.OrdinalIgnoreCase)) { if (y is not null) return false; y = number; }
+            else if (property.Name.Equals("width", StringComparison.OrdinalIgnoreCase)) { if (width is not null) return false; width = number; }
+            else if (property.Name.Equals("height", StringComparison.OrdinalIgnoreCase)) { if (height is not null) return false; height = number; }
+            else return false;
+        }
+
+        return x is >= -1_000_000 and <= 1_000_000 && y is >= -1_000_000 and <= 1_000_000 &&
+            width is >= 1 and <= MaxDragBoundsSide && height is >= 1 and <= MaxDragBoundsSide;
     }
 
     public static bool AllowToExtension(string? messageType) => AllowTo(BridgeRole.BrowserExtension, messageType);

@@ -13,7 +13,7 @@ import {
 } from "./capture-rules";
 import { RESTART_SAVED_WEB_PAGE_TEXT, restartInterruptedText, restartSavedWebPage } from "./keep-in-browser";
 import { REFUSED_RESTART_FAILED, freshFailure, refusedBySite, refusedNote } from "./refused-fallback";
-import { JOB_ACTION_MESSAGES, JOB_COMMAND_MESSAGES, POPUP_JOB_LIMIT, jobCommandOutcome, latestJobs, type JobAction, type JobCommand, type JobSummary } from "./job-list";
+import { JOB_ACTION_MESSAGES, JOB_COMMAND_MESSAGES, POPUP_JOB_LIMIT, jobCommandOutcome, latestJobs, refusedAsUnknown, validScreenBounds, type JobAction, type JobCommand, type JobSummary } from "./job-list";
 import { DownloadWatch, IDLE, UPDATE_DOT, UPDATE_DOT_COLOR, addFinished, drawKey, finishedBadge, finishedTitle, iconTitle, keepNames, offTitle, parseFinished, parseFinishedNames, readUpdateWaiting, sentFromBrowser, showsUpdateDot, updateWaitingTitle } from "./toolbar-status";
 import { DEFAULT_ICON_PATHS, RING_COLORS, ringFor, ringImages, type Ring } from "./toolbar-icon";
 import {
@@ -2457,9 +2457,20 @@ async function handleRuntimeMessage(message: any, sender?: chrome.runtime.Messag
       if (command === "reveal" && target === "server") return { ok: false, error: "Folders can be opened only for downloads on this PC." };
       if (command === "drag" && target === "server") return { ok: false, error: "Files can be dragged only for downloads on this PC." };
       if (command === "open" && target === "server") return { ok: false, error: "Files can be opened only for downloads on this PC." };
+      // Issue #68: the row's place on the screen, so the tile covers it; only four sane integers go.
+      if (command === "drag" && validScreenBounds(message.bounds)) {
+        const { x, y, width, height } = message.bounds;
+        payload = { jobId, bounds: { x, y, width, height } };
+      }
       const transport = transportFor(target);
-      const reply = await transport.request(type, payload, 10000,
-        transport.target === "server" ? "Timed out waiting for the Inbound server." : "Timed out waiting for the desktop app.");
+      const timedOut = transport.target === "server" ? "Timed out waiting for the Inbound server." : "Timed out waiting for the desktop app.";
+      let reply = await transport.request(type, payload, 10000, timedOut);
+      // An app older than the bounds refuses them in the words it uses for an unknown message: ask once more without.
+      if (command === "drag" && payload.bounds && reply.type !== "handoff.error" && reply.type !== "server.incompatible" &&
+        (reply.payload as any)?.ok !== true &&
+        refusedAsUnknown(String((reply.payload as any)?.error || (reply.payload as any)?.message || ""))) {
+        reply = await transport.request(type, { jobId }, 10000, timedOut);
+      }
       if (reply.type === "handoff.error" || reply.type === "server.incompatible") {
         return { ok: false, error: errorFor(transport, extractError(reply.payload)) };
       }

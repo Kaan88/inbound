@@ -11,7 +11,7 @@ import { fillIcons, icon } from "./ui/icon";
 import { menuOpen, openMenu } from "./ui/menu";
 import { applyTheme, followThemeChanges, type ThemeChoice } from "./ui/theme";
 import {
-  badFileName, deleteAsksAboutFile, deleteFileFor, opensFile, REDOWNLOAD_NOTE, rowMenuEntries, type JobAction, type JobCommand, type JobSummary,
+  badFileName, deleteAsksAboutFile, deleteFileFor, opensFile, REDOWNLOAD_NOTE, rowMenuEntries, rowScreenBounds, type JobAction, type JobCommand, type JobSummary,
   type RowMenuChoice,
 } from "./job-list";
 
@@ -315,7 +315,7 @@ function drawList(): void {
     return;
   }
   const shown = renderPopupRows(list, jobs, listView(), {
-    onAction: runJobAction, onOpen: openJob, onReveal: (job) => void revealJob(job), onDrag: (job) => void dragJob(job), onMenu: openRowMenu,
+    onAction: runJobAction, onOpen: openJob, onReveal: (job) => void revealJob(job), onDrag: (job, row) => void dragJob(job, row), onMenu: openRowMenu,
   });
   if (shown === 0 && !checking) {
     list.classList.add("hidden");
@@ -451,9 +451,13 @@ async function revealJob(job: JobSummary): Promise<void> {
   else if (result) say(result.message || `Opened the folder of ${job.fileName}`);
 }
 
-/** Issue #68: the app shows a tile by the pointer to drag the file from; the popup closes so the tile is in reach. */
-async function dragJob(job: JobSummary): Promise<void> {
-  const result = await sendCommand(job, "drag");
+/**
+ * Issue #68: the app shows a tile to drag the file from, over this row when its place on the screen is known (else by
+ * the pointer); the popup closes so the tile is in reach.
+ */
+async function dragJob(job: JobSummary, row?: HTMLElement): Promise<void> {
+  const bounds = row ? rowScreenBounds(row.getBoundingClientRect(), window as any) : undefined;
+  const result = await sendCommand(job, "drag", bounds ? { bounds } : {});
   if (result && !result.ok) showError(result.error || "Could not show the file to drag.");
   else if (result) window.close();
 }
@@ -510,10 +514,10 @@ async function showInApp(job: JobSummary): Promise<void> {
   if (result && !result.ok) showError(result.error || "Could not open Inbound.");
 }
 
-function runMenuChoice(job: JobSummary, choice: RowMenuChoice): void {
+function runMenuChoice(job: JobSummary, choice: RowMenuChoice, row?: HTMLElement): void {
   if (choice === "show") void showInApp(job);
   else if (choice === "reveal") void revealJob(job);
-  else if (choice === "drag") void dragJob(job);
+  else if (choice === "drag") void dragJob(job, row);
   else if (choice === "copyLink") void copyLink(job);
   else if (choice === "redownload") void redownloadJob(job);
   else if (choice === "rename") void renameJob(job);
@@ -532,7 +536,7 @@ function openRowMenu(job: JobSummary, row: HTMLElement, at?: { x: number; y: num
     label: entry.label,
     disabled: !entry.enabled,
     title: entry.title,
-    onSelect: () => runMenuChoice(job, entry.id),
+    onSelect: () => runMenuChoice(job, entry.id, row),
   })), { at, above });
 }
 

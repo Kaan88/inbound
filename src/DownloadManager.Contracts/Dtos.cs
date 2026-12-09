@@ -726,6 +726,17 @@ public sealed class JobActionRequest
     public List<Guid>? JobIds { get; set; }
 }
 
+/// <summary>Issue #68: <c>job.drag</c>: the download and, from the popup, its row's place on the screen.</summary>
+public sealed class JobDragRequest
+{
+    public Guid JobId { get; set; }
+    /// <summary>The popup row in physical screen pixels, for the tile to cover; null shows it by the pointer.</summary>
+    public ScreenBounds? Bounds { get; set; }
+}
+
+/// <summary>A rectangle in physical screen pixels.</summary>
+public sealed record ScreenBounds(int X, int Y, int Width, int Height);
+
 public sealed class JobActionResponse
 {
     public bool Ok { get; set; }
