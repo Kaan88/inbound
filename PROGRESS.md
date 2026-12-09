@@ -2,6 +2,8 @@
 
 ## EXT.R19 drag tile prototype (GitHub #68), 2026-12-09 (branch `issue-68-drag-tile`)
 
+Owner check, 2026-12-10: the owner built and installed the branch and tried the drag tile from the popup; it "works really well". PR #69.
+
 Status: **partial / unverified**; a prototype the owner has not tried. The real drag was not exercised (no interactive
 desktop in the agent session).
 
