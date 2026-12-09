@@ -18,6 +18,16 @@ desktop in the agent session).
 - One-step drag ruled out: the owner tested on 2026-12-09, with a spike program, a press in the popup followed ~150 ms
   later by the native process calling DoDragDrop while the button was still held in the browser. It did not work
   (nothing could be dragged while it waited), so the two-step tile stays.
+- PR #69 review fixes, 2026-12-10: the failed-relocation rollback restores the category; the hello tests and golden
+  frames list `fileDrag`; Esc during a drag closes the tile; the popup row has room for three buttons; a drag that times
+  out is cancelled so no tile appears late; icon and identity are read off the tray's UI thread; a tile replaced or
+  deactivated during a drag closes after it; deactivation is ignored for 1.5 s and until the tile was active; ReFS's
+  invalid 64-bit ID is no identity; `StillThere` returns a fresh job; torrents are refused by `job.drag`.
+- Owner decision (item 9): Copy, Move and Link stay offered; only Explorer-style optimized moves are followed. A target
+  that copies, reports Move and expects the source to delete leaves the original in place.
+- Limits: moves are followed on NTFS only; FAT/exFAT have no stable file IDs and a 128-bit-ID ReFS file has no 64-bit
+  one, so there the job gets the missing-file note. A target that moves the file only seconds after a None effect isn't
+  followed (the start-up check notes it).
 - Extension: Drag button left of the folder button and "Drag file" in the row menu for finished This PC downloads;
   the popup closes on success; an older app gives "Update Inbound to drag files from here."; refused for the server.
 - Tests: Integration `HostCommandDispatcherDragTests` (4) plus the hello-capability expectations; extension

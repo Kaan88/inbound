@@ -24,7 +24,8 @@ internal sealed class DragTile : Form
     private static readonly Color Accent = ColorTranslator.FromHtml("#4AA3F0");
 
     private readonly string _path;
-    private readonly Action<DownloadManager.Runtime.FileIdentity?, bool> _dragEnded;
+    private readonly DragEnded _dragEnded;
+    private readonly DownloadManager.Runtime.FileIdentity? _identity;
     private readonly Icon? _icon;
     private readonly Font _nameFont;
     private readonly Font _hintFont;
@@ -32,13 +33,33 @@ internal sealed class DragTile : Form
     private readonly float _scale;
     private Point? _pressedAt;
     private bool _dragging;
+    private bool _closeAfterDrag;
+    private bool _escapePressed;
     private bool _hover;
+    private bool _wasActive;
+    private readonly long _shownAt = Environment.TickCount64;
 
-    /// <summary>Shows a tile for <paramref name="path"/> near the pointer, replacing any tile shown before. UI thread only.</summary>
-    public static void ShowFor(string path, Action<DownloadManager.Runtime.FileIdentity?, bool> dragEnded)
+    /// <summary>
+    /// z.ai review #1: when the popup closes, the browser may take the focus back just after the tile appeared. A
+    /// deactivation counts only once the tile has really been active, and not in its first moments.
+    /// </summary>
+    private static readonly TimeSpan DeactivateGrace = TimeSpan.FromMilliseconds(1500);
+
+    /// <summary>
+    /// What a drop did: the effect the target reported, and whether the drag was called off with Esc. The Host decides
+    /// off the UI thread whether the file left (<see cref="HostController"/>).
+    /// </summary>
+    public delegate void DragEnded(DragTile tile, DownloadManager.Runtime.FileIdentity? identity, DragDropEffects effect);
+
+    /// <summary>
+    /// Shows a tile for <paramref name="path"/> near the pointer, replacing any tile shown before. UI thread only.
+    /// <paramref name="icon"/> and <paramref name="identity"/> were read off the UI thread (a slow share must not freeze
+    /// the tray); the tile owns the icon.
+    /// </summary>
+    public static void ShowFor(string path, Icon? icon, DownloadManager.Runtime.FileIdentity? identity, DragEnded dragEnded)
     {
-        _current?.Close();
-        var tile = new DragTile(path, dragEnded);
+        _current?.CloseSoon();
+        var tile = new DragTile(path, icon, identity, dragEnded);
         _current = tile;
         tile.FormClosed += (_, _) => { if (ReferenceEquals(_current, tile)) _current = null; };
         tile.Show();
@@ -46,9 +67,11 @@ internal sealed class DragTile : Form
         SetForegroundWindow(tile.Handle);
     }
 
-    private DragTile(string path, Action<DownloadManager.Runtime.FileIdentity?, bool> dragEnded)
+    private DragTile(string path, Icon? icon, DownloadManager.Runtime.FileIdentity? identity, DragEnded dragEnded)
     {
         _path = path;
+        _icon = icon;
+        _identity = identity;
         _dragEnded = dragEnded;
         var cursor = Cursor.Position;
         _scale = DpiOf(cursor) / 96f;
@@ -67,8 +90,6 @@ internal sealed class DragTile : Form
 
         _nameFont = new Font("Segoe UI", 13.5f * _scale, FontStyle.Regular, GraphicsUnit.Pixel);
         _hintFont = new Font("Segoe UI", 12f * _scale, FontStyle.Regular, GraphicsUnit.Pixel);
-        try { _icon = Icon.ExtractAssociatedIcon(path); }
-        catch (Exception ex) when (ex is ArgumentException or IOException or UnauthorizedAccessException) { _icon = null; }
 
         var size = new Size(S(300), S(64));
         // The pointer lands on the tile, a little inside its left edge, so the user can press and drag straight away.
@@ -78,7 +99,7 @@ internal sealed class DragTile : Form
         Bounds = new Rectangle(x, y, size.Width, size.Height);
 
         _idle = new System.Windows.Forms.Timer { Interval = (int)IdleTime.TotalMilliseconds };
-        _idle.Tick += (_, _) => { if (!_dragging) Close(); };
+        _idle.Tick += (_, _) => CloseSoon();
         _idle.Start();
     }
 
@@ -153,15 +174,10 @@ internal sealed class DragTile : Form
 
     private void StartDrag()
     {
-        if (!File.Exists(_path))
-        {
-            Close();
-            return;
-        }
-
-        // Who the file is before the drop, so a move can be followed to its new place afterwards.
-        var identity = DownloadManager.Runtime.MovedFileFinder.Capture(_path);
+        // Nothing here touches the disk: the UI thread is the tray's, and a share that hangs would freeze it. A file gone
+        // since the tile opened makes the drop fail in the target, which is all that can happen.
         _dragging = true;
+        _escapePressed = false;
         DragDropEffects effect;
         try
         {
@@ -173,13 +189,30 @@ internal sealed class DragTile : Form
             _dragging = false;
         }
 
-        // A drop that moved the file (effect Move, or Explorer's optimized move that reports None while the file is gone):
-        // the Host follows it off this thread (HostController.FollowDraggedFile), so the job points at the new place on the
-        // same volume, or carries the missing-file note when it went elsewhere or to the Recycle Bin.
-        var gone = !File.Exists(_path);
-        if (effect.HasFlag(DragDropEffects.Move) || gone) _dragEnded(identity, effect.HasFlag(DragDropEffects.Move));
-        if (effect != DragDropEffects.None || gone) Close();
+        // Owner decision (review of #69, item 9): Copy, Move and Link stay offered. Only Explorer-style optimized moves
+        // (the target moves the file itself) are followed; a target that copies, reports Move and expects the source to
+        // delete gets a copy, and the original stays. A target that moves the file later than the follow-up's short
+        // looks after a None effect (z.ai #7) isn't followed either; the start-up check then gives the missing-file note.
+        // The Host looks at the file off this thread: after a Move, or Explorer's optimized move that reports None while
+        // the file is gone, it follows the file (HostController.FollowDraggedFile) and closes this tile when it left.
+        _dragEnded(this, _identity, effect);
+        if (effect != DragDropEffects.None || _escapePressed || _closeAfterDrag) Close();
         else RestartIdle();
+    }
+
+    /// <summary>Esc during the OLE drag cancels it (the default); the tile then closes too.</summary>
+    protected override void OnQueryContinueDrag(QueryContinueDragEventArgs e)
+    {
+        base.OnQueryContinueDrag(e);
+        if (e.EscapePressed) _escapePressed = true;
+    }
+
+    /// <summary>Closes now, or right after a drag still running inside <see cref="Control.DoDragDrop"/> returns.</summary>
+    public void CloseSoon()
+    {
+        if (IsDisposed) return;
+        if (_dragging) _closeAfterDrag = true;
+        else Close();
     }
 
     private void RestartIdle()
@@ -191,14 +224,22 @@ internal sealed class DragTile : Form
     protected override void OnKeyDown(KeyEventArgs e)
     {
         base.OnKeyDown(e);
-        if (e.KeyCode == Keys.Escape) Close();
+        if (e.KeyCode == Keys.Escape) CloseSoon();
+    }
+
+    protected override void OnActivated(EventArgs e)
+    {
+        base.OnActivated(e);
+        _wasActive = true;
     }
 
     protected override void OnDeactivate(EventArgs e)
     {
         base.OnDeactivate(e);
+        if (!_wasActive || Environment.TickCount64 - _shownAt < (long)DeactivateGrace.TotalMilliseconds) return;
         // A click elsewhere closes the tile; not while a drag runs, as the drop target may take the focus then.
-        if (!_dragging) BeginInvoke(Close);
+        // Checked again when the close runs: a drag may have started in between.
+        if (!_dragging) BeginInvoke(() => { if (!_dragging && !IsDisposed) Close(); });
     }
 
     protected override void Dispose(bool disposing)

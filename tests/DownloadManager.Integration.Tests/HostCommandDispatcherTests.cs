@@ -698,11 +698,19 @@ public sealed partial class HostCommandDispatcherTests : IAsyncLifetime
         /// <summary>Issue #68: files a drag tile was shown for.</summary>
         public List<string> Dragged { get; } = [];
 
-        public Task ShowDragTileAsync(Guid jobId, string path, CancellationToken cancellationToken)
+        /// <summary>Review of #69, item 5: when set, the tile waits for this before it shows (a slow UI thread).</summary>
+        public Func<CancellationToken, Task>? DragGate { get; set; }
+
+        public async Task ShowDragTileAsync(Guid jobId, string path, CancellationToken cancellationToken)
         {
+            if (DragGate is { } gate)
+            {
+                await gate(cancellationToken);
+                // What the Host does right before it shows the tile.
+                if (cancellationToken.IsCancellationRequested) return;
+            }
             lock (Dragged) Dragged.Add(path);
             lock (timeline) timeline.Add("platform:drag");
-            return Task.CompletedTask;
         }
     }
 

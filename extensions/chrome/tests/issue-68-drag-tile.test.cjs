@@ -111,3 +111,23 @@ test('issue #68: the background sends job.drag with only the job id, never for t
     assert.equal(harness.nativeMessages.length, before);
   });
 });
+
+test('issue #68: with a live server pairing, a server download is still never dragged, and nothing is sent anywhere', async () => {
+  const { harness } = capturingChrome(catching);
+  harness.values.server = { address: 'http://192.168.1.20:8080', token: 'ibt_' + 'b'.repeat(43), id: 'p1', name: 'Chrome on Windows', pairedAt: 1 };
+  const calls = [];
+  const oldFetch = global.fetch;
+  global.fetch = async (url, init) => {
+    calls.push({ url, body: init?.body ? JSON.parse(init.body) : undefined });
+    return { status: 200, async text() { return JSON.stringify({ v: 1, type: 'host.actionResult', payload: { ok: true } }); } };
+  };
+  try {
+    await withBackground(harness, async () => {
+      const before = harness.nativeMessages.length;
+      const reply = await sendRuntimeMessage(harness, { type: 'dm.jobCommand', command: 'drag', jobId: JOB, target: 'server' }, ownPage('popup.html'));
+      assert.deepEqual(reply, { ok: false, error: 'Files can be dragged only for downloads on this PC.' });
+      assert.equal(harness.nativeMessages.length, before);
+      assert.equal(calls.filter((call) => call.body?.type === 'job.drag').length, 0, 'nothing went to the server');
+    });
+  } finally { global.fetch = oldFetch; }
+});

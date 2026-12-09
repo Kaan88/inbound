@@ -117,4 +117,42 @@ public sealed partial class RuntimeServiceTests
         Assert.True(MovedFileFinder.IsRecycleBin(@"C:\$Recycle.Bin\S-1-5-21\$R1.bin"));
         Assert.False(MovedFileFinder.IsRecycleBin(@"C:\Users\me\Downloads\a.bin"));
     }
+
+    /// <summary>Review of #69, item 1: a relocation to another kind of file whose save fails keeps the old name's category.</summary>
+    [Fact]
+    public async Task ARelocationToAnotherKindThatCannotBeSavedKeepsItsCategory()
+    {
+        if (!OperatingSystem.IsWindows()) return; // a read-only record file refuses the replace on Windows only
+        var (ctx, job) = await CompletedJobAsync("kind-follow.zip");
+        await using var _ = ctx;
+        var target = Path.Combine(ctx.Destination, "Moved", "kind-follow.mp4");
+        Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+        File.Move(job.FinalFilePath, target);
+        var record = new FileInfo(Path.Combine(ctx.Paths.JobsDirectory, $"{job.Id:N}.json"));
+        record.IsReadOnly = true;
+        try
+        {
+            await Assert.ThrowsAnyAsync<Exception>(() => ctx.Service.TryRelocateCompletedJobAsync(job.Id, target));
+            Assert.NotEqual(FileCategories.For("kind-follow.mp4"), job.CategoryId);
+            var now = ctx.Service.GetJob(job.Id)!;
+            Assert.Equal(job.CategoryId, now.CategoryId);
+            Assert.Equal(job.FinalFilePath, now.FinalFilePath);
+        }
+        finally
+        {
+            record.IsReadOnly = false;
+        }
+        // Saved again later (the next change): the record still carries the old kind.
+        var later = await ctx.Service.TryRelocateCompletedJobAsync(job.Id, target);
+        Assert.True(later.Ok, later.Error);
+        Assert.Equal(FileCategories.For("kind-follow.mp4"), later.Job!.CategoryId);
+    }
+
+    /// <summary>Review of #69, item 8: ReFS's "no 64-bit ID" value is not an identity, so nothing is opened by it.</summary>
+    [Fact]
+    public void TheInvalidFileIdIsNoIdentity()
+    {
+        Assert.Null(MovedFileFinder.IdentityOf(7, MovedFileFinder.InvalidFileId, 10));
+        Assert.Equal(new FileIdentity(7, 42, 10), MovedFileFinder.IdentityOf(7, 42, 10));
+    }
 }

@@ -24,8 +24,10 @@ public sealed record DraggedFileOutcome(DraggedFileOutcomeKind Kind, string? New
 /// report no effect at all, so the file is found by identity instead: before the drag <see cref="Capture"/> reads its
 /// volume serial and file ID; afterwards, when the old path is empty, <c>OpenFileById</c> on that volume plus
 /// <c>GetFinalPathNameByHandle</c> give its new path. That works for any move or rename on the same NTFS/ReFS volume
-/// and costs nothing while idle: no watcher, no lasting polling. A move to another drive makes a new file (a new ID)
-/// and deletes the old one, so it is <see cref="DraggedFileOutcomeKind.Gone"/>, as is the Recycle Bin.
+/// and costs nothing while idle: no watcher, no lasting polling. NTFS only in practice: FAT and exFAT have no stable
+/// file IDs, so a move there isn't followed (the file is <see cref="DraggedFileOutcomeKind.Gone"/>); a ReFS file whose
+/// ID needs 128 bits has no 64-bit ID (<see cref="InvalidFileId"/>) and isn't followed either. A move to another drive
+/// makes a new file (a new ID) and deletes the old one, so it is Gone, as is the Recycle Bin.
 /// </summary>
 public static class MovedFileFinder
 {
@@ -48,7 +50,7 @@ public static class MovedFileFinder
             using var handle = CreateFileW(path, 0, FileShare.ReadWrite | FileShare.Delete, IntPtr.Zero, FileMode.Open, 0, IntPtr.Zero);
             if (handle.IsInvalid || !GetFileInformationByHandle(handle, out var info)) return null;
             if ((info.FileAttributes & 0x10) != 0) return null; // a folder
-            return new FileIdentity(info.VolumeSerialNumber, ((ulong)info.FileIndexHigh << 32) | info.FileIndexLow,
+            return IdentityOf(info.VolumeSerialNumber, ((ulong)info.FileIndexHigh << 32) | info.FileIndexLow,
                 ((long)info.FileSizeHigh << 32) | info.FileSizeLow);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or DllNotFoundException or EntryPointNotFoundException)
@@ -56,6 +58,16 @@ public static class MovedFileFinder
             return null;
         }
     }
+
+    /// <summary>
+    /// The 64-bit file ID <c>GetFileInformationByHandle</c> gives when a file's real ID needs 128 bits (ReFS):
+    /// FILE_INVALID_FILE_ID. It names no file, and opening it by ID could find another one, so such a file has no identity
+    /// (review of #69, item 8); after a drag it is then followed only by its old path (gone means the missing-file note).
+    /// </summary>
+    internal const ulong InvalidFileId = ulong.MaxValue;
+
+    internal static FileIdentity? IdentityOf(uint volumeSerial, ulong fileId, long length) =>
+        fileId == InvalidFileId ? null : new FileIdentity(volumeSerial, fileId, length);
 
     /// <summary>
     /// Where the file captured as <paramref name="identity"/> from <paramref name="originalPath"/> is now: the old path

@@ -63,6 +63,10 @@ public sealed partial class DownloadManagerService
                     runtime.Job.PartFilePath = before.PartFilePath;
                     runtime.Job.FileMissing = before.FileMissing;
                     runtime.Job.FileRemovedAfterExtraction = before.FileRemovedAfterExtraction;
+                    // The failed save already took the new name's automatic category; the old name's comes back with it.
+                    runtime.Job.CategoryIsAutomatic = before.CategoryIsAutomatic;
+                    runtime.Job.CategoryId = before.CategoryId;
+                    runtime.CategoryFileName = before.FileName;
                     runtime.Job.Touch();
                 }
                 throw;
@@ -126,7 +130,10 @@ public sealed partial class DownloadManagerService
         var outcome = await MovedFileFinder.FindAsync(job.FinalFilePath, identity, dropSaidMove, cancellationToken).ConfigureAwait(false);
         return outcome.Kind switch
         {
-            DraggedFileOutcomeKind.StillThere => new JobActionResponse { Ok = true, Job = job },
+            // Looked up again: the search waited, and the download may have changed meanwhile.
+            DraggedFileOutcomeKind.StillThere => GetJob(jobId) is { } now
+                ? new JobActionResponse { Ok = true, Job = now }
+                : new JobActionResponse { Ok = false, Error = "Job not found." },
             DraggedFileOutcomeKind.Moved => await TryRelocateCompletedJobAsync(jobId, outcome.NewPath!, cancellationToken).ConfigureAwait(false),
             _ => await RecheckCompletedFileAsync(jobId, cancellationToken).ConfigureAwait(false),
         };

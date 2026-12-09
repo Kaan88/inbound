@@ -177,13 +177,25 @@ public sealed class HostController : IHostPlatform
     {
         var context = UiContext;
         if (context is null) throw new InvalidOperationException("The desktop Host is not ready. Try again.");
+        // Review of #69, item 6: the disk is read here, off the tray's UI thread (the dispatcher calls this from a worker).
+        Icon? icon = null;
+        try { icon = Icon.ExtractAssociatedIcon(path); }
+        catch (Exception ex) when (ex is ArgumentException or IOException or UnauthorizedAccessException) { icon = null; }
+        // Who the file is before any drop, so a move can be followed to its new place afterwards.
+        var identity = MovedFileFinder.Capture(path);
         var shown = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         context.Post(_ =>
         {
             try
             {
-                if (cancellationToken.IsCancellationRequested) { shown.TrySetCanceled(cancellationToken); return; }
-                DragTile.ShowFor(path, (identity, moved) => FollowDraggedFile(jobId, identity, moved));
+                // Checked right before showing: the request may have timed out (review of #69, item 5).
+                if (cancellationToken.IsCancellationRequested)
+                {
+                    icon?.Dispose();
+                    shown.TrySetCanceled(cancellationToken);
+                    return;
+                }
+                DragTile.ShowFor(path, icon, identity, (tile, captured, effect) => FollowDraggedFile(jobId, path, tile, captured, effect));
                 shown.TrySetResult();
             }
             catch (Exception ex)
@@ -196,17 +208,23 @@ public sealed class HostController : IHostPlatform
     }
 
     /// <summary>
-    /// Issue #68: after a drop, the job follows its file when the drop moved it on the same volume, or gets the missing-file
-    /// note when it went to another volume or the Recycle Bin. Off the UI thread (the search can take seconds); a failure
-    /// is only logged.
+    /// Issue #68: after a drop, off the UI thread, looks whether the file left its place. When the drop said Move or
+    /// the file is gone, the job follows it on the same volume (<see cref="DownloadManagerService.FollowDraggedFileAsync"/>),
+    /// or gets the missing-file note when it went to another volume or the Recycle Bin; a tile still open for a file that
+    /// left is closed. A failure is only logged.
     /// </summary>
-    private void FollowDraggedFile(Guid jobId, FileIdentity? identity, bool dropSaidMove)
+    private void FollowDraggedFile(Guid jobId, string path, DragTile tile, FileIdentity? identity, DragDropEffects effect)
     {
+        var context = UiContext;
         _ = Task.Run(async () =>
         {
             try
             {
-                var result = await _service.FollowDraggedFileAsync(jobId, identity, dropSaidMove).ConfigureAwait(false);
+                var moved = effect.HasFlag(DragDropEffects.Move);
+                var gone = !File.Exists(path);
+                if (gone && effect == DragDropEffects.None) context?.Post(_ => tile.CloseSoon(), null);
+                if (!moved && !gone) return;
+                var result = await _service.FollowDraggedFileAsync(jobId, identity, moved).ConfigureAwait(false);
                 if (!result.Ok) _log.Warn($"After a drag, the download's file could not be followed: {result.Error}");
             }
             catch (Exception ex)

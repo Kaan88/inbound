@@ -86,4 +86,49 @@ public sealed partial class HostCommandDispatcherTests
         Assert.True(NativeBridgePolicy.AllowFromExtension(IpcMessage.Create(MessageTypes.JobDrag, new { jobId = id })));
         Assert.False(NativeBridgePolicy.AllowFromExtension(IpcMessage.Create(MessageTypes.JobDrag, new { jobId = id, path = @"C:\x"})));
     }
+
+    /// <summary>Review of #69, item 5: a tile that isn't shown by the deadline is called off, so it never appears late.</summary>
+    [Fact]
+    public async Task ADragThatTimesOutNeverShowsItsTileLater()
+    {
+        var (service, jobs) = await SeededAsync(Finished("late.bin"));
+        var platform = new FakePlatform(PlatformCapabilities.Desktop, _timeline);
+        var released = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var cancelledAtDeadline = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        platform.DragGate = async token =>
+        {
+            await released.Task;
+            cancelledAtDeadline.TrySetResult(token.IsCancellationRequested);
+        };
+        var before = HostCommandDispatcher.DragTimeout;
+        HostCommandDispatcher.DragTimeout = TimeSpan.FromMilliseconds(200);
+        try
+        {
+            var reply = (await AskAsync(Dispatcher(service, platform), Session(), MessageTypes.JobDrag, new { jobId = jobs[0].Id }))
+                .GetPayload<HostActionResult>();
+            Assert.False(reply.Ok);
+        }
+        finally
+        {
+            HostCommandDispatcher.DragTimeout = before;
+        }
+        released.SetResult();
+        Assert.True(await cancelledAtDeadline.Task.WaitAsync(TimeSpan.FromSeconds(10)));
+        Assert.Empty(platform.Dragged);
+    }
+
+    /// <summary>Review of #69 (z.ai #2): a single-file torrent is refused, as the service can't follow its file.</summary>
+    [Fact]
+    public async Task DragRefusesATorrent()
+    {
+        var torrent = Finished("seeded.iso");
+        torrent.Torrent = new TorrentJobInfo { InfoHash = new string('a', 40), Name = "seeded.iso", HasMetadata = true, FileCount = 1 };
+        var (service, jobs) = await SeededAsync(torrent);
+        var platform = new FakePlatform(PlatformCapabilities.Desktop, _timeline);
+        var reply = (await AskAsync(Dispatcher(service, platform), Session(), MessageTypes.JobDrag, new { jobId = jobs[0].Id }))
+            .GetPayload<HostActionResult>();
+        Assert.False(reply.Ok);
+        Assert.Contains("torrent", reply.Message);
+        Assert.Empty(platform.Dragged);
+    }
 }
