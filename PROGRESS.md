@@ -1,5 +1,10 @@
 # Progress - session handoff
 
+## Release 0.9.2 and extension 0.7.2, 2026-12-10
+
+Published https://github.com/Kaan88/inbound/releases/tag/v0.9.2 (Windows build run 48434187798 with `no_firefox_xpi`: AMO had not approved 0.7.2 yet, so Setup links the AMO listing). Contents: EXT.R19 drag tile (PRs #69, #70), the UI audit 2026-12-07 fixes, MAC.5 and the macOS window fixes. Reviews before release: ChatGPT Pro and z.ai (#69), ChatGPT Pro, Opus and GLM-5.4 (#70), Opus and GLM-5.4 (UI audit fixes); findings fixed. Extension 0.7.2 submitted to the Chrome Web Store (PENDING_REVIEW), Edge Add-ons (submission 1152921505702660226) and AMO (listed version 6834322).
+Open: when AMO approves 0.7.2, download the signed XPI and run `scripts\sign-extension-firefox.ps1 -ReleaseTag v0.9.2 -SignedXpi <file>`, attach it to v0.9.2 and push `extensions/firefox-updates.json`. Check that the Linux, macOS and Docker workflows attached their files.
+
 ## UI audit 2026-12-07 fixes (F01 desktop/web/extension, F02, F04, F05 web), 2026-12-10 (branch `ui-audit-fixes`)
 
 An outside UI audit was checked against the code; these confirmed defects are fixed. Built and tested automatically; not clicked through in the running apps.
