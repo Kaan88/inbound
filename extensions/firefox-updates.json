@@ -3,9 +3,9 @@
     "inbound-bridge@kaan88": {
       "updates": [
         {
-          "version": "0.7.1",
-          "update_link": "https://github.com/Kaan88/inbound/releases/download/v0.9.1/inbound-bridge-0.7.1-firefox.xpi",
-          "update_hash": "sha256:bbebfc29a6dbf7e637ec3e55dd7d09fcd1800de64c23747bf55a0dd195609607",
+          "version": "0.7.2",
+          "update_link": "https://github.com/Kaan88/inbound/releases/download/v0.9.2/inbound-bridge-0.7.2-firefox.xpi",
+          "update_hash": "sha256:a57140bfc1659945edefd989ffa0bd687efe6d6f0585d59e42e3e8240e6880ab",
           "applications": { "gecko": { "strict_min_version": "140.0" } }
         }
       ]
