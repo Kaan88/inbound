@@ -1,5 +1,9 @@
 # Progress - session handoff
 
+## TorBox changelog check, 2026-12-11
+
+Read torbox.app/changelog back to v9 (2026-07-01), AI items skipped. No change needed: `/mylist` still includes files unless `files=false` is sent (checked read-only on the live account: torrents and web downloads, with and without the option); the `/createtorrent` limits and offline-hoster refusals go through the existing rate-limit and failure mapping; device-code sign-in isn't used; `airlocked`/`active` are extra fields. `/requestdl/batch` recorded as a later idea (ROADMAP TB.L4).
+
 ## Release 0.9.2 and extension 0.7.2, 2026-12-10
 
 Published https://github.com/Kaan88/inbound/releases/tag/v0.9.2 (Windows build run 48434187798 with `no_firefox_xpi`: AMO had not approved 0.7.2 yet, so Setup links the AMO listing). Contents: EXT.R19 drag tile (PRs #69, #70), the UI audit 2026-12-07 fixes, MAC.5 and the macOS window fixes. Reviews before release: ChatGPT Pro and z.ai (#69), ChatGPT Pro, Opus and GLM-5.4 (#70), Opus and GLM-5.4 (UI audit fixes); findings fixed. Extension 0.7.2 submitted to the Chrome Web Store (PENDING_REVIEW), Edge Add-ons (submission 1152921505702660226) and AMO (listed version 6834322).
