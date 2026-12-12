@@ -24,10 +24,10 @@ release"; "make sure all pushed and docs are updated, so it's resumable from pc"
 - **Next, the owner's steps:** after the tag, read the draft (files, manifests, notes; add the summary paragraph, the extension line and
   Known issues as before), check that the tag's Linux and macOS runs are green, then publish. After publishing, check
   the Docker image and that all manifests are attached. Not done for him: publishing is a person's step.
-- **Android:** the Android code is on main, but no Android build or APK was made (no Android SDK here; CLAUDE.md wants an
-  SDK build and a phone check with a real account first). Needs: build on the PC, check My TorBox browsing with the real
-  account, the copy-values long press and TalkBack action, and F03/F05 with "Remove animations"; then an `android-v*`
-  release when he wants one.
+- **Android:** the Android code is on main. A GitHub workflow for the APK (CI.7, branch `android-ci-apk`, not merged)
+  compiled it with NativeAOT for arm64: no compile errors in today's Android work, warnings only. No release APK yet
+  (see the CI.7 entry below). Still needs: a phone check of My TorBox browsing with the real account, the copy-values
+  long press and TalkBack action, and F03/F05 with "Remove animations"; then an `android-v*` release when he wants one.
 - **Still unchecked by a person:** T2 repair in the running apps; AUDIT.Q2 against live TorBox (one create of a failed
   item's hash); the Docker image with 7-Zip 26.06 (first built at publish); Windows 7-Zip stays 26.04 (owner).
 - **Security alerts:** GitHub showed 4 open alerts on main before the merge (the alert list itself isn't readable from
@@ -35,6 +35,32 @@ release"; "make sure all pushed and docs are updated, so it's resumable from pc"
   the merged updates (#67, #66). What remains is css-what (3 advisories, moderate in npm) under web-ext's addons-linter,
   a build tool only; npm's only fix is a major downgrade of web-ext, so it is left and listed. The web UI has none. Right
   after main moved, Dependabot started a security update run for css-what in `extensions/chrome`; look for its PR.
+
+## CI.7 Android APK workflow, 2026-12-12 (branch `android-ci-apk`, not merged: waits for the owner's yes)
+
+Owner, 2026-12-12: "Add the workflow". `.github/workflows/android.yml`, the branch's only file. Three Fable review
+rounds (round 1: 3 high, 4 medium; round 2: 1 medium; round 3: 1 medium; all fixed, only lows left).
+
+- **Runs on GitHub** (windows-latest): last run 49018445768 green. The NativeAOT arm64 build of main's Android code
+  compiles and passes check-apk (runtime provider, TLS callback, icon, 16 KiB alignment). Warnings only: XA1040, XA4211,
+  IL2026/IL3050 in Contracts, CS8604 at `Core/InstalledBuild.cs:72` and `Android/Screens/BrowserScreen.cs:122`,
+  CS0809 at `AnimatedSheetDialog.cs:61`. The artifact is the TEST build without the bundled programs (22.9 MB), a
+  compile check, not something to install.
+- **Why no release APK:** the csproj pins all three bundled programs. In CI 7-Zip matches (`41a3efa6…`). rclone v1.76.0
+  builds to `dad238d0…` every run (pin `a68c72a4…`, same size; the NDK path is ruled out, line endings are a guess).
+  The torrent worker pin (`7258c4f9…`, 0.4.0-t3, libtorrent 2.1.2) is older than the source on main (T2's 0.4.1-t3,
+  libtorrent 2.1.3); CI builds today's source to `12473941…`. Owner's choice: attach his verified files
+  (`librclone.so`, `lib7zz.so`, `libinbound-torrent.so`) to a release tagged `android-natives` marked as a
+  pre-release (the workflow ignores a normal release, so it never becomes the desktop app's latest), or repin after a
+  phone test. Once all three match, the push build is the real release APK (debug-signed).
+- **Signing:** a by-hand run from main with `release_signing` ticked; a separate `sign` job on a fresh runner signs
+  the build with `release-apk.py`; the build job names no secret. Secrets to add (not added): 
+  `ANDROID_RELEASE_KEYSTORE_BASE64` (the PKCS12 keystore, base64) and `ANDROID_RELEASE_KEYSTORE_PASSWORD`. The signed
+  APK is a run artifact kept one day; nothing is published and android-latest is untouched. Suggested, his setting: a
+  GitHub environment holding the two secrets, limited to main.
+- **Found on the way:** the runner's CMake 4.5 broke the worker's configure (C++ import-std try-compiles took MinGW's
+  module list); the workflow uses Kitware's CMake 3.31.6 (hash-pinned). A run takes about 35 minutes while the
+  natives are built.
 
 ## AUDIT.Q1 built: `dm remove` keeps a finished file by default, 2026-12-12
 
