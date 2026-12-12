@@ -62,7 +62,7 @@ using clock_type = std::chrono::steady_clock;
 namespace inbound::torrent {
 
 constexpr int kProtocolVersion = 1;
-constexpr char const* kWorkerVersion = "0.4.0-t3";
+constexpr char const* kWorkerVersion = "0.4.1-t3";
 
 // Limits applied to metadata before it is accepted. The Host checks again (and checks free space).
 struct Limits {
@@ -522,6 +522,10 @@ private:
         auto const down_limit = int(std::clamp<std::int64_t>(get_int(cmd, "downloadLimit", 0), 0, INT32_MAX));
         auto const up_limit = int(std::clamp<std::int64_t>(get_int(cmd, "uploadLimit", 0), 0, INT32_MAX));
         bool const recheck_after = get_bool(cmd, "recheck", false);
+        // T2 repair: a finished torrent whose files were damaged since. It is checked in full and then downloads the
+        // damaged or missing pieces into its finished files (the one case that writes into them).
+        bool const repair = get_bool(cmd, "repair", false);
+        if (repair && !finalized) throw BadRequest{"repair is only for a finalized torrent"};
 
         lt::add_torrent_params atp;
         lt::error_code ec;
@@ -544,6 +548,7 @@ private:
             throw BadRequest{"give resume, torrent or magnet"};
         }
         bool const has_metadata = static_cast<bool>(atp.ti);
+        if (repair && !has_metadata) throw BadRequest{"repair needs the torrent's file list"};
         bool const from_resume = !resume.empty();
         if (has_metadata) {
             check_metadata(*atp.ti);
@@ -592,7 +597,9 @@ private:
         else atp.flags &= ~lt::torrent_flags::upload_mode;
         // T3: a finished torrent (files with their final names) starts in upload mode too, so a file damaged or gone
         // since is never downloaded into; its check then lets it seed, or pauses it with an error.
-        bool const check_finished = finalized && has_metadata;
+        // A repair starts without it: its check is the full one asked for below, and what it finds missing is
+        // downloaded.
+        bool const check_finished = finalized && has_metadata && !repair;
         if (check_finished) atp.flags |= lt::torrent_flags::upload_mode;
 
         lt::torrent_handle h = session_->add_torrent(std::move(atp), ec);
@@ -609,9 +616,13 @@ private:
         // A new torrent first checks its resume data, and libtorrent ignores force_recheck until that is done, so the
         // recheck waits for torrent_checked_alert. The reply says it is queued (a 0.3 worker ignored the field).
         json::object extra;
-        if (recheck_after && has_metadata) {
+        if ((recheck_after || repair) && has_metadata) {
             pending_recheck_.insert(id);
             extra["recheckQueued"] = true;
+        }
+        if (repair) {
+            repairing_[id] = false;
+            extra["repairQueued"] = true;
         }
         reply(cmd, true, {}, std::move(extra));
         if (h.torrent_file()) send_metadata(id, h);
@@ -660,6 +671,7 @@ private:
         hash_failures_.erase(id);
         pending_recheck_.erase(id);
         rechecking_finished_.erase(id);
+        repairing_.erase(id);
         if (auto f = finalizing_.find(id); f != finalizing_.end()) {
             send_reply(f->second.seq, false, "the torrent was removed before its files were renamed");
             finalizing_.erase(f);
@@ -1063,7 +1075,7 @@ private:
             if (!h.torrent_file()) throw BadRequest{"the torrent has no file list yet"};
             // Still in the add's own check: the full check asked for with the add follows it anyway.
             if (pending_recheck_.count(id)) return;
-            if (finalized_.count(id)) {
+            if (finalized_.count(id) && !repairing_.count(id)) {
                 rechecking_finished_.insert(id);
                 h.set_flags(lt::torrent_flags::upload_mode);
             }
@@ -1366,6 +1378,9 @@ private:
                 // Added with recheck: this is the resume data talking, which the check is about to question. The check
                 // that follows says "finished" again if it is.
                 if (pending_recheck_.count(id)) continue;
+                // A repair's full check found nothing missing: libtorrent says finished before it says checked, so
+                // the Host hears the check's result first.
+                repair_checked(id, fin->handle);
                 if (finished_.insert(id).second) {
                     json::object c;
                     c["event"] = "completed";
@@ -1427,6 +1442,7 @@ private:
                         continue;
                     }
                     if (rechecking_finished_.erase(id)) finished_check_done(id, tc->handle);
+                    repair_checked(id, tc->handle);
                     if (auto it = manual_peers_.find(id); it != manual_peers_.end())
                         for (auto const& ep : it->second) tc->handle.connect_peer(ep);
                 }
@@ -1474,6 +1490,22 @@ private:
         finished_.erase(id);
         request_save(h);
         send_error(&id, "torrent", "the file check found damaged or missing pieces");
+    }
+
+    // T2 repair: the full check is done (once per repair). done/wanted say how much of the torrent was found good;
+    // the rest is downloaded next, and "completed" follows when it is all there.
+    void repair_checked(std::string const& id, lt::torrent_handle const& h)
+    {
+        auto it = repairing_.find(id);
+        if (it == repairing_.end() || it->second) return;
+        it->second = true;
+        auto const st = h.status({});
+        json::object e;
+        e["event"] = "repairChecked";
+        e["id"] = id;
+        e["done"] = st.total_wanted_done;
+        e["wanted"] = st.total_wanted;
+        out_.send(e);
     }
 
     void check_seed_policy(std::string const& id, lt::torrent_status const& s)
@@ -1533,6 +1565,7 @@ private:
     std::map<lt::udp::endpoint, std::int64_t> dht_nodes_by_; // T3: DHT nodes known, per DHT node (listen address)
     std::unordered_set<std::string> pending_recheck_;     // added with recheck: checked fully after the add's own check
     std::unordered_set<std::string> rechecking_finished_; // finished torrents being checked again (in upload mode)
+    std::unordered_map<std::string, bool> repairing_;     // added with repair; true once repairChecked was sent
     // A peer connected in once (sent as stats.incoming, once per process).
     bool incoming_seen_ = false;
 

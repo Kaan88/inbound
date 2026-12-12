@@ -247,7 +247,13 @@ export function optionsSaid(running: boolean, older: string | null | undefined):
 export function canRecheck(job: Pick<Job, 'state' | 'torrent'>): boolean {
   const torrent = job.torrent;
   if (!hasTorrentControls(job) || !torrent?.hasMetadata || torrent.checking || job.state === 'cancelled') return false;
-  return job.state !== 'completed' || torrent.seeding === true;
+  // T2: a finished torrent is checked while it seeds; one that doesn't seed is repaired, unless a repair runs already.
+  return job.state !== 'completed' || torrent.repairing !== true;
+}
+
+/** T2: Force recheck on a finished torrent that doesn't seed repairs it (the Host checks every piece, then downloads the damaged ones). */
+export function recheckRepairs(job: Pick<Job, 'state' | 'torrent'>): boolean {
+  return job.state === 'completed' && job.torrent?.seeding !== true;
 }
 
 /** Announce now asks the trackers (and the DHT) for peers: only while the torrent runs and isn't paused. */
@@ -255,8 +261,9 @@ export function canAnnounce(job: Pick<Job, 'state' | 'torrent'>): boolean {
   return hasTorrentControls(job) && mayRun(job) && job.state !== 'paused';
 }
 
-/** What the page says once a check was asked for. */
-export function recheckSaid(running: boolean): string {
+/** What the page says once a check was asked for (a repair for a finished torrent that doesn't seed). */
+export function recheckSaid(running: boolean, repairs = false): string {
+  if (repairs) return 'Repairing: the files are checked, and damaged pieces download again.';
   return running ? 'Checking the files now.' : 'The files are checked when the torrent starts.';
 }
 

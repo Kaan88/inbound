@@ -86,6 +86,12 @@ public sealed class TorrentDto
     public bool Checking { get; set; }
     /// <summary>T3: a check of the files was asked for and runs when the torrent starts.</summary>
     public bool RecheckPending { get; set; }
+    /// <summary>T2: a finished torrent is being repaired: its files are checked in full and the damaged or missing pieces
+    /// downloaded again (<c>torrent.recheck</c> on a completed torrent that does not seed). The job stays completed; its
+    /// <see cref="JobDto.StatusNote"/> says how far the repair is. <c>torrent.seed</c> off stops it.</summary>
+    public bool Repairing { get; set; }
+    /// <summary>T2: the repair's download rate in bytes/s while it downloads damaged pieces; 0 otherwise.</summary>
+    public double RepairDownloadRate { get; set; }
     /// <summary>T3: the torrent's own caps in bytes/s; null is none. The overall speed limit (Options › Connection) still
     /// covers them. A torrent's limits are changed with <c>torrent.setOptions</c>, never with the job's speed limit
     /// (<see cref="JobDto.CanChangeSpeedLimit"/> is false for a torrent and <c>job.update</c> refuses one).</summary>

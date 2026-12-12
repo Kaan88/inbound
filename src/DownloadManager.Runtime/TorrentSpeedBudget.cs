@@ -164,6 +164,12 @@ public sealed partial class DownloadManagerService
                         downloadRate += job.BytesPerSecond ?? 0;
                         uploadRate += runtime.TorrentUploadRate;
                     }
+                    else if (torrent.Repairing)
+                    {
+                        // T2: a repair downloads its damaged pieces with no runner of its own.
+                        downloadActive = true;
+                        downloadRate += torrent.RepairRate;
+                    }
                     else if (torrent.Seeding)
                     {
                         uploadRate += torrent.UploadRate;

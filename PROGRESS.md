@@ -25,6 +25,26 @@ Branch `cli-remove-keeps-file`, not merged (waits on the owner's yes). Owner's c
   such as `--delete-files` is still ignored, and now that fails safe (file kept).
 - **Fable review round 2 (2026-12-12):** lows only (the race above, the two output shapes, the count of ids, unknown
   flags dropped, two more real-CLI cases). Release notes need a line: `dm remove` now keeps a finished file.
+## T2: repair a damaged finished torrent, 2026-12-12 (branch `t2-repair-damaged-torrent`, not merged)
+
+Cause: Start Seeding re-adds a finished torrent in upload mode, so its check finds the damage, pauses it with "the file
+check found damaged or missing pieces", and nothing ever writes into the finished files; Resume is refused for a
+completed job and Force Recheck for one that doesn't seed. Now Force Recheck (desktop, web UI, `dm torrent recheck`) on a
+finished torrent that doesn't seed repairs it: the add carries `repair` (worker 0.4.1-t3, `repairChecked` event), the
+torrent is checked in full and its damaged pieces download again into the finished files, the job stays Completed and
+says "Repairing", and it seeds again afterwards if it seeded before or stopped seeding over the damage. Stop seeding also
+stops a repair; an older worker is named. Tests: worker on loopback (damaged pieces downloaded from a second worker, file
+whole again), dispatcher with the in-memory engine, desktop rules, web UI. Not done here: WinUI and Uno builds and a walk
+in the running apps; a Host restart or (Android) a network change during a repair is not handled beyond refusing to start.
+
+Fable review, 2026-12-12 (round 1): one medium, the client contract (`docs/ipc-protocol.md`) still described the old
+refusal and had none of the repair fields; now documents the repair, `repairing`, `repairDownloadRate`, the notes, how
+`torrent.seed` and `torrent.announce` behave during one, and older Hosts. Lows fixed: a stop asked while a repair was
+starting no longer restarts seeding; an engine that throws a cancellation no longer leaves the row "Repairing";
+`torrent.options` counts a repair as running; two stale comments. Lows left open: the Android app doesn't know
+`Repairing` (shows Completed with Start seeding; the Host answers ok and seeds later); a running repair keeps going when
+the network turns metered; a Host exit mid-repair leaves no note and seeding off; a repair after held seeding restarts
+the seeding clock; "Stop seeding" is the only stop label during a repair; double hash on a rejected resume.
 
 ## Owner checks and decisions; docs brought up to date, 2026-12-12
 

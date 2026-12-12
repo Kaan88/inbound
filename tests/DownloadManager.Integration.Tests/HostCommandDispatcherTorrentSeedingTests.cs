@@ -11,9 +11,9 @@ namespace DownloadManager.Integration.Tests;
 /// <summary>T2: seeding and the details commands through the dispatcher, on the in-memory torrent engine.</summary>
 public sealed partial class HostCommandDispatcherTests
 {
-    private async Task<(DownloadManagerService Service, HostCommandDispatcher Dispatcher, JobDto Job)> CompletedTorrentAsync(bool seedAfterDownload = true)
+    private async Task<(DownloadManagerService Service, HostCommandDispatcher Dispatcher, JobDto Job)> CompletedTorrentAsync(bool seedAfterDownload = true, bool ignoresAddRepair = false)
     {
-        var service = await TorrentServiceAsync();
+        var service = await TorrentServiceAsync(ignoresAddRepair: ignoresAddRepair);
         if (!seedAfterDownload)
         {
             var settings = service.GetSettings();

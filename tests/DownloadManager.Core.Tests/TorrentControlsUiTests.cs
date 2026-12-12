@@ -13,7 +13,7 @@ public sealed class TorrentControlsUiTests
     private const string HashA = "0123456789abcdef0123456789abcdef01234567";
 
     private static JobDto Torrent(string state = "downloading", bool metadata = true, bool checking = false, bool seeding = false,
-        long received = 100) => new()
+        long received = 100, bool repairing = false) => new()
     {
         Id = Guid.NewGuid(),
         FileName = "Film",
@@ -23,6 +23,7 @@ public sealed class TorrentControlsUiTests
         Torrent = new TorrentDto
         {
             InfoHash = HashA, Name = "Film", HasMetadata = metadata, FileCount = 1, WantedCount = 1, Checking = checking, Seeding = seeding,
+            Repairing = repairing,
         },
     };
 
@@ -203,8 +204,20 @@ public sealed class TorrentControlsUiTests
         Assert.False(TorrentControlRules.CanRecheck(Torrent("downloading", metadata: false)));
         Assert.False(TorrentControlRules.CanRecheck(Torrent("downloading", checking: true)));
         Assert.False(TorrentControlRules.CanRecheck(Torrent("cancelled")));
-        Assert.False(TorrentControlRules.CanRecheck(Torrent("completed")));
         Assert.True(TorrentControlRules.CanRecheck(Torrent("completed", seeding: true)));
+        Assert.False(TorrentControlRules.CanRecheck(null));
+        Assert.False(TorrentControlRules.CanRecheck(new JobDto { Id = Guid.NewGuid(), FileName = "a.zip", State = "paused", ReceivedBytes = 5 }));
+    }
+
+    [Fact]
+    public void RecheckRepairsAFinishedTorrentThatDoesNotSeed()
+    {
+        // T2: a finished torrent damaged since (seeding stopped over it) is checked in full and its damaged pieces download again.
+        Assert.True(TorrentControlRules.CanRecheck(Torrent("completed")));
+        // Not twice: a repair runs already.
+        Assert.False(TorrentControlRules.CanRecheck(Torrent("completed", repairing: true)));
+        Assert.False(TorrentControlRules.CanRecheck(Torrent("completed", repairing: true, checking: true)));
+        Assert.True(TorrentControlRules.CanAnnounce(Torrent("completed", repairing: true)));
         Assert.False(TorrentControlRules.CanRecheck(null));
         Assert.False(TorrentControlRules.CanRecheck(new JobDto { Id = Guid.NewGuid(), FileName = "a.zip", State = "paused", ReceivedBytes = 5 }));
     }

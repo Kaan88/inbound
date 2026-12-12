@@ -1269,10 +1269,22 @@ by `jobId` except `torrent.inspect` and `torrent.add`.
   torrent not on the engine is checked when it next starts (`job.torrent.recheckPending`, cleared once the engine says
   the check is queued; an older engine leaves it set). A seeding torrent is checked without downloading anything into
   its files; if pieces are damaged or missing, seeding stops with "Seeding stopped: the file check found damaged or
-  missing pieces". Refused, in words: no file list yet, nothing of it on disk, a finished torrent that isn't seeding
-  (start seeding it first), or while its files get their names.
+  missing pieces". Refused, in words: no file list yet, nothing of it on disk, or while its files get their names.
+- T2, repair: `torrent.recheck` on a finished torrent that is not on the engine (not seeding, or its seeding held by
+  the phone's rules) repairs it: the torrent goes back on the engine, every piece is checked and the damaged or missing
+  ones are downloaded again into the finished files. The job stays `completed` (no completion action runs again) and
+  takes no download slot. While it runs, `job.torrent.repairing` is true, `job.torrent.checking` is true during the
+  check, `job.torrent.repairDownloadRate` is the repair's download rate in bytes/s (0 otherwise), and the job's
+  `statusNote` reads "Repairing: checking the files", "Repairing: downloading damaged pieces (N%)" or "Repairing:
+  finishing". It seeds afterwards when it was seeding before, or when its seeding had stopped over the damage; a
+  repair that fails leaves a `statusNote` starting "Repair stopped:". `torrent.seed` off stops a repair (and it does
+  not seed afterwards); `torrent.seed` on during a repair answers ok and seeds once the repair is done. A second
+  `torrent.recheck` is refused with "The torrent is being repaired."; with torrents allowed on Wi-Fi only and no Wi-Fi,
+  with "Torrents download only on Wi-Fi, so the repair waits for Wi-Fi. Try again then." Removal, Stop All, a queue's
+  stop and turning torrents off stop a repair too. The fields are additive: an older client ignores them and shows the
+  job as completed; an older Host refuses the recheck of a finished torrent that isn't seeding ("A finished torrent's files are checked while it seeds. Start seeding it, then check it.").
 - T3, `torrent.announce` `{jobId}` → `torrent.actionResult`: asks the trackers (and the DHT when on) for peers now.
-  Refused for a torrent that isn't running (paused, queued, finished and not seeding). `torrent.trackers` rows carry
+  Refused for a torrent that isn't running (paused, queued, finished and neither seeding nor being repaired). `torrent.trackers` rows carry
   `nextAnnounce` (seconds; -1 when none is due).
 - T3, `torrent.details` `{jobId}` → `torrent.detailsResult`: always `source` (`magnet` or `file`), `infoHash`,
   `addedAt`, `destinationDirectory`, `options`; while `running`, also `infoHashV2`, `private`, `pieceCount`,

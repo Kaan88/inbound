@@ -59,6 +59,12 @@ public sealed class FakeTorrentEngine : ITorrentEngine
     /// <summary>Its <c>add</c> ignores <c>recheck</c> and does not answer <c>recheckQueued</c>, as a 0.3 worker (tests).</summary>
     public bool IgnoresAddRecheck { get; init; }
 
+    /// <summary>Its <c>add</c> ignores <c>repair</c> and does not answer <c>repairQueued</c>, as a worker older than 0.4.1-t3 (tests).</summary>
+    public bool IgnoresAddRepair { get; init; }
+
+    /// <summary>Bytes a repair's check finds damaged, which it then downloads again (tests).</summary>
+    public long RepairDamage { get; set; } = FakeFileSize / 4;
+
     /// <summary>DHT nodes its <c>stats</c> reports.</summary>
     public long DhtNodes { get; set; } = 42;
 
@@ -124,7 +130,9 @@ public sealed class FakeTorrentEngine : ITorrentEngine
                     if (string.IsNullOrEmpty(arguments["savePath"]?.GetValue<string>())) throw new TorrentCommandException(command, "missing savePath");
                     // A finalized torrent (added back to seed) has all of its data.
                     var complete = arguments["finalized"]?.GetValue<bool>() == true;
-                    _torrents[id] = (complete ? FakeFileSize : 0, arguments["paused"]?.GetValue<bool>() == true, arguments["seed"]?.GetValue<bool>() == true);
+                    // repair (0.4.1-t3): the check finds some pieces damaged, and they download again.
+                    var repair = complete && arguments["repair"]?.GetValue<bool>() == true && !IgnoresAddRepair;
+                    _torrents[id] = (complete ? FakeFileSize - (repair ? RepairDamage : 0) : 0, arguments["paused"]?.GetValue<bool>() == true, arguments["seed"]?.GetValue<bool>() == true);
                     _adds.Add(arguments.DeepClone().AsObject());
                     // Several files sit in a folder named after the torrent, joined with '\' as libtorrent does on Windows.
                     var files = FilesPerTorrent <= 1
@@ -145,6 +153,11 @@ public sealed class FakeTorrentEngine : ITorrentEngine
                         _torrents[id] = _torrents[id] with { Paused = true };
                     }
                     Emit(metadata);
+                    if (repair)
+                    {
+                        Emit(new JsonObject { ["event"] = "repairChecked", ["id"] = id, ["done"] = _torrents[id].Done, ["wanted"] = FakeFileSize });
+                        return Task.FromResult(new JsonObject { ["event"] = "reply", ["ok"] = true, ["recheckQueued"] = true, ["repairQueued"] = true });
+                    }
                     // A 0.4 worker says it queued the check asked for with the add; a 0.3 one ignored the field.
                     if (arguments["recheck"]?.GetValue<bool>() == true && !IgnoresAddRecheck)
                         return Task.FromResult(new JsonObject { ["event"] = "reply", ["ok"] = true, ["recheckQueued"] = true });

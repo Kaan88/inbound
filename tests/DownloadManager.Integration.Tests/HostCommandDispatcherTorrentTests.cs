@@ -18,7 +18,8 @@ public sealed partial class HostCommandDispatcherTests
     private TorrentWorkerSupervisor? _torrentSupervisor;
 
     private async Task<DownloadManagerService> TorrentServiceAsync(bool enabled = true, int filesPerTorrent = 1, Task? holdSeedAdds = null, string? singleFileName = null,
-        IReadOnlySet<string>? lacks = null, Action<AppSettings>? settings = null, bool ignoresAddRecheck = false, TimeProvider? timeProvider = null)
+        IReadOnlySet<string>? lacks = null, Action<AppSettings>? settings = null, bool ignoresAddRecheck = false, TimeProvider? timeProvider = null,
+        bool ignoresAddRepair = false)
     {
         var saved = new AppSettings { TorrentsEnabled = enabled };
         settings?.Invoke(saved);
@@ -28,7 +29,7 @@ public sealed partial class HostCommandDispatcherTests
         _engine = new HttpDownloadEngine(new EngineOptions { MaxAttempts = 1, AllowLocalNetwork = true }, checkpoints: checkpoints);
         var supervisor = new TorrentWorkerSupervisor(() =>
         {
-            var worker = new FakeTorrentEngine { FilesPerTorrent = filesPerTorrent, HoldSeedAdds = holdSeedAdds, SingleFileName = singleFileName, Lacks = lacks ?? new HashSet<string>(), IgnoresAddRecheck = ignoresAddRecheck };
+            var worker = new FakeTorrentEngine { FilesPerTorrent = filesPerTorrent, HoldSeedAdds = holdSeedAdds, SingleFileName = singleFileName, Lacks = lacks ?? new HashSet<string>(), IgnoresAddRecheck = ignoresAddRecheck, IgnoresAddRepair = ignoresAddRepair };
             lock (_torrentWorkers) _torrentWorkers.Add(worker);
             return worker;
         }, new TorrentSupervisorOptions { DrainDelay = TimeSpan.FromMilliseconds(100) });

@@ -35,7 +35,7 @@
   import type { TorrentFilesResult } from '../lib/types';
   import TorrentChooseFiles from './TorrentChooseFiles.svelte';
   import { hasTorrentControls, mayRun, seedSaid, seedTargets } from '../lib/torrentDetails';
-  import { announceSaid, canAnnounce, canRecheck, recheckSaid } from '../lib/torrentControls';
+  import { announceSaid, canAnnounce, canRecheck, recheckRepairs, recheckSaid } from '../lib/torrentControls';
   import { watchTorrents } from '../lib/torrentWatch.svelte';
   import { everyWhileVisible } from '../lib/ticker';
   import { infoJob, infoKey, infoMinWidth, infoOn, infoReserved } from '../lib/torrentInfo';
@@ -514,7 +514,7 @@
     const targets = selectedJobs.filter(canRecheck);
     let ok = 0;
     for (const job of targets) if (await store.attempt('torrent.recheck', { jobId: job.id })) ok++;
-    if (ok) store.toast(targets.length === 1 ? recheckSaid(mayRun(targets[0])) : `A check of the files was asked for ${ok} torrents.`);
+    if (ok) store.toast(targets.length === 1 ? recheckSaid(mayRun(targets[0]), recheckRepairs(targets[0])) : `A check of the files was asked for ${ok} torrents.`);
   }
 
   /** T3: Announce Now for every selected torrent that runs. */

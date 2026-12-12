@@ -126,6 +126,8 @@ export function torrentStatusText(job: Pick<Job, 'state' | 'torrent'> & { failur
   if (torrent.checking) return 'Checking files';
   // T2: a finished torrent shared with other peers.
   if (torrent.seeding) return seedingStatus(torrent);
+  // T2: a finished torrent whose damaged pieces download again; the row's note says how far.
+  if (torrent.repairing && job.state === 'completed') return 'Repairing';
   if (!isActive(job)) return null;
   const peers = peersText(torrent.peers);
   return torrent.hasMetadata ? `Downloading · ${peers}` : `Getting file list · ${peers}`;

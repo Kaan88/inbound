@@ -75,6 +75,14 @@ public sealed class TorrentJobInfo
     [JsonIgnore] public double UploadRate { get; set; }
     /// <summary>T3: the state the worker reported last while the torrent was on it (<c>checking</c>, ...); null otherwise.</summary>
     [JsonIgnore] public string? WorkerState { get; set; }
+    /// <summary>T2 repair: the files are checked in full and the damaged or missing pieces downloaded again. Not saved: a
+    /// repair that a restart stopped is asked for again.</summary>
+    [JsonIgnore] public bool Repairing { get; set; }
+    /// <summary>The repair's check is done: <see cref="RepairDone"/> of <see cref="RepairWanted"/> bytes are good now.</summary>
+    [JsonIgnore] public bool RepairChecked { get; set; }
+    [JsonIgnore] public long RepairDone { get; set; }
+    [JsonIgnore] public long RepairWanted { get; set; }
+    [JsonIgnore] public double RepairRate { get; set; }
 
     /// <summary>Uploaded against what was downloaded (the wanted size).</summary>
     [JsonIgnore] public double Ratio => WantedBytes > 0 ? (double)Uploaded / WantedBytes : 0;
@@ -267,6 +275,25 @@ public interface ITorrentJobSink
 
     /// <summary>T3: the state the worker reported last (<c>checking</c>, <c>downloading</c>, <c>seeding</c>, ...).</summary>
     void TorrentStateChanged(Guid jobId, string state) { }
+
+    /// <summary>T2 repair: how a repair stands (its full file check, then the damaged pieces downloading).</summary>
+    void RepairProgress(Guid jobId, TorrentRepairProgress progress) { }
+
+    /// <summary>T2 repair: the repair ended and the torrent left the worker (its resume data saved).</summary>
+    Task RepairEndedAsync(Guid jobId, TorrentRepairEnd end, string message) => Task.CompletedTask;
+}
+
+/// <summary>T2 repair: <see cref="FilesChecked"/> once the full check is done; <see cref="Done"/> of <see cref="Wanted"/>
+/// bytes are good (after the check, the rest is what is downloaded again).</summary>
+public sealed record TorrentRepairProgress(bool FilesChecked, long Done, long Wanted, double DownloadRate);
+
+public enum TorrentRepairEnd
+{
+    /// <summary>Every wanted piece is good again.</summary>
+    Repaired,
+    /// <summary>The user (or Stop All, a removal or turning torrents off) stopped it.</summary>
+    Stopped,
+    Failed,
 }
 
 public enum TorrentSeedingEnd
@@ -411,6 +438,18 @@ public interface ITorrentDownloadEngine : IDownloadEngine
 
     /// <summary>T2: what the worker reported of its listening since the Host started.</summary>
     TorrentNetworkStatus Network { get; }
+
+    /// <summary>
+    /// T2 repair: puts a completed, finalized torrent that is not seeding on the worker to check its files in full and
+    /// download the damaged or missing pieces into them. Null when it started (or already repairs), else why not. The end
+    /// comes through <see cref="ITorrentJobSink.RepairEndedAsync"/>.
+    /// </summary>
+    Task<string?> StartRepairAsync(DownloadJob job, CancellationToken cancellationToken);
+
+    /// <summary>Stops the job's repair (its resume data saved) and takes it off the worker; nothing when it does not repair.</summary>
+    Task StopRepairAsync(Guid jobId);
+
+    bool IsRepairing(Guid jobId);
 
     /// <summary>T3: checks the pieces on disk of the job's torrent again, while it is on the worker.</summary>
     Task<TorrentActionReply> RecheckAsync(Guid jobId, CancellationToken cancellationToken);

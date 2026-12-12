@@ -12,7 +12,7 @@
   import TorrentSwarmPanel from '../components/TorrentSwarmPanel.svelte';
   import { canStartSeeding, canStopSeeding, hasTorrentControls, mayRun, seedGoalText, seedSaid, torrentTabs } from '../lib/torrentDetails';
   import { knownListenPort, saveToText, seedGoalLine } from '../lib/torrentList';
-  import { announceSaid, canAnnounce, canRecheck, recheckSaid } from '../lib/torrentControls';
+  import { announceSaid, canAnnounce, canRecheck, recheckRepairs, recheckSaid } from '../lib/torrentControls';
   import { cantTell, routeOf } from '../lib/addlines';
   import {
     addressLabel, barValue, completedSize, detailRows, failureLabel, failureText, hasOwnAddress, heading, mergeSegments, noFileText, noticeText,
@@ -86,7 +86,8 @@
   // T3: check the files on disk again, or ask the trackers for peers now. The Host says why when it can't.
   async function recheck() {
     const running = !!job && mayRun(job);
-    if (await run('torrent.recheck')) store.toast(recheckSaid(running));
+    const repairs = !!job && recheckRepairs(job);
+    if (await run('torrent.recheck')) store.toast(recheckSaid(running, repairs));
   }
 
   async function announce() {
@@ -486,7 +487,7 @@
       {#if canStartSeeding(job)}<button class="btn" disabled={!connected || working} onclick={() => void seed(true)}>Start seeding</button>{/if}
       {#if canStopSeeding(job)}<button class="btn" disabled={!connected || working} onclick={() => void seed(false)}>Stop seeding</button>{/if}
       {#if job.torrent && controls}
-        <button class="btn" disabled={!connected || working || !canRecheck(job)} title="Check the files on disk again" onclick={() => void recheck()}>Force recheck</button>
+        <button class="btn" disabled={!connected || working || !canRecheck(job)} title="Check the files on disk again. A finished torrent that doesn't seed is repaired: its damaged pieces download again." onclick={() => void recheck()}>Force recheck</button>
         <button class="btn" disabled={!connected || working || !canAnnounce(job)} title="Ask the trackers for peers now" onclick={() => void announce()}>Announce now</button>
       {/if}
       {#if job.canCancel}<button class="btn" disabled={!connected || working} onclick={() => (dialog = 'cancel')}>Cancel</button>{/if}

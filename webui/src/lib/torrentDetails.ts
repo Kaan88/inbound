@@ -28,11 +28,12 @@ export function uploadRateText(rate: number | null | undefined): string {
 
 /** A finished torrent that isn't seeding can be seeded again (the Host checks the rest). */
 export function canStartSeeding(job: Pick<Job, 'torrent' | 'state'>): boolean {
-  return !!job.torrent && job.state === 'completed' && !job.torrent.seeding;
+  return !!job.torrent && job.state === 'completed' && !job.torrent.seeding && !job.torrent.repairing;
 }
 
+/** Stop seeding also stops a repair (T2): the torrent leaves the torrent program either way. */
 export function canStopSeeding(job: Pick<Job, 'torrent'>): boolean {
-  return job.torrent?.seeding === true;
+  return job.torrent?.seeding === true || job.torrent?.repairing === true;
 }
 
 /** The selected jobs Start seeding (on) or Stop seeding (off) acts on. */
@@ -103,7 +104,7 @@ export const swarmPollMs = 2000;
  */
 export function mayRun(job: Pick<Job, 'state' | 'torrent'>): boolean {
   if (!job.torrent) return false;
-  return job.torrent.seeding === true || ['connecting', 'downloading', 'verifying'].includes(job.state);
+  return job.torrent.seeding === true || job.torrent.repairing === true || ['connecting', 'downloading', 'verifying'].includes(job.state);
 }
 
 /** One ask now: the tab is shown, the page is visible, the server is reachable, the torrent may run and none is out. */

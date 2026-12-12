@@ -16,7 +16,8 @@ internal static class TorrentCommands
                torrent options <job-id> [--down BYTES/S] [--up BYTES/S] [--seed-goal global|never|ratio:N|hours:N]
                                [--sequential on|off]      (0 removes a limit; no flags shows the options)
                torrent recheck | announce | details <job-id>
-               torrent seed <job-id> on|off
+                               (recheck repairs a finished torrent that doesn't seed)
+               torrent seed <job-id> on|off       (off also stops a repair)
                torrent peers | trackers | pieces <job-id>
                torrent network
         """;

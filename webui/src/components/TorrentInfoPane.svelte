@@ -140,7 +140,7 @@
     </dl>
     <div class="mt-3 flex flex-wrap gap-1.5">
       {#if magnet}<button class="btn h-7 py-0 text-[12px]" onclick={() => void copy(magnet ?? '', 'Magnet link copied.')}>Copy Magnet Link</button>{/if}
-      {#if canRecheck(job)}<button class="btn h-7 py-0 text-[12px]" disabled={!connected} title="Check the torrent's files on disk again" onclick={onrecheck}>Force Recheck</button>{/if}
+      {#if canRecheck(job)}<button class="btn h-7 py-0 text-[12px]" disabled={!connected} title="Check the torrent's files on disk again. A finished torrent that doesn't seed is repaired: its damaged pieces download again." onclick={onrecheck}>Force Recheck</button>{/if}
       <button class="btn h-7 py-0 text-[12px]" title="Open Progress Details: files, peers, trackers, pieces and options" onclick={onmore}>More details…</button>
     </div>
   </div>

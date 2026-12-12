@@ -510,7 +510,9 @@ export function jobView(job: Job, set?: ArchiveSet, goal: SeedGoal = seedGoalOf(
   const total = job.totalBytes && job.totalBytes > 0 ? job.totalBytes : job.receivedBytes;
   // T2: a seeding torrent's rate is what it sends.
   const seeding = job.torrent?.seeding === true;
-  const rate = seeding ? job.torrent?.uploadRate ?? 0 : job.bytesPerSecond ?? 0;
+  // T2: a finished torrent being repaired shows what it downloads again.
+  const repairing = job.torrent?.repairing === true && job.state === 'completed';
+  const rate = seeding ? job.torrent?.uploadRate ?? 0 : repairing ? job.torrent?.repairDownloadRate ?? 0 : job.bytesPerSecond ?? 0;
   const eta = timeSpanSeconds(job.estimatedRemaining);
   const p = percent(job) ?? 0;
   const note = jobNote(job);
