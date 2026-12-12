@@ -10,7 +10,7 @@ a frame above 32 MiB and close the stream. Binary values (`.torrent` files, resu
 
 ## Lifecycle
 
-- The worker sends `hello` first: `{"event":"hello","protocol":1,"worker":"0.1.0-t0","libtorrent":"2.1.2.0"}`.
+- The worker sends `hello` first: `{"event":"hello","protocol":1,"worker":"0.1.0-t0","libtorrent":"2.1.3.0"}`.
 - It starts quiet: no listen socket, no DHT, LSD, UPnP or NAT-PMP until `setListen`.
 - With no torrent it sleeps on a condition variable: no timer runs. With torrents it wakes for commands, libtorrent's
   alert notification, the progress interval and a 5-minute resume checkpoint.

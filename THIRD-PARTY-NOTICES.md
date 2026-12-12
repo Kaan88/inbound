@@ -9,7 +9,7 @@ licence text is. Inbound's own licence is in `LICENSE`.
 | Component | Version | Licence | Where | Licence text |
 | --- | --- | --- | --- | --- |
 | 7-Zip, by Igor Pavlov | 26.04 | GNU LGPL 2.1 or later, with the unRAR licence restriction for its RAR decoder | Setup and the update zip (`tools\7-Zip`), the Docker image (`/app/tools/7-Zip`): extracting archives | `tools/7-Zip/License.txt`; source at https://www.7-zip.org |
-| libtorrent, by Arvid Norberg and contributors | 2.1.2 | BSD-3-Clause (with Zlib, BSL-1.0, APSL-2.0 and BSD-4-Clause parts) | built into `inbound-torrent` (the torrent worker) | https://github.com/arvidn/libtorrent/blob/v2.1.2/LICENSE |
+| libtorrent, by Arvid Norberg and contributors | 2.1.3 | BSD-3-Clause (with Zlib, BSL-1.0, APSL-2.0 and BSD-4-Clause parts) | built into `inbound-torrent` (the torrent worker) | https://github.com/arvidn/libtorrent/blob/v2.1.3/LICENSE |
 | Boost (the libtorrent dependencies: Asio, JSON and others) | as pinned by the vcpkg baseline in `native/torrent-worker` | Boost Software License 1.0 | built into `inbound-torrent` | https://www.boost.org/LICENSE_1_0.txt |
 | OpenSSL | as pinned by the vcpkg baseline in `native/torrent-worker` | Apache License 2.0 | built into `inbound-torrent` (encrypted torrent connections) | https://www.openssl.org/source/license.html |
 | .NET runtime and ASP.NET Core, by Microsoft and the .NET Foundation | 10.0 | MIT | every program (self-contained where it is published that way), the Docker base image | https://github.com/dotnet/runtime/blob/main/LICENSE.TXT |
