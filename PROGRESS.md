@@ -58,7 +58,7 @@ rounds (round 1: 3 high, 4 medium; round 2: 1 medium; round 3: 1 medium; all fix
   pre-release (the workflow ignores a normal release, so it never becomes the desktop app's latest), or repin after a
   phone test. Once all three match, the push build is the real release APK (debug-signed).
 - **Signing:** a by-hand run from main with `release_signing` ticked; a separate `sign` job on a fresh runner signs
-  the build with `release-apk.py`; the build job names no secret. Secrets to add (not added): 
+  the build with `release-apk.py`; the build job names no secret. Secrets added as repository secrets 2026-12-13 (owner: "release needs android secrets added"), from `Downloads\secrets\inbound-android-release.jks` and `.pass`: 
   `ANDROID_RELEASE_KEYSTORE_BASE64` (the PKCS12 keystore, base64) and `ANDROID_RELEASE_KEYSTORE_PASSWORD`. The signed
   APK is a run artifact kept one day; nothing is published and android-latest is untouched. Suggested, his setting: a
   GitHub environment holding the two secrets, limited to main.
