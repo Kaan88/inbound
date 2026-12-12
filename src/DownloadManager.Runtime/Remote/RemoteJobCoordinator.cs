@@ -1084,10 +1084,10 @@ public sealed partial class RemoteJobCoordinator : IAsyncDisposable
     }
 
     /// <summary>
-    /// Ends a failure or a wait on the user. A known item is simply looked at again; the only thing
-    /// that gets submitted again is an input that isn't on the account, after the same checks as the
-    /// first time. Lifts the account's stop on creating items, if a quota error caused one, and any
-    /// rate limit hold: the user can always ask for one more look, and hear the answer.
+    /// Ends a failure or a wait on the user. A known item is simply looked at again; what gets
+    /// submitted again is an input that isn't on the account, or one whose item failed on the
+    /// provider (AUDIT.Q2), after the same checks as the first time. Nothing is ever removed. Lifts
+    /// the account's stop on creating items, if a quota error caused one, and any rate limit hold: the user can always ask for one more look, and hear the answer.
     /// </summary>
     public async Task<RemoteActionResult> RetryAsync(Guid id, string? linkPassword = null, bool? approveUncached = null, CancellationToken cancellationToken = default)
     {
@@ -1107,9 +1107,16 @@ public sealed partial class RemoteJobCoordinator : IAsyncDisposable
 
             var gone = record.FailureKind == RemoteFailureKind.NotFound;
             var canSubmit = record.ProtectedInput is not null || record.ProtectedTorrent is not null;
-            var submitsAgain = canSubmit && (record.ItemId is null || gone);
-            // The item failed on the provider, and a better one under the same hash may exist by now.
-            // Something submitted can be looked for again by its hash, and absent then is absent.
+            // AUDIT.Q2: the provider reported this item failed. Looking it up by its hash again would only find the
+            // same failure, so the input is sent again, after the same checks as the first time: a better item
+            // under the same hash is still taken if the account has one by now. The failed item stays on the
+            // account untouched, and is remembered so its coming back as the answer can be told.
+            var providerFailed = canSubmit && !gone && record.PredictedHash is not null && record.ItemId is not null &&
+                                 record.FailureKind == RemoteFailureKind.Rejected && record.Stage == RemoteStage.Failed;
+            var submitsAgain = canSubmit && (record.ItemId is null || gone || providerFailed);
+            // Failed for another reason after the provider had it, such as the downloads not being created. A
+            // better item under the same hash may exist by now. Something submitted can be looked for again by
+            // its hash, and absent then is absent.
             var looksByHash = canSubmit && !submitsAgain && record.PredictedHash is not null && record.FailureKind == RemoteFailureKind.Rejected;
             var keptItem = submitsAgain || looksByHash ? null : record.ItemId;
             // Its item may have been added again as another job since this one failed, and that one brings its files.
@@ -1123,6 +1130,10 @@ public sealed partial class RemoteJobCoordinator : IAsyncDisposable
             {
                 State = submitsAgain ? RemoteJobState.Intended : RemoteJobState.Waiting,
                 ItemId = keptItem,
+                // A resend that failed before the provider gave an item (hoster down, a refused submit, the daily
+                // limit) keeps the failed item to pass over, so the next retry sends again instead of adopting it.
+                RetriedFailedItemId = providerFailed ? record.ItemId : record.ItemId is null && !gone ? record.RetriedFailedItemId : null,
+                Stage = providerFailed ? null : record.Stage,
                 ProtectedLinkPassword = password ?? record.ProtectedLinkPassword,
                 ApprovedUncached = approveUncached ?? record.ApprovedUncached,
                 ApprovalNeeded = false,
