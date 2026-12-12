@@ -308,7 +308,8 @@ jobs:
           mkdir -p "$tools"
           curl -sSfL -o "$tools/cmake.zip" "https://github.com/Kitware/CMake/releases/download/v$CMAKE_VERSION/cmake-$CMAKE_VERSION-windows-x86_64.zip"
           echo "$CMAKE_ZIP_SHA256  $tools/cmake.zip" | sha256sum -c -
-          unzip -q "$tools/cmake.zip" -d "$tools"
+          # Git Bash has no unzip on the runner.
+          pwsh -NoProfile -Command "Expand-Archive -LiteralPath '$(cygpath -w "$tools/cmake.zip")' -DestinationPath '$(cygpath -w "$tools")'"
           export PATH="$tools/cmake-$CMAKE_VERSION-windows-x86_64/bin:$PATH"
           cmake --version | grep -F "cmake version $CMAKE_VERSION"
           export INBOUND_VCPKG_ROOT="$vcpkg"
