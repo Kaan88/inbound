@@ -1,5 +1,25 @@
 # Progress - session handoff
 
+## Android UI audit F07, copy exact values on Details, 2026-12-12 (branch `android-motion-fixes`, not merged)
+
+Owner approved the mockup `docs/plans/android-mockups/f-copy-values.html` ("yep", 2026-12-12; notes in `f-copy-values-notes.md`).
+PNGs of it are not rendered yet (no browser in that session).
+
+- A long-press on Details' title or a line of its list copies the exact value; the line stays short (f1, f4). Same on a
+  torrent's title and Overview lines. `CopyValues` (Mobile) decides the text: Saved to the full folder on the Host (root
+  kept, trailing separator dropped), From the whole address unless hidden (then the site), Added the local time to the
+  second plus the browser or magnet/torrent file, other lines as shown. An empty value copies nothing.
+- Android 13+ shows the system preview and the app says nothing (f2); 12 and older get a 2 s snackbar ("Full path copied", f3).
+- The address is marked sensitive so the 13+ preview masks it; the existing Copy address / Copy magnet link menus now do too.
+- While pressed the line or title is held in the secondary container colour with its text colour (f1, f4).
+- A paired PC's Saved to line shows its whole folder part by part ("D: / Downloads / Disc images", f5).
+- TalkBack: the long-press action is renamed "Copy".
+- Tests: `CopyValuesTests` (Mobile), all Mobile tests pass, also under TZ=Pacific/Auckland. Fable review: one compile error
+  (duplicate local) and the mediums (pressed colour per mockup, sensitive clip, empty value wiping the clipboard) fixed.
+- Not done: the Android project was not compiled here (no Android SDK) and nothing was tried on a phone. Open for the owner:
+  the copied time has no zone offset (the approved example has none); TalkBack lists Copy as the long-press action rather
+  than a separate custom action.
+
 ## Android UI audit follow-ups F03 and F05, 2026-12-12 (branch `android-motion-fixes`, not merged)
 
 Owner, 2026-12-12: Android work back on ("yes, along with other android items. mockups should be in the repo. adhere."),

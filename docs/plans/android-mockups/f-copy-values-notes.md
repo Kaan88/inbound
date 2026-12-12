@@ -21,6 +21,8 @@ Draft for the owner's approval, 2026-12-12. Mockup: `f-copy-values.html` (#f1 to
 | Added | the exact local time with seconds, then the source ("2026-12-12 14:01:37, from Chrome") | Time added copied |
 | Network | the text as shown | Network copied |
 
+A line with nothing behind it (a Host that sent no folder) copies nothing and says nothing. The whole address is marked sensitive, so Android 13+ masks it in its preview (the "Copy address" and "Copy magnet link" menus do the same). A paired PC's Saved to line shows its whole folder part by part, keeping its root ("D: / Downloads / Disc images", "/ srv / media").
+
 Torrent details: the Overview lines (Seeds, Peers, Ratio, Pieces, Saved to, Network, Added) work the same way, each copying its exact value.
 
 ## Accessibility

@@ -46,7 +46,7 @@ public sealed class CopyValuesTests
     public void From_copies_the_whole_address_unless_it_is_hidden()
     {
         var j = Job();
-        Assert.Equal(new CopyValue(j.Url, "Address copied"), Copy(j, "From"));
+        Assert.Equal(new CopyValue(j.Url, "Address copied", Sensitive: true), Copy(j, "From"));
         j.AddressHidden = true;
         Assert.Equal(new CopyValue("releases.example.org", "Site copied"), Copy(j, "From"));
     }
@@ -78,8 +78,51 @@ public sealed class CopyValuesTests
     [InlineData(@"D:\", @"D:\")]
     [InlineData(@"D:\Downloads\", @"D:\Downloads")]
     [InlineData("/srv/media//", "/srv/media")]
+    [InlineData("//", "/")]
+    [InlineData("D:/", "D:/")]
+    [InlineData("D:", "D:")]
+    [InlineData(@"\\nas\share\", @"\\nas\share")]
     public void A_folder_loses_its_trailing_separator_but_a_root_keeps_it(string path, string copied) =>
         Assert.Equal(copied, CopyValues.Folder(path, "x").Text);
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    public void An_empty_folder_and_line_copies_nothing(string path) =>
+        Assert.True(CopyValues.Folder(path, "").IsEmpty);
+
+    [Fact]
+    public void Only_the_address_is_marked_sensitive()
+    {
+        var j = Job();
+        Assert.True(Copy(j, "From").Sensitive);
+        Assert.False(Copy(j, "Saved to").Sensitive);
+        j.AddressHidden = true;
+        Assert.False(Copy(j, "From").Sensitive);
+    }
+
+    [Fact]
+    public void An_empty_address_copies_the_site_as_shown()
+    {
+        var j = Job();
+        j.Url = "";
+        Assert.Equal("Site copied", CopyValues.Detail(new InfoLine("From", "releases.example.org"), j).Copied);
+    }
+
+    [Fact]
+    public void The_exact_time_is_in_the_given_zone_to_the_second()
+    {
+        var istanbul = TimeZoneInfo.CreateCustomTimeZone("UTC+3", TimeSpan.FromHours(3), "UTC+3", "UTC+3");
+        Assert.Equal("2026-12-12 14:01:37", CopyValues.Exact(new DateTimeOffset(2026, 12, 12, 11, 1, 37, TimeSpan.Zero), istanbul));
+    }
+
+    [Theory]
+    [InlineData(@"D:\Downloads\Disc images", "D: / Downloads / Disc images")]
+    [InlineData("/srv/media/", "/ srv / media")]
+    [InlineData(@"\\nas\share", @"\\nas / share")]
+    [InlineData("", "")]
+    public void A_paired_hosts_folder_is_shown_part_by_part_with_its_root(string path, string shown) =>
+        Assert.Equal(shown, DetailsInfo.PathParts(path));
 
     [Fact]
     public void Without_a_folder_from_the_host_the_line_is_copied_as_shown() =>
@@ -106,7 +149,10 @@ public sealed class CopyValuesTests
         Assert.Equal(new CopyValue(lines["Network"].Value, "Network copied"), CopyValues.Torrent(lines["Network"], job, details));
         Assert.Equal(lines["Ratio"].Value, CopyValues.Torrent(lines["Ratio"], job, details).Text);
 
-        // A Host that sent no details: the job's own folder and time.
+        // A Host that sent no details, or an empty folder in them: the job's own folder and time; a magnet by default.
+        Assert.Equal("/storage/emulated/0/Download/Inbound/Disc images", CopyValues.Torrent(new TorrentLine("Saved to", "x"), job, new TorrentDetailsResult { Ok = true }).Text);
+        job.Torrent = new TorrentDto();
+        Assert.EndsWith(", magnet", CopyValues.Torrent(new TorrentLine("Added", "x"), job, details).Text);
         Assert.Equal("/storage/emulated/0/Download/Inbound/Disc images", CopyValues.Torrent(new TorrentLine("Saved to", "x"), job, null).Text);
         Assert.StartsWith(job.CreatedAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture),
             CopyValues.Torrent(new TorrentLine("Added", "x"), job, new TorrentDetailsResult { Ok = true }).Text);

@@ -53,11 +53,14 @@ public static class DetailsInfo
         return lines;
     }
 
-    /// <summary>"D:\Downloads\Disc images" gives "D: / Downloads / Disc images"; "/srv/media" gives "srv / media".</summary>
+    /// <summary>"D:\Downloads\Disc images" gives "D: / Downloads / Disc images"; "/srv/media" gives "/ srv / media"; "\\nas\share" gives "\\nas / share".</summary>
     public static string PathParts(string? path)
     {
-        var parts = (path ?? "").Split(['/', '\\'], StringSplitOptions.RemoveEmptyEntries);
-        return parts.Length == 0 ? (path ?? "") : string.Join(" / ", parts);
+        var p = path ?? "";
+        var parts = p.Split(['/', '\\'], StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length == 0) return p;
+        var root = p.StartsWith(@"\\", StringComparison.Ordinal) ? @"\\" : p.StartsWith('/') ? "/ " : "";
+        return root + string.Join(" / ", parts);
     }
 
     private static string DestinationLabel(string? path, string? sharedDownloadFolder)

@@ -2,7 +2,7 @@
 
 ## UI audit 2026-12-07 fixes (F01 desktop/web/extension, F02, F04, F05 web)
 
-Done 2026-12-10 on branch `ui-audit-fixes` (see PROGRESS). Android follow-ups F03 (reduced-motion tab cross-fade race) and F05 Android (predictive back ignores `Motion.Reduced`): **built 2026-12-12 on branch `android-motion-fixes`, not merged** (owner: no merge before every piece of work is reviewed); Mobile tests and a Fable code review only, not tried on a phone with "Remove animations" on (see PROGRESS). Owner-decision proposals: F06 (settings search by task and scope) scrapped (owner, 2026-12-12); F07 (Android copy of read-only values) left with the Android work (owner, 2026-12-12: "leave android for now"); F08 (first-use flow) scrapped (owner, 2026-12-12).
+Done 2026-12-10 on branch `ui-audit-fixes` (see PROGRESS). Android follow-ups F03 (reduced-motion tab cross-fade race) and F05 Android (predictive back ignores `Motion.Reduced`): **built 2026-12-12 on branch `android-motion-fixes`, not merged** (owner: no merge before every piece of work is reviewed); Mobile tests and a Fable code review only, not tried on a phone with "Remove animations" on (see PROGRESS). Owner-decision proposals: F06 (settings search by task and scope) scrapped (owner, 2026-12-12); F07 (Android copy of read-only values): mockup `docs/plans/android-mockups/f-copy-values.html` approved (owner, 2026-12-12: "yep"), **built 2026-12-12 on branch `android-motion-fixes`, not merged**; Mobile tests and a Fable code review only, the Android project not compiled here and not tried on a phone; F08 (first-use flow) scrapped (owner, 2026-12-12).
 
 ## Current Android roadmap
 

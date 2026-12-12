@@ -5,7 +5,12 @@ using DownloadManager.Mobile.Torrents;
 namespace DownloadManager.Mobile;
 
 /// <summary>What a long-press copies (F07): the exact value behind a shortened line, and the words Android 12 and older show for it.</summary>
-public sealed record CopyValue(string Text, string Copied);
+/// <param name="Sensitive">The text may hold a secret (an address with a token): Android 13+ masks it in its preview.</param>
+public sealed record CopyValue(string Text, string Copied, bool Sensitive = false)
+{
+    /// <summary>Nothing to copy: the press does nothing, so the clipboard is not wiped.</summary>
+    public bool IsEmpty => string.IsNullOrWhiteSpace(Text);
+}
 
 /// <summary>
 /// F07 (UI audit 2026-12-07, mockup f-copy-values.html): a long-press on Details' title or on a line of its list copies the exact
@@ -26,7 +31,7 @@ public static class CopyValues
     public static CopyValue Detail(InfoLine line, JobDto job) => line.Label switch
     {
         // A hidden address stays hidden: the site, as the line shows it.
-        "From" => job.AddressHidden || string.IsNullOrWhiteSpace(job.Url) ? new(line.Value, "Site copied") : new(job.Url, "Address copied"),
+        "From" => job.AddressHidden || string.IsNullOrWhiteSpace(job.Url) ? new(line.Value, "Site copied") : new(job.Url, "Address copied", Sensitive: true),
         "Saved to" => Folder(job.DestinationDirectory, line.Value),
         "Queue" => new(line.Value, "Queue name copied"),
         "Added" => new(Exact(job.CreatedAt) + (DetailsInfo.BrowserName(job.Source) is { } b ? ", from " + b : ""), "Time added copied"),
@@ -43,7 +48,9 @@ public static class CopyValues
     };
 
     /// <summary>"2026-12-12 14:01:37": the local time to the second.</summary>
-    public static string Exact(DateTimeOffset at) => at.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
+    /// <param name="zone">The phone's own zone when null (as the line shows it).</param>
+    public static string Exact(DateTimeOffset at, TimeZoneInfo? zone = null) =>
+        TimeZoneInfo.ConvertTime(at, zone ?? TimeZoneInfo.Local).ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
 
     /// <summary>The whole folder on the Host that holds the file, as that machine writes it; the line's words when the Host gave none.</summary>
     public static CopyValue Folder(string? path, string shown)

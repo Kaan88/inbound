@@ -80,7 +80,7 @@ internal sealed class TorrentDetailsScreen
         Root.FindViewById<FrameLayout>(Resource.Id.td_tabs_slot)!.AddView(_tabs, new FrameLayout.LayoutParams(-1, -2));
         var title = Root.FindViewById<TextView>(Resource.Id.td_title)!;
         title.Text = row.Name;
-        LongCopy.Attach(activity, title, () => CopyValues.Title(_row.Name));
+        DetailsScreen.LongTitle(activity, title, () => CopyValues.Title(_row.Name));
 
         Root.FindViewById<View>(Resource.Id.td_back)!.Click += (_, _) => _activity.CloseRowPage(Root);
         Root.FindViewById<View>(Resource.Id.td_more)!.Click += (_, _) => ShowMenu(Root.FindViewById<View>(Resource.Id.td_more)!);
@@ -232,7 +232,7 @@ internal sealed class TorrentDetailsScreen
         if (menu.Menu!.Size() == 0) return;
         menu.MenuItemClick += (_, e) =>
         {
-            if (e.Item!.ItemId == 1) { Outside.CopyText(_activity, "Magnet link", _row.Job.Url); _activity.ShowMessage("Magnet link copied"); }
+            if (e.Item!.ItemId == 1) { Outside.CopyText(_activity, "Magnet link", _row.Job.Url, sensitive: true); _activity.ShowMessage("Magnet link copied"); }
             else _activity.ShowRowFolder(_row);
         };
         menu.Show();
@@ -376,8 +376,10 @@ internal sealed class TorrentDetailsScreen
         foreach (var line in lines)
         {
             var row = new LinearLayout(_activity) { Orientation = Orientation.Horizontal };
-            row.SetPadding(0, Dp(14), 0, Dp(14));
-            row.AddView(Label(line.Label, Resource.Attribute.colorOnSurfaceVariant), new LinearLayout.LayoutParams(Dp(96), -2));
+            // F07: the pressed shape reaches 12dp past the text on each side, so the row is widened by as much and padded back.
+            row.SetPadding(Dp(12), Dp(14), Dp(12), Dp(14));
+            var name = Label(line.Label, Resource.Attribute.colorOnSurfaceVariant);
+            row.AddView(name, new LinearLayout.LayoutParams(Dp(96), -2));
             var value = Label(line.Value, Resource.Attribute.colorOnSurface);
             // t4: a paired PC's long path stays on one line, cut in the middle like Add torrent's Save to.
             if (line.Label == "Saved to") { value.SetSingleLine(true); value.Ellipsize = Android.Text.TextUtils.TruncateAt.Middle; }
@@ -386,8 +388,8 @@ internal sealed class TorrentDetailsScreen
             // F07: the exact value, read when pressed (the line is updated in place while the torrent runs).
             var label = line.Label;
             LongCopy.Attach(_activity, row, () => CopyValues.Torrent(
-                new TorrentLine(label, _overview.FirstOrDefault(o => o.Label == label).Value?.Text ?? ""), _row.Job, _details));
-            _content.AddView(row);
+                new TorrentLine(label, _overview.FirstOrDefault(o => o.Label == label).Value?.Text ?? ""), _row.Job, _details), 14, name, value);
+            _content.AddView(row, new LinearLayout.LayoutParams(-1, -2) { LeftMargin = -Dp(12), RightMargin = -Dp(12) });
             _overview.Add((line.Label, value, row));
         }
     }

@@ -180,10 +180,19 @@ internal static class Outside
         catch (Android.Content.ActivityNotFoundException) { return false; }
     }
 
-    public static void CopyText(Context c, string label, string text)
+    /// <param name="sensitive">The text may hold a secret (an address with a token, a magnet with a passkey): Android 13+ masks it in its preview.</param>
+    public static void CopyText(Context c, string label, string text, bool sensitive = false)
     {
         var cm = (ClipboardManager)c.GetSystemService(Context.ClipboardService)!;
-        cm.PrimaryClip = ClipData.NewPlainText(label, text);
+        var clip = ClipData.NewPlainText(label, text)!;
+        if (sensitive && OperatingSystem.IsAndroidVersionAtLeast(33))
+        {
+            var extras = new Android.OS.PersistableBundle();
+            extras.PutBoolean("android.content.extra.IS_SENSITIVE", true);
+            clip.Description!.Extras = extras;
+        }
+
+        cm.PrimaryClip = clip;
     }
 
     public static string? ClipboardText(Context c)
@@ -363,22 +372,34 @@ internal sealed class RingSpinner : View
 }
 
 /// <summary>
-/// F07: a long-press copies a line's exact value. Below Android 13 a snackbar names it; from 13 on the system shows its own preview.
-/// TalkBack offers the same as a "Copy" action (the long-press action, renamed).
+/// F07: a long-press copies a line's exact value. Below Android 13 a 2 s snackbar names it; from 13 on the system shows its own preview.
+/// While pressed the line is held in the selection colour (mockups f1, f4). TalkBack offers the same as "Copy" (the long-press action,
+/// renamed).
 /// </summary>
 internal static class LongCopy
 {
-    public static void Attach(MainActivity activity, View view, Func<CopyValue> value)
+    /// <param name="radiusDp">The pressed shape's corners: 14 for a line of the list, 12 for the title.</param>
+    /// <param name="texts">Text drawn on the pressed shape: it takes the selection's own text colour while pressed.</param>
+    public static void Attach(MainActivity activity, View view, Func<CopyValue> value, float radiusDp, params Android.Widget.TextView[] texts)
     {
         view.LongClickable = true;
-        var tv = new Android.Util.TypedValue();
-        if (view.Background is null && activity.Theme!.ResolveAttribute(Android.Resource.Attribute.SelectableItemBackground, tv, true))
-            view.SetBackgroundResource(tv.ResourceId);
+        var pressed = new Android.Graphics.Drawables.GradientDrawable();
+        pressed.SetCornerRadius(Motion.Dp(activity, radiusDp));
+        pressed.SetColor(Motion.Attr(activity, Resource.Attribute.colorSecondaryContainer));
+        var states = new Android.Graphics.Drawables.StateListDrawable();
+        states.AddState([Android.Resource.Attribute.StatePressed], pressed);
+        states.AddState([], new Android.Graphics.Drawables.ColorDrawable(Android.Graphics.Color.Transparent));
+        view.Background = states;
+        var onSelected = Motion.Attr(activity, Resource.Attribute.colorOnSecondaryContainer);
+        foreach (var text in texts)
+            text.SetTextColor(new Android.Content.Res.ColorStateList([[Android.Resource.Attribute.StatePressed], []], [onSelected, text.CurrentTextColor]));
         view.LongClick += (_, e) =>
         {
             var v = value();
-            Outside.CopyText(activity, "Inbound", v.Text);
-            if (CopyValues.AppConfirms((int)Android.OS.Build.VERSION.SdkInt)) activity.ShowMessage(v.Copied);
+            // Nothing to copy (a Host that sent no folder): leave the clipboard alone and say nothing.
+            if (v.IsEmpty) { e.Handled = false; return; }
+            Outside.CopyText(activity, "Inbound", v.Text, v.Sensitive);
+            if (CopyValues.AppConfirms((int)Android.OS.Build.VERSION.SdkInt)) activity.ShowMessage(v.Copied, durationMs: 2000);
             e.Handled = true;
         };
         view.SetAccessibilityDelegate(new CopyDelegate());
