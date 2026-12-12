@@ -1269,13 +1269,17 @@ public sealed partial class DownloadManagerService
     /// <summary>
     /// A client sees a job's outcome as soon as it is decided, a moment before its run has finished saving it. An
     /// answer of "still running" to someone who was just told it failed would be wrong, so that moment is waited out.
+    /// A refresh of the address waits out a just-completed run too (hooks, completion actions, the slot), since it is
+    /// refused while the run is at work; Resume doesn't, as it has nothing to do for a completed job (CI.5 review).
     /// </summary>
-    private async Task WaitForEndedRunAsync(Guid id, CancellationToken cancellationToken)
+    private async Task WaitForEndedRunAsync(Guid id, CancellationToken cancellationToken, bool completedToo = false)
     {
         Task? runner;
         lock (_sync)
         {
-            runner = _jobs.TryGetValue(id, out var runtime) && runtime.Job.State is DownloadState.Failed or DownloadState.Cancelled or DownloadState.Paused
+            runner = _jobs.TryGetValue(id, out var runtime)
+                && (runtime.Job.State is DownloadState.Failed or DownloadState.Cancelled or DownloadState.Paused
+                    || (completedToo && runtime.Job.State == DownloadState.Completed))
                 ? runtime.Runner
                 : null;
         }
@@ -3917,7 +3921,7 @@ public sealed partial class DownloadManagerService
         if (caller is not null && CallerScope.DescribeAddress(newUrl) is { } addressError)
             return new JobActionResponse { Error = addressError, Job = GetJob(id) };
 
-        await WaitForEndedRunAsync(id, cancellationToken).ConfigureAwait(false);
+        await WaitForEndedRunAsync(id, cancellationToken, completedToo: true).ConfigureAwait(false);
         var addressAllowed = false;
         while (true)
         {

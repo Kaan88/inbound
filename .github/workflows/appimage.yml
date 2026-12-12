@@ -188,6 +188,14 @@ jobs:
           # A published release or a run by hand needs only the release, as before (an old one may have no public.pem).
           want=public.pem; [ "$GITHUB_EVENT_NAME" = push ] || want=""
           for i in $(seq 1 120); do
+            draft="$(gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json isDraft --jq '.isDraft' 2>/dev/null)" || draft=""
+            # A pushed tag attaches only to the draft: a re-pushed or moved tag must not replace a published release's
+            # files (windows.yml refuses that case too). Publishing builds and attaches again if that is wanted.
+            if [ "$GITHUB_EVENT_NAME" = push ] && [ "$draft" = false ]; then
+              echo "::notice::Release $TAG is already published; a pushed tag attaches only to a draft. Nothing was attached."
+              echo "ready=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
             names="$(gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' 2>/dev/null)" && \
               { [ -z "$want" ] || printf '%s\n' "$names" | grep -qxF "$want"; } && {
               echo "ready=true" >> "$GITHUB_OUTPUT"
