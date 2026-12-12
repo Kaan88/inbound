@@ -83,7 +83,7 @@ def main(argv):
         worker = "lib/arm64-v8a/libinbound-torrent.so"
         checks["only one packaged torrent worker, arm64"] = [n for n in names if n.endswith("/libinbound-torrent.so")] == [worker]
         checks["pinned torrent worker bytes"] = worker in names and hashlib.sha256(z.read(worker)).hexdigest() == (
-            "7258c4f920237e58ecb1be3d61d3bf20c52057012a57cbc98373777f56ce1565")
+            "624e36de43f665d01ccc6941a1f4e0da6a9443b4a9932cfbf9e640b3a1d46b46")
         checks["libtorrent license"] = "assets/licenses/libtorrent.txt" in names and b"Arvid Norberg" in z.read("assets/licenses/libtorrent.txt")
         checks["OpenSSL license"] = "assets/licenses/openssl.txt" in names and b"Apache License" in z.read("assets/licenses/openssl.txt")
         checks["Boost license"] = "assets/licenses/boost.txt" in names and b"Boost Software License" in z.read("assets/licenses/boost.txt")

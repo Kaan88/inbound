@@ -116,7 +116,7 @@
     <GetFileHash Files="$(InboundTorrentWorkerPath)" Algorithm="SHA256">
       <Output TaskParameter="Hash" PropertyName="_InboundTorrentWorkerActualSha256" />
     </GetFileHash>
-    <Error Condition="'$(_InboundTorrentWorkerActualSha256)' != '7258C4F920237E58ECB1BE3D61D3BF20C52057012A57CBC98373777F56CE1565'"
+    <Error Condition="'$(_InboundTorrentWorkerActualSha256)' != '624E36DE43F665D01CCC6941A1F4E0DA6A9443B4A9932CFBF9E640B3A1D46B46'"
            Text="Bundled Android torrent worker SHA-256 mismatch: $(_InboundTorrentWorkerActualSha256). See third_party/torrent-worker/SOURCE.md." />
   </Target>
 
