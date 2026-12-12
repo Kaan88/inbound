@@ -8,7 +8,8 @@ Branch `cli-remove-keeps-file`, not merged (waits on the owner's yes). Owner's c
   unfinished one's partial data goes unless `--keep-file` (kept for scripts that pass it), as Delete does in the window
   and the web UI (UI.B19). Both flags together exit 2. A finished download whose archive went after extraction never
   sends delete-file, so a new file at that path stays. The CLI reads the list first and sends one `job.remove` per
-  kind, data first, as the window does; an id the list doesn't have goes with the kept ones and the Host answers it.
+  kind, data first, as the window does. Several ids always go as a `jobIds` list, even in a removal of one, so an id
+  the list doesn't have is skipped as before (exit 0) rather than failing the command.
   `dm cancel` is unchanged. No IPC change.
 - Same race as the window and web UI, not new: a download that finishes between the list read and the removal is
   removed as unfinished, so its file goes. Closing it needs a Host-side "delete only if unfinished" on `job.remove`.
@@ -17,6 +18,11 @@ Branch `cli-remove-keeps-file`, not merged (waits on the owner's yes). Owner's c
   `CliRemoveTests` (Windows trait, real CLI and Host: finished file kept, `--delete-file` deletes it, both flags
   refused, a mixed remove deletes only the `.part`) are written and build, not run: no Windows here, and CI runs only
   the Linux part of Integration.
+- **Review (Fable, 2026-12-12), fixed:** a mixed remove with an id not on the list failed with "Job not found." (one id
+  went as `jobId`); the two-removal "ok" counted ids not on the list; the state test is now case-insensitive; the
+  Windows tests wait for the list instead of asserting at once. **Left:** the race above (a follow-up Host change);
+  the output differs between one and two removals (`ok: <id> <state>` or `ok: removed N downloads`); a mistyped flag
+  such as `--delete-files` is still ignored, and now that fails safe (file kept).
 
 ## Owner checks and decisions; docs brought up to date, 2026-12-12
 

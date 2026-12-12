@@ -593,15 +593,18 @@ internal static partial class Program
                 // AUDIT.Q1: a finished file stays unless --delete-file; an unfinished one's partial data goes unless
                 // --keep-file. Each kind is one Host operation, as Delete in the window does, data going first.
                 var snapshot = await client.SnapshotAsync().ConfigureAwait(false);
-                var batches = RemoveRules.Batches(ids.Select(id => id!.Value).ToList(), snapshot.Jobs, deleteFile, keep);
-                if (batches.Count == 1) return PrintAction(await RemoveBatchAsync(client, batches[0]).ConfigureAwait(false), json);
+                var given = ids.Select(id => id!.Value).Distinct().ToList();
+                var batches = RemoveRules.Batches(given, snapshot.Jobs, deleteFile, keep);
+                // Several ids always go as a list, which skips one the Host no longer has, even in a batch of one.
+                var asList = given.Count > 1;
+                if (batches.Count == 1) return PrintAction(await RemoveBatchAsync(client, batches[0], asList).ConfigureAwait(false), json);
 
                 var errors = new List<string>();
                 foreach (var batch in batches)
                 {
                     try
                     {
-                        var result = CliClient.Checked<JobActionResponse>(await RemoveBatchAsync(client, batch).ConfigureAwait(false));
+                        var result = CliClient.Checked<JobActionResponse>(await RemoveBatchAsync(client, batch, asList).ConfigureAwait(false));
                         if (!result.Ok) errors.Add(result.Error ?? "Some downloads could not be removed.");
                     }
                     catch (HostRefusedException ex) { errors.Add(ex.Message); }
@@ -610,7 +613,7 @@ internal static partial class Program
                 var combined = new JobActionResponse { Ok = errors.Count == 0, Error = errors.Count == 0 ? null : string.Join(Environment.NewLine, errors) };
                 if (json) PrintJson(combined);
                 else if (!combined.Ok) Console.Error.WriteLine($"failed: {combined.Error}");
-                else Console.WriteLine($"ok: removed {batches.Sum(batch => batch.Ids.Count)} downloads");
+                else Console.WriteLine($"ok: removed {given.Count(id => snapshot.Jobs.Any(job => job.Id == id))} downloads");
                 return combined.Ok ? 0 : 1;
             }
             case "pause-all":
@@ -829,8 +832,8 @@ internal static partial class Program
     }
 
     /// <summary>One job.remove: one id alone, several as one Host operation, as deleting a package does.</summary>
-    private static Task<IpcMessage> RemoveBatchAsync(CliClient client, (IReadOnlyList<Guid> Ids, bool DeleteFile) batch)
-        => client.RequestAsync(MessageTypes.JobRemove, batch.Ids.Count == 1
+    private static Task<IpcMessage> RemoveBatchAsync(CliClient client, (IReadOnlyList<Guid> Ids, bool DeleteFile) batch, bool asList)
+        => client.RequestAsync(MessageTypes.JobRemove, !asList && batch.Ids.Count == 1
             ? new JobActionRequest { JobId = batch.Ids[0], DeleteFile = batch.DeleteFile }
             : new JobActionRequest { JobIds = batch.Ids.ToList(), DeleteFile = batch.DeleteFile });
 

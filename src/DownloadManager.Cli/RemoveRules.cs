@@ -19,7 +19,7 @@ internal static class RemoveRules
     public static bool DeleteFileFor(JobDto? job, bool deleteFile, bool keepFile)
     {
         if (job is null || keepFile) return false;
-        if (job.State != "completed") return true;
+        if (!string.Equals(job.State, "completed", StringComparison.OrdinalIgnoreCase)) return true;
         return deleteFile && !job.FileRemovedAfterExtraction;
     }
 

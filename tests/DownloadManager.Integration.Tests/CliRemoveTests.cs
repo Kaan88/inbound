@@ -21,6 +21,8 @@ public sealed class CliRemoveRulesTests
         Assert.False(RemoveRules.DeleteFileFor(done, deleteFile: false, keepFile: false));
         Assert.True(RemoveRules.DeleteFileFor(done, deleteFile: true, keepFile: false));
         Assert.False(RemoveRules.DeleteFileFor(done, deleteFile: false, keepFile: true));
+        // A state word in other case is still finished, so the file isn't deleted by mistake.
+        Assert.False(RemoveRules.DeleteFileFor(Job("Completed"), deleteFile: false, keepFile: false));
     }
 
     [Theory]
@@ -93,12 +95,12 @@ public sealed class CliRemoveTests : IAsyncLifetime
 
         var plain = await host.RunCliAsync(null, "remove", kept.Id.ToString());
         Assert.True(plain.ExitCode == 0, plain.All);
-        Assert.DoesNotContain(await JobsAsync(connection), job => job.Id == kept.Id);
+        await WaitForAsync(async () => (await JobsAsync(connection)).All(job => job.Id != kept.Id));
         Assert.True(File.Exists(kept.FinalFilePath), "dm remove keeps a finished file by default.");
 
         var withFile = await host.RunCliAsync(null, "remove", deleted.Id.ToString(), "--delete-file");
         Assert.True(withFile.ExitCode == 0, withFile.All);
-        Assert.Empty(await JobsAsync(connection));
+        await WaitForAsync(async () => (await JobsAsync(connection)).Count == 0);
         Assert.False(File.Exists(deleted.FinalFilePath), "--delete-file deletes it.");
     }
 
@@ -122,9 +124,11 @@ public sealed class CliRemoveTests : IAsyncLifetime
         var part = paused.Job!.PartFilePath;
         Assert.True(File.Exists(part), part);
 
-        var removed = await host.RunCliAsync(null, "remove", done.Id.ToString(), partId.ToString());
+        // An id the list doesn't have is skipped, as before, even when it is the only one in its kind's removal.
+        var removed = await host.RunCliAsync(null, "remove", done.Id.ToString(), partId.ToString(), Guid.NewGuid().ToString());
         Assert.True(removed.ExitCode == 0, removed.All);
-        Assert.Empty(await JobsAsync(connection));
+        Assert.Contains("ok: removed 2 downloads", removed.Output, StringComparison.Ordinal);
+        await WaitForAsync(async () => (await JobsAsync(connection)).Count == 0);
         Assert.True(File.Exists(done.FinalFilePath), "The finished file stays.");
         Assert.False(File.Exists(part), "The partial data goes, as Delete does in the window.");
     }
