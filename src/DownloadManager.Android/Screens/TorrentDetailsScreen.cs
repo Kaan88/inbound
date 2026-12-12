@@ -334,7 +334,8 @@ internal sealed class TorrentDetailsScreen
     private void FillContent()
     {
         if (_closed) return;
-        if (_tab != Tab.Overview) _overview.Clear();
+        // Only Overview's rows draw their pressed shape into the side padding (F07); the other tabs keep the clip they had.
+        if (_tab != Tab.Overview) { _overview.Clear(); _content.SetClipToPadding(true); }
         switch (_tab)
         {
             case Tab.Overview: FillOverview(); break;
@@ -355,6 +356,7 @@ internal sealed class TorrentDetailsScreen
 
     private void FillOverview()
     {
+        _content.SetClipToPadding(false);
         // t4: the folder as Add torrent's Save to writes it ("Download/Torrents/Compressed"), not only its last part.
         var savedTo = SavePathWords.ForField(_details?.DestinationDirectory ?? _row.Job.DestinationDirectory ?? "");
         var lines = TorrentText.Overview(_row.Job, _details, _trackers, _pieces, _model.Settings, savedTo, DateTimeOffset.Now, _activity.Capabilities.IsRemote);
