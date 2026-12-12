@@ -64,9 +64,10 @@ public sealed partial class DownloadManagerService
         {
             error = await engine.StartRepairAsync(runtime.Job, cancellationToken).ConfigureAwait(false);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex)
         {
-            error = ex.Message;
+            // An engine that throws, even a cancellation, must not leave the row marked as repairing.
+            error = ex is OperationCanceledException ? "The repair was cancelled." : ex.Message;
         }
 
         if (error is null)
@@ -88,8 +89,10 @@ public sealed partial class DownloadManagerService
             info.Repairing = false;
             info.RepairChecked = false;
             _seedAfterRepair.Remove(jobId);
-            _repairStopAsked.Remove(jobId);
-            seedAgain = wasSeeding && _jobs.ContainsKey(jobId) && !runtime.CancelledForRemoval && _seedPending.Add(jobId);
+            // A stop asked while the repair was starting (Stop Seeding, Stop All) also means: don't seed again.
+            var stopAsked = _repairStopAsked.Remove(jobId);
+            seedAgain = wasSeeding && !stopAsked && TorrentsOn && _jobs.ContainsKey(jobId) && !runtime.CancelledForRemoval &&
+                        _seedPending.Add(jobId);
             runtime.Job.Touch();
         }
 

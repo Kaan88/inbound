@@ -6325,6 +6325,13 @@ public sealed partial class DownloadManagerService
            Uri.TryCreate(job.Url, UriKind.Absolute, out var uri) &&
            uri.Scheme is "http" or "https";
 
+    /// <summary>T2: what a repair is doing, on the row of a completed torrent.</summary>
+    internal static string RepairNote(TorrentJobInfo torrent)
+        => !torrent.RepairChecked ? "Repairing: checking the files"
+            : torrent.RepairWanted > 0 && torrent.RepairDone < torrent.RepairWanted
+                ? $"Repairing: downloading damaged pieces ({Math.Floor(100.0 * torrent.RepairDone / torrent.RepairWanted):0}%)"
+                : "Repairing: finishing";
+
     /// <summary>
     /// What every client is told about a download. For one whose address is hidden (a direct provider link) or that is
     /// a provider's file, the page it came from is its site alone and the address it ended up at is left out, so no
@@ -6333,13 +6340,6 @@ public sealed partial class DownloadManagerService
     /// one as its site (<see cref="ShownAddress"/>, by <c>AddressHidden</c>). Its note never holds more than a host
     /// today; <see cref="UrlRedactor.HideAddresses"/> is applied to it all the same, so a future note can't leak one.
     /// </summary>
-    /// <summary>T2: what a repair is doing, on the row of a completed torrent.</summary>
-    internal static string RepairNote(TorrentJobInfo torrent)
-        => !torrent.RepairChecked ? "Repairing: checking the files"
-            : torrent.RepairWanted > 0 && torrent.RepairDone < torrent.RepairWanted
-                ? $"Repairing: downloading damaged pieces ({Math.Floor(100.0 * torrent.RepairDone / torrent.RepairWanted):0}%)"
-                : "Repairing: finishing";
-
     public static JobDto Map(DownloadJob job)
     {
         var hidden = job.RemoteSource is null && (job.ProtectedUrl is not null || ShownAddress.IsHidden(job.Url));

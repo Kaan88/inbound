@@ -12,6 +12,15 @@ stops a repair; an older worker is named. Tests: worker on loopback (damaged pie
 whole again), dispatcher with the in-memory engine, desktop rules, web UI. Not done here: WinUI and Uno builds and a walk
 in the running apps; a Host restart or (Android) a network change during a repair is not handled beyond refusing to start.
 
+Fable review, 2026-12-12 (round 1): one medium, the client contract (`docs/ipc-protocol.md`) still described the old
+refusal and had none of the repair fields; now documents the repair, `repairing`, `repairDownloadRate`, the notes, how
+`torrent.seed` and `torrent.announce` behave during one, and older Hosts. Lows fixed: a stop asked while a repair was
+starting no longer restarts seeding; an engine that throws a cancellation no longer leaves the row "Repairing";
+`torrent.options` counts a repair as running; two stale comments. Lows left open: the Android app doesn't know
+`Repairing` (shows Completed with Start seeding; the Host answers ok and seeds later); a running repair keeps going when
+the network turns metered; a Host exit mid-repair leaves no note and seeding off; a repair after held seeding restarts
+the seeding clock; "Stop seeding" is the only stop label during a repair; double hash on a rejected resume.
+
 ## Owner checks and decisions; docs brought up to date, 2026-12-12
 
 Docs only, no code. Statuses checked against the commits up to `6ffa5e71` (2026-12-11) and GitHub on 2026-12-12; the

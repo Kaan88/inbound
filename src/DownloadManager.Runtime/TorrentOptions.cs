@@ -126,7 +126,7 @@ public sealed partial class DownloadManagerService
         lock (_sync)
         {
             if (!_jobs.TryGetValue(jobId, out var runtime)) return false;
-            return runtime.Starting || runtime.Runner is { IsCompleted: false } || runtime.Job.Torrent is { Seeding: true };
+            return runtime.Starting || runtime.Runner is { IsCompleted: false } || runtime.Job.Torrent is { Seeding: true } or { Repairing: true };
         }
     }
 

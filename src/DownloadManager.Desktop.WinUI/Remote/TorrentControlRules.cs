@@ -85,8 +85,8 @@ internal static class TorrentControlRules
     // ---- Force recheck and Announce now ----
 
     /// <summary>
-    /// Force recheck applies: a torrent with its file list and something on disk, not cancelled, not being checked, and,
-    /// once finished, only while it seeds (the Host checks a finished one only then).
+    /// Force recheck applies: a torrent with its file list and something on disk, not cancelled, not being checked. A
+    /// finished one is checked while it seeds and repaired otherwise (T2), not while a repair runs.
     /// </summary>
     public static bool CanRecheck(JobDto? job)
     {
