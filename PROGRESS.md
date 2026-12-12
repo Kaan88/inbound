@@ -1,5 +1,9 @@
 # Progress - session handoff
 
+## Android natives pinned to GitHub's builds, 2026-12-13 (branch `android-natives-github`)
+
+Owner, 2026-12-13: "change to GitHub builds". rclone v1.76.0 is now pinned to the workflow's build `dad238d0…` (same on every run since 2026-12-12; same size as the PC pin `a68c72a4…`) and the torrent worker to `624e36de…` (0.4.1-t3, libtorrent 2.1.3; the same on runs 49021945438 and 49028641032, an earlier branch run gave `12473941…`). 7-Zip was already matching. The workflow now keeps a native that doesn't match its pin as a 7-day run artifact. The three files are attached to the `android-natives` pre-release (not latest), so every run, signing included, uses exactly these bytes. Run 49030744036 took the worker from there, all three matched, and the release APK was built (debug-signed, 57,929,389 bytes; check-apk passed inside build-android.ps1). The signing secrets were added the same day (CI.7 entry). Not tried on a phone: these native files, and the APK version is still 0.1.4, so an Android release needs a version bump first.
+
 ## UI audit of 2026-12-10 triaged, 2026-12-13 (docs only)
 
 Recorded the triage done on 2026-12-10 for `inbound-ui-audit-2026-12-10.md` (3 P1, 15 P2, ~25 P3/P4, against main `499ab17`): ROADMAP section "UI audit 2026-12-10". 16 findings are worth fixing (A1 first; A2, A3 as P2; desktop A35, A28, A16, R3, A21, A4, A15; web A29, A18, A26, A33; extension A34, A17), nine are dropped as wrong, duplicate or against owner decisions, the rest are minor. Nothing built. Owner, 2026-12-13: "let's do that for the next release" (after 0.9.3), A1 alone on its own branch and the rest on a second. Not re-checked against the 0.9.3 merges, which did not touch these areas by their commit titles.
