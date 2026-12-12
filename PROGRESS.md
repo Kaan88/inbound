@@ -14,15 +14,16 @@ owner's words are from the project chat, 2026-12-12.
   TB.L4 stays a later idea: "etc" can't cover something not built.
 - **Decided:** AUDIT.Q1, the safer default: `dm remove` keeps the file unless `--delete-file` is given. Not built yet.
   F06 (settings search by task) scrapped. Android left for now ("leave android for now"), F07 with it.
-- **Not decided:** F08 (first-use flow). The owner's "3. scrap" may mean F07 or F08; F08 is left open until he says.
+- **Decided later the same day:** F08 (first-use flow) scrapped. Uno.Sdk 7 (#24) stays held: "it was checked recently
+  and it's still broken" (owner), so MAC.2 keeps waiting.
 - **Corrected stale entries:** ROADMAP's Android table (0.0.11 never published; ANDROID.9 and the redesign shipped in
   0.1.1; latest Android release 0.1.4 of 2026-11-23), GOAL's Android objective, the Remote sites and torrent section
   headings ("not started", "in progress on `torrent-t1`"), CI.6 (#14 and #16 were closed by Dependabot after the
   TypeScript >=7 ignore rule, `6541fa6b`) and DEP.1 (open Dependabot PRs #24, #56-#60, #63, #64, #66, #67; issue #65).
 - **Still open outside Android:** AUDIT.Q1 (build the new default), AUDIT.Q2 (needs live TorBox calls), T2 (repair a
-  damaged finished torrent), DEP.1 (the PRs above, with #24 Uno.Sdk 7 holding MAC.2), issue #65 (libtorrent, 7-Zip
+  damaged finished torrent), DEP.1 (the PRs above; #24 Uno.Sdk 7 held, still broken), issue #65 (libtorrent, 7-Zip
   pins), CI.5 (Linux and macOS release builds beside Windows; flaky Windows tests in the second CI.5 row), CI.6
-  (blocked), F08 (owner). Deferred: T4 (torrents on the Linux desktop, owner 2026-11-12). Later ideas: TB.L4 and the
+  (blocked). Deferred: T4 (torrents on the Linux desktop, owner 2026-11-12). Later ideas: TB.L4 and the
   "Possible later features" list.
 
 ## TorBox changelog check, 2026-12-11
