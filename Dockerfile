@@ -26,14 +26,14 @@ COPY webui/ ./
 RUN npm run build && test -f dist/index.html && test -f dist/signin/index.html
 
 # ---- 7-Zip for Linux: the official build, checked against its published SHA-256 ------------------------------------
-# Source: https://www.7-zip.org/download.html, files https://www.7-zip.org/a/7z2604-linux-<arch>.tar.xz (7-Zip 26.04).
-# The hashes below were computed from those downloads on 2026-11-08 and equal the "digest" GitHub lists for the same
-# files on the official release https://github.com/ip7z/7zip/releases/tag/26.04.
+# Source: https://www.7-zip.org/download.html, files https://www.7-zip.org/a/7z2606-linux-<arch>.tar.xz (7-Zip 26.06).
+# The hashes below were computed on 2026-12-12 from the same files on the official release
+# https://github.com/ip7z/7zip/releases/tag/26.06 (26.04's x64 file, fetched the same way, matched its old pin).
 FROM node-base AS sevenzip
 ARG TARGETARCH
-ARG SEVENZIP_VERSION=2604
-ARG SEVENZIP_SHA256_X64=fc0327ba27e89bd086cf426dff17d77de582953cdbbc10a6576540a06853ffcd
-ARG SEVENZIP_SHA256_ARM64=5b0ac3aa91c1e3499f011d6af69d7f6b4de3ef2f011d9e2ff44c58ebd04aa388
+ARG SEVENZIP_VERSION=2606
+ARG SEVENZIP_SHA256_X64=2b539cf067b2ad48e1baa5093dbaa8818b73542d1222a0ffde9dc5f2922ea62e
+ARG SEVENZIP_SHA256_ARM64=edcc408aacce77da5223728f2eceb5e9f6dc713b8a9df934ad21e2a7f7560627
 # busybox tar can't read 7-Zip's xz filters, so GNU xz unpacks it (the archive itself is checked first).
 RUN apk add --no-cache xz
 RUN set -eu; \
@@ -77,7 +77,7 @@ RUN set -eu; \
     chmod 755 /out/tools/rclone/rclone; chmod 644 /out/tools/rclone/COPYING
 
 # ---- The server ---------------------------------------------------------------------------------------------------
-FROM --platform=$BUILDPLATFORM mcr.microsoft.com/dotnet/sdk:10.0@sha256:fe0fd4e93bd2fbb47c883b7a6369e5c8d3db8bf01cdc5981f6ee35fbdf3ff4fb AS server
+FROM --platform=$BUILDPLATFORM mcr.microsoft.com/dotnet/sdk:10.0@sha256:8c6edfb26c85153f236d26efebd9ad349aec403583f343f201ee67838b23658d AS server
 ARG TARGETARCH
 ENV DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 DOTNET_SKIP_FIRST_TIME_EXPERIENCE=1
 WORKDIR /src
@@ -97,7 +97,7 @@ RUN set -eu; \
 # commit, libtorrent from the overlay port. It runs on the build machine and cross-compiles for arm64, so no emulation.
 # It takes a while (Boost, OpenSSL and libtorrent from source). A worker built before can stand in for this stage:
 #   docker build --build-context torrent-worker=artifacts/torrent-worker/linux-x64 -t inbound .
-FROM --platform=$BUILDPLATFORM ubuntu:22.04@sha256:076e7bf82319619f28dd0aa9c02ab34b055ad37100395b4f49a2ffba04fb5e11 AS torrent-worker-build
+FROM --platform=$BUILDPLATFORM ubuntu:22.04@sha256:b000e69a50ff940390233025e7a337fb8469b509e2334fa4d018ac30f3e18cdb AS torrent-worker-build
 ARG TARGETARCH
 ARG VCPKG_COMMIT=e54ef0fcc9a82033a61e51002552a910a5d57282
 ARG TORRENT_JOBS=4
@@ -135,7 +135,7 @@ COPY --from=torrent-worker-build /out/ /
 # ---- Runtime ------------------------------------------------------------------------------------------------------
 # The regular ASP.NET image (Ubuntu), not the chiseled one: the entrypoint needs a shell, chown and setpriv to give
 # /data to PUID:PGID and then drop root, which a chiseled image (no shell, fixed user) can't do.
-FROM mcr.microsoft.com/dotnet/aspnet:10.0@sha256:bfd912c83295ce66d4b706ebb8541b9f14259b0e76fbb88b2751f58ce2399d2e
+FROM mcr.microsoft.com/dotnet/aspnet:10.0@sha256:aac50ceef10391e78a899e3d2ccd00bbafa2dcb56ccf4586cbccf00edb84fc21
 ARG VERSION=dev
 ARG REVISION=unknown
 LABEL org.opencontainers.image.title="Inbound Download Manager" \

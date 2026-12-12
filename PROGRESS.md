@@ -118,6 +118,31 @@ design's section 7 ("With the system's 'Remove animations' on, everything cross-
   (`MainActivity.Reach.cs`) appears without a fade under "Remove animations" (predates this, outside F03/F05).
 - ANDROID.8 row corrected: P6 was fixed 2026-11-22, M4 kept on purpose; nothing else in Remote Files is open in the
   docs besides the owner's check on the phone. SITES.11 (.ppk) was already owner-verified.
+## Dependency updates (DEP.1, #65, CI.6), 2026-12-12 (branch `deps/2026-12-12`, not merged)
+
+Not merged (owner: "don't merge, reviews need to be done for all the work first"). The Dependabot PRs and issue #65 are
+left open and untouched.
+
+- **Combined:** Docker digests #56 to #59, npm group #60, node-forge #66, cross-spawn #67, test-tool majors #63
+  (Mobile.Tests now matches the other test projects), Windows App SDK #64 taken to 2.7.2. Held: #24 Uno.Sdk 7 (owner:
+  still broken), so MAC.2 keeps waiting.
+- **#65:** libtorrent 2.1.3 in the overlay port (SHA-512 of GitHub's archive, reproduced with `git archive`, which gives
+  2.1.2's pin exactly; both patches apply). The Android worker binary stays 2.1.2 until it is rebuilt and repinned.
+  7-Zip 26.06 in the Docker image only (hashes of the official release files). `third_party/7-Zip` (Windows) and the
+  Android `7zz` are still 26.04: unpacking the new MSI was not possible in the agent's environment.
+  Owner, 2026-12-12: "leave it for now": Windows ships 7-Zip 26.04 until its files are replaced (open).
+- **CI.6:** still blocked (TypeScript 7.0.2 and 7.1 rc have no `transpileModule`; svelte-check 4.8.0 needs 7.1.0).
+- **Evidence:** CI run 48992375468 on the branch: Windows (all ten test projects passed) and Linux passed. Linux packages
+  run 48991493962 built the worker with libtorrent 2.1.3 and its self-test passed. Locally (Node 22): extension type
+  check, 404/404 tests, build; web UI svelte-check, 860/860 tests, build. macOS packages run 48992377391 was still
+  queued for a runner; it later passed. Review (Fable): no blockers; its notice findings are fixed.
+- **Fable review, round 2 (2026-12-12):** two mediums, fixed. `scripts/check-pins.py` read 7-Zip only from the
+  Dockerfile and libtorrent only from the overlay port, so after merge upkeep would have closed #65 while Windows and
+  Android still ship 7-Zip 26.04 and the Android worker libtorrent 2.1.2; it now reports Docker, Windows and Android
+  7-Zip and the Android worker as their own rows. The Docker image with 7-Zip 26.06 is not built yet (`docker.yml`
+  runs only for a published v* release): both pinned SHA-256 values were checked against the files on the official
+  GitHub release 26.06 and both archives hold `7zz`, `License.txt` and `readme.txt`, but the image build and the
+  Archives tests against 26.06's `7zz` are first run at release time.
 
 ## Owner checks and decisions; docs brought up to date, 2026-12-12
 
