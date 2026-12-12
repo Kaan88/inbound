@@ -24,6 +24,9 @@
 #   no build tool ever runs on that runner. The signed APK is kept as a run artifact for one day.
 #   release-apk.py refuses any signer but Inbound's pinned release certificate. The repository is public, so a signed
 #   APK in run artifacts can be downloaded by anyone signed in to GitHub; that is why signing is never automatic.
+#   This job references no secret at all (GitHub delivers every secret a job names to its runner), so nothing of the key
+#   ever reaches the runner that builds. The main-only rule is in this file; a GitHub environment for the two secrets,
+#   limited to main and named on the sign job, would also hold against an edited copy of the file on another branch.
 #
 # Nothing is published: no release, no tag, and the android-latest feed is not touched (docs/android-updates.md).
 # Android releases stay separate from desktop releases (CLAUDE.md).
@@ -100,18 +103,11 @@ jobs:
     env:
       # Release signing only on a by-hand run from main, so no unreviewed branch ever runs with the key.
       SIGN: ${{ github.event_name == 'workflow_dispatch' && inputs.release_signing && github.ref == 'refs/heads/main' && 'true' || '' }}
-      # Only whether both signing secrets exist; the secrets themselves never reach this job.
-      HAS_RELEASE_KEY: ${{ secrets.ANDROID_RELEASE_KEYSTORE_BASE64 != '' && secrets.ANDROID_RELEASE_KEYSTORE_PASSWORD != '' }}
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-
-      - name: A signing run needs both signing secrets
-        if: env.SIGN == 'true' && env.HAS_RELEASE_KEY != 'true'
-        shell: pwsh
-        run: throw "release_signing needs the ANDROID_RELEASE_KEYSTORE_BASE64 and ANDROID_RELEASE_KEYSTORE_PASSWORD repository secrets."
 
       - name: .NET SDK 10
         uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
@@ -415,7 +411,7 @@ jobs:
       - name: Keep the APK as a run artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ${{ env.SIGN == 'true' && 'android-build-for-signing' || format('android-apk-{0}-{1}', env.APK_VERSION, github.run_number) }}
+          name: ${{ env.SIGN == 'true' && steps.pins.outputs.all == 'true' && 'android-build-for-signing' || format('android-apk-{0}-{1}', env.APK_VERSION, github.run_number) }}
           path: ${{ env.APK_PATH }}
           if-no-files-found: error
           retention-days: ${{ env.SIGN == 'true' && 1 || 14 }}
