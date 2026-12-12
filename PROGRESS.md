@@ -16,13 +16,15 @@ Branch `cli-remove-keeps-file`, not merged (waits on the owner's yes). Owner's c
 - Help text and `docs\architecture.md` updated; the extension privacy note (`remove --keep-file`) is still right.
 - Tests: `CliRemoveRulesTests` (Integration project, pure, passed on Linux with .NET 10.0.116: 15 with `CliTextTests`).
   `CliRemoveTests` (Windows trait, real CLI and Host: finished file kept, `--delete-file` deletes it, both flags
-  refused, a mixed remove deletes only the `.part`) are written and build, not run: no Windows here, and CI runs only
-  the Linux part of Integration.
+  refused, a mixed remove deletes only the `.part`) are written, not run here (no Windows); CI's Windows job runs all of
+  Integration (`scripts\test.ps1`), so they first run there.
 - **Review (Fable, 2026-12-12), fixed:** a mixed remove with an id not on the list failed with "Job not found." (one id
   went as `jobId`); the two-removal "ok" counted ids not on the list; the state test is now case-insensitive; the
   Windows tests wait for the list instead of asserting at once. **Left:** the race above (a follow-up Host change);
   the output differs between one and two removals (`ok: <id> <state>` or `ok: removed N downloads`); a mistyped flag
   such as `--delete-files` is still ignored, and now that fails safe (file kept).
+- **Fable review round 2 (2026-12-12):** lows only (the race above, the two output shapes, the count of ids, unknown
+  flags dropped, two more real-CLI cases). Release notes need a line: `dm remove` now keeps a finished file.
 
 ## Owner checks and decisions; docs brought up to date, 2026-12-12
 
