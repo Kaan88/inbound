@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=412">
+<title>Copy exact values on Details (F07)</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Roboto:wght@400;500;700&display=swap" rel="stylesheet">
+<!-- F07 (UI audit 2026-12-07): copy the exact value behind a shortened line on Android Details. Draft for the owner's approval, 2026-12-12.
+     Same tokens as y-sftp-key.html / x-remote-files-rest.html; the Details layout is a6-details.png. Notes: f-copy-values-notes.md.
+     Render one screen per hash: #f1 to #f5, add "-light" (#f1-light) for the light theme, at 412x892, device scale 3. -->
+<style>
+:root{--bg:#181818;--surface:#202020;--raised:#2a2a2a;--icon:#383838;--line:#343434;--div:#2a2a2a;--sel:#2b3a4f;--on-sel:#dfe9f6;--card-blue:#2c3f57;
+  --blue:#4aa3f0;--on-blue:#0e1b2a;--text:#f2f2f2;--muted:#a3a3a3;--chiptext:#cfcfcf;--field:#4a4a4a;--outbtn:#5a5a5a;
+  --danger:#f08a80;--amber:#e0a93e;--green:#7ccf8a;--violet:#b79cff;--img:#7fc8a9;--vid:#e88f8f;
+  --ok-bg:#1e3a27;--fail-bg:#3d2323;--warn-bg:#3d2f14;--ok-text:#c9d8cc;--warn-text:#e6d4b4;--fail-text:#ecc8c3;
+  --strip:#4a3117;--strip-fg:#f6cfa6;--scrim:rgba(0,0,0,.55);--snack:#e6e6e6;--snack-fg:#1a1a1a;--snack-act:#1f6fc5;
+  --grab:#5a5a5a;--home:#e6e6e6;--cb:#8f8f8f;--shadow:rgba(0,0,0,.5);--mono:#d9d9d9;--dim:#6f6f6f}
+:root[data-theme=light]{--bg:#f7f7f8;--surface:#ededed;--raised:#e6e6e6;--icon:#e2e2e2;--line:#dadada;--div:#dadada;--sel:#dce9f7;--on-sel:#0b2a4a;--card-blue:#dce9f7;
+  --blue:#1f6fc5;--on-blue:#ffffff;--text:#1a1a1a;--muted:#666666;--chiptext:#1a1a1a;--field:#8a8a8a;--outbtn:#8a8a8a;
+  --danger:#c42b1c;--amber:#8a5a00;--green:#1b7130;--violet:#7b4fb8;--img:#1b7130;--vid:#c42b1c;
+  --ok-bg:#d5ebdb;--fail-bg:#f6d9d5;--warn-bg:#f6e6c4;--ok-text:#2b2b2b;--warn-text:#2b2b2b;--fail-text:#2b2b2b;
+  --strip:#fbe3cc;--strip-fg:#6b3a00;--scrim:rgba(0,0,0,.32);--snack:#2c2c2c;--snack-fg:#f2f2f2;--snack-act:#4aa3f0;
+  --grab:#c4c4c4;--home:#1a1a1a;--cb:#8a8a8a;--shadow:rgba(0,0,0,.18);--mono:#2b2b2b;--dim:#9a9a9a}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{width:412px;height:892px;overflow:hidden;background:var(--bg);color:var(--text);font-family:Roboto,"Segoe UI",sans-serif;-webkit-font-smoothing:antialiased}
+.screen{position:relative;width:412px;height:892px;display:none;overflow:hidden}
+.screen.on{display:block}
+svg{display:block;flex:none}
+.status{height:36px;display:flex;align-items:center;justify-content:space-between;padding:0 22px 0 24px;font-size:14px}
+.status .r{display:flex;gap:8px;align-items:center}
+.appbar{height:64px;display:flex;align-items:center;padding:0 8px 0 12px;gap:12px}
+.appbar .t{font-size:22px;flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding:6px 8px;margin:0 -8px;border-radius:12px}
+.ib{width:48px;height:48px;display:grid;place-items:center;border-radius:24px;flex:none;position:relative}
+.hero{background:var(--card-blue);border-radius:28px;margin:12px 16px 0;padding:22px 20px 20px}
+.hero .top{display:flex;align-items:center;gap:12px}
+.hero .pc{font-size:58px;font-weight:700;letter-spacing:-1px;line-height:1;color:var(--on-sel)}
+.hero .rate{font-size:16px;font-weight:500;color:var(--on-sel)}
+.hero .prog{font-size:14px;color:var(--on-sel);opacity:.85;margin-top:2px}
+.bar{height:12px;border-radius:6px;background:var(--bg);margin:22px 0 18px;overflow:hidden}
+.bar i{display:block;height:100%;width:58%;background:var(--blue);border-radius:6px}
+.acts{display:flex;gap:9px}
+.acts .p{flex:1;height:48px;border-radius:24px;background:var(--blue);color:var(--on-blue);display:flex;align-items:center;justify-content:center;gap:10px;font-size:15px;font-weight:500}
+.acts .c{width:48px;height:48px;border-radius:24px;background:var(--bg);display:grid;place-items:center;color:var(--text)}
+.box{background:var(--surface);border-radius:24px;margin:12px 16px 0;padding:16px 18px}
+.conn .h{display:flex;justify-content:space-between;align-items:center;margin-bottom:14px}
+.conn .h b{font-size:16px;font-weight:500}.conn .h span{font-size:13px;color:var(--muted)}
+.seg{height:6px;border-radius:3px;background:var(--raised);margin-top:7px;overflow:hidden}
+.seg i{display:block;height:100%;background:var(--blue);border-radius:3px}
+.info{padding:4px 6px}
+.ln{display:flex;padding:12px 12px;font-size:14.5px;border-radius:14px;position:relative}
+.ln span:first-child{width:96px;color:var(--muted);flex:none}
+.ln span:last-child{min-width:0;flex:1}
+.pressed{background:var(--sel)}
+.pressed span:last-child{color:var(--on-sel)}
+.touch{position:absolute;width:44px;height:44px;border-radius:22px;background:rgba(255,255,255,.28);border:2px solid rgba(255,255,255,.65);pointer-events:none}
+:root[data-theme=light] .touch{background:rgba(0,0,0,.16);border-color:rgba(0,0,0,.45)}
+.snack{position:absolute;left:16px;right:16px;bottom:40px;background:var(--snack);color:var(--snack-fg);border-radius:12px;min-height:52px;padding:8px 16px;display:flex;align-items:center;gap:8px;font-size:14.5px;line-height:20px;box-shadow:0 4px 14px var(--shadow);z-index:5}
+.clip{position:absolute;left:16px;bottom:40px;width:210px;background:#2d2f33;color:#e8e8e8;border-radius:18px;padding:10px 10px 12px;box-shadow:0 6px 18px rgba(0,0,0,.5);z-index:5}
+:root[data-theme=light] .clip{background:#f1f3f6;color:#1a1a1a;box-shadow:0 6px 18px rgba(0,0,0,.2)}
+.clip .tx{background:rgba(127,127,127,.18);border-radius:10px;padding:9px 10px;font-size:12.5px;line-height:17px;word-break:break-all}
+.clip .ed{display:flex;justify-content:flex-end;margin-top:6px;opacity:.8}
+.sys{position:absolute;left:16px;bottom:150px;font-size:11px;color:var(--muted);letter-spacing:.3px}
+.homebar{position:absolute;left:50%;bottom:6px;width:108px;margin-left:-54px;height:4px;border-radius:2px;background:var(--home);z-index:9}
+.note{position:absolute;left:16px;right:16px;top:796px;font-size:12px;line-height:16px;color:var(--muted)}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute">
+  <defs>
+        <symbol id="i-back" viewBox="0 0 24 24"><path d="M20 12H5M11 5l-7 7 7 7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-more" viewBox="0 0 24 24"><circle cx="12" cy="5" r="1.8" fill="currentColor"/><circle cx="12" cy="12" r="1.8" fill="currentColor"/><circle cx="12" cy="19" r="1.8" fill="currentColor"/></symbol>
+    <symbol id="i-pause" viewBox="0 0 24 24"><path d="M9 6v12M15 6v12" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 6.5h16M9 6.5V4.5h6v2M6.5 6.5l1 13a1 1 0 0 0 1 .9h7a1 1 0 0 0 1-.9l1-13M10 10.5v6M14 10.5v6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3M19.5 4.5v4.5H15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-wifi" viewBox="0 0 24 24"><path d="M2.5 9a14 14 0 0 1 19 0M5.5 12.3a9.5 9.5 0 0 1 13 0M8.6 15.5a5 5 0 0 1 6.8 0" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><circle cx="12" cy="19" r="1.4" fill="currentColor"/></symbol>
+    <symbol id="i-batt" viewBox="0 0 24 24"><rect x="2.5" y="7" width="17" height="10" rx="2" fill="none" stroke="currentColor" stroke-width="1.8"/><rect x="5" y="9.5" width="8" height="5" rx=".8" fill="currentColor"/><path d="M21.5 10.5v3" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+    <symbol id="i-stop" viewBox="0 0 24 24"><rect x="6.5" y="6.5" width="11" height="11" rx="1.5" fill="none" stroke="currentColor" stroke-width="2"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="11.5" height="12" rx="2" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M5 15.5V5.5a1.5 1.5 0 0 1 1.5-1.5H15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
+    <symbol id="i-edit" viewBox="0 0 24 24"><path d="M4.5 19.5h4l10-10-4-4-10 10zM13 7l4 4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></symbol>
+  </defs>
+</svg>
+<template id="status"><div class="status"><span>9:30</span><span class="r"><svg width="20" height="20"><use href="#i-wifi"/></svg><svg width="22" height="22"><use href="#i-batt"/></svg></span></div></template>
+
+<!-- F1: long-press a line of Details. The pressed line is held in the selection colour while the finger is down; nothing else changes on screen. -->
+<section class="screen" id="f1">
+  <div data-status></div>
+  <div class="appbar"><div class="ib"><i data-i="back" data-s="24"></i></div><div class="t " style="position:relative">ubuntu-26.10-desktop-amd64.iso</div><div class="ib"><i data-i="more" data-s="24"></i></div></div>
+  <div class="hero"><div class="top"><div class="pc">58%</div><div><div class="rate">10.9 MB/s</div><div class="prog">3.5 of 6.1 GB · 4 min left</div></div></div>
+    <div class="bar"><i></i></div>
+    <div class="acts"><div class="p"><i data-i="pause" data-s="20"></i>Pause</div><div class="c"><i data-i="stop" data-s="22"></i></div><div class="c"><i data-i="refresh" data-s="22"></i></div><div class="c"><i data-i="trash" data-s="22"></i></div></div></div>
+  <div class="box conn"><div class="h"><b>8 connections</b><span>Part file in Disc images</span></div><div class="seg"><i style="width:100%;background:var(--green)"></i></div><div class="seg"><i style="width:90%;"></i></div><div class="seg"><i style="width:70%;"></i></div><div class="seg"><i style="width:62%;"></i></div><div class="seg"><i style="width:55%;"></i></div><div class="seg"><i style="width:48%;"></i></div><div class="seg"><i style="width:40%;"></i></div><div class="seg"><i style="width:30%;"></i></div></div>
+  <div class="box info"><div class="ln"><span>From</span><span>releases.example.org</span></div><div class="ln pressed"><span>Saved to</span><span>Downloads / Inbound / Disc images</span><div class="touch" style="left:170px;top:2px"></div></div><div class="ln"><span>Queue</span><span>Main</span></div><div class="ln"><span>Added</span><span>Today 14:01, from Chrome</span></div><div class="ln"><span>Network</span><span>Unmetered network only</span></div></div>
+
+  <div class="note">f1 · Long-press "Saved to" (finger shown). Every line of the list works the same; the value on screen stays short.</div>
+  <div class="homebar"></div>
+</section>
+
+<!-- F2: Android 13 and later: on release the exact value is copied; the system shows its own clipboard preview, so the app adds no message. -->
+<section class="screen" id="f2">
+  <div data-status></div>
+  <div class="appbar"><div class="ib"><i data-i="back" data-s="24"></i></div><div class="t " style="position:relative">ubuntu-26.10-desktop-amd64.iso</div><div class="ib"><i data-i="more" data-s="24"></i></div></div>
+  <div class="hero"><div class="top"><div class="pc">58%</div><div><div class="rate">10.9 MB/s</div><div class="prog">3.5 of 6.1 GB · 4 min left</div></div></div>
+    <div class="bar"><i></i></div>
+    <div class="acts"><div class="p"><i data-i="pause" data-s="20"></i>Pause</div><div class="c"><i data-i="stop" data-s="22"></i></div><div class="c"><i data-i="refresh" data-s="22"></i></div><div class="c"><i data-i="trash" data-s="22"></i></div></div></div>
+  <div class="box conn"><div class="h"><b>8 connections</b><span>Part file in Disc images</span></div><div class="seg"><i style="width:100%;background:var(--green)"></i></div><div class="seg"><i style="width:90%;"></i></div><div class="seg"><i style="width:70%;"></i></div><div class="seg"><i style="width:62%;"></i></div><div class="seg"><i style="width:55%;"></i></div><div class="seg"><i style="width:48%;"></i></div><div class="seg"><i style="width:40%;"></i></div><div class="seg"><i style="width:30%;"></i></div></div>
+  <div class="box info"><div class="ln"><span>From</span><span>releases.example.org</span></div><div class="ln"><span>Saved to</span><span>Downloads / Inbound / Disc images</span></div><div class="ln"><span>Queue</span><span>Main</span></div><div class="ln"><span>Added</span><span>Today 14:01, from Chrome</span></div><div class="ln"><span>Network</span><span>Unmetered network only</span></div></div>
+  <div class="clip"><div class="tx">/storage/emulated/0/Download/Inbound/Disc images</div><div class="ed"><i data-i="edit" data-s="18"></i></div></div>
+  <div class="note">f2 · Android 13+: the system preview (drawn here only as a guide) shows the full path. The app shows nothing extra.</div>
+  <div class="homebar"></div>
+</section>
+
+<!-- F3: Android 12 and older: no system preview, so a snackbar names what was copied. -->
+<section class="screen" id="f3">
+  <div data-status></div>
+  <div class="appbar"><div class="ib"><i data-i="back" data-s="24"></i></div><div class="t " style="position:relative">ubuntu-26.10-desktop-amd64.iso</div><div class="ib"><i data-i="more" data-s="24"></i></div></div>
+  <div class="hero"><div class="top"><div class="pc">58%</div><div><div class="rate">10.9 MB/s</div><div class="prog">3.5 of 6.1 GB · 4 min left</div></div></div>
+    <div class="bar"><i></i></div>
+    <div class="acts"><div class="p"><i data-i="pause" data-s="20"></i>Pause</div><div class="c"><i data-i="stop" data-s="22"></i></div><div class="c"><i data-i="refresh" data-s="22"></i></div><div class="c"><i data-i="trash" data-s="22"></i></div></div></div>
+  <div class="box conn"><div class="h"><b>8 connections</b><span>Part file in Disc images</span></div><div class="seg"><i style="width:100%;background:var(--green)"></i></div><div class="seg"><i style="width:90%;"></i></div><div class="seg"><i style="width:70%;"></i></div><div class="seg"><i style="width:62%;"></i></div><div class="seg"><i style="width:55%;"></i></div><div class="seg"><i style="width:48%;"></i></div><div class="seg"><i style="width:40%;"></i></div><div class="seg"><i style="width:30%;"></i></div></div>
+  <div class="box info"><div class="ln"><span>From</span><span>releases.example.org</span></div><div class="ln"><span>Saved to</span><span>Downloads / Inbound / Disc images</span></div><div class="ln"><span>Queue</span><span>Main</span></div><div class="ln"><span>Added</span><span>Today 14:01, from Chrome</span></div><div class="ln"><span>Network</span><span>Unmetered network only</span></div></div>
+  <div class="snack">Full path copied</div>
+  <div class="note">f3 · Android 12 and older (the API 30 test phone): a snackbar for 2 s, no action.</div>
+  <div class="homebar"></div>
+</section>
+
+<!-- F4: long-press the title copies the whole file name (the title is cut to fit). -->
+<section class="screen" id="f4">
+  <div data-status></div>
+  <div class="appbar"><div class="ib"><i data-i="back" data-s="24"></i></div><div class="t pressed" style="position:relative">ubuntu-26.10-desktop-amd64.iso<div class="touch" style="left:150px;top:2px"></div></div><div class="ib"><i data-i="more" data-s="24"></i></div></div>
+  <div class="hero"><div class="top"><div class="pc">58%</div><div><div class="rate">10.9 MB/s</div><div class="prog">3.5 of 6.1 GB · 4 min left</div></div></div>
+    <div class="bar"><i></i></div>
+    <div class="acts"><div class="p"><i data-i="pause" data-s="20"></i>Pause</div><div class="c"><i data-i="stop" data-s="22"></i></div><div class="c"><i data-i="refresh" data-s="22"></i></div><div class="c"><i data-i="trash" data-s="22"></i></div></div></div>
+  <div class="box conn"><div class="h"><b>8 connections</b><span>Part file in Disc images</span></div><div class="seg"><i style="width:100%;background:var(--green)"></i></div><div class="seg"><i style="width:90%;"></i></div><div class="seg"><i style="width:70%;"></i></div><div class="seg"><i style="width:62%;"></i></div><div class="seg"><i style="width:55%;"></i></div><div class="seg"><i style="width:48%;"></i></div><div class="seg"><i style="width:40%;"></i></div><div class="seg"><i style="width:30%;"></i></div></div>
+  <div class="box info"><div class="ln"><span>From</span><span>releases.example.org</span></div><div class="ln"><span>Saved to</span><span>Downloads / Inbound / Disc images</span></div><div class="ln"><span>Queue</span><span>Main</span></div><div class="ln"><span>Added</span><span>Today 14:01, from Chrome</span></div><div class="ln"><span>Network</span><span>Unmetered network only</span></div></div>
+  <div class="clip"><div class="tx">ubuntu-26.10-desktop-amd64.iso</div><div class="ed"><i data-i="edit" data-s="18"></i></div></div>
+  <div class="note">f4 · Long-press the title: the whole file name. Android 12 and older: snackbar "File name copied".</div>
+  <div class="homebar"></div>
+</section>
+
+<!-- F5: on a paired PC the path is the PC's own path. -->
+<section class="screen" id="f5">
+  <div data-status></div>
+  <div class="appbar"><div class="ib"><i data-i="back" data-s="24"></i></div><div class="t " style="position:relative">ubuntu-26.10-desktop-amd64.iso</div><div class="ib"><i data-i="more" data-s="24"></i></div></div>
+  <div class="hero"><div class="top"><div class="pc">58%</div><div><div class="rate">10.9 MB/s</div><div class="prog">3.5 of 6.1 GB · 4 min left</div></div></div>
+    <div class="bar"><i></i></div>
+    <div class="acts"><div class="p"><i data-i="pause" data-s="20"></i>Pause</div><div class="c"><i data-i="stop" data-s="22"></i></div><div class="c"><i data-i="refresh" data-s="22"></i></div><div class="c"><i data-i="trash" data-s="22"></i></div></div></div>
+  <div class="box conn"><div class="h"><b>8 connections</b><span>Part file in Disc images</span></div><div class="seg"><i style="width:100%;background:var(--green)"></i></div><div class="seg"><i style="width:90%;"></i></div><div class="seg"><i style="width:70%;"></i></div><div class="seg"><i style="width:62%;"></i></div><div class="seg"><i style="width:55%;"></i></div><div class="seg"><i style="width:48%;"></i></div><div class="seg"><i style="width:40%;"></i></div><div class="seg"><i style="width:30%;"></i></div></div>
+  <div class="box info"><div class="ln"><span>From</span><span>releases.example.org</span></div><div class="ln"><span>Saved to</span><span>D: / Downloads / Disc images</span></div><div class="ln"><span>Queue</span><span>Main</span></div><div class="ln"><span>Added</span><span>Today 14:01, from Chrome</span></div><div class="ln"><span>Network</span><span>Unmetered network only</span></div></div>
+  <div class="clip"><div class="tx">D:\Downloads\Disc images</div><div class="ed"><i data-i="edit" data-s="18"></i></div></div>
+  <div class="note">f5 · Paired PC: "Saved to" copies the PC's path as Windows writes it.</div>
+  <div class="homebar"></div>
+</section>
+
+<script>
+const tpl = document.getElementById('status').innerHTML;
+document.querySelectorAll('[data-status]').forEach(el => el.outerHTML = tpl);
+document.querySelectorAll('i[data-i]').forEach(el => {
+  const s = el.dataset.s || 22;
+  el.outerHTML = `<svg width="${s}" height="${s}" class="${el.className}" style="${el.getAttribute('style') || ''}"><use href="#i-${el.dataset.i}"/></svg>`;
+});
+const show = () => {
+  let id = (location.hash || '#f1').slice(1);
+  const light = id.endsWith('-light');
+  if (light) id = id.slice(0, -6);
+  if (light) document.documentElement.dataset.theme = 'light'; else delete document.documentElement.dataset.theme;
+  document.querySelectorAll('.screen').forEach(s => s.classList.toggle('on', s.id === id));
+};
+addEventListener('hashchange', show); show();
+</script>
+</body>
+</html>
