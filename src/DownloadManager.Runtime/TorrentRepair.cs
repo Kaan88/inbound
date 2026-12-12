@@ -15,6 +15,9 @@ public sealed partial class DownloadManagerService
     /// <summary>Repairs that seed when they are done (under <c>_sync</c>).</summary>
     private readonly HashSet<Guid> _seedAfterRepair = [];
 
+    /// <summary>Repairs a stop was asked for while they were still starting (under <c>_sync</c>).</summary>
+    private readonly HashSet<Guid> _repairStopAsked = [];
+
     public const string TorrentRepairingText = "The torrent is being repaired.";
 
     /// <summary>Starts the repair of a completed torrent; the job's files are on disk (checked by the caller).</summary>
@@ -44,6 +47,7 @@ public sealed partial class DownloadManagerService
             if (info.Repairing) return new TorrentActionResult { Error = TorrentRepairingText };
             if (runtime.CancelledForRemoval || !_jobs.ContainsKey(jobId)) return new TorrentActionResult { Error = TorrentNotListedText };
             info.Repairing = true;
+            _repairStopAsked.Remove(jobId);
             info.RepairChecked = false;
             info.RepairDone = 0;
             info.RepairWanted = info.WantedBytes;
@@ -65,7 +69,16 @@ public sealed partial class DownloadManagerService
             error = ex.Message;
         }
 
-        if (error is null) return new TorrentActionResult { Ok = true };
+        if (error is null)
+        {
+            // Removed, turned off or stopped while the repair was starting: the stop found nothing to stop then.
+            bool stale;
+            lock (_sync)
+                stale = _repairStopAsked.Remove(jobId) | runtime.CancelledForRemoval || !_jobs.ContainsKey(jobId) || !TorrentsOn;
+            if (!stale) return new TorrentActionResult { Ok = true };
+            await engine.StopRepairAsync(jobId).ConfigureAwait(false);
+            return new TorrentActionResult { Error = "The repair was stopped." };
+        }
 
         _log?.Invoke($"Torrent job {jobId}: the repair did not start: {error}");
         bool seedAgain;
@@ -75,6 +88,7 @@ public sealed partial class DownloadManagerService
             info.Repairing = false;
             info.RepairChecked = false;
             _seedAfterRepair.Remove(jobId);
+            _repairStopAsked.Remove(jobId);
             seedAgain = wasSeeding && _jobs.ContainsKey(jobId) && !runtime.CancelledForRemoval && _seedPending.Add(jobId);
             runtime.Job.Touch();
         }
@@ -93,6 +107,8 @@ public sealed partial class DownloadManagerService
             repairing = runtime.Job.Torrent is { Repairing: true };
             // Stopped by the user: it does not seed afterwards either.
             _seedAfterRepair.Remove(runtime.Job.Id);
+            // A repair still starting is not in the engine yet; its start sees this and stops it.
+            if (repairing) _repairStopAsked.Add(runtime.Job.Id);
         }
 
         if (_torrentEngine is not { } engine || !repairing && !engine.IsRepairing(runtime.Job.Id)) return;
@@ -121,6 +137,8 @@ public sealed partial class DownloadManagerService
         }
 
         Raise(runtime, checkedNow ? "updated" : "progress");
+        // A repair downloads within the global limit's torrent share, which follows its rate.
+        SplitSpeedBudgetSoon();
     }
 
     async Task ITorrentJobSink.RepairEndedAsync(Guid jobId, TorrentRepairEnd end, string message)
@@ -132,6 +150,7 @@ public sealed partial class DownloadManagerService
         {
             if (!_jobs.TryGetValue(jobId, out runtime) || runtime.Job.Torrent is not { } info) return;
             var seedAfter = _seedAfterRepair.Remove(jobId);
+            _repairStopAsked.Remove(jobId);
             info.Repairing = false;
             info.RepairChecked = false;
             info.RepairRate = 0;

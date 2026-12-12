@@ -78,16 +78,18 @@ public sealed partial class TorrentDownloadEngine
 
         string? refusal = null;
         TorrentSession? session = null;
+        // A stop asked for while the torrent is still being added ends the add too.
+        using var attachStop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, run.Stop.Token);
         for (var attempt = 1; session is null && refusal is null; attempt++)
         {
             try
             {
-                session = await _supervisor.AttachAsync(jobId.ToString("N"), AddArgumentsAsync, cancellationToken).ConfigureAwait(false);
+                session = await _supervisor.AttachAsync(jobId.ToString("N"), AddArgumentsAsync, attachStop.Token).ConfigureAwait(false);
             }
             catch (TorrentCommandException e) when (e.Reason.StartsWith("could not add", StringComparison.Ordinal) && attempt < SeedAddAttempts)
             {
                 // The seeding run's torrent may still be leaving libtorrent.
-                try { await Task.Delay(TimeSpan.FromMilliseconds(300 * attempt), cancellationToken).ConfigureAwait(false); }
+                try { await Task.Delay(TimeSpan.FromMilliseconds(300 * attempt), attachStop.Token).ConfigureAwait(false); }
                 catch (OperationCanceledException) { refusal = "The repair was cancelled."; }
             }
             catch (TorrentCommandException e)
@@ -102,15 +104,24 @@ public sealed partial class TorrentDownloadEngine
             {
                 refusal = $"The torrent engine could not start: {e.Message}";
             }
+            catch (Exception e)
+            {
+                // Anything else (a resume file that can't be read, say) must not leave the run and its claim behind.
+                refusal = $"The repair could not start: {e.Message}";
+                _log?.Invoke($"Torrent {jobId:N}: starting the repair failed: {e.GetType().Name}: {e.Message}");
+            }
         }
 
-        if (session is not null && !session.RepairQueued)
+        if (session is not null && (!session.RepairQueued || run.Stop.IsCancellationRequested))
         {
             // An older worker took the add as a plain finished torrent (upload mode, nothing written): no repair.
-            refusal = "The torrent program is too old to repair a torrent. Update the app.";
-            try { await PauseAndRemoveAsync(session, jobId).ConfigureAwait(false); }
-            catch (Exception e) { _log?.Invoke($"Torrent {jobId:N}: taking the torrent off an older worker failed: {e.Message}"); }
-            await session.DisposeAsync().ConfigureAwait(false);
+            refusal = run.Stop.IsCancellationRequested ? "The repair was stopped." : "The torrent program is too old to repair a torrent. Update the app.";
+            try
+            {
+                await PauseAndRemoveAsync(session, jobId).ConfigureAwait(false);
+                await session.DisposeAsync().ConfigureAwait(false);
+            }
+            catch (Exception e) { _log?.Invoke($"Torrent {jobId:N}: taking the torrent off the worker failed: {e.Message}"); }
             session = null;
         }
 

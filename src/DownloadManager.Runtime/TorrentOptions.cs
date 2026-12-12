@@ -247,7 +247,7 @@ public sealed partial class DownloadManagerService
         bool stopped;
         lock (_sync)
             stopped = runtime.Job.State is DownloadState.Paused or DownloadState.Queued or DownloadState.Failed or DownloadState.Cancelled
-                || runtime.Job.State == DownloadState.Completed && !runtime.Job.Torrent!.Seeding;
+                || runtime.Job.State == DownloadState.Completed && runtime.Job.Torrent! is { Seeding: false, Repairing: false };
         if (stopped) return new TorrentActionResult { Error = TorrentNotRunningAnnounceText };
         var reply = await _torrentEngine!.AnnounceAsync(request.JobId, cancellationToken).ConfigureAwait(false);
         return reply.Outcome switch

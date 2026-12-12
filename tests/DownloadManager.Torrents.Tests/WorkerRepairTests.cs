@@ -81,6 +81,60 @@ public sealed class WorkerRepairTests(ITestOutputHelper output) : IDisposable
     }
 
     [WorkerFact]
+    public async Task ATorrentWhoseSeedingStoppedOverDamageIsRepairedFromItsResumeData()
+    {
+        // The ROADMAP T2 case: Start Seeding (finalized, seed) finds the damage and stops; its resume data, saved paused
+        // and in upload mode, is what the Host adds the repair from.
+        var payload = new byte[Piece * 6 + 77];
+        Random.Shared.NextBytes(payload);
+        var source = Path.Combine(_root, "good");
+        Directory.CreateDirectory(source);
+        File.WriteAllBytes(Path.Combine(source, "data.bin"), payload);
+        var torrent = TestTorrent.Create("data.bin", payload);
+        await using var seeder = Worker.Start(output, "resume-seeder");
+        var port = await seeder.ListenOnLoopbackAsync();
+        await seeder.Process.SendAsync("add", new JsonObject
+        {
+            ["id"] = "t", ["savePath"] = source, ["torrent"] = Convert.ToBase64String(torrent), ["seed"] = true, ["finalized"] = true,
+        });
+
+        var finished = Path.Combine(_root, "hurt");
+        Directory.CreateDirectory(finished);
+        var damaged = (byte[])payload.Clone();
+        Array.Clear(damaged, Piece * 2 + 9, 3000);
+        File.WriteAllBytes(Path.Combine(finished, "data.bin"), damaged);
+
+        await using var worker = Worker.Start(output, "resume-repair");
+        await worker.ListenOnLoopbackAsync();
+        await worker.Process.SendAsync("setProgressInterval", new JsonObject { ["ms"] = 200 });
+        await worker.Process.SendAsync("add", new JsonObject
+        {
+            ["id"] = "t", ["savePath"] = finished, ["torrent"] = Convert.ToBase64String(torrent), ["seed"] = true, ["finalized"] = true,
+        });
+        var stopped = await worker.WaitForAsync(e => e["event"]?.GetValue<string>() == "error" && e["id"]?.GetValue<string>() == "t", Long, "damage error");
+        Assert.Equal("the file check found damaged or missing pieces", stopped["message"]!.GetValue<string>());
+        var mark = worker.Mark();
+        await worker.Process.SendAsync("saveResume");
+        await worker.WaitForAsync(e => e["event"]?.GetValue<string>() == "resumeBlob" && e["id"]?.GetValue<string>() == "t", Long, "resume blob", mark);
+        var blob = worker.Blob("t");
+        Assert.NotNull(blob);
+        await worker.Process.SendAsync("remove", new JsonObject { ["id"] = "t" });
+
+        mark = worker.Mark();
+        var added = await worker.Process.SendAsync("add", new JsonObject
+        {
+            ["id"] = "t", ["savePath"] = finished, ["resume"] = blob, ["finalized"] = true, ["repair"] = true,
+        });
+        Assert.True(added["repairQueued"]?.GetValue<bool>());
+        var check = await worker.WaitForAsync(e => e["event"]?.GetValue<string>() == "repairChecked" && e["id"]?.GetValue<string>() == "t", Long, "repairChecked", mark);
+        Assert.Equal(payload.Length - Piece, check["done"]!.GetValue<long>());
+        await worker.Process.SendAsync("addPeer", new JsonObject { ["id"] = "t", ["address"] = "127.0.0.1", ["port"] = port });
+        await worker.WaitForAsync(e => e["event"]?.GetValue<string>() == "completed" && e["id"]?.GetValue<string>() == "t", Long, "completed", mark);
+        await worker.Process.SendAsync("remove", new JsonObject { ["id"] = "t" });
+        Assert.Equal(payload, await File.ReadAllBytesAsync(Path.Combine(finished, "data.bin")));
+    }
+
+    [WorkerFact]
     public async Task ARepairOfAnUndamagedFileSaysSoAndCompletesWithoutAPeer()
     {
         var payload = new byte[Piece * 3 + 5];

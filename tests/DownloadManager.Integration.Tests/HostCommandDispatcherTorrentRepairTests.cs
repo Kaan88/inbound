@@ -62,10 +62,12 @@ public sealed partial class HostCommandDispatcherTests
         Assert.Equal("completed", repairing.State);
         Assert.False(repairing.Torrent!.Seeding);
 
-        // A second recheck, Start Seeding and a second repair are refused while it runs.
+        // A second recheck (a second repair) is refused while it runs; Announce reaches the worker.
         var again = (await AskAsync(dispatcher, Session(), TorrentMessageTypes.Recheck, new TorrentJobRequest { JobId = job.Id })).GetPayload<TorrentActionResult>();
         Assert.False(again.Ok);
         Assert.Equal(DownloadManagerService.TorrentRepairingText, again.Error);
+        var announced = (await AskAsync(dispatcher, Session(), TorrentMessageTypes.Announce, new TorrentJobRequest { JobId = job.Id })).GetPayload<TorrentActionResult>();
+        Assert.True(announced.Ok, announced.Error);
 
         var worker = await UntilAsync(() => _torrentWorkers.FirstOrDefault(w => w.Torrents.Contains(job.Id.ToString("N")) && w.Adds.Any(a => a["repair"] is not null)));
         worker.Advance();
@@ -102,6 +104,44 @@ public sealed partial class HostCommandDispatcherTests
         Assert.Equal("completed", repaired.State);
         Assert.False(repaired.Torrent!.Seeding);
         Assert.Null(repaired.StatusNote);
+        await UntilAsync(() => _torrentWorkers.All(w => w.Torrents.Count == 0) ? "" : null);
+    }
+
+    [Fact]
+    public async Task AnErrorDuringARepairIsSaidOnTheRowAndARepairCanStartAgain()
+    {
+        var (service, dispatcher, job) = await CompletedTorrentAsync(seedAfterDownload: false);
+        await FinishedOnDiskAsync(dispatcher, job);
+        Assert.True((await AskAsync(dispatcher, Session(), TorrentMessageTypes.Recheck, new TorrentJobRequest { JobId = job.Id })).GetPayload<TorrentActionResult>().Ok);
+        await RepairAddAsync(job.Id);
+        var worker = await UntilAsync(() => _torrentWorkers.FirstOrDefault(w => w.Torrents.Contains(job.Id.ToString("N"))));
+        await UntilAsync(() => service.GetSnapshot().Jobs.FirstOrDefault(j => j.Id == job.Id && j.Torrent!.Repairing));
+        worker.Inject(new JsonObject
+        {
+            ["event"] = "error", ["kind"] = "file", ["id"] = job.Id.ToString("N"), ["message"] = "disk full",
+        });
+
+        var failed = await UntilAsync(() => service.GetSnapshot().Jobs.FirstOrDefault(j => j.Id == job.Id && !j.Torrent!.Repairing));
+        Assert.Equal("completed", failed.State);
+        Assert.Equal("Repair stopped: disk full", failed.StatusNote);
+        await UntilAsync(() => _torrentWorkers.All(w => w.Torrents.Count == 0) ? "" : null);
+
+        var again = (await AskAsync(dispatcher, Session(), TorrentMessageTypes.Recheck, new TorrentJobRequest { JobId = job.Id })).GetPayload<TorrentActionResult>();
+        Assert.True(again.Ok, again.Error);
+        Assert.True(service.GetSnapshot().Jobs.Single(j => j.Id == job.Id).Torrent!.Repairing);
+    }
+
+    [Fact]
+    public async Task RemovingARepairingTorrentStopsTheRepair()
+    {
+        var (service, dispatcher, job) = await CompletedTorrentAsync(seedAfterDownload: false);
+        await FinishedOnDiskAsync(dispatcher, job);
+        Assert.True((await AskAsync(dispatcher, Session(), TorrentMessageTypes.Recheck, new TorrentJobRequest { JobId = job.Id })).GetPayload<TorrentActionResult>().Ok);
+        await RepairAddAsync(job.Id);
+        await UntilAsync(() => service.GetSnapshot().Jobs.FirstOrDefault(j => j.Id == job.Id && j.Torrent!.Repairing));
+
+        Assert.True((await service.RemoveAsync(job.Id, deleteFile: false)).Ok);
+        await UntilAsync(() => service.GetSnapshot().Jobs.All(j => j.Id != job.Id) ? "" : null);
         await UntilAsync(() => _torrentWorkers.All(w => w.Torrents.Count == 0) ? "" : null);
     }
 
