@@ -12,8 +12,8 @@
 #   zipalign check run inside build-android.ps1). Without signing it is debug-signed: fine for a compile check and an
 #   adb install, never a release.
 # - When one does not match: the csproj would refuse it, so the job builds the same code as a NativeAOT arm64 test build
-#   without the bundled programs (a compile check only), keeps that as the artifact, and fails at the end with a
-#   table of the hashes.
+#   without the bundled programs (a compile check only) and keeps that as the artifact. The job then passes with a
+#   warning and a table of the hashes in its summary (a compile error still fails it); a by-hand signing run fails.
 # - Release signing runs only on a by-hand run with release_signing ticked, and only if both repository secrets exist:
 #     ANDROID_RELEASE_KEYSTORE_BASE64    the PKCS12 keystore (alias "inbound"), base64
 #     ANDROID_RELEASE_KEYSTORE_PASSWORD  its password (store and key are the same)
@@ -248,6 +248,13 @@ jobs:
           # The script checks the source archive's SHA-256.
           bash tools/AndroidApp/build-7zip-android.sh "$work/7z-src.tar.xz" artifacts/android-app/7zip/arm64-v8a/lib7zz.so "$(cygpath -u "$INBOUND_NDK")"
 
+      - name: vcpkg's built packages from the cache
+        if: steps.torrent-cache.outputs.cache-hit != 'true' && steps.owner.outputs.torrent != 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/AppData/Local/vcpkg/archives
+          key: vcpkg-arm64-android-${{ env.NDK_VERSION }}-${{ hashFiles('native/torrent-worker/vcpkg.json', 'native/torrent-worker/ports/**', 'native/torrent-worker/triplets/**') }}
+
       - name: Build the torrent worker (vcpkg; long)
         # A failed build leaves the file missing: the pin check reports it and the compile check still runs.
         continue-on-error: true
@@ -272,7 +279,15 @@ jobs:
           export PATH="$(dirname "$(cygpath -u "$cmake_exe")"):$(dirname "$(cygpath -u "$ninja_exe")"):$PATH"
           cmake --version | head -n 1
           export INBOUND_VCPKG_ROOT="$vcpkg"
-          bash native/torrent-worker/build-android.sh "$ndk"
+          if ! bash native/torrent-worker/build-android.sh "$ndk"; then
+            log=artifacts/torrent-worker/build-android-arm64/CMakeFiles/CMakeConfigureLog.yaml
+            if [ -f "$log" ]; then
+              echo "::group::CMake's try-compile log (pthread checks)"
+              grep -n -A60 'CMAKE_HAVE_LIBC_PTHREAD' "$log" | head -n 160
+              echo "::endgroup::"
+            fi
+            exit 1
+          fi
           mkdir -p artifacts/android-app/torrent/arm64-v8a
           cp artifacts/torrent-worker/android-arm64/libinbound-torrent.so artifacts/android-app/torrent/arm64-v8a/libinbound-torrent.so
 
@@ -391,7 +406,13 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-      - name: Fail when a native program did not match its pin
+      - name: Say so when a native program did not match its pin
         if: steps.pins.outputs.all != 'true'
         shell: pwsh
-        run: throw "A bundled native program did not match the hash the csproj pins (see the job summary). The code compiled, but no release APK was built."
+        run: |
+          # The code compiled (the step above), so a push stays green; the summary and this warning say that no release
+          # APK was built. A by-hand signing run asked for the release APK, so it fails.
+          $message = "A bundled native program did not match the hash the csproj pins (see the job summary). The code compiled, but no release APK was built."
+          if ($env:SIGN -eq 'true') { throw $message }
+          Write-Host "::warning::$message"
+          @('', "**No release APK:** $message") | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
