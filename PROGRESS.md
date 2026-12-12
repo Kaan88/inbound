@@ -1,5 +1,9 @@
 # Progress - session handoff
 
+## UI audit of 2026-12-10 triaged, 2026-12-13 (docs only)
+
+Recorded the triage done on 2026-12-10 for `inbound-ui-audit-2026-12-10.md` (3 P1, 15 P2, ~25 P3/P4, against main `499ab17`): ROADMAP section "UI audit 2026-12-10". 16 findings are worth fixing (A1 first; A2, A3 as P2; desktop A35, A28, A16, R3, A21, A4, A15; web A29, A18, A26, A33; extension A34, A17), nine are dropped as wrong, duplicate or against owner decisions, the rest are minor. Nothing built: the two proposed builders (A1 alone, then the rest) wait for the owner. Not re-checked against the 0.9.3 merges, which did not touch these areas by their commit titles.
+
 ## Release 0.9.3 (where things stand, next steps), 2026-12-12
 
 Owner, 2026-12-12: "have fable review and fix until no medium issue is left and merge all to main, make a new

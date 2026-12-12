@@ -4,6 +4,33 @@
 
 Done 2026-12-10 on branch `ui-audit-fixes` (see PROGRESS). Android follow-ups F03 (reduced-motion tab cross-fade race) and F05 Android (predictive back ignores `Motion.Reduced`): **built 2026-12-12 on branch `android-motion-fixes`, merged into main 2026-12-12 after two Fable rounds; not in an Android release yet**; Mobile tests and a Fable code review only, not tried on a phone with "Remove animations" on (see PROGRESS). Owner-decision proposals: F06 (settings search by task and scope) scrapped (owner, 2026-12-12); F07 (Android copy of read-only values): mockup `docs/plans/android-mockups/f-copy-values.html` approved (owner, 2026-12-12: "yep"), **built 2026-12-12 on branch `android-motion-fixes`, merged into main 2026-12-12; not in an Android release yet**; Mobile tests and a Fable code review only, the Android project not compiled here and not tried on a phone; F08 (first-use flow) scrapped (owner, 2026-12-12).
 
+## UI audit 2026-12-10 (`inbound-ui-audit-2026-12-10.md`, outside audit of main `499ab17`)
+
+Triaged 2026-12-10 against the code (three read-only verifiers by surface, P1s and main corrections checked by Opus). Nothing built; builders await the owner's go-ahead. None of the three P1s holds a release.
+
+| ID | Finding | State |
+| --- | --- | --- |
+| A1 | Desktop Options save re-reads the connection after fetching settings, so a Host switch during that round trip sends the old PC's settings to the new Host | confirmed, fix first (own branch, outside review before merge): the save keeps the connection it started with |
+| A2 | Desktop Host switch closes Options and drops unsaved changes without asking | confirmed, P2: ask "Discard your changes?" as Scheduler does |
+| A3 | Web Host-switch links skip the app's unsaved-changes dialog (the browser's own prompt still shows) | confirmed, P2, one-line fix |
+| A35 | Desktop "Open Options" from the torrents-off prompt opens General, not Torrents; a server's Options has no Torrents page, so the prompt's wording is wrong there | confirmed |
+| A28 | Desktop package row fades in with animations off | confirmed |
+| A16 | Esc doesn't close Progress Details, Scheduler, the server folder chooser or Update | confirmed |
+| R3 | When the extraction or Web UI part of a save fails, the message doesn't say the rest was saved | confirmed |
+| A21 | Server-shown Extraction page doesn't name the server | confirmed |
+| A4 | Add links / Add magnet titles don't name the server (Add URL's does) | confirmed |
+| A15 | File > Delete shows Delete as its shortcut, but it works only while the list has focus | confirmed; the audit's global-shortcut fix is wrong (clashes with Remote files' Delete and text boxes; shortcuts on a closed menu crashed before) |
+| A29 | Web: four animations ignore reduced motion | confirmed |
+| A18 | Web: focus lost after a menu opens a dialog in four places (same bug as F04) | confirmed |
+| A26 | Web confirmations put Cancel first | confirmed: main button first, Cancel focused (owner's guideline), not a documented deviation |
+| A33 | Web uploads and Settings show raw "Failed to fetch" | confirmed |
+| A34 | Extension: three error states have no next step | confirmed, next extension release |
+| A17 | Extension timeout text "Your changes are not saved" can be false (a late save is picked up) | confirmed, soften wording, next extension release |
+| A23, A12, A39, A19, A40 | × = Keep in browser by design; Add URL without queue mode matches desktop; desktop Remote files only talks to the local Host; one column-width source exists with a test; web sessions are already limited | dropped (wrong or against decisions) |
+| A37, A36, A7, A14 | duplicates of A15 and A3; F06 (scrapped 2026-12-12) and F07 (built 2026-12-12) | dropped |
+| A6, A9, A5, A31, A32, A30, A38, A10, A11, A13, A20, A24, A25, R2, R4 | overstated or minor; A10's focus-ring and expand-arrow claims need an accessibility inspector; A13 belongs to the deferred Linux work | not planned |
+| Android (A4 phone line, A31 permission state, A22 copy buttons) | need mockup approval or belong to the reopened ANDROID.8 | with Android (paused) |
+
 ## Current Android roadmap
 
 **Paused (owner, 2026-12-12: "leave android for now").** Latest Android release: [0.1.4](https://github.com/Kaan88/inbound/releases/tag/android-v0.1.4) (2026-11-23, `d6834dca`); desktop 0.9.2 (2026-12-10).
