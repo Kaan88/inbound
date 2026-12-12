@@ -86,7 +86,7 @@ jobs:
     if: >-
       !cancelled() && github.repository == 'Kaan88/inbound' &&
       (github.event_name != 'release' || startsWith(github.event.release.tag_name, 'v')) &&
-      (needs.attached.result == 'skipped' || (needs.attached.result == 'success' && needs.attached.outputs.done != 'true'))
+      (needs.attached.result != 'success' || needs.attached.outputs.done != 'true')
     runs-on: macos-15
     # A pushed tag's run can wait up to two hours for the Windows draft after it has built.
     timeout-minutes: 270
@@ -102,7 +102,7 @@ jobs:
       VCPKG_DISABLE_METRICS: "1"
       VCPKG_COMMIT: e54ef0fcc9a82033a61e51002552a910a5d57282
       # Empty for a build of a branch.
-      TAG: ${{ inputs.tag || github.event.release.tag_name || (github.ref_type == 'tag' && github.ref_name) || '' }}
+      TAG: ${{ inputs.tag || github.event.release.tag_name || (github.event_name == 'push' && github.ref_type == 'tag' && github.ref_name) || '' }}
       TEST_VERSION: ${{ inputs.test_version }}
     steps:
       - name: Check out
@@ -422,19 +422,22 @@ jobs:
         run: |
           # On a pushed tag the Windows build makes the draft release, with public.pem, while this one builds; a run
           # by hand can come before the release is made too. Wait up to two hours (CI.5).
+          # A published release or a run by hand needs only the release, as before (an old one may have no public.pem).
+          want=public.pem; [ "$GITHUB_EVENT_NAME" = push ] || want=""
           for i in $(seq 1 120); do
-            if gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' 2>/dev/null | grep -qxF public.pem; then
+            names="$(gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' 2>/dev/null)" && \
+              { [ -z "$want" ] || printf '%s\n' "$names" | grep -qxF "$want"; } && {
               echo "ready=true" >> "$GITHUB_OUTPUT"
               exit 0
-            fi
-            echo "No release $TAG with public.pem yet; waiting ($i/120)"; sleep 60
+            }
+            echo "No release $TAG${want:+ with $want} yet; waiting ($i/120)"; sleep 60
           done
           if [ "$GITHUB_EVENT_NAME" = push ]; then
             echo "::notice::No draft release $TAG with public.pem after two hours (the Windows build failed or is still running). Nothing was attached; publishing the release builds and attaches the macOS files then."
             echo "ready=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          echo "No release $TAG with public.pem."; exit 1
+          echo "No release $TAG${want:+ with $want}."; exit 1
 
       - name: Attach to the release
         if: env.TAG != '' && steps.release.outputs.ready == 'true'

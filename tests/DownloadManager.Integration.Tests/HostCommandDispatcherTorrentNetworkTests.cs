@@ -49,20 +49,25 @@ public sealed partial class HostCommandDispatcherTests
         // CanListenOn wants the port free for TCP and UDP. The system hands out a TCP port that is free, but its UDP
         // twin can be another program's (CI.5: on GitHub's Windows runner this failed now and then once the TCP port
         // was let go), so the test starts from a port that is free both ways.
-        var port = PortFreeForTcpAndUdp();
-        using var taken = new System.Net.Sockets.Socket(System.Net.Sockets.AddressFamily.InterNetwork,
-            System.Net.Sockets.SocketType.Stream, System.Net.Sockets.ProtocolType.Tcp) { ExclusiveAddressUse = true };
-        taken.Bind(new System.Net.IPEndPoint(System.Net.IPAddress.Loopback, port));
-        Assert.False(Runtime.DownloadManagerService.CanListenOn(port));
-        taken.Dispose();
+        var taken = TakePortFreeForTcpAndUdp(out var port);
+        try
+        {
+            Assert.False(Runtime.DownloadManagerService.CanListenOn(port));
+        }
+        finally
+        {
+            taken.Dispose();
+        }
+
         Assert.True(Runtime.DownloadManagerService.CanListenOn(port));
     }
 
-    private static int PortFreeForTcpAndUdp()
+    // Holds (exclusively, on loopback) a TCP port whose UDP twin was free too; another try when something else takes
+    // the port between the check and the bind.
+    private static System.Net.Sockets.Socket TakePortFreeForTcpAndUdp(out int port)
     {
         for (var attempt = 0; attempt < 50; attempt++)
         {
-            int port;
             using (var probe = new System.Net.Sockets.Socket(System.Net.Sockets.AddressFamily.InterNetwork,
                        System.Net.Sockets.SocketType.Stream, System.Net.Sockets.ProtocolType.Tcp))
             {
@@ -70,7 +75,18 @@ public sealed partial class HostCommandDispatcherTests
                 port = ((System.Net.IPEndPoint)probe.LocalEndPoint!).Port;
             }
 
-            if (Runtime.DownloadManagerService.CanListenOn(port)) return port;
+            if (!Runtime.DownloadManagerService.CanListenOn(port)) continue;
+            var taken = new System.Net.Sockets.Socket(System.Net.Sockets.AddressFamily.InterNetwork,
+                System.Net.Sockets.SocketType.Stream, System.Net.Sockets.ProtocolType.Tcp) { ExclusiveAddressUse = true };
+            try
+            {
+                taken.Bind(new System.Net.IPEndPoint(System.Net.IPAddress.Loopback, port));
+                return taken;
+            }
+            catch (System.Net.Sockets.SocketException)
+            {
+                taken.Dispose();
+            }
         }
 
         throw new InvalidOperationException("No loopback port was free for both TCP and UDP in 50 tries.");
