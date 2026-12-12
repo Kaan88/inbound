@@ -1084,9 +1084,9 @@ public sealed partial class RemoteJobCoordinator : IAsyncDisposable
     }
 
     /// <summary>
-    /// Ends a failure or a wait on the user. A known item is simply looked at again; the only thing
-    /// that gets submitted again is an input that isn't on the account, after the same checks as the
-    /// first time. Lifts the account's stop on creating items, if a quota error caused one, and any
+    /// Ends a failure or a wait on the user. A known item is simply looked at again; what gets
+    /// submitted again is an input that isn't on the account, or one whose item failed on the
+    /// provider (AUDIT.Q2), after the same checks as the first time. Nothing is ever removed. Lifts the account's stop on creating items, if a quota error caused one, and any
     /// rate limit hold: the user can always ask for one more look, and hear the answer.
     /// </summary>
     public async Task<RemoteActionResult> RetryAsync(Guid id, string? linkPassword = null, bool? approveUncached = null, CancellationToken cancellationToken = default)
@@ -1130,7 +1130,7 @@ public sealed partial class RemoteJobCoordinator : IAsyncDisposable
             {
                 State = submitsAgain ? RemoteJobState.Intended : RemoteJobState.Waiting,
                 ItemId = keptItem,
-                RetriedFailedItemId = providerFailed ? record.ItemId : record.RetriedFailedItemId,
+                RetriedFailedItemId = providerFailed ? record.ItemId : null,
                 Stage = providerFailed ? null : record.Stage,
                 ProtectedLinkPassword = password ?? record.ProtectedLinkPassword,
                 ApprovedUncached = approveUncached ?? record.ApprovedUncached,

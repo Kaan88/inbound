@@ -767,7 +767,22 @@ public sealed partial class RemoteJobCoordinator
             return;
         }
 
-        var found = await FindByHashAsync(entry, record.Kind, hash, pass, cancellationToken).ConfigureAwait(false);
+        var now = _time.GetUtcNow();
+        var graceEnds = (record.SubmittedAt ?? now) + RemoteJobRules.RegistrationGrace;
+        // AUDIT.Q2: a retry of a failed item whose answer was lost. The provider may still list a new item late, so
+        // the failed one doesn't count until the grace ends. A DUPLICATE_ITEM answer said which one it is: no wait.
+        var retried = record.RetriedFailedItemId;
+        var answeredDuplicate = record.FailureKind == RemoteFailureKind.AlreadyExists;
+        var found = await FindByHashAsync(entry, record.Kind, hash, pass, cancellationToken,
+            skipFailed: retried is not null && !answeredDuplicate && now < graceEnds).ConfigureAwait(false);
+        if (retried is not null && !answeredDuplicate && found.Kind == FindKind.Found && found.Item!.Ref.ItemId == retried)
+        {
+            // Nothing said the provider answered with it, so the job shows the item's own reason, not that it came back.
+            await UpdateAsync(record.Id, latest => latest.State == RemoteJobState.SubmissionUnknown
+                ? latest with { RetriedFailedItemId = null }
+                : null).ConfigureAwait(false);
+        }
+
         if (await AdoptIfFoundAsync(work, record, found, cancellationToken).ConfigureAwait(false))
         {
             return;
@@ -779,8 +794,6 @@ public sealed partial class RemoteJobCoordinator
             return;
         }
 
-        var now = _time.GetUtcNow();
-        var graceEnds = (record.SubmittedAt ?? now) + RemoteJobRules.RegistrationGrace;
         if (now < graceEnds)
         {
             await UpdateAsync(record.Id, latest => latest.State == RemoteJobState.SubmissionUnknown
@@ -1076,6 +1089,10 @@ public sealed partial class RemoteJobCoordinator
                 Cached = record.Cached || item.Cached,
                 PredictedHash = record.PredictedHash ?? item.Hash,
                 UnchangedPolls = unchanged,
+                // AUDIT.Q2: only kept while the retried item is the one failing. Any other read ends it.
+                RetriedFailedItemId = outcome == RemoteItemOutcome.Failed && record.RetriedFailedItemId == item.Ref.ItemId
+                    ? record.RetriedFailedItemId
+                    : null,
             };
             return outcome switch
             {

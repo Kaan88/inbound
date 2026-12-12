@@ -1305,7 +1305,7 @@ public sealed partial class RuntimeServiceTests
     }
 
     [Fact]
-    public async Task ScenarioD_AnItemThatFailsOnTheProviderShowsItsReasonAndIsNeverSentAgain()
+    public async Task ScenarioD_AnItemThatFailsOnTheProviderShowsItsReasonAndIsSentAgainOnlyOnRetry()
     {
         await using var rig = await RemoteRig.CreateAsync(_server);
         var (link, _, _) = rig.ScriptHoster("broken", MockTorBoxState.Queued, MockTorBoxState.Failed("Hoster is down"));
