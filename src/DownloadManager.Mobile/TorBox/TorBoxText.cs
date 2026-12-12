@@ -8,6 +8,14 @@ public static class TorBoxText
     public const string KeyUnreadable = "The saved TorBox key can't be read any more. Enter it again in Settings.";
     public const string NotMagnet = "Paste a magnet link (it starts with magnet:?).";
     public const string FootHint = "Get picks the files and adds them to Downloads. Tap an item for its files; long-press for Delete from TorBox.";
+    public const string ReadingAccount = "Reading your TorBox account…";
+    public const string EmptyAccount = "Nothing on your TorBox account yet. Send a magnet from Add torrent.";
+    public const string EmptyJobs = "Nothing on TorBox yet. Send a magnet from Add torrent.";
+    public const string EmptyFilter = "Nothing here.";
+    public static readonly string Capped = string.Create(System.Globalization.CultureInfo.InvariantCulture,
+        $"TorBox lists more than {TorBoxCatalog.MaxItemsPerKind:N0} of one kind; only the first {TorBoxCatalog.MaxItemsPerKind:N0} are shown.");
+    public const string DeleteForGood = "Delete from TorBox removes it from your TorBox account for good. Files already added to Downloads stay.";
+    public const string RemoveFromListOnly = "Remove from list only takes it off here; it stays on TorBox.";
     public const string MissTitle = "If TorBox doesn't have it yet";
     public const string MissBody = "It fetches it first; the download waits on the list as \"On TorBox\" and starts by itself when it's ready.";
     private const string Fallback = "That could not be done.";
