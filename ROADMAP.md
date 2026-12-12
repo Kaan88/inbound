@@ -33,7 +33,7 @@ Triaged 2026-12-10 against the code (three read-only verifiers by surface, P1s a
 
 ## Current Android roadmap
 
-**Paused (owner, 2026-12-12: "leave android for now").** Latest Android release: [0.1.5](https://github.com/Kaan88/inbound/releases/tag/android-v0.1.5) (2026-12-13, `0be7eee5`, built and signed by GitHub, CI.7); desktop 0.9.3 (draft, 2026-12-13).
+**Paused (owner, 2026-12-12: "leave android for now").** Latest Android release: [0.1.5](https://github.com/Kaan88/inbound/releases/tag/android-v0.1.5) (2026-12-13, `0be7eee5`, built and signed by GitHub, CI.7); desktop 0.9.3 (2026-12-13).
 
 | Milestone | State and next outcome |
 | --- | --- |

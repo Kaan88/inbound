@@ -1,5 +1,9 @@
 # Progress - session handoff
 
+## Release 0.9.3 published, 2026-12-13
+
+Owner, 2026-12-13: "you can push the tag", then "release it". The first tag build failed (`firefox-updates.json` still named v0.9.2's link; fixed in `e1fc8cef`); the protected tag was moved to that commit after the owner disabled the "Protect release tags" ruleset for it, and it is active again. Tag runs: Windows 49033531798, Linux 49033531777, macOS 49033531819, all green; the draft had 24 files. Notes finished on the draft (summary, the extension line "stays at 0.7.2", Known issues: a repair stops if Inbound closes, Android shows a repairing torrent on a paired PC as completed, plus 0.9.2's two drag limits) and `release-notes-0.9.3.md` replaced with the same text (not in any SHA256SUMS). Published as latest: https://github.com/Kaan88/inbound/releases/tag/v0.9.3. `latest/download/manifest.json` and `hub.txt` answer 0.9.3. Publishing started the Docker image and the Linux/macOS follow-up runs. Left for the owner: close the Dependabot PRs whose updates went in and issue #65.
+
 ## Android 0.1.5 published, 2026-12-13
 
 Owner, 2026-12-13: "do it, phone connected". Version code 17 (`0be7eee5`), notes `docs/android-release-notes-0.1.5.txt`. The APK is GitHub's: signing run 49037708979 (by hand from main, release_signing) built it with the `android-natives` files and signed it on a separate runner. Locally: check-apk `--release` all ok, `release-apk.py verify` (16 KiB alignment, sole signer = the pinned release certificate `3746bf5a…`), then `prepare-android-release.ps1` signed the manifest with the notes. Published https://github.com/Kaan88/inbound/releases/tag/android-v0.1.5 (latest=false; APK `63b9900f…`, 57,937,579 bytes, manifest, SHA256SUMS) and the same manifest on `android-latest`; the public feed downloaded identical and its APK URL gave the same hash.
