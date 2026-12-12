@@ -47,10 +47,10 @@ public sealed class TorBoxCatalog
     public bool AnyLoaded => _pages.Values.Any(p => p.Loaded);
 
     /// <summary>Every kind has been read to its end, or to the limit, or failed.</summary>
-    public bool Done => _pages.Values.All(p => p.Loaded && !p.Restart && !p.Asking && (!p.HasMore || p.Failure is not null || p.Items.Count >= MaxItemsPerKind));
+    public bool Done => _pages.Values.All(p => p.Loaded && !p.Restart && !p.Asking && (!p.HasMore || p.Failure is not null || p.Offset >= MaxItemsPerKind));
 
-    /// <summary>A kind stopped at <see cref="MaxItemsPerKind"/> with more on the account.</summary>
-    public bool Capped => _pages.Values.Any(p => p.HasMore && p.Failure is null && p.Items.Count >= MaxItemsPerKind);
+    /// <summary>A kind stopped at <see cref="MaxItemsPerKind"/> with more on the account (the Host only says its last page was full).</summary>
+    public bool Capped => _pages.Values.Any(p => p.HasMore && p.Failure is null && p.Offset >= MaxItemsPerKind);
 
     /// <summary>The first failure of a kind, in TorBox's or the Host's words, or null.</summary>
     public string? Failure => _pages.Values.Select(p => p.Failure).FirstOrDefault(f => f is not null);
@@ -63,7 +63,7 @@ public sealed class TorBoxCatalog
             var page = _pages[kind];
             if (page.Asking || page.Failure is not null) continue;
             if (!page.Loaded || page.Restart) return Ask(kind, page, 0, fresh);
-            if (page.HasMore && page.Items.Count < MaxItemsPerKind) return Ask(kind, page, page.Offset, fresh);
+            if (page.HasMore && page.Offset < MaxItemsPerKind) return Ask(kind, page, page.Offset, fresh);
         }
 
         return null;
@@ -89,17 +89,28 @@ public sealed class TorBoxCatalog
         }
 
         page.Failure = null;
-        page.Fresh = false;
-        if (request.Offset == 0) page.Items.Clear();
+        if (request.Offset == 0) page.Seen.Clear();
+        var added = 0;
         foreach (var item in result.Items)
         {
-            // The account can shift between pages: an item seen on an earlier page is not listed twice.
+            if (page.Removed.Contains(item.ItemId)) continue; // deleted here while this page was on its way
+            // The account can shift between pages: an item seen on an earlier page is not listed twice. A re-read replaces in place, so
+            // what was read stays on show until the kind is read to its end.
             var at = page.Items.FindIndex(known => known.ItemId == item.ItemId);
             if (at >= 0) page.Items[at] = item; else page.Items.Add(item);
+            if (page.Seen.Add(item.ItemId)) added++;
         }
 
         page.Offset = request.Offset + result.Items.Count;
-        page.HasMore = result.HasMore && result.Items.Count > 0;
+        // A page that brings nothing new (a Host or provider that ignores the offset) ends the kind rather than asking forever.
+        page.HasMore = result.HasMore && result.Items.Count > 0 && added > 0;
+        if (!page.HasMore || page.Offset >= MaxItemsPerKind)
+        {
+            // Read to its end: what this read did not see has left the account.
+            page.Items.RemoveAll(known => !page.Seen.Contains(known.ItemId));
+            page.Fresh = false;
+        }
+
         return true;
     }
 
@@ -125,8 +136,9 @@ public sealed class TorBoxCatalog
             page.Loaded = page.Items.Count > 0; // what was read stays on show until the new pages come
             page.HasMore = false;
             page.Offset = 0;
-            page.Fresh = fresh;
+            page.Fresh = fresh; // kept for every page of this read, not only the first
             page.Restart = true;
+            page.Removed.Clear();
         }
     }
 
@@ -142,8 +154,12 @@ public sealed class TorBoxCatalog
     }
 
     /// <summary>The item left the account (deleted from TorBox).</summary>
-    public bool Remove(string kind, string itemId) =>
-        _pages.TryGetValue(kind, out var page) && page.Items.RemoveAll(i => i.ItemId == itemId) > 0;
+    public bool Remove(string kind, string itemId)
+    {
+        if (!_pages.TryGetValue(kind, out var page)) return false;
+        page.Removed.Add(itemId); // a page already on its way must not bring it back
+        return page.Items.RemoveAll(i => i.ItemId == itemId) > 0;
+    }
 
     public RemoteItemDto? Find(string kind, string itemId) =>
         _pages.TryGetValue(kind, out var page) ? page.Items.FirstOrDefault(i => i.ItemId == itemId) : null;
@@ -159,6 +175,8 @@ public sealed class TorBoxCatalog
     private sealed class Page
     {
         public List<RemoteItemDto> Items { get; } = [];
+        public HashSet<string> Seen { get; } = new(StringComparer.Ordinal);
+        public HashSet<string> Removed { get; } = new(StringComparer.Ordinal);
         public int Offset { get; set; }
         public bool HasMore { get; set; }
         public bool Loaded { get; set; }

@@ -16,6 +16,7 @@ public static class TorBoxText
         $"TorBox lists more than {TorBoxCatalog.MaxItemsPerKind:N0} of one kind; only the first {TorBoxCatalog.MaxItemsPerKind:N0} are shown.");
     public const string DeleteForGood = "Delete from TorBox removes it from your TorBox account for good. Files already added to Downloads stay.";
     public const string RemoveFromListOnly = "Remove from list only takes it off here; it stays on TorBox.";
+    public const string StopFollowing = "Remove from list takes Inbound's download off; the item stays on TorBox and on this list.";
     public const string MissTitle = "If TorBox doesn't have it yet";
     public const string MissBody = "It fetches it first; the download waits on the list as \"On TorBox\" and starts by itself when it's ready.";
     private const string Fallback = "That could not be done.";

@@ -127,6 +127,10 @@ public static class TorBoxRows
                 { Item = item, JobState = state };
 
         var progress = double.IsNaN(item.Progress) ? 0 : Math.Clamp(item.Progress, 0, 1);
+        if (item.Stage == "stalled")
+            return new TorBoxRow(id, name, "Stalled", TorBoxTone.Waiting, Join(progress > 0 ? [$"{(int)Math.Round(progress * 100)}%", .. facts] : facts), null,
+                TorBoxGroup.OnTorBox, TorBoxRowAction.None, torrent, true, created) { Item = item, JobState = state };
+
         if (item.Stage == "processing" || progress > 0)
         {
             var percent = (int)Math.Round(progress * 100);
@@ -134,8 +138,7 @@ public static class TorBoxRows
                 TorBoxRowAction.None, torrent, true, created) { Item = item, JobState = state };
         }
 
-        var word = item.Stage == "stalled" ? "Stalled" : "Waiting";
-        return new TorBoxRow(id, name, word, TorBoxTone.Waiting, Join(facts), null, TorBoxGroup.OnTorBox, TorBoxRowAction.None, torrent, true, created)
+        return new TorBoxRow(id, name, "Waiting", TorBoxTone.Waiting, Join(facts), null, TorBoxGroup.OnTorBox, TorBoxRowAction.None, torrent, true, created)
             { Item = item, JobState = state };
     }
 
@@ -166,17 +169,21 @@ public static class TorBoxRows
     public static IReadOnlyList<TorBoxRow> Merge(IEnumerable<RemoteJobDto> jobs, IEnumerable<RemoteItemDto> items, string where)
     {
         var all = jobs.Where(IsTorBox).ToList();
+        // Indexed once: an account can hold thousands of items, and the list is merged again on every push.
+        var byItem = all.Where(j => !string.IsNullOrEmpty(j.ItemId)).ToLookup(j => Key(j.Kind, j.ItemId), StringComparer.Ordinal);
         var used = new HashSet<Guid>();
         var rows = new List<TorBoxRow>();
         foreach (var item in items)
         {
-            var job = JobFor(all, item);
+            var same = byItem[Key(item.Kind, item.ItemId)];
+            var job = JobFor(same, item);
             // Every job on this item is accounted for by its card, so none shows twice.
-            foreach (var same in all.Where(j => j.ItemId == item.ItemId && j.Kind == item.Kind)) used.Add(same.Id);
+            foreach (var j in same) used.Add(j.Id);
             var info = new TorBoxItemInfo(item.Size, item.FileCount);
+            // The item's own date keeps the card where it was when Get makes a job for it.
             rows.Add(job is null || job.State == "failed"
                 ? FromItem(item, job)
-                : From(job, info, where) with { Item = item, JobState = job.State });
+                : From(job, info, where) with { Item = item, JobState = job.State, CreatedAt = item.CreatedAt ?? job.CreatedAt });
         }
 
         foreach (var job in all.Where(j => !used.Contains(j.Id)))

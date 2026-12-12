@@ -16,6 +16,7 @@ public static class TorBoxItemFiles
 {
     public const string NotListedYet = "TorBox hasn't listed the files yet. Try again in a moment.";
     public const string NoFiles = "TorBox lists no files for this item.";
+    public const string AlreadyAdded = "This is already in Downloads.";
 
     public static TorBoxFilesRead FromJob(RemoteFilesResultDto files) =>
         !files.Ok ? new([], TorBoxText.Failure(files.Error), null)
@@ -42,6 +43,7 @@ public static class TorBoxItemFiles
         if (!result.Ok) return new(false, TorBoxText.Failure(result.Error));
         if (!string.IsNullOrWhiteSpace(result.Note)) return new(false, result.Note.Trim());
         if (result.Job is not { } job) return new(false, TorBoxText.Failure(null));
+        if (result.Existing) return new(false, AlreadyAdded);
         if (job.State is "failed" or "blocked" or "removed") return new(false, TorBoxText.Failure(job.FailureMessage, job.FailureKind));
         return new(true, null);
     }

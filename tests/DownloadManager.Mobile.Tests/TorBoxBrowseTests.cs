@@ -72,6 +72,28 @@ public sealed class TorBoxBrowseTests
     }
 
     [Fact]
+    public void AnItemKeepsItsPlaceWhenAJobStartsFollowingIt()
+    {
+        var oldItem = Item("1", "ready", minute: 1);
+        var newer = Item("2", "ready", minute: 5);
+        Assert.Equal(["item-2", "item-1"], TorBoxRows.Merge([], [oldItem, newer], "on this phone").Select(r => r.Name));
+        var job = Job("waiting", "1", stage: "ready", minute: 30); // Get was pressed on the old item just now
+        var rows = TorBoxRows.Merge([job], [oldItem, newer], "on this phone");
+        Assert.Equal(["item-2", "job"], rows.Select(r => r.Name));
+    }
+
+    [Fact]
+    public void ABlockedJobOnAListedItemKeepsItsOwnFiles()
+    {
+        var blocked = Job("blocked", "4");
+        var row = Assert.Single(TorBoxRows.Merge([blocked], [Item("4")], "on this phone"));
+        Assert.Equal(("Blocked", blocked.Id), (row.Word, row.Id));
+        Assert.True(row.HasJob);
+        Assert.False(row.FilesByItem);
+        Assert.True(row.CanDeleteFromTorBox);
+    }
+
+    [Fact]
     public void AJobWaitingForItsChoiceGetsByTheJobNotByAddingTheItemAgain()
     {
         var waiting = Job("awaitingSelection", "6");
@@ -131,6 +153,8 @@ public sealed class TorBoxBrowseTests
         Assert.Equal("Waiting", TorBoxRows.FromItem(Item("1", "queued")).Word);
         Assert.Equal("Waiting", TorBoxRows.FromItem(Item("1", "metadataPending")).Word);
         Assert.Equal("Stalled", TorBoxRows.FromItem(Item("1", "stalled")).Word);
+        var stalled = TorBoxRows.FromItem(Item("1", "stalled", progress: 0.4));
+        Assert.Equal(("Stalled", "Stalled · 40%", (double?)null), (stalled.Word, stalled.Line, stalled.Progress)); // not "Fetching"
         Assert.Equal(TorBoxGroup.OnTorBox, TorBoxRows.FromItem(Item("1", "stalled")).Group);
         Assert.Equal(TorBoxGroup.Failed, TorBoxRows.FromItem(Item("1", "ready", error: "expired")).Group);
     }
@@ -219,7 +243,7 @@ public sealed class TorBoxBrowseTests
     }
 
     [Fact]
-    public void ARefreshKeepsWhatWasReadOnShowUntilTheFirstPageReplacesIt()
+    public void ARefreshKeepsWhatWasReadOnShowUntilTheKindIsReadToItsEnd()
     {
         var catalog = new TorBoxCatalog();
         catalog.Reset(["torrents"]);
@@ -236,6 +260,53 @@ public sealed class TorBoxBrowseTests
         catalog.Apply(again, new RemoteItemResult { Ok = true, Items = [Item("2")] });
         Assert.Equal(["2"], catalog.Items.Select(i => i.ItemId));
         Assert.True(catalog.Done);
+    }
+
+    [Fact]
+    public void AnItemGoneFromTheAccountLeavesOnlyOnceTheRereadReachesTheEnd()
+    {
+        var catalog = new TorBoxCatalog();
+        catalog.Reset(["torrents"]);
+        catalog.Apply(catalog.NextPage()!, new RemoteItemResult { Ok = true, Items = [Item("1"), Item("2"), Item("3")] });
+
+        catalog.Refresh(fresh: true);
+        var first = catalog.NextPage()!;
+        catalog.Apply(first, new RemoteItemResult { Ok = true, Items = [Item("1", "processing")], HasMore = true });
+        Assert.Equal(["1", "2", "3"], catalog.Items.Select(i => i.ItemId)); // the list does not shrink mid-read
+        Assert.Equal("processing", catalog.Find("torrents", "1")!.Stage);
+
+        var second = catalog.NextPage()!;
+        Assert.True(second.Fresh); // every page of the reread asks past TorBox's cache, not only the first
+        catalog.Apply(second, new RemoteItemResult { Ok = true, Items = [Item("3")] });
+        Assert.Equal(["1", "3"], catalog.Items.Select(i => i.ItemId));
+        Assert.True(catalog.Done);
+    }
+
+    [Fact]
+    public void APageThatBringsNothingNewEndsTheKind()
+    {
+        // A Host that ignored the offset would hand the same full page back forever.
+        var catalog = new TorBoxCatalog();
+        catalog.Reset(["torrents"]);
+        catalog.Apply(catalog.NextPage()!, new RemoteItemResult { Ok = true, Items = [Item("1"), Item("2")], HasMore = true });
+        var again = catalog.NextPage()!;
+        catalog.Apply(again, new RemoteItemResult { Ok = true, Items = [Item("1"), Item("2")], HasMore = true });
+        Assert.Null(catalog.NextPage());
+        Assert.True(catalog.Done);
+        Assert.False(catalog.Capped);
+    }
+
+    [Fact]
+    public void AnItemDeletedHereIsNotBroughtBackByAPageAlreadyOnItsWay()
+    {
+        var catalog = new TorBoxCatalog();
+        catalog.Reset(["torrents"]);
+        catalog.Apply(catalog.NextPage()!, new RemoteItemResult { Ok = true, Items = [Item("1"), Item("2")] });
+        catalog.Refresh(fresh: false);
+        var late = catalog.NextPage()!;
+        catalog.Remove("torrents", "1");
+        catalog.Apply(late, new RemoteItemResult { Ok = true, Items = [Item("1"), Item("2")] });
+        Assert.Equal(["2"], catalog.Items.Select(i => i.ItemId));
     }
 
     [Fact]
@@ -347,6 +418,8 @@ public sealed class TorBoxBrowseTests
         Assert.Equal("TorBox says your account is at its limit for now.", TorBoxItemFiles.FromAdd(new RemoteAddResultDto { Ok = true, Job = failedJob }).Words);
         Assert.Equal("no", TorBoxItemFiles.FromAdd(new RemoteAddResultDto { Error = "no" }).Words);
         Assert.False(TorBoxItemFiles.FromAdd(new RemoteAddResultDto { Ok = true }).Done);
+        var existing = TorBoxItemFiles.FromAdd(new RemoteAddResultDto { Ok = true, Existing = true, Job = Job("waiting", "1") });
+        Assert.Equal((false, TorBoxItemFiles.AlreadyAdded), (existing.Done, existing.Words));
     }
 
     [Fact]

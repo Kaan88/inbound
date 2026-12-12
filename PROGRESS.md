@@ -1,5 +1,29 @@
 # Progress - session handoff
 
+## Android My TorBox browses the whole account (ANDROID.TB1), 2026-12-12 (branch `android-torbox-browse`, not merged)
+
+Owner, 2026-12-12: Android's TorBox only showed what Inbound had added and could not browse the account; build it, following the
+mockups. Found: the Host already serves browsing (`remote.item.get` pages and single items, `remote.add` by item,
+`remote.deleteRemote` by item) on the phone Host and a paired PC; only the Android screen used `remote.list` alone.
+
+- Shared phone code (`src/DownloadManager.Mobile/TorBox`): `TorBoxClient` gains `ItemPageAsync`, `ItemAsync`, `AddItemAsync`,
+  `DeleteItemAsync`; new `TorBoxCatalog` reads each kind page by page to its end (250 a page, 2,000 per kind), drops stale
+  answers by epoch, stops on a page with nothing new, re-reads in place and trims what left the account at the end;
+  `TorBoxRows.Merge` makes t5's one list from items and the jobs that follow them; `TorBoxItemFiles` words the files sheet.
+- Android (`TorBoxScreen.cs`, `TorBoxFilesSheet.cs`): one list with the chips All, Ready, On TorBox, Failed; an item's files
+  come from `remote.item.get` and Add to Downloads uses `remote.add` (all, or the chosen files) into the default folder; a
+  job's files still use `remote.files`/`remote.select`; Delete from TorBox by item; Remove from list for any job; cards are
+  rebuilt only when they change. An account without a catalog shows the jobs as before.
+- Not in t5, so not built: kind tabs, a Hosters tab, a folder picker, paging controls.
+- Evidence: `dotnet test tests/DownloadManager.Mobile.Tests -c Release` 777/777. Fable review (2026-12-12): PASS WITH FIXES;
+  fixed: Remove from list kept for jobs on listed items, cards swapped in place, the old Host's list cleared on reconnect,
+  a page that brings nothing new ends a kind, empty and reading words, an item keeps its place when Get makes a job,
+  a refresh no longer shrinks the list, every page of a fresh read is fresh, Stalled before progress, jobs on a deleted
+  item go with it. Accepted: Capped shows for exactly 2,000 of a kind. Left as a risk: very large accounts still lay out
+  every card in a LinearLayout (a RecyclerView would scale better).
+- **Unverified:** the Android project was not compiled (no Android SDK on the build machine) and t5 was not compared on a
+  real account or the owner's phone, as CLAUDE.md asks before merge.
+
 ## Owner checks and decisions; docs brought up to date, 2026-12-12
 
 Docs only, no code. Statuses checked against the commits up to `6ffa5e71` (2026-12-11) and GitHub on 2026-12-12; the
