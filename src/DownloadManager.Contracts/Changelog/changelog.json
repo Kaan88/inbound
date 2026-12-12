@@ -7,7 +7,7 @@
         {
           "title": "New",
           "items": [
-            { "text": "A finished torrent with damaged or missing pieces can be repaired: Force Recheck on one that isn't seeding checks it in full, downloads the damaged pieces again into its files, and seeds again afterwards if it was seeding. The download stays completed and shows Repairing meanwhile.", "tags": ["desktop",  "webui",  "torrents"] }
+            { "text": "A finished torrent with damaged or missing pieces can be repaired: Force Recheck on one that isn't seeding checks it in full, downloads the damaged pieces again into its files, and starts seeding again if seeding had stopped over the damage. The download stays completed and shows Repairing meanwhile.", "tags": ["desktop",  "webui",  "torrents"] }
           ]
         },
         {
