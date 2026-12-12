@@ -1,0 +1,5 @@
+My TorBox shows everything on your TorBox account, not only what Inbound added. Filter it with All, Ready, On TorBox and Failed, open an item to see its files, add all or some of them to Downloads, or delete the item from TorBox.
+Long-press a line on a download's Details, or its title, to copy the exact value, such as the whole folder path or the full address. TalkBack offers the same as a Copy action.
+With Remove animations on, switching tabs quickly no longer leaves a blank page, and the back gesture no longer moves the page.
+Retry on a download that TorBox reports as failed sends it to TorBox again. If TorBox answers with that same failed item, the download says so and asks you to delete it from your TorBox account first.
+Torrents use libtorrent 2.1.3.
