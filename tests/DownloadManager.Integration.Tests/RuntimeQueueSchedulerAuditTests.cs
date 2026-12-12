@@ -401,6 +401,9 @@ public sealed partial class RuntimeServiceTests
         });
         Assert.True(Assert.Single(await ctx.Service.EvaluateSchedulesAsync(At(new DateTime(2026, 11, 4), 1, 0))).Ok);
         await ctx.WaitFor(waiting.Job!.Id, j => j.State == "completed", TimeSpan.FromSeconds(30));
+        // The download is listed as completed a moment before the run's end takes the schedule's arm. An action turned on
+        // in that moment still belongs to this run (CI.5), so the test waits for the end.
+        await WaitUntil(() => ctx.Service.ArmedScheduleOf(0) is null, "the end of the scheduled run");
 
         // The run ended with no when-done action set; one turned on afterwards belongs to the next scheduled run only.
         var withExit = ctx.Service.GetSnapshot().Settings;

@@ -5545,6 +5545,25 @@ public sealed partial class DownloadManagerService
 
     private bool _armsTakenUnsaved;
 
+    /// <summary>
+    /// For tests (CI.5): the schedule the queue's run is armed with. A download is listed as completed a moment before
+    /// its run's end takes the arm, and clients never see the arm.
+    /// </summary>
+    internal Guid? ArmedScheduleOf(int queueId)
+    {
+        lock (_sync) return _settings.Queues.FirstOrDefault(queue => queue.Id == queueId)?.ArmedScheduleId;
+    }
+
+    /// <summary>
+    /// For tests (CI.5): whether the download's runner is still at work. A download is listed as completed or failed
+    /// before its runner has finished (hooks, completion actions, the slot), and until then a refresh of its address is
+    /// refused as for a running one.
+    /// </summary>
+    internal bool RunnerBusy(Guid id)
+    {
+        lock (_sync) return _jobs.TryGetValue(id, out var runtime) && (runtime.Starting || runtime.Runner is { IsCompleted: false });
+    }
+
     /// <summary>Saves the settings for arms taken since the last save. Waits a little for a save under way; the next
     /// settings save (or the one at exit) carries it otherwise, and a start drops an arm whose run had ended.</summary>
     private async Task SaveTakenArmsQuietlyAsync()

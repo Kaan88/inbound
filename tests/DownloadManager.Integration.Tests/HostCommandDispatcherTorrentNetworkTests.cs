@@ -46,13 +46,34 @@ public sealed partial class HostCommandDispatcherTests
     [Fact]
     public void APortInUseIsNotPickedForTorrents()
     {
+        // CanListenOn wants the port free for TCP and UDP. The system hands out a TCP port that is free, but its UDP
+        // twin can be another program's (CI.5: on GitHub's Windows runner this failed now and then once the TCP port
+        // was let go), so the test starts from a port that is free both ways.
+        var port = PortFreeForTcpAndUdp();
         using var taken = new System.Net.Sockets.Socket(System.Net.Sockets.AddressFamily.InterNetwork,
             System.Net.Sockets.SocketType.Stream, System.Net.Sockets.ProtocolType.Tcp) { ExclusiveAddressUse = true };
-        taken.Bind(new System.Net.IPEndPoint(System.Net.IPAddress.Loopback, 0));
-        var port = ((System.Net.IPEndPoint)taken.LocalEndPoint!).Port;
+        taken.Bind(new System.Net.IPEndPoint(System.Net.IPAddress.Loopback, port));
         Assert.False(Runtime.DownloadManagerService.CanListenOn(port));
         taken.Dispose();
         Assert.True(Runtime.DownloadManagerService.CanListenOn(port));
+    }
+
+    private static int PortFreeForTcpAndUdp()
+    {
+        for (var attempt = 0; attempt < 50; attempt++)
+        {
+            int port;
+            using (var probe = new System.Net.Sockets.Socket(System.Net.Sockets.AddressFamily.InterNetwork,
+                       System.Net.Sockets.SocketType.Stream, System.Net.Sockets.ProtocolType.Tcp))
+            {
+                probe.Bind(new System.Net.IPEndPoint(System.Net.IPAddress.Loopback, 0));
+                port = ((System.Net.IPEndPoint)probe.LocalEndPoint!).Port;
+            }
+
+            if (Runtime.DownloadManagerService.CanListenOn(port)) return port;
+        }
+
+        throw new InvalidOperationException("No loopback port was free for both TCP and UDP in 50 tries.");
     }
 
     [Fact]

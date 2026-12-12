@@ -27,7 +27,9 @@ public sealed class SiteTransferProblemTests : IAsyncLifetime
 
     public async Task DisposeAsync()
     {
+        _letGo.Cancel();
         foreach (var transfers in _open) await transfers.DisposeAsync();
+        _letGo.Dispose();
         try { Directory.Delete(_root, recursive: true); }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { /* best effort */ }
     }
@@ -53,7 +55,9 @@ public sealed class SiteTransferProblemTests : IAsyncLifetime
         // The file it could not move is still waiting, not failed: Retry goes on with it.
         Assert.Equal(0, stopped.FilesFailed);
 
-        // Retry after the fix clears the code, so the row's button goes with the failure it was for.
+        // Retry after the fix clears the code, so the row's button goes with the failure it was for. The fix is made
+        // first: a retry that met the same refusal at once would stop with the code again before Retry answered (CI.5).
+        _fixed = true;
         var retried = await transfers.RetryAsync(stopped.Id);
         Assert.True(retried.Ok, retried.Message);
         Assert.Null(retried.Transfer!.Problem);
@@ -79,7 +83,11 @@ public sealed class SiteTransferProblemTests : IAsyncLifetime
     {
         var transfers = new SiteTransfers(State,
             getSite: (id, _) => Task.FromResult<SiteRecord?>(id == _site?.Id ? _site : null),
-            acquire: _ => Task.FromException<RcloneLease>(new RcloneCallException("operations/copyfile", 500, failure)),
+            // Until the test makes the fix, every call fails as rclone reports it; after it, rclone is busy until the
+            // batch is let go, so the retried batch runs and stops on nothing.
+            acquire: token => _fixed
+                ? BusyUntilLetGoAsync(token)
+                : Task.FromException<RcloneLease>(new RcloneCallException("operations/copyfile", 500, failure)),
             enabled: () => true,
             limit: () => 2,
             log: _ => { },
@@ -89,6 +97,17 @@ public sealed class SiteTransferProblemTests : IAsyncLifetime
     }
 
     private SiteRecord? _site;
+
+    private volatile bool _fixed;
+
+    private readonly CancellationTokenSource _letGo = new();
+
+    private async Task<RcloneLease> BusyUntilLetGoAsync(CancellationToken token)
+    {
+        using var either = CancellationTokenSource.CreateLinkedTokenSource(token, _letGo.Token);
+        await Task.Delay(Timeout.Infinite, either.Token);
+        throw new OperationCanceledException(either.Token);
+    }
 
     private SiteRecord Site()
     {

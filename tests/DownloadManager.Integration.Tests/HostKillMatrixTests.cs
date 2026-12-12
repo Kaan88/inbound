@@ -108,7 +108,9 @@ public sealed class HostKillMatrixTests(ITestOutputHelper output) : IAsyncLifeti
         {
             var jobs = await ProviderJobsAsync(connection);
             Assert.True(jobs.Count <= count, $"{jobs.Count} child jobs where {count} were expected.");
-            Assert.DoesNotContain(jobs, job => job.State == "failed");
+            // CI.5: once seen on GitHub's Windows runner (2026-12-05) with no reason shown; the reason is named now.
+            if (jobs.FirstOrDefault(job => job.State == "failed") is { } failed)
+                Assert.Fail($"{failed.FileName} failed: {failed.Failure?.Kind}: {failed.Failure?.Message}");
             if (jobs.Count == count && jobs.All(job => job.State == "completed")) return jobs;
             foreach (var job in jobs.Where(job => job.State is "paused" && resumed.Add(job.Id)))
             {

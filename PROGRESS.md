@@ -1,5 +1,17 @@
 # Progress - session handoff
 
+## CI.5: Linux and macOS release builds on the tag, flaky Windows tests, 2026-12-12
+
+Branch `ci5-linux-macos-release-and-flaky-tests`, not merged (owner: review first, merge on his yes).
+
+- **Release builds:** appimage.yml and macos.yml start on a pushed `v*` tag beside windows.yml, wait (up to two hours)
+  for the draft's `public.pem` and attach to the draft; a published release builds again only for files not yet
+  attached. Tag path untried until the next release. windows.yml messages and `docs/release-builds.md` updated.
+- **Flaky Windows tests:** six causes from 26 failed runs fixed in the tests (file reads racing atomic replaces, a fake
+  rclone failing again after Retry, a TCP-only free port, two waits for the app to finish what it was doing); the
+  HostKillMatrix failure now names its reason. Rar4 encrypted headers and `A_failed_update_puts_the_entry_back` not
+  addressed.
+
 ## Owner checks and decisions; docs brought up to date, 2026-12-12
 
 Docs only, no code. Statuses checked against the commits up to `6ffa5e71` (2026-12-11) and GitHub on 2026-12-12; the
