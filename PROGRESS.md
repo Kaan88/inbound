@@ -1,8 +1,36 @@
 # Progress - session handoff
 
+## Release 0.9.3 (where things stand, next steps), 2026-12-12
+
+Owner, 2026-12-12: "have fable review and fix until no medium issue is left and merge all to main, make a new
+release"; "make sure all pushed and docs are updated, so it's resumable from pc".
+
+- **Merged into main** (each after Fable review rounds until only lows were left; notes in each entry below):
+  `cli-remove-keeps-file` (AUDIT.Q1), `t2-repair-damaged-torrent` (T2), `fix/torbox-retry-failed-item` (AUDIT.Q2),
+  `android-torbox-browse` (ANDROID.TB1), `android-motion-fixes` (F03, F05, F07), `deps/2026-12-12` (DEP.1, #65),
+  `ci5-linux-macos-release-and-flaky-tests` (CI.5). Held out: #24 Uno.Sdk 7 (still broken). The Dependabot PRs and
+  issue #65 are still open on GitHub (close them by hand once 0.9.3 is out).
+- **Release 0.9.3:** version, `changelog.json` (dated 2026-12-12), installer and script defaults bumped; extension
+  unchanged at 0.7.2, so `extensions/firefox-updates.json` stays on v0.9.2's XPI (same file and hash; the Windows build
+  takes it from there). Tag `v0.9.3` pushed alone after main; windows.yml builds the draft, and with CI.5 the Linux and
+  macOS builds attach to it (first use of the tag path; Docker still waits for publishing).
+- **Next, the owner's steps:** read the draft (files, manifests, notes; add the summary paragraph, the extension line and
+  Known issues as before), check that the tag's Linux and macOS runs are green, then publish. After publishing, check
+  the Docker image and that all manifests are attached. Not done for him: publishing is a person's step.
+- **Android:** the Android code is on main, but no Android build or APK was made (no Android SDK here; CLAUDE.md wants an
+  SDK build and a phone check with a real account first). Needs: build on the PC, check My TorBox browsing with the real
+  account, the copy-values long press and TalkBack action, and F03/F05 with "Remove animations"; then an `android-v*`
+  release when he wants one.
+- **Still unchecked by a person:** T2 repair in the running apps; AUDIT.Q2 against live TorBox (one create of a failed
+  item's hash); the Docker image with 7-Zip 26.06 (first built at publish); Windows 7-Zip stays 26.04 (owner).
+- **Security alerts:** GitHub showed 4 open alerts on main before the merge (the alert list itself isn't readable from
+  here). `npm audit` on the lockfiles: main's extension had cross-spawn (critical) and node-forge (low), both fixed by
+  the merged updates (#67, #66). What remains is css-what (3 advisories, moderate in npm) under web-ext's addons-linter,
+  a build tool only; npm's only fix is a major downgrade of web-ext, so it is left and listed. The web UI has none.
+
 ## AUDIT.Q1 built: `dm remove` keeps a finished file by default, 2026-12-12
 
-Branch `cli-remove-keeps-file`, not merged (waits on the owner's yes). Owner's choice: the safer default.
+Branch `cli-remove-keeps-file`, merged into main 2026-12-12 for 0.9.3. Owner's choice: the safer default.
 
 - `dm remove <id>... [--delete-file | --keep-file]`: a finished download's file stays unless `--delete-file`; an
   unfinished one's partial data goes unless `--keep-file` (kept for scripts that pass it), as Delete does in the window
@@ -25,7 +53,7 @@ Branch `cli-remove-keeps-file`, not merged (waits on the owner's yes). Owner's c
   such as `--delete-files` is still ignored, and now that fails safe (file kept).
 - **Fable review round 2 (2026-12-12):** lows only (the race above, the two output shapes, the count of ids, unknown
   flags dropped, two more real-CLI cases). Release notes need a line: `dm remove` now keeps a finished file.
-## T2: repair a damaged finished torrent, 2026-12-12 (branch `t2-repair-damaged-torrent`, not merged)
+## T2: repair a damaged finished torrent, 2026-12-12 (branch `t2-repair-damaged-torrent`, merged into main 2026-12-12)
 
 Cause: Start Seeding re-adds a finished torrent in upload mode, so its check finds the damage, pauses it with "the file
 check found damaged or missing pieces", and nothing ever writes into the finished files; Resume is refused for a
@@ -45,7 +73,7 @@ starting no longer restarts seeding; an engine that throws a cancellation no lon
 `Repairing` (shows Completed with Start seeding; the Host answers ok and seeds later); a running repair keeps going when
 the network turns metered; a Host exit mid-repair leaves no note and seeding off; a repair after held seeding restarts
 the seeding clock; "Stop seeding" is the only stop label during a repair; double hash on a rejected resume.
-## Android My TorBox browses the whole account (ANDROID.TB1), 2026-12-12 (branch `android-torbox-browse`, not merged)
+## Android My TorBox browses the whole account (ANDROID.TB1), 2026-12-12 (branch `android-torbox-browse`, merged into main 2026-12-12)
 
 Owner, 2026-12-12: Android's TorBox only showed what Inbound had added and could not browse the account; build it, following the
 mockups. Found: the Host already serves browsing (`remote.item.get` pages and single items, `remote.add` by item,
@@ -75,7 +103,7 @@ mockups. Found: the Host already serves browsing (`remote.item.get` pages and si
   generation counter), offset paging can trim an item shifted by a delete elsewhere until the next refresh, item-only
   "Fetching" bars don't move until Refresh, an "already in Downloads" wording for a job released from approval. The
   acceptance matrix has an ANDROID.TB1 line listing the states t5 doesn't draw.
-## Android UI audit F07, copy exact values on Details, 2026-12-12 (branch `android-motion-fixes`, not merged)
+## Android UI audit F07, copy exact values on Details, 2026-12-12 (branch `android-motion-fixes`, merged into main 2026-12-12)
 
 Owner approved the mockup `docs/plans/android-mockups/f-copy-values.html` ("yep", 2026-12-12; notes in `f-copy-values-notes.md`).
 PNGs of it are not rendered yet (no browser in that session).
@@ -97,7 +125,7 @@ PNGs of it are not rendered yet (no browser in that session).
 - Not done: the Android project was not compiled here (no Android SDK) and nothing was tried on a phone. Open for the owner:
   the copied time has no zone offset (the approved example has none).
 
-## Android UI audit follow-ups F03 and F05, 2026-12-12 (branch `android-motion-fixes`, not merged)
+## Android UI audit follow-ups F03 and F05, 2026-12-12 (branch `android-motion-fixes`, merged into main 2026-12-12)
 
 Owner, 2026-12-12: Android work back on ("yes, along with other android items. mockups should be in the repo. adhere."),
 then "don't merge, reviews need to be done for all the work first." No mockup covers these two; the reference is the
@@ -118,7 +146,7 @@ design's section 7 ("With the system's 'Remove animations' on, everything cross-
   (`MainActivity.Reach.cs`) appears without a fade under "Remove animations" (predates this, outside F03/F05).
 - ANDROID.8 row corrected: P6 was fixed 2026-11-22, M4 kept on purpose; nothing else in Remote Files is open in the
   docs besides the owner's check on the phone. SITES.11 (.ppk) was already owner-verified.
-## Dependency updates (DEP.1, #65, CI.6), 2026-12-12 (branch `deps/2026-12-12`, not merged)
+## Dependency updates (DEP.1, #65, CI.6), 2026-12-12 (branch `deps/2026-12-12`, merged into main 2026-12-12)
 
 Not merged (owner: "don't merge, reviews need to be done for all the work first"). The Dependabot PRs and issue #65 are
 left open and untouched.
@@ -145,7 +173,7 @@ left open and untouched.
   Archives tests against 26.06's `7zz` are first run at release time.
 ## CI.5: Linux and macOS release builds on the tag, flaky Windows tests, 2026-12-12
 
-Branch `ci5-linux-macos-release-and-flaky-tests`, not merged (owner: review first, merge on his yes).
+Branch `ci5-linux-macos-release-and-flaky-tests`, merged into main 2026-12-12 after review.
 
 - **Release builds:** appimage.yml and macos.yml start on a pushed `v*` tag beside windows.yml, wait (up to two hours)
   for the draft's `public.pem` and attach to the draft; a published release builds again only for files not yet
@@ -189,7 +217,7 @@ owner's words are from the project chat, 2026-12-12.
   (blocked). Deferred: T4 (torrents on the Linux desktop, owner 2026-11-12). Later ideas: TB.L4 and the
   "Possible later features" list.
 
-## AUDIT.Q2 retry of a failed TorBox item, 2026-12-12 (branch `fix/torbox-retry-failed-item`, not merged)
+## AUDIT.Q2 retry of a failed TorBox item, 2026-12-12 (branch `fix/torbox-retry-failed-item`, merged into main 2026-12-12)
 
 Reviewed independently (Fable): no loop, nothing deleted, first adds unchanged; two cases showed the "answered" message wrongly (a restarted item failing again, a lost answer). Both fixed with tests. Still untested: a torrent-kind retry and a restart with the kept id saved.
 
