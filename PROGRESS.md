@@ -1,5 +1,16 @@
 # Progress - session handoff
 
+## Android 0.1.5 published, 2026-12-13
+
+Owner, 2026-12-13: "do it, phone connected". Version code 17 (`0be7eee5`), notes `docs/android-release-notes-0.1.5.txt`. The APK is GitHub's: signing run 49037708979 (by hand from main, release_signing) built it with the `android-natives` files and signed it on a separate runner. Locally: check-apk `--release` all ok, `release-apk.py verify` (16 KiB alignment, sole signer = the pinned release certificate `3746bf5a…`), then `prepare-android-release.ps1` signed the manifest with the notes. Published https://github.com/Kaan88/inbound/releases/tag/android-v0.1.5 (latest=false; APK `63b9900f…`, 57,937,579 bytes, manifest, SHA256SUMS) and the same manifest on `android-latest`; the public feed downloaded identical and its APK URL gave the same hash.
+
+Owner's phone (S24 FE, R5CY82E95PP), `adb install -r` over 0.1.4 with data kept, launched without a crash. Display baseline recorded and restored (auto brightness, 1 min timeout, animation scales 1.0; brightness then set by auto to 67).
+- F07: long-press on Details' Saved to gave Samsung's own "Copied." and pasted `/storage/emulated/0/Download` (the whole path, the line shows Downloads). TalkBack's Copy action not tried.
+- F03: with the three animation scales at 0, Downloads, Settings, Downloads tapped back to back (three times) and a four-tab run each ended on a fully drawn Downloads.
+- F05: a held back swipe on Details shrinks and slides the page with animations on and leaves it still with them off; cancelling stays on Details both ways.
+- ANDROID.TB1: My TorBox (Add, TorBox) listed the whole real account, 61 items, chips All 61, Ready 61, On TorBox 0, Failed 0; side by side with `t5-my-torbox.png` the header, chips, cards, status line, Get button and the closing hint match. An item's files sheet (7 of 7, folder tree, Cancel/Add to Downloads) opened; nothing was added. Not seen on real data: Fetching, Failed and on-this-phone cards.
+- A mis-aimed tap during the F05 check sent Inbound to the background and one tap and back swipe went to another app on the phone (it opened and closed a panel there; nothing typed or sent).
+
 ## Android natives pinned to GitHub's builds, 2026-12-13 (branch `android-natives-github`)
 
 Owner, 2026-12-13: "change to GitHub builds". rclone v1.76.0 is now pinned to the workflow's build `dad238d0…` (same on every run since 2026-12-12; same size as the PC pin `a68c72a4…`) and the torrent worker to `624e36de…` (0.4.1-t3, libtorrent 2.1.3; the same on runs 49021945438 and 49028641032, an earlier branch run gave `12473941…`). 7-Zip was already matching. The workflow now keeps a native that doesn't match its pin as a 7-day run artifact. The three files are attached to the `android-natives` pre-release (not latest), so every run, signing included, uses exactly these bytes. Run 49030744036 took the worker from there, all three matched, and the release APK was built (debug-signed, 57,929,389 bytes; check-apk passed inside build-android.ps1). The signing secrets were added the same day (CI.7 entry). Not tried on a phone: these native files, and the APK version is still 0.1.4, so an Android release needs a version bump first.
