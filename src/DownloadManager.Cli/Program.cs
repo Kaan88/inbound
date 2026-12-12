@@ -578,16 +578,43 @@ internal static partial class Program
                 var ids = optionArgs.Select(arg => Guid.TryParse(arg, out var parsed) ? parsed : (Guid?)null).ToList();
                 if (ids.Count == 0 || ids.Any(id => id is null))
                 {
-                    Console.Error.WriteLine("usage: remove <job-id> [<job-id>...] [--keep-file]");
+                    Console.Error.WriteLine("usage: remove <job-id> [<job-id>...] [--delete-file | --keep-file]");
                     return 2;
                 }
 
+                var deleteFile = CliArgs.HasFlag(args, "--delete-file");
                 var keep = CliArgs.HasFlag(args, "--keep-file");
-                // Several ids are removed as one Host operation, as deleting a package does.
-                var reply = await client.RequestAsync(MessageTypes.JobRemove, ids.Count == 1
-                    ? new JobActionRequest { JobId = ids[0]!.Value, DeleteFile = !keep }
-                    : new JobActionRequest { JobIds = ids.Select(id => id!.Value).ToList(), DeleteFile = !keep }).ConfigureAwait(false);
-                return PrintAction(reply, json);
+                if (deleteFile && keep)
+                {
+                    Console.Error.WriteLine(RemoveRules.BothFlags);
+                    return 2;
+                }
+
+                // AUDIT.Q1: a finished file stays unless --delete-file; an unfinished one's partial data goes unless
+                // --keep-file. Each kind is one Host operation, as Delete in the window does, data going first.
+                var snapshot = await client.SnapshotAsync().ConfigureAwait(false);
+                var given = ids.Select(id => id!.Value).Distinct().ToList();
+                var batches = RemoveRules.Batches(given, snapshot.Jobs, deleteFile, keep);
+                // Several ids always go as a list, which skips one the Host no longer has, even in a batch of one.
+                var asList = given.Count > 1;
+                if (batches.Count == 1) return PrintAction(await RemoveBatchAsync(client, batches[0], asList).ConfigureAwait(false), json);
+
+                var errors = new List<string>();
+                foreach (var batch in batches)
+                {
+                    try
+                    {
+                        var result = CliClient.Checked<JobActionResponse>(await RemoveBatchAsync(client, batch, asList).ConfigureAwait(false));
+                        if (!result.Ok) errors.Add(result.Error ?? "Some downloads could not be removed.");
+                    }
+                    catch (HostRefusedException ex) { errors.Add(ex.Message); }
+                }
+
+                var combined = new JobActionResponse { Ok = errors.Count == 0, Error = errors.Count == 0 ? null : string.Join(Environment.NewLine, errors) };
+                if (json) PrintJson(combined);
+                else if (!combined.Ok) Console.Error.WriteLine($"failed: {combined.Error}");
+                else Console.WriteLine($"ok: removed {given.Count(id => snapshot.Jobs.Any(job => job.Id == id))} downloads");
+                return combined.Ok ? 0 : 1;
             }
             case "pause-all":
             {
@@ -803,6 +830,12 @@ internal static partial class Program
         var reply = await client.RequestAsync(type, new JobActionRequest { JobId = id }).ConfigureAwait(false);
         return PrintAction(reply, json);
     }
+
+    /// <summary>One job.remove: one id alone, several as one Host operation, as deleting a package does.</summary>
+    private static Task<IpcMessage> RemoveBatchAsync(CliClient client, (IReadOnlyList<Guid> Ids, bool DeleteFile) batch, bool asList)
+        => client.RequestAsync(MessageTypes.JobRemove, !asList && batch.Ids.Count == 1
+            ? new JobActionRequest { JobId = batch.Ids[0], DeleteFile = batch.DeleteFile }
+            : new JobActionRequest { JobIds = batch.Ids.ToList(), DeleteFile = batch.DeleteFile });
 
     private static int PrintAction(IpcMessage reply, bool json)
     {
@@ -2236,7 +2269,9 @@ internal static partial class Program
               dm torrent peers|trackers|pieces <job-id>
               dm torrent network   the torrent port, router forwarding and incoming connections
               dm refresh <job-id> <new-url> [--direct]
-              dm cancel|remove <job-id> [--keep-file]   remove is Delete in the window; it deletes the file too, unless --keep-file
+              dm cancel <job-id> [--keep-file]   stops it and deletes its partial data, unless --keep-file
+              dm remove <job-id>... [--delete-file | --keep-file]   Delete in the window: a finished file stays unless
+                          --delete-file; an unfinished one's partial data goes unless --keep-file
               dm pause-all | resume-all   Stop All and Resume All
               dm queue list | add <name> [max] | start|stop <queue-id> | max <queue-id> <1-16>
               dm queue move <job-id> <queue-id> | quota <queue-id> <megabytes> <hours> | quota <queue-id> off

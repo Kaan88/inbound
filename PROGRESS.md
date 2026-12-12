@@ -1,5 +1,31 @@
 # Progress - session handoff
 
+## AUDIT.Q1 built: `dm remove` keeps a finished file by default, 2026-12-12
+
+Branch `cli-remove-keeps-file`, not merged (waits on the owner's yes). Owner's choice: the safer default.
+
+- `dm remove <id>... [--delete-file | --keep-file]`: a finished download's file stays unless `--delete-file`; an
+  unfinished one's partial data goes unless `--keep-file` (kept for scripts that pass it), as Delete does in the window
+  and the web UI (UI.B19). Both flags together exit 2. A finished download whose archive went after extraction never
+  sends delete-file, so a new file at that path stays. The CLI reads the list first and sends one `job.remove` per
+  kind, data first, as the window does. Several ids always go as a `jobIds` list, even in a removal of one, so an id
+  the list doesn't have is skipped as before (exit 0) rather than failing the command.
+  `dm cancel` is unchanged. No IPC change.
+- Same race as the window and web UI, not new: a download that finishes between the list read and the removal is
+  removed as unfinished, so its file goes. Closing it needs a Host-side "delete only if unfinished" on `job.remove`.
+- Help text and `docs\architecture.md` updated; the extension privacy note (`remove --keep-file`) is still right.
+- Tests: `CliRemoveRulesTests` (Integration project, pure, passed on Linux with .NET 10.0.116: 15 with `CliTextTests`).
+  `CliRemoveTests` (Windows trait, real CLI and Host: finished file kept, `--delete-file` deletes it, both flags
+  refused, a mixed remove deletes only the `.part`) are written, not run here (no Windows); CI's Windows job runs all of
+  Integration (`scripts\test.ps1`), so they first run there.
+- **Review (Fable, 2026-12-12), fixed:** a mixed remove with an id not on the list failed with "Job not found." (one id
+  went as `jobId`); the two-removal "ok" counted ids not on the list; the state test is now case-insensitive; the
+  Windows tests wait for the list instead of asserting at once. **Left:** the race above (a follow-up Host change);
+  the output differs between one and two removals (`ok: <id> <state>` or `ok: removed N downloads`); a mistyped flag
+  such as `--delete-files` is still ignored, and now that fails safe (file kept).
+- **Fable review round 2 (2026-12-12):** lows only (the race above, the two output shapes, the count of ids, unknown
+  flags dropped, two more real-CLI cases). Release notes need a line: `dm remove` now keeps a finished file.
+
 ## Owner checks and decisions; docs brought up to date, 2026-12-12
 
 Docs only, no code. Statuses checked against the commits up to `6ffa5e71` (2026-12-11) and GitHub on 2026-12-12; the

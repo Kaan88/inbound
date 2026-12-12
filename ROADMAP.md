@@ -652,7 +652,7 @@ Research: `docs/plans/native-torrent-research.md`; roadmap: `docs/plans/native-t
 | ID | Item | Status | Depends | Notes |
 | --- | --- | --- | --- | --- |
 | AUDIT.1 | Whole-codebase audit (4 parts) and fixes of its high and medium findings | partial (merged 2026-11-12; not tried in the running app) | - | Reports in `tmp\audit\` (local); see PROGRESS "AUDIT.1" |
-| AUDIT.Q1 | `dm remove` deletes a finished download's file by default (audit L10): keep or change | **decided (owner, 2026-12-12): the safer default.** `dm remove` keeps the file unless `--delete-file` is given, as the window and web UI already ask. Not built yet (open) | - | PROGRESS "AUDIT.1", Waiting on the owner |
+| AUDIT.Q1 | `dm remove` deletes a finished download's file by default (audit L10): keep or change | **decided (owner, 2026-12-12): the safer default.** Implemented on branch `cli-remove-keeps-file` (2026-12-12), unit tests; Fable review done and its findings fixed; the Windows CLI+Host tests are written but not run yet; not merged | - | `dm remove` keeps a finished file unless `--delete-file`; an unfinished one's partial data goes unless `--keep-file`, as Delete does in the window and web UI (UI.B19); both flags together are refused. `src\DownloadManager.Cli\RemoveRules.cs`, help text, `docs\architecture.md`. Evidence: `CliRemoveRulesTests` (Integration, runs anywhere); `CliRemoveTests` (Windows, real CLI and Host; run by CI's Windows job, not run by hand). PROGRESS "AUDIT.Q1 built" |
 | AUDIT.Q2 | TorBox: resubmitting a failed item's hash (audit L25) | blocked (needs live TorBox calls) | - | PROGRESS "AUDIT.1", Waiting on the owner |
 ## What's new popup (owner, 2026-11-12: "definitely in next release")
 

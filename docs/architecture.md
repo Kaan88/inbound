@@ -172,7 +172,8 @@ user chose, never into the state directory.
   offered only when a finished file is selected and decides only the finished files; with both kinds selected the
   dialog says so. The extension popup asks only for a finished download, too, and an unfinished one's Delete removes
   only its partial data (a Host older than this rule could also delete a file at its final path). The command line
-  keeps partial data with `--keep-file`.
+  does the same: `dm remove` keeps a finished file unless `--delete-file` is given (AUDIT.Q1), and keeps partial data
+  with `--keep-file`.
 - **Folders.** Only a provider file is put below the folder it was given (`Pack\sub\a.bin` under the package
   folder). The Host records on the job the folders it created for it, when it creates them (`MadeFolders`), and
   removes only those, once they are empty, deepest first and never recursively. A folder that already existed, the
