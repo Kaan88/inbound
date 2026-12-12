@@ -183,20 +183,23 @@ internal sealed class Navigator
             else perform(step);
         }
 
-        // Predictive back: the page shrinks a little and slides with the finger; cancelled, it springs back.
+        // Predictive back: the page shrinks a little and slides with the finger; cancelled, it springs back. Under "Remove
+        // animations" nothing moves until the back is finished (UI audit F05).
         public override void HandleOnBackProgressed(BackEventCompat backEvent)
         {
             if (owner.Page is not { } p || owner._closing || owner._handlesBack?.Invoke() == true) return;
-            var progress = backEvent.Progress;
-            var dir = backEvent.SwipeEdge == BackEventCompat.EdgeLeft ? 1f : -1f;
-            p.ScaleX = p.ScaleY = 1f - 0.1f * progress;
-            p.TranslationX = dir * progress * Motion.Dp(owner._activity, 24);
+            var (scale, x) = BackPreview.Transform(backEvent.Progress, backEvent.SwipeEdge == BackEventCompat.EdgeLeft,
+                Motion.Reduced(owner._activity), Motion.Dp(owner._activity, 24));
+            p.ScaleX = p.ScaleY = scale;
+            p.TranslationX = x;
         }
 
         public override void HandleOnBackCancelled()
         {
             if (owner.Page is not { } p || owner._closing) return;
-            p.Animate()!.ScaleX(1f).ScaleY(1f).TranslationX(0f).SetDuration(150).Start();
+            var ms = BackPreview.SpringBackMs(Motion.Reduced(owner._activity));
+            if (ms == 0) { p.Animate()!.Cancel(); p.ScaleX = p.ScaleY = 1f; p.TranslationX = 0f; }
+            else p.Animate()!.ScaleX(1f).ScaleY(1f).TranslationX(0f).SetDuration(ms).Start();
         }
     }
 }

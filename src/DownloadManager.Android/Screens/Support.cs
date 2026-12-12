@@ -24,6 +24,18 @@ internal sealed class PrefsStore(Context context) : IKeyValueStore
     public void SetBool(string key, bool value) => _prefs.Edit()!.PutBoolean(key, value)!.Apply();
 }
 
+/// <summary>A view for <see cref="CrossFadeRun"/>: shown is Visible, hidden is Gone. Equal for the same view, so a page is recognised however often it is wrapped.</summary>
+internal sealed record ViewFade(View View) : IFadeTarget
+{
+    public float Alpha { get => View.Alpha; set => View.Alpha = value; }
+
+    public bool Visible
+    {
+        get => View.Visibility == ViewStates.Visible;
+        set => View.Visibility = value ? ViewStates.Visible : ViewStates.Gone;
+    }
+}
+
 internal static class Motion
 {
     public const int ContainerMs = 450;
@@ -37,21 +49,16 @@ internal static class Motion
     /// A cross-fade that runs even when animators are turned off (a TimeAnimator ticks in real time and is not scaled). Used instead of
     /// the container transform when the system asks for no animation, so a change is still gentle, and progress still updates.
     /// </summary>
-    public static void CrossFade(View from, View to, int ms = 150, Action? done = null)
+    public static void CrossFade(View from, View to, int ms = 150, Action? done = null) =>
+        Run(new CrossFadeRun(new ViewFade(from), new ViewFade(to), ms, done));
+
+    /// <summary>Ticks <paramref name="run"/> in real time until it ends or is abandoned for a newer fade.</summary>
+    public static void Run(CrossFadeRun run)
     {
-        to.Alpha = 0f;
-        to.Visibility = ViewStates.Visible;
         var animator = new Android.Animation.TimeAnimator();
         animator.Time += (_, e) =>
         {
-            var t = Math.Min(1f, e.TotalTime / (float)ms);
-            to.Alpha = t;
-            from.Alpha = 1f - t;
-            if (t < 1f) return;
-            animator.Cancel();
-            from.Alpha = 1f;
-            to.Alpha = 1f;
-            done?.Invoke();
+            if (!run.Tick(e.TotalTime)) animator.Cancel();
         };
         animator.Start();
     }

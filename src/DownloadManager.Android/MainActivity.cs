@@ -52,6 +52,7 @@ public sealed partial class MainActivity : AppCompatActivity
     private bool _onSettings;
     private bool _onQueues;
     private bool _onRemoteFiles;
+    private readonly TabFader _tabFader = new();
     private RemoteFilesScreen? _remoteFiles;
     private QueuesScreen? _queues;
     private QueueEditorScreen? _queueEditor;
@@ -376,9 +377,12 @@ public sealed partial class MainActivity : AppCompatActivity
         _onRemoteFiles = remoteFiles;
         _queues?.SetVisible(queues);
         if (to == downloads) _downloads?.RefreshScheduledRows();
-        if (Motion.Reduced(this)) Motion.CrossFade(from, to, 150, () => from.Visibility = ViewStates.Gone);
+        // One tab fade at a time: a tab chosen mid-fade takes over from where the pages are (UI audit F03).
+        IFadeTarget[] pages = [new ViewFade(downloads), new ViewFade(settingsPage), new ViewFade(queuesPage), new ViewFade(remoteFilesPage)];
+        if (Motion.Reduced(this)) Motion.Run(_tabFader.Begin(pages, new ViewFade(from), new ViewFade(to), 150));
         else
         {
+            _tabFader.Settle(pages, new ViewFade(from), new ViewFade(to));
             AndroidX.Transitions.TransitionManager.BeginDelayedTransition(FindViewById<ViewGroup>(Resource.Id.pages)!, Motion.Fade());
             from.Visibility = ViewStates.Gone; to.Visibility = ViewStates.Visible;
         }
