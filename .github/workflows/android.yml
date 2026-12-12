@@ -17,11 +17,11 @@
 #   warning and a table of the hashes in its summary (a compile error still fails it); a by-hand signing run fails.
 # - Release signing runs only on a by-hand run from main with release_signing ticked, and only if both repository
 #   secrets exist. Such a run builds no native program from source (only the cache or android-natives copies are used),
-#   builds the APK as usual and then signs that APK in a step of its own:
+#   builds the APK as usual, and a second job on a fresh runner signs it:
 #     ANDROID_RELEASE_KEYSTORE_BASE64    the PKCS12 keystore (alias "inbound"), base64
 #     ANDROID_RELEASE_KEYSTORE_PASSWORD  its password (store and key are the same)
 #   They are written to files in the runner's temp folder for apksigner alone (release-apk.py) and deleted afterwards;
-#   no build tool runs while they exist. A signed APK is kept as a run artifact for one day.
+#   no build tool ever runs on that runner. The signed APK is kept as a run artifact for one day.
 #   release-apk.py refuses any signer but Inbound's pinned release certificate. The repository is public, so a signed
 #   APK in run artifacts can be downloaded by anyone signed in to GitHub; that is why signing is never automatic.
 #
@@ -100,11 +100,18 @@ jobs:
     env:
       # Release signing only on a by-hand run from main, so no unreviewed branch ever runs with the key.
       SIGN: ${{ github.event_name == 'workflow_dispatch' && inputs.release_signing && github.ref == 'refs/heads/main' && 'true' || '' }}
+      # Only whether both signing secrets exist; the secrets themselves never reach this job.
+      HAS_RELEASE_KEY: ${{ secrets.ANDROID_RELEASE_KEYSTORE_BASE64 != '' && secrets.ANDROID_RELEASE_KEYSTORE_PASSWORD != '' }}
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      - name: A signing run needs both signing secrets
+        if: env.SIGN == 'true' && env.HAS_RELEASE_KEY != 'true'
+        shell: pwsh
+        run: throw "release_signing needs the ANDROID_RELEASE_KEYSTORE_BASE64 and ANDROID_RELEASE_KEYSTORE_PASSWORD repository secrets."
 
       - name: .NET SDK 10
         uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
@@ -202,9 +209,17 @@ jobs:
               @{ Key = 'sevenzip'; Need = $env:NEED_SEVENZIP; Name = 'lib7zz.so'; Dir = 'artifacts/android-app/7zip/arm64-v8a'; Pin = $env:PIN_SEVENZIP },
               @{ Key = 'torrent'; Need = $env:NEED_TORRENT; Name = 'libinbound-torrent.so'; Dir = 'artifacts/android-app/torrent/arm64-v8a'; Pin = $env:PIN_TORRENT })
           $download = Join-Path $env:RUNNER_TEMP 'android-natives'
+          # Only a pre-release: a normal release could become "latest", which the desktop app's updater reads.
+          $isPrerelease = gh release view android-natives --repo $env:GITHUB_REPOSITORY --json isPrerelease --jq .isPrerelease 2>$null
+          $usable = (-not $LASTEXITCODE) -and ($isPrerelease -eq 'true')
+          if (-not $LASTEXITCODE -and -not $usable) {
+              Write-Host "::error::The android-natives release is not a pre-release, so it is not used. Mark it as a pre-release."
+          }
           foreach ($file in $files) {
               $found = $false
-              if ($file.Need -eq 'true') {
+              if ($file.Need -eq 'true' -and -not $usable) {
+                  Write-Host "$($file.Name): no android-natives pre-release; building it."
+              } elseif ($file.Need -eq 'true') {
                   New-Item -ItemType Directory -Force -Path $download | Out-Null
                   $ghOutput = gh release download android-natives --repo $env:GITHUB_REPOSITORY --pattern $file.Name --dir $download --clobber 2>&1
                   if ($LASTEXITCODE) { Write-Host "gh release download: $($ghOutput -join ' ')" }
@@ -293,13 +308,13 @@ jobs:
           # CMake 3.31 (the line Visual Studio 2022 ships), not the runner's CMake 4.5: 4.5 adds C++ "import std" targets
           # to every C++20 try-compile, takes the module list from the runner's MinGW, fails to scan it with the NDK's
           # clang, and so FindThreads fails (run 49012777309). Kitware's own zip, hash from its SHA-256 list.
-          tools="$RUNNER_TEMP/cmake-3.31"
+          tools="$(cygpath -u "$RUNNER_TEMP")/cmake-3.31"
           mkdir -p "$tools"
           curl -sSfL -o "$tools/cmake.zip" "https://github.com/Kitware/CMake/releases/download/v$CMAKE_VERSION/cmake-$CMAKE_VERSION-windows-x86_64.zip"
           echo "$CMAKE_ZIP_SHA256  $tools/cmake.zip" | sha256sum -c -
           unzip -q "$tools/cmake.zip" -d "$tools"
           export PATH="$tools/cmake-$CMAKE_VERSION-windows-x86_64/bin:$PATH"
-          cmake --version | head -n 1
+          cmake --version | grep -F "cmake version $CMAKE_VERSION"
           export INBOUND_VCPKG_ROOT="$vcpkg"
           if ! bash native/torrent-worker/build-android.sh "$ndk"; then
             log=artifacts/torrent-worker/build-android-arm64/CMakeFiles/CMakeConfigureLog.yaml
@@ -365,46 +380,15 @@ jobs:
         shell: pwsh
         run: |
           ./scripts/build-android.ps1 -Mode phone -AndroidSdkDirectory $env:INBOUND_ANDROID_SDK -JavaSdkDirectory $env:INBOUND_JDK
-          $apk = (Resolve-Path -LiteralPath 'src/DownloadManager.Android/bin/Release/net10.0-android/android-arm64/publish/app.inbound.android-Signed.apk').Path
-          "BUILD_APK=$apk" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          if ($env:SIGN -ne 'true') {
-              $dest = Join-Path $env:RUNNER_TEMP "apk/Inbound-android-$env:APK_VERSION-arm64-debug-signed.apk"
-              New-Item -ItemType Directory -Force -Path (Split-Path $dest) | Out-Null
-              Copy-Item -LiteralPath $apk -Destination $dest
-              "APK_PATH=$dest" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-              "APK_KIND=release build, debug-signed (not for publishing)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          }
-
-      # release-apk.py (as build-android.ps1 -ReleaseSigning uses it) checks the build, re-signs it with apksigner and
-      # verifies the pinned release certificate. The key exists only during this step, and no build tool sees it.
-      - name: Sign with the release key
-        if: steps.pins.outputs.all == 'true' && env.SIGN == 'true'
-        shell: pwsh
-        env:
-          KEYSTORE_BASE64: ${{ secrets.ANDROID_RELEASE_KEYSTORE_BASE64 }}
-          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_RELEASE_KEYSTORE_PASSWORD }}
-        run: |
-          if (-not $env:KEYSTORE_BASE64 -or -not $env:KEYSTORE_PASSWORD) {
-              throw "release_signing needs the ANDROID_RELEASE_KEYSTORE_BASE64 and ANDROID_RELEASE_KEYSTORE_PASSWORD repository secrets."
-          }
-          $keys = Join-Path $env:RUNNER_TEMP 'release-key'
-          $dest = Join-Path $env:RUNNER_TEMP "apk/Inbound-android-$env:APK_VERSION-arm64-release-signed.apk"
+          $apk = 'src/DownloadManager.Android/bin/Release/net10.0-android/android-arm64/publish/app.inbound.android-Signed.apk'
+          # A signing run hands the build to the sign job under a fixed name; the key never comes near this job.
+          $name = if ($env:SIGN -eq 'true') { 'build-for-signing.apk' } else { "Inbound-android-$env:APK_VERSION-arm64-debug-signed.apk" }
+          $dest = Join-Path $env:RUNNER_TEMP "apk/$name"
           New-Item -ItemType Directory -Force -Path (Split-Path $dest) | Out-Null
-          New-Item -ItemType Directory -Path $keys | Out-Null
-          try {
-              $keystore = Join-Path $keys 'inbound-android-release.jks'
-              $password = Join-Path $keys 'inbound-android-release.pass'
-              [IO.File]::WriteAllBytes($keystore, [Convert]::FromBase64String($env:KEYSTORE_BASE64))
-              [IO.File]::WriteAllText($password, $env:KEYSTORE_PASSWORD, [Text.UTF8Encoding]::new($false))
-              Remove-Item Env:KEYSTORE_BASE64, Env:KEYSTORE_PASSWORD
-              python -I tools/AndroidApp/release-apk.py sign $dest --input $env:BUILD_APK --keystore $keystore --password-file $password --java-sdk $env:INBOUND_JDK --android-sdk $env:INBOUND_ANDROID_SDK
-              if ($LASTEXITCODE) { throw "Release APK signing or verification failed." }
-          } finally {
-              Remove-Item -LiteralPath $keys -Recurse -Force -ErrorAction SilentlyContinue
-          }
-          if (Test-Path -LiteralPath $keys) { throw "The signing files could not be deleted." }
+          Copy-Item -LiteralPath $apk -Destination $dest
           "APK_PATH=$dest" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          "APK_KIND=release build, signed with the release key (a run artifact, not a release)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          $kind = if ($env:SIGN -eq 'true') { 'release build for the sign job (debug-signed)' } else { 'release build, debug-signed (not for publishing)' }
+          "APK_KIND=$kind" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
       - name: Compile check without the bundled programs (a pin did not match)
         if: steps.pins.outputs.all != 'true'
@@ -431,11 +415,9 @@ jobs:
       - name: Keep the APK as a run artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: android-apk-${{ env.APK_VERSION }}-${{ github.run_number }}
+          name: ${{ env.SIGN == 'true' && 'android-build-for-signing' || format('android-apk-{0}-{1}', env.APK_VERSION, github.run_number) }}
           path: ${{ env.APK_PATH }}
           if-no-files-found: error
-          # The repository is public, so any signed-in GitHub user can download a run artifact: a release-signed APK is
-          # kept for one day only.
           retention-days: ${{ env.SIGN == 'true' && 1 || 14 }}
 
       - name: Say so when a native program did not match its pin
@@ -448,3 +430,80 @@ jobs:
           if ($env:SIGN -eq 'true') { throw $message }
           Write-Host "::warning::$message"
           @('', "**No release APK:** $message") | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+
+  # Release signing in its own job on a fresh runner: nothing from the build (SDK, workload, NuGet packages, MSBuild)
+  # runs on the machine that holds the key. Only Python, this checkout's release-apk.py and check-apk.py, and the runner's
+  # own JDK and Android build-tools (apksigner, aapt2, zipalign).
+  sign:
+    needs: apk
+    if: github.repository == 'Kaan88/inbound' && github.event_name == 'workflow_dispatch' && inputs.release_signing && github.ref == 'refs/heads/main'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Python 3.12
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: The build from the apk job
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: android-build-for-signing
+          path: ${{ runner.temp }}/build
+
+      - name: Sign with the release key
+        shell: pwsh
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_RELEASE_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_RELEASE_KEYSTORE_PASSWORD }}
+        run: |
+          # release-apk.py (as build-android.ps1 -ReleaseSigning uses it) checks the build, re-signs it with apksigner
+          # and verifies the pinned release certificate. The key exists only during this step.
+          if (-not $env:KEYSTORE_BASE64 -or -not $env:KEYSTORE_PASSWORD) {
+              throw "release_signing needs the ANDROID_RELEASE_KEYSTORE_BASE64 and ANDROID_RELEASE_KEYSTORE_PASSWORD repository secrets."
+          }
+          $sdk = $env:ANDROID_SDK_ROOT
+          if (-not $sdk) { $sdk = $env:ANDROID_HOME }
+          $jdk = @($env:JAVA_HOME_17_X64, $env:JAVA_HOME_21_X64) |
+              Where-Object { $_ -and (Test-Path -LiteralPath (Join-Path $_ 'bin\java.exe')) } | Select-Object -First 1
+          if (-not $sdk -or -not $jdk) { throw "No Android SDK or JDK on the runner." }
+          $csproj = Get-Content -Raw -LiteralPath src/DownloadManager.Android/DownloadManager.Android.csproj
+          $version = [regex]::Match($csproj, '<ApplicationDisplayVersion>([^<]+)</ApplicationDisplayVersion>').Groups[1].Value
+          if (-not $version) { throw "No ApplicationDisplayVersion in the csproj." }
+          $buildApk = Join-Path $env:RUNNER_TEMP 'build/build-for-signing.apk'
+          $dest = Join-Path $env:RUNNER_TEMP "apk/Inbound-android-$version-arm64-release-signed.apk"
+          $keys = Join-Path $env:RUNNER_TEMP 'release-key'
+          New-Item -ItemType Directory -Force -Path (Split-Path $dest) | Out-Null
+          New-Item -ItemType Directory -Path $keys | Out-Null
+          try {
+              $keystore = Join-Path $keys 'inbound-android-release.jks'
+              $password = Join-Path $keys 'inbound-android-release.pass'
+              [IO.File]::WriteAllBytes($keystore, [Convert]::FromBase64String($env:KEYSTORE_BASE64))
+              [IO.File]::WriteAllText($password, $env:KEYSTORE_PASSWORD, [Text.UTF8Encoding]::new($false))
+              Remove-Item Env:KEYSTORE_BASE64, Env:KEYSTORE_PASSWORD
+              python -I tools/AndroidApp/release-apk.py sign $dest --input $buildApk --keystore $keystore --password-file $password --java-sdk $jdk --android-sdk $sdk
+              if ($LASTEXITCODE) { throw "Release APK signing or verification failed." }
+          } finally {
+              Remove-Item -LiteralPath $keys -Recurse -Force -ErrorAction SilentlyContinue
+          }
+          if (Test-Path -LiteralPath $keys) { throw "The signing files could not be deleted." }
+          $file = Get-Item -LiteralPath $dest
+          $hash = (Get-FileHash -LiteralPath $dest -Algorithm SHA256).Hash.ToLowerInvariant()
+          $line = "{0}: {1:N0} bytes ({2:N1} MB), SHA-256 {3}. Release build, signed with the release key (a run artifact, not a release)." -f $file.Name, $file.Length, ($file.Length / 1MB), $hash
+          Write-Host $line
+          @('', '### Signed APK', '', $line) | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          "SIGNED_APK=$dest" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Keep the signed APK as a run artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: android-apk-release-signed-${{ github.run_number }}
+          path: ${{ env.SIGNED_APK }}
+          if-no-files-found: error
+          # The repository is public: any signed-in GitHub user can download a run artifact, so one day only.
+          retention-days: 1
