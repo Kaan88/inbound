@@ -9,7 +9,8 @@ Branch `ci5-linux-macos-release-and-flaky-tests`, not merged (owner: review firs
   attached. Tag path untried until the next release. windows.yml messages and `docs/release-builds.md` updated.
 - **Flaky Windows tests:** six causes from 26 failed runs fixed in the tests (file reads racing atomic replaces, a fake
   rclone failing again after Retry, a TCP-only free port, two waits for the app to finish what it was doing); the
-  HostKillMatrix failure now names its reason. Rar4 encrypted headers and `A_failed_update_puts_the_entry_back` not
+  HostKillMatrix failure now names its reason. The branch's own first Windows run found a seventh (post-download
+  output read after its grace on a busy runner), fixed the same way. Rar4 encrypted headers and `A_failed_update_puts_the_entry_back` not
   addressed.
 
 ## Owner checks and decisions; docs brought up to date, 2026-12-12
