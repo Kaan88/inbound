@@ -92,7 +92,7 @@ def main(argv):
         license_path = "assets/licenses/rclone.txt"
         checks["only one packaged rclone, arm64"] = [n for n in names if n.endswith("/librclone.so")] == [binary]
         checks["pinned rclone bytes"] = binary in names and hashlib.sha256(z.read(binary)).hexdigest() == (
-            "a68c72a4677e2ba27f1ed7c5b388eea24b1088ad2bc389e461cc7a47c6195191"
+            "dad238d094741c2730a5ef05b108289e30084a335483fba79bcb34964e3f4a8f"
         )
         checks["rclone license"] = license_path in names and b"Permission is hereby granted" in z.read(license_path)
     bad = [k for k, ok in checks.items() if not ok]

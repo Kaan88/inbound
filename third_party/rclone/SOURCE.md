@@ -78,9 +78,12 @@ When publishing the probe, pass a dedicated `IntermediateOutputPath`, such as
 with a no-rclone build of the same RID: an APK can contain the executable and
 have the probe package ID without having compiled the probe hook.
 
-Two builds with separate Go build caches on Windows produced identical
-88,586,320-byte executables (SHA-256
-`a68c72a4677e2ba27f1ed7c5b388eea24b1088ad2bc389e461cc7a47c6195191`).
+The pinned file is GitHub's build (owner, 2026-12-13: "change to GitHub builds"): the Android workflow
+(`.github/workflows/android.yml`) built it to SHA-256
+`dad238d094741c2730a5ef05b108289e30084a335483fba79bcb34964e3f4a8f` on every run
+from 2026-12-12, and the same file is attached to the `android-natives` pre-release. The earlier pin, built
+twice on the owner's PC with separate Go build caches, was the same size (88,586,320 bytes) with SHA-256
+`a68c72a4677e2ba27f1ed7c5b388eea24b1088ad2bc389e461cc7a47c6195191`; the difference is not explained.
 All four ELF LOAD segments had `p_align=0x4000`.
 
 ### 16 KiB runtime check

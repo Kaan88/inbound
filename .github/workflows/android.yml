@@ -348,6 +348,20 @@ jobs:
           "all=$($all.ToString().ToLowerInvariant())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           $summary | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
 
+      - name: Keep the native programs that did not match their pins (to repin or attach to android-natives)
+        # A native build is not always byte-for-byte reproducible (the torrent worker is not), so a build that is to
+        # become the pin has to be the exact file. Only files built here; a signing run builds none.
+        if: steps.pins.outputs.all != 'true' && env.SIGN != 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: android-natives-built-${{ github.run_number }}
+          path: |
+            artifacts/android-app/rclone/arm64-v8a/librclone.so
+            artifacts/android-app/7zip/arm64-v8a/lib7zz.so
+            artifacts/android-app/torrent/arm64-v8a/libinbound-torrent.so
+          if-no-files-found: ignore
+          retention-days: 7
+
       - name: Keep rclone in the cache
         if: steps.rclone-cache.outputs.cache-hit != 'true' && steps.pins.outputs.rclone == 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

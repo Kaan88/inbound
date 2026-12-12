@@ -72,7 +72,7 @@
     <GetFileHash Files="$(InboundRclonePath)" Algorithm="SHA256">
       <Output TaskParameter="Hash" PropertyName="_InboundRcloneActualSha256" />
     </GetFileHash>
-    <Error Condition="'$(_InboundRcloneActualSha256)' != 'A68C72A4677E2BA27F1ED7C5B388EEA24B1088AD2BC389E461CC7A47C6195191'"
+    <Error Condition="'$(_InboundRcloneActualSha256)' != 'DAD238D094741C2730A5EF05B108289E30084A335483FBA79BCB34964E3F4A8F'"
            Text="Bundled Android rclone SHA-256 mismatch: $(_InboundRcloneActualSha256). See third_party/rclone/SOURCE.md." />
   </Target>
 
