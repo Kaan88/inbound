@@ -390,7 +390,7 @@ internal sealed class TorrentDetailsScreen
             // F07: the exact value, read when pressed (the line is updated in place while the torrent runs).
             var label = line.Label;
             LongCopy.Attach(_activity, row, () => CopyValues.Torrent(
-                new TorrentLine(label, _overview.FirstOrDefault(o => o.Label == label).Value?.Text ?? ""), _row.Job, _details), 14, name, value);
+                new TorrentLine(label, _overview.FirstOrDefault(o => o.Label == label).Value?.Text ?? ""), _row.Job, _details), 14, value);
             _content.AddView(row, new LinearLayout.LayoutParams(-1, -2) { LeftMargin = -Dp(12), RightMargin = -Dp(12) });
             _overview.Add((line.Label, value, row));
         }

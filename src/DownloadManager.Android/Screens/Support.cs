@@ -373,13 +373,14 @@ internal sealed class RingSpinner : View
 
 /// <summary>
 /// F07: a long-press copies a line's exact value. Below Android 13 a 2 s snackbar names it; from 13 on the system shows its own preview.
-/// While pressed the line is held in the selection colour (mockups f1, f4). TalkBack offers the same as "Copy" (the long-press action,
-/// renamed).
+/// While pressed the line is held in the selection colour (mockups f1, f4): only the value takes the selection's text colour.
+/// TalkBack offers the same as its own custom action "Copy" (f-copy-values-notes.md), and not on a line with nothing to copy.
 /// </summary>
 internal static class LongCopy
 {
     /// <param name="radiusDp">The pressed shape's corners: 14 for a line of the list, 12 for the title.</param>
-    /// <param name="texts">Text drawn on the pressed shape: it takes the selection's own text colour while pressed.</param>
+    /// <param name="texts">The value drawn on the pressed shape: it takes the selection's own text colour while pressed. A line's
+    /// label and the title keep their colours (f1, f4), so they are not passed.</param>
     public static void Attach(MainActivity activity, View view, Func<CopyValue> value, float radiusDp, params Android.Widget.TextView[] texts)
     {
         view.LongClickable = true;
@@ -393,25 +394,31 @@ internal static class LongCopy
         var onSelected = Motion.Attr(activity, Resource.Attribute.colorOnSecondaryContainer);
         foreach (var text in texts)
             text.SetTextColor(new Android.Content.Res.ColorStateList([[Android.Resource.Attribute.StatePressed], []], [onSelected, text.CurrentTextColor]));
-        view.LongClick += (_, e) =>
+        bool Copy()
         {
             var v = value();
             // Nothing to copy (a Host that sent no folder): leave the clipboard alone and say nothing.
-            if (v.IsEmpty) { e.Handled = false; return; }
+            if (v.IsEmpty) return false;
             Outside.CopyText(activity, "Inbound", v.Text, v.Sensitive);
             if (CopyValues.AppConfirms((int)Android.OS.Build.VERSION.SdkInt)) activity.ShowMessage(v.Copied, durationMs: 2000);
-            e.Handled = true;
-        };
-        view.SetAccessibilityDelegate(new CopyDelegate());
+            return true;
+        }
+
+        view.LongClick += (_, e) => e.Handled = Copy();
+        view.SetAccessibilityDelegate(new CopyDelegate(() => !value().IsEmpty, Copy));
     }
 
-    private sealed class CopyDelegate : View.AccessibilityDelegate
+    /// <summary>TalkBack's custom action "Copy", the same as a long-press; offered only when there is something to copy.</summary>
+    private sealed class CopyDelegate(Func<bool> hasValue, Func<bool> copy) : View.AccessibilityDelegate
     {
         public override void OnInitializeAccessibilityNodeInfo(View host, Android.Views.Accessibility.AccessibilityNodeInfo info)
         {
             base.OnInitializeAccessibilityNodeInfo(host, info);
-            var longClick = Android.Views.Accessibility.AccessibilityNodeInfo.AccessibilityAction.ActionLongClick!;
-            info.AddAction(new Android.Views.Accessibility.AccessibilityNodeInfo.AccessibilityAction(longClick.Id, "Copy"));
+            if (hasValue())
+                info.AddAction(new Android.Views.Accessibility.AccessibilityNodeInfo.AccessibilityAction(Resource.Id.copy_value_action, "Copy"));
         }
+
+        public override bool PerformAccessibilityAction(View host, Android.Views.Accessibility.Action action, Android.OS.Bundle? args)
+            => (int)action == Resource.Id.copy_value_action ? copy() : base.PerformAccessibilityAction(host, action, args);
     }
 }

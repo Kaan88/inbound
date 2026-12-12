@@ -1,6 +1,6 @@
 # F07: copy exact values on Android Details (mockup notes)
 
-Draft for the owner's approval, 2026-12-12. Mockup: `f-copy-values.html` (#f1 to #f5, add `-light` for the light theme, 412x892 at device scale 3). Same tokens as `y-sftp-key.html`; the Details layout is `a6-details.png`. PNGs are not rendered yet: the browser download was not available in the session that drew this. Render them before or with the build.
+Approved by the owner, 2026-12-12 ("yep"); drawn the same day. Mockup: `f-copy-values.html` (#f1 to #f5, add `-light` for the light theme, 412x892 at device scale 3). Same tokens as `y-sftp-key.html`; the Details layout is `a6-details.png`. PNGs are not rendered yet: the browser download was not available in the session that drew this. Render them before or with the build.
 
 ## What the owner sees
 

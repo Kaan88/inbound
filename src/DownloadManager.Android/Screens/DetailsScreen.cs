@@ -196,7 +196,7 @@ internal sealed class DetailsScreen
         row.SetPadding(Motion.Dp(ctx, 12), Motion.Dp(ctx, 14), Motion.Dp(ctx, 12), Motion.Dp(ctx, 14));
         row.LayoutParameters = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MatchParent, ViewGroup.LayoutParams.WrapContent)
             { LeftMargin = -Motion.Dp(ctx, 12), RightMargin = -Motion.Dp(ctx, 12) };
-        LongCopy.Attach(ctx, row, () => CopyValues.Detail(CurrentLine(name), _row.Job), 14, label, value);
+        LongCopy.Attach(ctx, row, () => CopyValues.Detail(CurrentLine(name), _row.Job), 14, value);
         _lines.Add((line.Label, value, row));
         return row;
     }
@@ -208,10 +208,12 @@ internal sealed class DetailsScreen
         if (title.LayoutParameters is ViewGroup.MarginLayoutParams lp)
         {
             lp.LeftMargin -= Motion.Dp(activity, 8);
+            lp.RightMargin -= Motion.Dp(activity, 8);
             title.LayoutParameters = lp;
         }
 
-        LongCopy.Attach(activity, title, value, 12, title);
+        // f4: the title keeps its own text colour while pressed.
+        LongCopy.Attach(activity, title, value, 12);
     }
 
     private InfoLine CurrentLine(string label) =>
