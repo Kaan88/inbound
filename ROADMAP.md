@@ -6,7 +6,7 @@ Done 2026-12-10 on branch `ui-audit-fixes` (see PROGRESS). Android follow-ups F0
 
 ## UI audit 2026-12-10 (`inbound-ui-audit-2026-12-10.md`, outside audit of main `499ab17`)
 
-Triaged 2026-12-10 against the code (three read-only verifiers by surface, P1s and main corrections checked by Opus). Nothing built; builders await the owner's go-ahead. None of the three P1s holds a release.
+Triaged 2026-12-10 against the code (three read-only verifiers by surface, P1s and main corrections checked by Opus). Nothing built. **Owner, 2026-12-13: fix the confirmed findings for the next release** ("let's do that for the next release"), A1 first on its own branch. None of the three P1s holds a release.
 
 | ID | Finding | State |
 | --- | --- | --- |
