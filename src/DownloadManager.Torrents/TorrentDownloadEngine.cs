@@ -52,6 +52,7 @@ public sealed partial class TorrentDownloadEngine : ITorrentDownloadEngine, IAsy
     {
         _disposing = true;
         await StopAllSeedingQuietlyAsync().ConfigureAwait(false);
+        await StopAllRepairsQuietlyAsync().ConfigureAwait(false);
         await _supervisor.DisposeAsync().ConfigureAwait(false);
     }
 

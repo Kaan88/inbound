@@ -1,5 +1,17 @@
 # Progress - session handoff
 
+## T2: repair a damaged finished torrent, 2026-12-12 (branch `t2-repair-damaged-torrent`, not merged)
+
+Cause: Start Seeding re-adds a finished torrent in upload mode, so its check finds the damage, pauses it with "the file
+check found damaged or missing pieces", and nothing ever writes into the finished files; Resume is refused for a
+completed job and Force Recheck for one that doesn't seed. Now Force Recheck (desktop, web UI, `dm torrent recheck`) on a
+finished torrent that doesn't seed repairs it: the add carries `repair` (worker 0.4.1-t3, `repairChecked` event), the
+torrent is checked in full and its damaged pieces download again into the finished files, the job stays Completed and
+says "Repairing", and it seeds again afterwards if it seeded before or stopped seeding over the damage. Stop seeding also
+stops a repair; an older worker is named. Tests: worker on loopback (damaged pieces downloaded from a second worker, file
+whole again), dispatcher with the in-memory engine, desktop rules, web UI. Not done here: WinUI and Uno builds and a walk
+in the running apps; a Host restart or (Android) a network change during a repair is not handled beyond refusing to start.
+
 ## Owner checks and decisions; docs brought up to date, 2026-12-12
 
 Docs only, no code. Statuses checked against the commits up to `6ffa5e71` (2026-12-11) and GitHub on 2026-12-12; the

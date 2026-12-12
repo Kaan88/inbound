@@ -10,7 +10,7 @@ import { buildFileTree } from '../src/lib/remote';
 import { applyForm, formFrom, friendlyRefusal, peersFrom, peersProblem, validateAll } from '../src/lib/settingsRules';
 import {
   addPriorities, canAnnounce, canRecheck, draftFrom, FileReadGate, freeText, globalGoalText, goalText, limitsText, mostLimitKb, nodePriority, nodeWanted, optionsRequest,
-  optionsSaid, overviewRows, priorityChanges, priorityLabel, priorityMap, priorityOf, prioritiesKnown, prioritySummary, recheckSaid, setAllWanted,
+  optionsSaid, overviewRows, priorityChanges, priorityLabel, priorityMap, priorityOf, prioritiesKnown, prioritySummary, recheckRepairs, recheckSaid, setAllWanted,
   setNodePriority, setNodeWanted, spaceProblem, wantedIndexes, wasteText, watchWanted,
 } from '../src/lib/torrentControls';
 import { trackerColumns } from '../src/lib/columns';
@@ -214,7 +214,6 @@ describe('Force recheck and Announce now (T3)', () => {
   it('offers a check where there may be files on disk, and an announce only while it runs', () => {
     expect(canRecheck(tjob('downloading'))).toBe(true);
     expect(canRecheck(tjob('paused'))).toBe(true);
-    expect(canRecheck(tjob('completed'))).toBe(false);
     expect(canRecheck(tjob('completed', { seeding: true }))).toBe(true);
     expect(canRecheck(tjob('downloading', { hasMetadata: false }))).toBe(false);
     expect(canRecheck(tjob('downloading', { checking: true }))).toBe(false);
@@ -225,6 +224,18 @@ describe('Force recheck and Announce now (T3)', () => {
     expect(canAnnounce(tjob('queued'))).toBe(false);
     expect(recheckSaid(true)).toBe('Checking the files now.');
     expect(recheckSaid(false)).toBe('The files are checked when the torrent starts.');
+  });
+
+  it('repairs a finished torrent that does not seed (T2), once at a time', () => {
+    expect(canRecheck(tjob('completed'))).toBe(true);
+    expect(recheckRepairs(tjob('completed'))).toBe(true);
+    expect(recheckRepairs(tjob('completed', { seeding: true }))).toBe(false);
+    expect(recheckRepairs(tjob('paused'))).toBe(false);
+    expect(canRecheck(tjob('completed', { repairing: true }))).toBe(false);
+    expect(recheckSaid(false, true)).toBe('Repairing: the files are checked, and damaged pieces download again.');
+    expect(torrentStatusText(tjob('completed', { repairing: true }))).toBe('Repairing');
+    expect(torrentStatusText(tjob('completed', { repairing: true, checking: true }))).toBe('Checking files');
+    expect(canAnnounce(tjob('completed', { repairing: true }))).toBe(true);
   });
 
   it('an older server without T3 keeps the T2 tabs and gets no T3 actions', () => {

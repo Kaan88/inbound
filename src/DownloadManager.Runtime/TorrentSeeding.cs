@@ -194,16 +194,18 @@ public sealed partial class DownloadManagerService
         {
             // A start still waiting for the gate counts too: it is taken out here, before the gate, so it does nothing.
             stopping = _jobs.Values.Where(runtime =>
-                (runtime.Job.Torrent is { Seeding: true } || _seedPending.Contains(runtime.Job.Id)) && match(runtime)).ToList();
+                (runtime.Job.Torrent is { Seeding: true } or { Repairing: true } || _seedPending.Contains(runtime.Job.Id)) && match(runtime)).ToList();
             foreach (var runtime in stopping) _seedPending.Remove(runtime.Job.Id);
         }
 
         foreach (var runtime in stopping) _ = Task.Run(() => StopTorrentSeedingAsync(runtime));
     }
 
+    /// <summary>Takes the job's torrent off the worker: its seeding, and its repair (T2) when one runs.</summary>
     private async Task StopTorrentSeedingAsync(JobRuntime runtime)
     {
         lock (_sync) _seedPending.Remove(runtime.Job.Id);
+        await StopTorrentRepairAsync(runtime).ConfigureAwait(false);
         await _seedingGate.WaitAsync().ConfigureAwait(false);
         try { await StopTorrentSeedingCoreAsync(runtime).ConfigureAwait(false); }
         finally { _seedingGate.Release(); }
@@ -309,6 +311,13 @@ public sealed partial class DownloadManagerService
             if (runtime.Job.Torrent.SeedGoal == TorrentSeedGoals.Never)
                 return new TorrentActionResult { Error = "This torrent's seeding goal is Never. Change it in its Options tab to seed it." };
             if (runtime.Job.FileRemovedAfterExtraction) return new TorrentActionResult { Error = RemovedAfterExtractionRefusal };
+            // T2 repair: it seeds once the repair is done.
+            if (runtime.Job.Torrent.Repairing)
+            {
+                _seedAfterRepair.Add(runtime.Job.Id);
+                return new TorrentActionResult { Ok = true };
+            }
+
             // Already seeding, or its start is on its way.
             if (runtime.Job.Torrent.Seeding || !_seedPending.Add(runtime.Job.Id)) return new TorrentActionResult { Ok = true };
         }

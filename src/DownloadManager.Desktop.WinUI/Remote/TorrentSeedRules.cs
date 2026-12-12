@@ -64,17 +64,26 @@ internal static class TorrentSeedRules
     /// <summary>The torrent finished and is shared with other peers now.</summary>
     public static bool IsSeeding(JobDto? job) => job is { State: "completed", Torrent.Seeding: true };
 
+    /// <summary>T2: the finished torrent's files are checked in full and its damaged pieces downloaded again.</summary>
+    public static bool IsRepairing(JobDto? job) => job is { State: "completed", Torrent.Repairing: true };
+
     /// <summary>"0.71": a ratio as the list and the details show it.</summary>
     public static string Ratio(double ratio)
         => (double.IsFinite(ratio) ? Math.Max(0, ratio) : 0).ToString("0.00", CultureInfo.CurrentCulture);
 
     /// <summary>The Status column of a seeding torrent: "Seeding · ratio 0.71"; null when it doesn't seed.</summary>
     public static string? StatusText(JobDto job)
-        => IsSeeding(job) ? $"Seeding · ratio {Ratio(job.Torrent!.Ratio)}" : null;
+        => IsSeeding(job) ? $"Seeding · ratio {Ratio(job.Torrent!.Ratio)}" : IsRepairing(job) ? "Repairing" : null;
 
     /// <summary>The Transfer rate column of a seeding torrent: "640 KB/s up", empty while nothing is sent; null when it doesn't seed.</summary>
     public static string? RateText(JobDto job)
     {
+        if (IsRepairing(job))
+        {
+            var down = job.Torrent!.RepairDownloadRate;
+            return double.IsFinite(down) && down >= 1 ? $"{UiFormat.Bytes((long)down)}/s" : string.Empty;
+        }
+
         if (!IsSeeding(job)) return null;
         var rate = job.Torrent!.UploadRate;
         return double.IsFinite(rate) && rate >= 1 ? $"{UiFormat.Bytes((long)rate)}/s up" : string.Empty;
@@ -100,10 +109,11 @@ internal static class TorrentSeedRules
     // ---- Start seeding and Stop seeding ----
 
     /// <summary>A finished torrent that doesn't seed now: Start seeding acts on it. The Host refuses one whose files
-    /// aren't all in place and says so.</summary>
-    public static bool CanStart(JobDto job) => job is { State: "completed", Torrent.Seeding: false };
+    /// aren't all in place and says so. A torrent being repaired seeds when the repair is done, if it seeded before.</summary>
+    public static bool CanStart(JobDto job) => job is { State: "completed", Torrent: { Seeding: false, Repairing: false } };
 
-    public static bool CanStop(JobDto job) => IsSeeding(job);
+    /// <summary>Stop seeding also stops a repair (T2): the torrent leaves the worker either way.</summary>
+    public static bool CanStop(JobDto job) => IsSeeding(job) || IsRepairing(job);
 
     /// <summary>The selected torrents Start seeding (<paramref name="on"/>) or Stop seeding acts on.</summary>
     public static List<Guid> Targets(IEnumerable<JobDto> selection, bool on)

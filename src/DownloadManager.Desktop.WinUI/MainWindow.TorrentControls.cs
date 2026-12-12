@@ -106,7 +106,7 @@ public sealed partial class MainWindow
     {
         flyout.Items.Add(_menuRecheck = CreateContextItem("Force Recheck", MenuRecheck_Click));
         flyout.Items.Add(_menuAnnounce = CreateContextItem("Announce Now", MenuAnnounce_Click));
-        ToolTipService.SetToolTip(_menuRecheck, "Check the torrent's files on disk again");
+        ToolTipService.SetToolTip(_menuRecheck, "Check the torrent's files on disk again. A finished torrent that doesn't seed is repaired: its damaged pieces download again.");
         ToolTipService.SetToolTip(_menuAnnounce, "Ask the trackers for peers now");
     }
 

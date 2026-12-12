@@ -349,6 +349,8 @@ public sealed class TorrentWorkerSupervisor : IAsyncDisposable
                 var added = await engine.SendAsync("add", arguments, cancellationToken).ConfigureAwait(false);
                 // T3: a worker from 0.4.0-t3 says it queued the file check asked for with the add (a 0.3 one ignores it).
                 session.RecheckQueued = added["recheckQueued"] is JsonValue queued && queued.TryGetValue<bool>(out var yes) && yes;
+                // T2 repair: a worker from 0.4.1-t3 says it took the repair asked for (an older one ignores the field).
+                session.RepairQueued = added["repairQueued"] is JsonValue repair && repair.TryGetValue<bool>(out var repairs) && repairs;
             }
             catch (Exception e)
             {
@@ -838,6 +840,9 @@ public sealed class TorrentSession : IAsyncDisposable
 
     /// <summary>T3: the worker said its add queued the file check that went with it (<c>recheckQueued</c>).</summary>
     public bool RecheckQueued { get; internal set; }
+
+    /// <summary>T2 repair: the worker said its add took <c>repair</c> (<c>repairQueued</c>).</summary>
+    public bool RepairQueued { get; internal set; }
 
     /// <summary>Events naming this torrent (<c>progress</c> carries one row), and <see cref="TorrentWorkerSupervisor.WorkerLostEvent"/>.
     /// Completes when the session is detached.</summary>

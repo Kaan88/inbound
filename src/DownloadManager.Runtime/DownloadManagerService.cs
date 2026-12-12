@@ -6333,6 +6333,13 @@ public sealed partial class DownloadManagerService
     /// one as its site (<see cref="ShownAddress"/>, by <c>AddressHidden</c>). Its note never holds more than a host
     /// today; <see cref="UrlRedactor.HideAddresses"/> is applied to it all the same, so a future note can't leak one.
     /// </summary>
+    /// <summary>T2: what a repair is doing, on the row of a completed torrent.</summary>
+    internal static string RepairNote(TorrentJobInfo torrent)
+        => !torrent.RepairChecked ? "Repairing: checking the files"
+            : torrent.RepairWanted > 0 && torrent.RepairDone < torrent.RepairWanted
+                ? $"Repairing: downloading damaged pieces ({Math.Floor(100.0 * torrent.RepairDone / torrent.RepairWanted):0}%)"
+                : "Repairing: finishing";
+
     public static JobDto Map(DownloadJob job)
     {
         var hidden = job.RemoteSource is null && (job.ProtectedUrl is not null || ShownAddress.IsHidden(job.Url));
@@ -6340,6 +6347,7 @@ public sealed partial class DownloadManagerService
         var note = job.FileRemovedAfterExtraction ? "Archive removed after extraction"
             : job.State == DownloadState.Completed && job.FileMissing ? "File not found in its folder"
             : WaitingHostShown(job) is { } waitingHost ? WaitingForConnectionText(waitingHost)
+            : job.State == DownloadState.Completed && job.Torrent is { Repairing: true } repairing ? RepairNote(repairing)
             : job.State == DownloadState.Completed && job.Torrent is { Seeding: false, SeedingStoppedNote: { Length: > 0 } seedingStopped }
                 ? seedingStopped
             : null;
@@ -6399,8 +6407,10 @@ public sealed partial class DownloadManagerService
                 Ratio = Math.Round(torrent.Ratio, 3), UploadRate = torrent.UploadRate,
                 Source = torrent.Magnet is null ? "file" : "magnet",
                 Checking = torrent.WorkerState == "checking" &&
-                           (torrent.Seeding || job.State is DownloadState.Connecting or DownloadState.Downloading or DownloadState.Verifying),
+                           (torrent.Seeding || torrent.Repairing || job.State is DownloadState.Connecting or DownloadState.Downloading or DownloadState.Verifying),
                 RecheckPending = torrent.RecheckOnStart,
+                Repairing = torrent.Repairing,
+                RepairDownloadRate = torrent.Repairing ? torrent.RepairRate : 0,
                 DownloadLimit = torrent.DownloadLimit, UploadLimit = torrent.UploadLimit,
                 SeedGoal = torrent.SeedGoal ?? TorrentSeedGoals.Global,
                 SeedGoalValue = torrent.SeedGoal is TorrentSeedGoals.Ratio or TorrentSeedGoals.Hours ? torrent.SeedGoalValue : null,

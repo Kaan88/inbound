@@ -134,8 +134,9 @@ public sealed partial class DownloadManagerService
 
     /// <summary>
     /// <c>torrent.recheck</c>: a torrent on the worker (downloading or seeding) is checked now; an unfinished one that is
-    /// paused, queued or failed is checked when it starts (<see cref="TorrentDto.RecheckPending"/>). A finished torrent
-    /// that does not seed, one without its file list, and one with nothing on disk are refused.
+    /// paused, queued or failed is checked when it starts (<see cref="TorrentDto.RecheckPending"/>); a finished one that
+    /// does not seed is repaired (T2: checked in full and its damaged pieces downloaded again, <see cref="TorrentDto.Repairing"/>).
+    /// One without its file list, one with nothing on disk and one being repaired are refused.
     /// </summary>
     public async Task<TorrentActionResult> RecheckTorrentAsync(TorrentJobRequest request, CancellationToken cancellationToken = default, CallerScope? caller = null)
     {
@@ -150,6 +151,7 @@ public sealed partial class DownloadManagerService
         }
 
         if (state == DownloadState.Cancelled) return new TorrentActionResult { Error = TorrentNotListedText };
+        if (info.Repairing) return new TorrentActionResult { Error = TorrentRepairingText };
         if (!info.HasMetadata) return new TorrentActionResult { Error = "The file list is not in yet, so there is nothing to check." };
         if (_torrentEngine!.IsFinishing(request.JobId)) return new TorrentActionResult { Error = "The torrent is giving its files their names; check it once it is done." };
         if (!await TorrentHasDataOnDiskAsync(runtime.Job).ConfigureAwait(false))
@@ -166,11 +168,15 @@ public sealed partial class DownloadManagerService
                 return new TorrentActionResult { Error = TorrentOlderWorkerText };
         }
 
-        // Not on the worker: a finished torrent is checked while it seeds; an unfinished one when it starts.
+        // Not on the worker: a finished torrent is repaired (checked in full, damaged pieces downloaded again, T2); an
+        // unfinished one is checked when it starts.
+        bool completed;
+        lock (_sync) completed = runtime.Job.State == DownloadState.Completed;
+        if (completed) return await RepairTorrentAsync(runtime, cancellationToken).ConfigureAwait(false);
         lock (_sync)
         {
             if (runtime.Job.State == DownloadState.Completed)
-                return new TorrentActionResult { Error = "A finished torrent's files are checked while it seeds. Start seeding it, then check it." };
+                return new TorrentActionResult { Error = "The torrent finished just now. Check it again." };
             info.RecheckOnStart = true;
             runtime.Job.Touch();
         }

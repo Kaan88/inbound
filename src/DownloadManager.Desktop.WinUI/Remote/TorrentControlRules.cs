@@ -92,13 +92,15 @@ internal static class TorrentControlRules
     {
         if (job?.Torrent is not { HasMetadata: true } torrent || torrent.Checking) return false;
         if (job.State == "cancelled") return false;
-        if (job.State == "completed") return torrent.Seeding;
+        // T2: a finished torrent is checked while it seeds; one that doesn't seed is repaired (checked in full and its
+        // damaged pieces downloaded again), unless a repair runs already.
+        if (job.State == "completed") return !torrent.Repairing;
         return job.ReceivedBytes > 0;
     }
 
-    /// <summary>Announce now applies while the torrent runs: it downloads, connects, checks or seeds.</summary>
+    /// <summary>Announce now applies while the torrent runs: it downloads, connects, checks, seeds or is repaired.</summary>
     public static bool CanAnnounce(JobDto? job)
-        => job?.Torrent is not null && (TorrentRules.IsActive(job) || TorrentSeedRules.IsSeeding(job));
+        => job?.Torrent is not null && (TorrentRules.IsActive(job) || TorrentSeedRules.IsSeeding(job) || TorrentSeedRules.IsRepairing(job));
 
     /// <summary>The selected torrents a command acts on.</summary>
     public static List<Guid> Targets(IEnumerable<JobDto> selection, Func<JobDto, bool> applies)

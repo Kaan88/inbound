@@ -10,7 +10,7 @@ public sealed class TorrentSeedingUiTests
     private static string Ratio(double value) => value.ToString("0.00", CultureInfo.CurrentCulture);
 
     private static JobDto Torrent(string state = "completed", bool seeding = false, double ratio = 0, double uploadRate = 0, int peers = 0,
-        long uploaded = 0, double? rate = null) => new()
+        long uploaded = 0, double? rate = null, bool repairing = false, double repairRate = 0) => new()
     {
         Id = Guid.NewGuid(),
         FileName = "Film",
@@ -21,6 +21,7 @@ public sealed class TorrentSeedingUiTests
         {
             InfoHash = "0123456789abcdef0123456789abcdef01234567", Name = "Film", HasMetadata = true, FileCount = 1, WantedCount = 1,
             Seeding = seeding, Ratio = ratio, UploadRate = uploadRate, Peers = peers, Uploaded = uploaded,
+            Repairing = repairing, RepairDownloadRate = repairRate,
         },
     };
 
@@ -102,6 +103,20 @@ public sealed class TorrentSeedingUiTests
         // A flag on a job that isn't completed is not seeding.
         Assert.Null(TorrentSeedRules.StatusText(Torrent(state: "paused", seeding: true)));
         Assert.Null(TorrentSeedRules.RateText(new JobDto { State = "completed" }));
+    }
+
+    [Fact]
+    public void ARepairingTorrentSaysSoWithItsDownloadRate()
+    {
+        // T2: a finished torrent whose damaged pieces download again.
+        var repairing = Torrent(repairing: true, repairRate: 256 * 1024);
+        Assert.Equal("Repairing", TorrentRules.StatusText(repairing));
+        Assert.Equal("256.0 KB/s", TorrentSeedRules.RateText(repairing));
+        Assert.Equal(string.Empty, TorrentSeedRules.RateText(Torrent(repairing: true)));
+        // It can't start seeding while it is repaired, and Stop seeding stops the repair.
+        Assert.False(TorrentSeedRules.CanStart(repairing));
+        Assert.True(TorrentSeedRules.CanStop(repairing));
+        Assert.Equal([repairing.Id], TorrentSeedRules.Targets([repairing, Torrent(state: "downloading")], on: false));
     }
 
     [Fact]

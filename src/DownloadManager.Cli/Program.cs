@@ -2231,8 +2231,8 @@ internal static partial class Program
               dm torrent priority <job-id> INDEX=skip|low|normal|high ...
               dm torrent options <job-id> [--down BYTES/S] [--up BYTES/S]
                           [--seed-goal global|never|ratio:N|hours:N] [--sequential on|off]
-              dm torrent recheck|announce|details <job-id>
-              dm torrent seed <job-id> on|off
+              dm torrent recheck|announce|details <job-id>   recheck repairs a finished torrent that doesn't seed
+              dm torrent seed <job-id> on|off   off also stops a repair
               dm torrent peers|trackers|pieces <job-id>
               dm torrent network   the torrent port, router forwarding and incoming connections
               dm refresh <job-id> <new-url> [--direct]

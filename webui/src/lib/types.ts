@@ -102,6 +102,10 @@ export interface Torrent {
   checking?: boolean;
   /** T3: a check of the files runs when the torrent next starts. */
   recheckPending?: boolean;
+  /** T2: a finished torrent is being repaired: its files are checked in full and damaged pieces download again. */
+  repairing?: boolean;
+  /** T2: the repair's download rate in bytes/s; 0 when it doesn't download. */
+  repairDownloadRate?: number;
   /** T3: the torrent's own caps in bytes/s; null is none. */
   downloadLimit?: number | null;
   uploadLimit?: number | null;

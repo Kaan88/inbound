@@ -74,6 +74,9 @@ describe('Start seeding and Stop seeding', () => {
   it('start applies to a finished torrent that does not seed, stop to one that does', () => {
     expect([canStartSeeding(done), canStartSeeding(seeding), canStartSeeding(running), canStartSeeding(plain)]).toEqual([true, false, false, false]);
     expect([canStopSeeding(done), canStopSeeding(seeding), canStopSeeding(plain)]).toEqual([false, true, false]);
+    // T2: a repair can't start seeding, and Stop seeding stops it.
+    const repairing = { ...done, torrent: { ...done.torrent!, repairing: true } };
+    expect([canStartSeeding(repairing), canStopSeeding(repairing), mayRun(repairing)]).toEqual([false, true, true]);
   });
 
   it('acts on every selected torrent it applies to', () => {

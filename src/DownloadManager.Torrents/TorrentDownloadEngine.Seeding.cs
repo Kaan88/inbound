@@ -56,6 +56,7 @@ public sealed partial class TorrentDownloadEngine
         var jobId = job.Id;
         if (_seeding.ContainsKey(jobId)) return null;
         if (_running.ContainsKey(jobId)) return "The torrent is still downloading.";
+        if (_repairing.ContainsKey(jobId)) return "The torrent is being repaired.";
         var hashKey = info.InfoHash.ToLowerInvariant();
         if (hashKey.Length > 0 && _hashRuns.ContainsKey(hashKey)) return "Another download of this torrent is running.";
         if (_seeding.Values.Any(run => run.HashKey.Length > 0 && run.HashKey == hashKey)) return "This torrent is already seeding from another download.";
@@ -292,6 +293,7 @@ public sealed partial class TorrentDownloadEngine
     private TorrentSession? AttachedSession(Guid jobId)
         => _running.TryGetValue(jobId, out var running) ? running
             : _seeding.TryGetValue(jobId, out var seeding) ? seeding.Session
+            : _repairing.TryGetValue(jobId, out var repairing) ? repairing.Session
             : null;
 
     /// <summary>Sends a details command; null when the torrent is not attached, the worker is gone, or the worker is older
