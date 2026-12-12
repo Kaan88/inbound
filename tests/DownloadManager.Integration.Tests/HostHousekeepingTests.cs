@@ -175,7 +175,11 @@ public sealed class HostHousekeepingTests : IDisposable
     public async Task PostDownloadOutput_AStreamThatStaysOpenStopsAfterTheGrace()
     {
         using var cancel = new CancellationTokenSource();
-        var captured = new HostPostDownloadHook.CapturedOutput(new NeverEndingReader("done"), 2000, cancel.Token);
+        var reader = new NeverEndingReader("done");
+        var captured = new HostPostDownloadHook.CapturedOutput(reader, 2000, cancel.Token);
+        // CI.5: on a busy Windows runner the reading task could start after the 300 ms grace was over, so the text
+        // wasn't read yet. The grace is about a stream that stays open, not a slow start: wait until the text is in.
+        await reader.TextTaken.WaitAsync(TimeSpan.FromSeconds(30));
         var watch = System.Diagnostics.Stopwatch.StartNew();
         var text = await captured.FinishAsync(TimeSpan.FromMilliseconds(300));
         Assert.True(watch.Elapsed < TimeSpan.FromSeconds(10));
@@ -188,8 +192,11 @@ public sealed class HostHousekeepingTests : IDisposable
     {
         // A child left running holds both pipes: the two waits run together, not one grace after the other.
         using var cancel = new CancellationTokenSource();
-        var stdout = new HostPostDownloadHook.CapturedOutput(new NeverEndingReader("out"), 2000, cancel.Token);
-        var stderr = new HostPostDownloadHook.CapturedOutput(new NeverEndingReader("err"), 2000, cancel.Token);
+        var outReader = new NeverEndingReader("out");
+        var errReader = new NeverEndingReader("err");
+        var stdout = new HostPostDownloadHook.CapturedOutput(outReader, 2000, cancel.Token);
+        var stderr = new HostPostDownloadHook.CapturedOutput(errReader, 2000, cancel.Token);
+        await Task.WhenAll(outReader.TextTaken, errReader.TextTaken).WaitAsync(TimeSpan.FromSeconds(30));
         var watch = System.Diagnostics.Stopwatch.StartNew();
         var (output, error) = await HostPostDownloadHook.CapturedOutput.FinishBothAsync(stdout, stderr, TimeSpan.FromSeconds(2));
         watch.Stop();
@@ -202,7 +209,11 @@ public sealed class HostHousekeepingTests : IDisposable
     /// <summary>Gives its text, then waits like a pipe a grandchild process still holds.</summary>
     private sealed class NeverEndingReader(string first) : TextReader
     {
+        private readonly TaskCompletionSource _textTaken = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private bool _sent;
+
+        /// <summary>Done once the reader has asked again after the text, so it has kept the text.</summary>
+        public Task TextTaken => _textTaken.Task;
 
         public override async ValueTask<int> ReadAsync(Memory<char> buffer, CancellationToken cancellationToken = default)
         {
@@ -213,6 +224,7 @@ public sealed class HostHousekeepingTests : IDisposable
                 return first.Length;
             }
 
+            _textTaken.TrySetResult();
             await Task.Delay(Timeout.Infinite, cancellationToken);
             return 0;
         }

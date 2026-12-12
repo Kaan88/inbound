@@ -1269,13 +1269,17 @@ public sealed partial class DownloadManagerService
     /// <summary>
     /// A client sees a job's outcome as soon as it is decided, a moment before its run has finished saving it. An
     /// answer of "still running" to someone who was just told it failed would be wrong, so that moment is waited out.
+    /// A refresh of the address waits out a just-completed run too (hooks, completion actions, the slot), since it is
+    /// refused while the run is at work; Resume doesn't, as it has nothing to do for a completed job (CI.5 review).
     /// </summary>
-    private async Task WaitForEndedRunAsync(Guid id, CancellationToken cancellationToken)
+    private async Task WaitForEndedRunAsync(Guid id, CancellationToken cancellationToken, bool completedToo = false)
     {
         Task? runner;
         lock (_sync)
         {
-            runner = _jobs.TryGetValue(id, out var runtime) && runtime.Job.State is DownloadState.Failed or DownloadState.Cancelled or DownloadState.Paused
+            runner = _jobs.TryGetValue(id, out var runtime)
+                && (runtime.Job.State is DownloadState.Failed or DownloadState.Cancelled or DownloadState.Paused
+                    || (completedToo && runtime.Job.State == DownloadState.Completed))
                 ? runtime.Runner
                 : null;
         }
@@ -3917,7 +3921,7 @@ public sealed partial class DownloadManagerService
         if (caller is not null && CallerScope.DescribeAddress(newUrl) is { } addressError)
             return new JobActionResponse { Error = addressError, Job = GetJob(id) };
 
-        await WaitForEndedRunAsync(id, cancellationToken).ConfigureAwait(false);
+        await WaitForEndedRunAsync(id, cancellationToken, completedToo: true).ConfigureAwait(false);
         var addressAllowed = false;
         while (true)
         {
@@ -5544,6 +5548,25 @@ public sealed partial class DownloadManagerService
     }
 
     private bool _armsTakenUnsaved;
+
+    /// <summary>
+    /// For tests (CI.5): the schedule the queue's run is armed with. A download is listed as completed a moment before
+    /// its run's end takes the arm, and clients never see the arm.
+    /// </summary>
+    internal Guid? ArmedScheduleOf(int queueId)
+    {
+        lock (_sync) return _settings.Queues.FirstOrDefault(queue => queue.Id == queueId)?.ArmedScheduleId;
+    }
+
+    /// <summary>
+    /// For tests (CI.5): whether the download's runner is still at work. A download is listed as completed or failed
+    /// before its runner has finished (hooks, completion actions, the slot), and until then a refresh of its address is
+    /// refused as for a running one.
+    /// </summary>
+    internal bool RunnerBusy(Guid id)
+    {
+        lock (_sync) return _jobs.TryGetValue(id, out var runtime) && (runtime.Starting || runtime.Runner is { IsCompleted: false });
+    }
 
     /// <summary>Saves the settings for arms taken since the last save. Waits a little for a save under way; the next
     /// settings save (or the one at exit) carries it otherwise, and a start drops an arm whose run had ended.</summary>

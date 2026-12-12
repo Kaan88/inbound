@@ -1312,8 +1312,8 @@ public sealed partial class RuntimeServiceTests
             Assert.Equal("unsupported", failed.Failure?.Kind);
             // L11: the password it held in the clear is gone from the list and from the saved job.
             Assert.Equal("ftp://user@127.0.0.1:2121/pub/old.bin", failed.Url);
-            Assert.DoesNotContain("invented-password",
-                string.Concat(Directory.GetFiles(paths.JobsDirectory, "*.json").Select(File.ReadAllText)));
+            // The failure is listed before its save is done, so the file can still be in the middle of a save.
+            Assert.DoesNotContain("invented-password", await StateFileReads.ReadAllAsync(paths.JobsDirectory, "*.json"));
             Assert.True(failed.IsTerminal);
             Assert.False(failed.CanResume);
 
@@ -4514,6 +4514,20 @@ public sealed partial class RuntimeServiceTests
 
             var current = Service.GetJob(id);
             throw new TimeoutException($"Job did not reach the expected state. Current: {current?.State} {current?.Failure?.Message}");
+        }
+
+        /// <summary>
+        /// Waits for the download's runner to finish (CI.5): the list shows a download completed or failed before its
+        /// runner is done, and an action that refuses a running download (a refresh of its address) is refused till then.
+        /// </summary>
+        public async Task WaitForRunnerAsync(Guid id, TimeSpan? timeout = null)
+        {
+            var deadline = DateTimeOffset.UtcNow + (timeout ?? TimeSpan.FromSeconds(20));
+            while (Service.RunnerBusy(id))
+            {
+                if (DateTimeOffset.UtcNow > deadline) throw new TimeoutException("The download's runner did not finish in time.");
+                await Task.Delay(20);
+            }
         }
 
         public async ValueTask DisposeAsync()

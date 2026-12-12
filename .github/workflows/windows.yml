@@ -6,7 +6,9 @@
 #   hub.txt, which tells Hub the new version, and release-notes-<version>.md, the notes Hub shows in full;
 #   tools\write-hub-txt.ps1 refuses a release Hub could not read) are put in a DRAFT release with
 #   notes drafted from changelog.json. Nothing is public until the owner reads the draft, finishes the notes and
-#   publishes it; publishing then starts the Linux packages and the Docker image (their workflows).
+#   publishes it. The same pushed tag starts the Linux and macOS packages (their workflows, CI.5), which build beside
+#   this one and attach their files to the draft once it has public.pem; publishing starts the Docker image, and the
+#   Linux and macOS builds again only for files the tag's runs did not attach.
 # - By hand without a tag: a test build of the chosen branch, kept as run artifacts for 14 days. Setup then has no
 #   Firefox add-on, and nothing is signed or put in a release.
 #
@@ -258,5 +260,5 @@ jobs:
               gh release create $env:TAG @files -R $env:GITHUB_REPOSITORY --draft --verify-tag `
                   --title "Inbound Download Manager $env:VERSION" --notes-file $notes
               if ($LASTEXITCODE -ne 0) { throw "The draft release was not created." }
-              Write-Host "Made the draft release $env:TAG with $($files.Count) files. Finish its notes and publish it; that starts the Linux packages and the Docker image."
+              Write-Host "Made the draft release $env:TAG with $($files.Count) files. The Linux and macOS builds of this tag attach their files to it when they finish. Finish its notes and publish it; that starts the Docker image."
           }

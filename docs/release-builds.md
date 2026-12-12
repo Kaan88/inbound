@@ -237,7 +237,7 @@ with two renames and restarts (`MacAppRestarter`). Sign a release's zip with the
 scripts/prepare-macos-release.sh X.Y.Z artifacts/macos/Inbound-X.Y.Z-macos-arm64.zip arm64 <path to update-signing.pem>
 ```
 
-The macOS workflow does this for both architectures when a release is published. To try the updater without a
+The macOS workflow does this for both architectures when a version tag is pushed (CI.5; see below). To try the updater without a
 release, run the workflow by hand with `test_version` (higher than the installed one, e.g. `0.8.1`): it publishes that
 build to the pre-release `macos-update-test`, which never becomes "latest". On a test Mac:
 `/Applications/Inbound.app/Contents/MacOS/InboundLauncher --cli settings set updatemanifest
@@ -253,8 +253,8 @@ everything anyway: `pkill -f 'Inbound.app/Contents/'`. Start Inbound when I sign
 | Workflow | Starts | Does |
 | --- | --- | --- |
 | `ci.yml` (CI) | Every push to main and every pull request, except Markdown and docs only | Windows: `scripts\build.ps1` and `scripts\test.ps1`. Linux: the web UI, the extension, the programs the Linux build ships, and the tests that pass on Linux |
-| `appimage.yml` (Linux packages) | A published release, or by hand | With a tag: builds the AppImage and the four packages from the tag, signs `manifest-linux-x64.json` and attaches everything to the release. By hand without a tag: builds the chosen branch and keeps the files as run artifacts |
-| `macos.yml` (macOS packages) | Every push to main or a `macos-*` branch, every pull request (except Markdown and docs only), a published release, or by hand (with a tag, or with `test_version`) | Builds the torrent worker and `Inbound.app` for arm64 and x64 as run artifacts (14 days), starts the Host and the CLI, has Remote files download rclone and runs it, and drives the window through `DOWNLOADMANAGER_UNO_SELFTEST` (About, Progress Details, Options, closing and reopening the main window) with screenshots and the trace in the log. On a published release, or by hand with a tag, it also signs `manifest-macos-<arch>.json` with `UPDATE_SIGNING_KEY` (after checking that it is the key the apps trust) and attaches the zip, the dmg, the manifest and `SHA256SUMS-macos-<arch>` to that release. By hand with `test_version`, it publishes the zip and manifest to the `macos-update-test` pre-release instead |
+| `appimage.yml` (Linux packages) | A pushed version tag, a published release (builds again, replacing all its files, when any is missing), or by hand | With a tag: builds the AppImage and the four packages from the tag, signs `manifest-linux-x64.json` and attaches everything to the tag's draft release once the Windows build has made it with `public.pem`, never to a published one (CI.5). By hand without a tag: builds the chosen branch and keeps the files as run artifacts |
+| `macos.yml` (macOS packages) | Every push to main or a `macos-*` branch, every pull request (except Markdown and docs only), a pushed version tag, a published release (builds again, replacing all its files, when any is missing), or by hand (with a tag, or with `test_version`) | Builds the torrent worker and `Inbound.app` for arm64 and x64 as run artifacts (14 days), starts the Host and the CLI, has Remote files download rclone and runs it, and drives the window through `DOWNLOADMANAGER_UNO_SELFTEST` (About, Progress Details, Options, closing and reopening the main window) with screenshots and the trace in the log. On a pushed version tag, a published release, or by hand with a tag, it also signs `manifest-macos-<arch>.json` with `UPDATE_SIGNING_KEY` (after checking that it is the key the apps trust) and attaches the zip, the dmg, the manifest and `SHA256SUMS-macos-<arch>` to that release, a draft on a pushed tag, never a published one (CI.5). By hand with `test_version`, it publishes the zip and manifest to the `macos-update-test` pre-release instead |
 | `docker.yml` (Docker image) | A published release, or by hand from a tag | Builds and pushes the server image |
 | `windows.yml` (Windows build) | A pushed version tag, or by hand | With a tag: builds Setup (with the signed Firefox add-on) and the zip, signs `manifest.json`, and puts the eight files (the six, `hub.txt` for Hub, written and checked by `tools\write-hub-txt.ps1`, and `release-notes-<version>.md`, the drafted notes that `hub.txt` names with `notes.file` and Hub shows in full) in a **draft** release with notes drafted from `changelog.json` (CI.2). By hand without a tag: a test Setup (no Firefox add-on) and zip of the chosen branch as run artifacts, nothing signed |
 
@@ -280,13 +280,15 @@ everything anyway: `pkill -f 'Inbound.app/Contents/'`. Start Inbound when I sign
    the listed add-on, and push `main`. A run started by a pushed tag always requires the XPI.
 3. Push the tag alone (`git push origin vX.Y.Z`). The Windows build runs: Setup, the zip, `manifest.json` signed with
    the `UPDATE_SIGNING_KEY` secret (and refused unless its `public.pem` equals the latest release's), `SHA256SUMS`, all
-   six files, `hub.txt` and `release-notes-<version>.md`, in a draft release. If the tag's commit did have `[skip ci]`, or to build again: Actions, Windows build,
+   six files, `hub.txt` and `release-notes-<version>.md`, in a draft release. The same tag starts the Linux packages
+   and the macOS packages (CI.5), which build beside it and attach their files to the draft once it has `public.pem`;
+   each waits up to two hours for that, and attaches nothing (the run still passes) if the draft never comes. If the tag's commit did have `[skip ci]`, or to build again: Actions, Windows build,
    Run workflow, and give the tag.
-4. Read the draft: the files, the manifest, the notes. The notes come from `changelog.json`; add the summary
+4. Read the draft: the files, the manifests (Windows, Linux, both macOS), the notes. The notes come from `changelog.json`; add the summary
    paragraph, the browser extension line and Known issues by hand, as in earlier releases.
-5. Publish the draft. That starts the Linux packages, the macOS packages and the Docker image, which attach their
-   files to the release a few minutes later. Check afterwards that the Mac files (zip, dmg and
-   `manifest-macos-<arch>.json` for arm64 and x64) and both other manifests are attached. (A release that GitHub's own token publishes would start neither, which is one reason the
+5. Publish the draft once the Linux and macOS files are on it (zip, dmg and `manifest-macos-<arch>.json` for arm64
+   and x64, the AppImage, the packages and `manifest-linux-x64.json`). Publishing starts the Docker image, and the Linux
+   and macOS builds again when any of their files is missing (replacing all of them); check that the tag's Linux and macOS runs are green, and afterwards that all manifests are there. (A release that GitHub's own token publishes would start neither, which is one reason the
    publishing stays a person's step.)
 6. Push `main`, so Firefox finds `extensions/firefox-updates.json`.
 

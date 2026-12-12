@@ -70,7 +70,8 @@ public sealed partial class RuntimeServiceTests
                 {
                     break;
                 }
-                catch (IOException) when (attempt < 20)
+                // On Windows the move over the old file can also read as access denied for that moment.
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException && attempt < 20)
                 {
                     await Task.Delay(50);
                 }

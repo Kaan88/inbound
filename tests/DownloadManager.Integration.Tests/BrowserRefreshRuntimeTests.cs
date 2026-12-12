@@ -17,6 +17,7 @@ public sealed partial class RuntimeServiceTests
             UserAgent = "old-agent", Referrer = "https://old.example/page",
         });
         Assert.True(added.Accepted, added.Error);
+        // No wait for the runner here: the refresh itself waits out a run that has just completed (CI.5 review).
         await ctx.WaitFor(added.Job!.Id, j => j.State == "completed");
         var result = await ctx.Service.RefreshUrlAsync(added.Job.Id,
             $"{_server.BaseAddress}/file/browser-refresh.bin?size=4096&seed=21&fresh=1", browserContext: new BrowserRequestContext
@@ -71,6 +72,7 @@ public sealed partial class RuntimeServiceTests
         var added = await ctx.Service.AddJobAsync(new AddJobRequest { Url = url, FileName = "browser-auth.bin" });
         Assert.True(added.Accepted, added.Error);
         await ctx.WaitFor(added.Job!.Id, j => j.State == "failed");
+        await ctx.WaitForRunnerAsync(added.Job.Id);
         var result = await ctx.Service.RefreshUrlAsync(added.Job.Id, url, browserContext: new BrowserRequestContext
         {
             Headers = new() { ["Cookie"] = "dmsession=valid-auth-token" },

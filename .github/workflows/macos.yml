@@ -2,9 +2,15 @@
 # The app is signed ad hoc only, not with a Developer ID, and not notarized: see scripts/package-macos.sh.
 #
 # - On a push to main or a macos-* branch, on every pull request, or by hand on any branch: run artifacts only.
-# - When a release of a version tag is published, or by hand with a tag: builds from that tag, signs the update files
-#   (manifest-macos-<arch>.json) with the UPDATE_SIGNING_KEY secret, after checking that it is the key the apps trust
-#   (ReleaseUpdates.PublicKey), and attaches the .zip, the .dmg, the manifest and SHA256SUMS-macos-<arch> to the release.
+# - When a version tag (v*) is pushed, beside the Windows build (CI.5): builds from that tag at once, signs the update
+#   files (manifest-macos-<arch>.json) with the UPDATE_SIGNING_KEY secret, after checking that it is the key the apps
+#   trust (ReleaseUpdates.PublicKey), then waits (up to two hours) for the Windows build's draft release to have
+#   public.pem and attaches the .zip, the .dmg, the manifest and SHA256SUMS-macos-<arch> to that draft. If no draft comes
+#   in time (the Windows build failed or is still running), nothing is attached and the run still passes.
+# - When a release of a version tag is published: the fallback. Builds and attaches the same way only when the macOS
+#   files are not on the release yet (the tag's own run attached nothing, or GitHub started nothing for a tag push whose
+#   commit message had [skip ci]). Both runs of one tag share a concurrency group, so the fallback waits for the tag's.
+# - By hand with a tag: builds from that tag and attaches (replacing what is there).
 # - By hand with test_version (say 0.8.1): builds this branch as that version, signs it the same way and puts the .zip and
 #   the manifest in the pre-release "macos-update-test" (made if missing, never "latest"), so the in-app updater can be
 #   tried without a release: `dm settings set updatemanifest
@@ -17,6 +23,8 @@ name: macOS packages
 on:
   push:
     branches: [main, "macos-*"]
+    # A version tag builds the release files beside the Windows build (CI.5); paths-ignore does not apply to tags.
+    tags: ["v*"]
     paths-ignore: ["**.md", "docs/**"]
   pull_request:
     paths-ignore: ["**.md", "docs/**"]
@@ -37,14 +45,51 @@ permissions:
   contents: read
 
 concurrency:
-  group: macos-packages-${{ inputs.tag || github.event.release.tag_name || github.ref }}-${{ inputs.test_version }}
-  cancel-in-progress: ${{ github.event_name != 'release' && inputs.tag == '' }}
+  # The tag's name for a pushed tag and for its release, so the release's run waits for the tag's (CI.5); a release
+  # build is never cancelled by a newer run.
+  group: macos-packages-${{ inputs.tag || github.event.release.tag_name || github.ref_name }}-${{ inputs.test_version }}
+  cancel-in-progress: ${{ github.event_name != 'release' && github.ref_type != 'tag' && inputs.tag == '' }}
 
 jobs:
+  attached:
+    # CI.5: a published release whose macOS files the tag's own run already attached is not built again.
+    if: github.repository == 'Kaan88/inbound' && github.event_name == 'release' && startsWith(github.event.release.tag_name, 'v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      done: ${{ steps.look.outputs.done }}
+    steps:
+      - name: Are the macOS files on the release already?
+        id: look
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          names="$(gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')"
+          missing=""
+          for arch in arm64 x64; do
+            for file in "Inbound-${TAG#v}-macos-$arch.zip" "Inbound-${TAG#v}-macos-$arch.dmg" "manifest-macos-$arch.json" "SHA256SUMS-macos-$arch"; do
+              printf '%s\n' "$names" | grep -qxF "$file" || missing="$missing $file"
+            done
+          done
+          if [ -z "$missing" ]; then
+            echo "done=true" >> "$GITHUB_OUTPUT"
+            echo "The tag's run already attached the macOS files to $TAG; nothing is built again."
+          else
+            echo "done=false" >> "$GITHUB_OUTPUT"
+            echo "Not on $TAG yet:$missing. Building them."
+          fi
+
   app:
-    if: github.repository == 'Kaan88/inbound' && (github.event_name != 'release' || startsWith(github.event.release.tag_name, 'v'))
+    needs: attached
+    # "attached" runs only for a published release; skipped, it lets this job run.
+    if: >-
+      !cancelled() && github.repository == 'Kaan88/inbound' &&
+      (github.event_name != 'release' || startsWith(github.event.release.tag_name, 'v')) &&
+      (needs.attached.result != 'success' || needs.attached.outputs.done != 'true')
     runs-on: macos-15
-    timeout-minutes: 150
+    # A pushed tag's run can wait up to two hours for the Windows draft after it has built.
+    timeout-minutes: 270
     permissions:
       contents: write
     strategy:
@@ -57,7 +102,7 @@ jobs:
       VCPKG_DISABLE_METRICS: "1"
       VCPKG_COMMIT: e54ef0fcc9a82033a61e51002552a910a5d57282
       # Empty for a build of a branch.
-      TAG: ${{ inputs.tag || github.event.release.tag_name }}
+      TAG: ${{ inputs.tag || github.event.release.tag_name || (github.event_name == 'push' && github.ref_type == 'tag' && github.ref_name) || '' }}
       TEST_VERSION: ${{ inputs.test_version }}
     steps:
       - name: Check out
@@ -369,19 +414,47 @@ jobs:
           echo "SIGNED=$out" >> "$GITHUB_ENV"
           echo "ARCH=$arch" >> "$GITHUB_ENV"
 
-      - name: Attach to the release
+      - name: Wait for the release and its public.pem
+        id: release
         if: env.TAG != ''
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          # A run by hand can come before the release is made: wait up to an hour for it.
-          for i in $(seq 1 60); do
-            gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 && break
-            echo "No release $TAG yet; waiting ($i/60)"; sleep 60
+          # On a pushed tag the Windows build makes the draft release, with public.pem, while this one builds; a run
+          # by hand can come before the release is made too. Wait up to two hours (CI.5).
+          # A published release or a run by hand needs only the release, as before (an old one may have no public.pem).
+          want=public.pem; [ "$GITHUB_EVENT_NAME" = push ] || want=""
+          for i in $(seq 1 120); do
+            draft="$(gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json isDraft --jq '.isDraft' 2>/dev/null)" || draft=""
+            # A pushed tag attaches only to the draft: a re-pushed or moved tag must not replace a published release's
+            # files (windows.yml refuses that case too). Publishing builds and attaches again if that is wanted.
+            if [ "$GITHUB_EVENT_NAME" = push ] && [ "$draft" = false ]; then
+              echo "::notice::Release $TAG is already published; a pushed tag attaches only to a draft. Nothing was attached."
+              echo "ready=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            names="$(gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' 2>/dev/null)" && \
+              { [ -z "$want" ] || printf '%s\n' "$names" | grep -qxF "$want"; } && {
+              echo "ready=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            }
+            echo "No release $TAG${want:+ with $want} yet; waiting ($i/120)"; sleep 60
           done
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            echo "::notice::No draft release $TAG with public.pem after two hours (the Windows build failed or is still running). Nothing was attached; publishing the release builds and attaches the macOS files then."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "No release $TAG${want:+ with $want}."; exit 1
+
+      - name: Attach to the release
+        if: env.TAG != '' && steps.release.outputs.ready == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
           gh release upload "$TAG" "$SIGNED/Inbound-$VERSION-macos-$ARCH.zip" "$SIGNED/manifest-macos-$ARCH.json" \
             "$SIGNED/SHA256SUMS-macos-$ARCH" "artifacts/macos/Inbound-$VERSION-macos-$ARCH.dmg" -R "$GITHUB_REPOSITORY" --clobber
-          echo "Attached the macOS $ARCH files to $TAG."
+          echo "Attached the macOS $ARCH files to $TAG (a draft until it is published)."
 
       - name: Publish the test update (pre-release macos-update-test)
         if: env.TEST_VERSION != ''

@@ -143,6 +143,25 @@ left open and untouched.
   runs only for a published v* release): both pinned SHA-256 values were checked against the files on the official
   GitHub release 26.06 and both archives hold `7zz`, `License.txt` and `readme.txt`, but the image build and the
   Archives tests against 26.06's `7zz` are first run at release time.
+## CI.5: Linux and macOS release builds on the tag, flaky Windows tests, 2026-12-12
+
+Branch `ci5-linux-macos-release-and-flaky-tests`, not merged (owner: review first, merge on his yes).
+
+- **Release builds:** appimage.yml and macos.yml start on a pushed `v*` tag beside windows.yml, wait (up to two hours)
+  for the draft's `public.pem` and attach to the draft; a published release builds again only for files not yet
+  attached. Tag path untried until the next release. windows.yml messages and `docs/release-builds.md` updated.
+- **Flaky Windows tests:** six causes from 26 failed runs fixed in the tests (file reads racing atomic replaces, a fake
+  rclone failing again after Retry, a TCP-only free port, two waits for the app to finish what it was doing); the
+  HostKillMatrix failure now names its reason. The branch's own first Windows run found a seventh (post-download
+  output read after its grace on a busy runner), fixed the same way. Rar4 encrypted headers and `A_failed_update_puts_the_entry_back` not
+  addressed.
+- **Fable review (2026-12-12):** two mediums, fixed. A re-pushed or moved tag whose release was already published would
+  have signed and replaced its Linux and macOS files and manifests; a pushed tag now attaches only to a draft. A refresh
+  of a download's address just after it completed was refused as running (the test waited the race out); the refresh
+  now waits out a just-completed run as it does a failed one (up to 5 s; Resume unchanged). Doc wording on the
+  published-release fallback fixed. Lows left: the FTP password test can still read the file before the scrub; the
+  fallback checks file names only (four of eight on Linux) and not the commit; `gh` errors in the wait read as "no
+  release yet"; macOS runners wait up to two hours when the Windows tag run fails; a port test's last check can race.
 
 ## Owner checks and decisions; docs brought up to date, 2026-12-12
 
