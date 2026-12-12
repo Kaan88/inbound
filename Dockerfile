@@ -26,14 +26,14 @@ COPY webui/ ./
 RUN npm run build && test -f dist/index.html && test -f dist/signin/index.html
 
 # ---- 7-Zip for Linux: the official build, checked against its published SHA-256 ------------------------------------
-# Source: https://www.7-zip.org/download.html, files https://www.7-zip.org/a/7z2604-linux-<arch>.tar.xz (7-Zip 26.04).
-# The hashes below were computed from those downloads on 2026-11-08 and equal the "digest" GitHub lists for the same
-# files on the official release https://github.com/ip7z/7zip/releases/tag/26.04.
+# Source: https://www.7-zip.org/download.html, files https://www.7-zip.org/a/7z2606-linux-<arch>.tar.xz (7-Zip 26.06).
+# The hashes below were computed on 2026-12-12 from the same files on the official release
+# https://github.com/ip7z/7zip/releases/tag/26.06 (26.04's x64 file, fetched the same way, matched its old pin).
 FROM node-base AS sevenzip
 ARG TARGETARCH
-ARG SEVENZIP_VERSION=2604
-ARG SEVENZIP_SHA256_X64=fc0327ba27e89bd086cf426dff17d77de582953cdbbc10a6576540a06853ffcd
-ARG SEVENZIP_SHA256_ARM64=5b0ac3aa91c1e3499f011d6af69d7f6b4de3ef2f011d9e2ff44c58ebd04aa388
+ARG SEVENZIP_VERSION=2606
+ARG SEVENZIP_SHA256_X64=2b539cf067b2ad48e1baa5093dbaa8818b73542d1222a0ffde9dc5f2922ea62e
+ARG SEVENZIP_SHA256_ARM64=edcc408aacce77da5223728f2eceb5e9f6dc713b8a9df934ad21e2a7f7560627
 # busybox tar can't read 7-Zip's xz filters, so GNU xz unpacks it (the archive itself is checked first).
 RUN apk add --no-cache xz
 RUN set -eu; \

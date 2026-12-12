@@ -7,7 +7,7 @@ What is inside:
 
 - the server on the ASP.NET Core 10 runtime image (Ubuntu 24.04), started as a non-root user;
 - the web UI as static files (no Node at run time);
-- the official 7-Zip 26.04 for Linux (`7zz`) in `/app/tools/7-Zip`, for extraction (its license is next to it).
+- the official 7-Zip 26.06 for Linux (`7zz`) in `/app/tools/7-Zip`, for extraction (its license is next to it).
 
 Image: `ghcr.io/kaan88/inbound` for `linux/amd64` (arm64 is not published yet), built when a release of a version tag
 is published, or by hand for a tag (`.github/workflows/docker.yml`). Tags: the version (`0.6.0`), the minor line (`0.6`) and `latest` (not for a
