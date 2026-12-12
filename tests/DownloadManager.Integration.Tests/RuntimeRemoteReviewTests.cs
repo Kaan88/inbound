@@ -688,8 +688,78 @@ public sealed partial class RuntimeServiceTests
         Assert.NotEqual(old, view.ItemId);
         // The failed item is left on the account as it was.
         Assert.Empty(rig.Mock.Deleted);
-        Assert.NotNull(rig.Mock.FindItem(RemoteItemKind.WebDownload, hash));
+        var kept = rig.Mock.FindItem(RemoteItemKind.WebDownload, hash);
+        Assert.NotNull(kept);
+        Assert.Equal(old, kept!.Id.ToString());
+        Assert.Equal("failed", kept.Current.DownloadState);
         await rig.AssertCompletedAsync(file, "again", "again.bin");
+    }
+
+    [Fact]
+    public async Task RetryingAFailedItemThatTheProviderQueuesWaitsForTheNewItemInsteadOfTakingTheFailedOne()
+    {
+        await using var rig = await RemoteRig.CreateAsync(_server);
+        rig.Mock.FailedItemsAreReplaced = true;
+        var (link, hash, file) = rig.ScriptHoster("requeued", MockTorBoxState.Failed("It went wrong."));
+        var job = await rig.AddAsync(new RemoteAddRequest { Input = link, ApprovedUncached = true, Selection = RemoteSelectionMode.All });
+        await rig.RunAsync();
+        Assert.Equal(RemoteJobState.Failed, rig.View(job.Id).State);
+        var old = rig.View(job.Id).ItemId;
+
+        rig.Mock.ScriptSubmission(hash, [file], [MockTorBoxState.Ready], queued: true);
+        Assert.True((await rig.Jobs.RetryAsync(job.Id)).Ok);
+        await rig.RunAsync();
+        // Polled well past the grace: the failed item under the same hash is not taken for the queued answer.
+        await rig.AdvanceAsync(65);
+        await rig.AdvanceAsync(120);
+
+        var waiting = rig.View(job.Id);
+        Assert.Equal(RemoteJobState.Waiting, waiting.State);
+        Assert.Equal(RemoteStage.Queued, waiting.Stage);
+        Assert.Null(waiting.ItemId);
+        Assert.Equal(2, rig.Mock.Calls(CreateWeb));
+
+        Assert.True((await rig.Jobs.ControlQueuedAsync(job.Id, RemoteQueueAction.Start)).Ok);
+        await rig.RunAsync();
+        await rig.AdvanceAsync(30);
+
+        var view = rig.View(job.Id);
+        Assert.Equal(RemoteJobState.LocalStarted, view.State);
+        Assert.NotEqual(old, view.ItemId);
+        Assert.Empty(rig.Mock.Deleted);
+        await rig.AssertCompletedAsync(file, "requeued", "requeued.bin");
+    }
+
+    [Fact]
+    public async Task ARetryRefusedBeforeTheProviderMadeAnItemSendsAgainOnTheNextRetry()
+    {
+        await using var rig = await RemoteRig.CreateAsync(_server);
+        rig.Mock.FailedItemsAreReplaced = true;
+        var (link, hash, file) = rig.ScriptHoster("refusedretry", MockTorBoxState.Failed("It went wrong."));
+        var job = await rig.AddAsync(new RemoteAddRequest { Input = link, ApprovedUncached = true, Selection = RemoteSelectionMode.All });
+        await rig.RunAsync();
+        var old = rig.View(job.Id).ItemId;
+
+        // The first retry's send is refused, so no new item is made.
+        rig.Mock.Fail(CreateWeb, MockFault.Error("DOWNLOAD_TOO_LARGE", "Not this one."), times: 1);
+        Assert.True((await rig.Jobs.RetryAsync(job.Id)).Ok);
+        await rig.RunAsync();
+        await rig.AdvanceAsync(65);
+        Assert.Equal(RemoteJobState.Failed, rig.View(job.Id).State);
+        Assert.Equal(2, rig.Mock.Calls(CreateWeb));
+
+        // The next retry sends again rather than taking the old failed item under the same hash.
+        rig.Mock.ScriptSubmission(hash, [file], [MockTorBoxState.Ready]);
+        Assert.True((await rig.Jobs.RetryAsync(job.Id)).Ok);
+        await rig.RunAsync();
+        await rig.AdvanceAsync(65);
+
+        var view = rig.View(job.Id);
+        Assert.Equal(3, rig.Mock.Calls(CreateWeb));
+        Assert.Equal(RemoteJobState.LocalStarted, view.State);
+        Assert.NotEqual(old, view.ItemId);
+        Assert.Empty(rig.Mock.Deleted);
+        await rig.AssertCompletedAsync(file, "refusedretry", "refusedretry.bin");
     }
 
     [Theory]

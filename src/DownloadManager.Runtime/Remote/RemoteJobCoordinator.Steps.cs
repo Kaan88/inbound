@@ -823,7 +823,8 @@ public sealed partial class RemoteJobCoordinator
 
     /// <summary>The account's own list, then its queue, by hash. Failures are left to the caller and never mean absent.</summary>
     /// <param name="skipFailed">Failed items under the hash count as not there (AUDIT.Q2: a retry of a failed item).</param>
-    private static async Task<FindAnswer> FindByHashAsync(RemoteProviderEntry entry, RemoteItemKind kind, string hash, PassScope pass, CancellationToken cancellationToken, bool skipFailed = false)
+    /// <param name="skipItemId">This one item counts as not there (AUDIT.Q2: the failed item a queued retry replaces).</param>
+    private static async Task<FindAnswer> FindByHashAsync(RemoteProviderEntry entry, RemoteItemKind kind, string hash, PassScope pass, CancellationToken cancellationToken, bool skipFailed = false, string? skipItemId = null)
     {
         if (entry.Catalog is not { } catalog)
         {
@@ -833,7 +834,8 @@ public sealed partial class RemoteJobCoordinator
         var (items, listComplete) = await pass.ListAsync(catalog, kind, cancellationToken).ConfigureAwait(false);
         // One hash can have several items, such as an old failure and a newer success. What can be
         // downloaded comes first, then what is still working, and the latest of those wins.
-        var matches = items.Where(item => RemoteJobRules.SameHash(item, hash) && !(skipFailed && item.Stage == RemoteStage.Failed)).ToList();
+        var matches = items.Where(item => RemoteJobRules.SameHash(item, hash) && !(skipFailed && item.Stage == RemoteStage.Failed) &&
+                                         !(skipItemId is not null && item.Ref.ItemId == skipItemId)).ToList();
         var match = matches.Find(item => item.Stage == RemoteStage.Ready)
             ?? matches.FindLast(item => item.Stage != RemoteStage.Failed)
             ?? matches.LastOrDefault();
@@ -1023,7 +1025,10 @@ public sealed partial class RemoteJobCoordinator
     private async Task LookForSubmittedAsync(AccountWork work, RemoteJobRecord record, PassScope pass, CancellationToken cancellationToken)
     {
         var entry = work.Entry;
-        var found = await FindByHashAsync(entry, record.Kind, record.PredictedHash!, pass, cancellationToken).ConfigureAwait(false);
+        // AUDIT.Q2: a retry the provider put in its queue has no item id yet. The failed item it replaces is still
+        // listed under the same hash and would be taken for the answer, so only that one item is passed over.
+        var skipItemId = record.ItemId is null ? record.RetriedFailedItemId : null;
+        var found = await FindByHashAsync(entry, record.Kind, record.PredictedHash!, pass, cancellationToken, skipItemId: skipItemId).ConfigureAwait(false);
         if (await AdoptIfFoundAsync(work, record, found, cancellationToken).ConfigureAwait(false))
         {
             return;
