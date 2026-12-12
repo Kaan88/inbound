@@ -55,7 +55,9 @@ internal sealed class DetailsScreen
         _connNote = Root.FindViewById<TextView>(Resource.Id.connections_note)!;
         _segments = Root.FindViewById<LinearLayout>(Resource.Id.segments)!;
         _info = Root.FindViewById<LinearLayout>(Resource.Id.info_lines)!;
-        Root.FindViewById<TextView>(Resource.Id.details_title)!.Text = row.Name;
+        var title = Root.FindViewById<TextView>(Resource.Id.details_title)!;
+        title.Text = row.Name;
+        LongCopy.Attach(activity, title, () => CopyValues.Title(_row.Name));
 
         Root.FindViewById<View>(Resource.Id.details_back)!.Click += (_, _) => _activity.CloseRowPage(Root);
         Root.FindViewById<View>(Resource.Id.details_more)!.Click += (_, _) => ShowMenu(Root.FindViewById<View>(Resource.Id.details_more)!);
@@ -157,7 +159,7 @@ internal sealed class DetailsScreen
         _connNote.Text = running ? "Part file in " + DetailsInfo.FolderName(j.DestinationDirectory, sharedDownloadFolder) : "";
         BindSegments();
 
-        var lines = DetailsInfo.Lines(j, _model.Settings, DateTimeOffset.Now, sharedDownloadFolder).ToList();
+        var lines = DetailsInfo.Lines(j, _model.Settings, DateTimeOffset.Now, sharedDownloadFolder, _activity.Capabilities.IsRemote).ToList();
         if (lines.Count == _lines.Count && lines.Select(l => l.Label).SequenceEqual(_lines.Select(l => l.Label)))
         {
             for (var i = 0; i < lines.Count; i++)
@@ -189,9 +191,15 @@ internal sealed class DetailsScreen
         value.SetTextColor(new Android.Graphics.Color(Motion.Attr(ctx, Resource.Attribute.colorOnSurface)));
         row.AddView(value, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WrapContent, 1f));
         row.ContentDescription = line.Label + ", " + line.Value;
+        // F07: the exact value, read when pressed, so a line that changed since it was drawn copies what it says now.
+        var label = line.Label;
+        LongCopy.Attach(ctx, row, () => CopyValues.Detail(CurrentLine(label), _row.Job));
         _lines.Add((line.Label, value, row));
         return row;
     }
+
+    private InfoLine CurrentLine(string label) =>
+        new(label, _lines.FirstOrDefault(l => l.Label == label).Value?.Text ?? "");
 
     private void BindSegments()
     {

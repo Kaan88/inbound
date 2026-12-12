@@ -361,3 +361,36 @@ internal sealed class RingSpinner : View
         canvas.DrawArc(_box, _angle, _sweep, false, _arc);
     }
 }
+
+/// <summary>
+/// F07: a long-press copies a line's exact value. Below Android 13 a snackbar names it; from 13 on the system shows its own preview.
+/// TalkBack offers the same as a "Copy" action (the long-press action, renamed).
+/// </summary>
+internal static class LongCopy
+{
+    public static void Attach(MainActivity activity, View view, Func<CopyValue> value)
+    {
+        view.LongClickable = true;
+        var tv = new Android.Util.TypedValue();
+        if (view.Background is null && activity.Theme!.ResolveAttribute(Android.Resource.Attribute.SelectableItemBackground, tv, true))
+            view.SetBackgroundResource(tv.ResourceId);
+        view.LongClick += (_, e) =>
+        {
+            var v = value();
+            Outside.CopyText(activity, "Inbound", v.Text);
+            if (CopyValues.AppConfirms((int)Android.OS.Build.VERSION.SdkInt)) activity.ShowMessage(v.Copied);
+            e.Handled = true;
+        };
+        view.SetAccessibilityDelegate(new CopyDelegate());
+    }
+
+    private sealed class CopyDelegate : View.AccessibilityDelegate
+    {
+        public override void OnInitializeAccessibilityNodeInfo(View host, Android.Views.Accessibility.AccessibilityNodeInfo info)
+        {
+            base.OnInitializeAccessibilityNodeInfo(host, info);
+            var longClick = Android.Views.Accessibility.AccessibilityNodeInfo.AccessibilityAction.ActionLongClick!;
+            info.AddAction(new Android.Views.Accessibility.AccessibilityNodeInfo.AccessibilityAction(longClick.Id, "Copy"));
+        }
+    }
+}
