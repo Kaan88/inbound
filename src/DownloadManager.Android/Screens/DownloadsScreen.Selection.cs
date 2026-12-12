@@ -141,7 +141,7 @@ internal sealed partial class DownloadsScreen
         {
             var urls = _list.SelectedRows.Where(r => !r.Job.AddressHidden).Select(r => r.Job.Url);
             var addresses = string.Join("\n", urls);
-            if (addresses.Length > 0) Outside.CopyText(_activity, "Address", addresses);
+            if (addresses.Length > 0) Outside.CopyText(_activity, "Address", addresses, sensitive: true);
         });
         Add("Properties", Android.Resource.Drawable.IcMenuInfoDetails, ShowSelectionProperties);
         static bool CanDownloadAgain(JobRow row) => row.Group is RowGroup.Finished or RowGroup.Failed;

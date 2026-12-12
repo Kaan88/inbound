@@ -24,6 +24,18 @@ internal sealed class PrefsStore(Context context) : IKeyValueStore
     public void SetBool(string key, bool value) => _prefs.Edit()!.PutBoolean(key, value)!.Apply();
 }
 
+/// <summary>A view for <see cref="CrossFadeRun"/>: shown is Visible, hidden is Gone. Equal for the same view, so a page is recognised however often it is wrapped.</summary>
+internal sealed record ViewFade(View View) : IFadeTarget
+{
+    public float Alpha { get => View.Alpha; set => View.Alpha = value; }
+
+    public bool Visible
+    {
+        get => View.Visibility == ViewStates.Visible;
+        set => View.Visibility = value ? ViewStates.Visible : ViewStates.Gone;
+    }
+}
+
 internal static class Motion
 {
     public const int ContainerMs = 450;
@@ -37,23 +49,19 @@ internal static class Motion
     /// A cross-fade that runs even when animators are turned off (a TimeAnimator ticks in real time and is not scaled). Used instead of
     /// the container transform when the system asks for no animation, so a change is still gentle, and progress still updates.
     /// </summary>
-    public static void CrossFade(View from, View to, int ms = 150, Action? done = null)
+    public static CrossFadeRun CrossFade(View from, View to, int ms = 150, Action? done = null) =>
+        Run(new CrossFadeRun(new ViewFade(from), new ViewFade(to), ms, done));
+
+    /// <summary>Ticks <paramref name="run"/> in real time until it ends or is abandoned for a newer fade.</summary>
+    public static CrossFadeRun Run(CrossFadeRun run)
     {
-        to.Alpha = 0f;
-        to.Visibility = ViewStates.Visible;
         var animator = new Android.Animation.TimeAnimator();
         animator.Time += (_, e) =>
         {
-            var t = Math.Min(1f, e.TotalTime / (float)ms);
-            to.Alpha = t;
-            from.Alpha = 1f - t;
-            if (t < 1f) return;
-            animator.Cancel();
-            from.Alpha = 1f;
-            to.Alpha = 1f;
-            done?.Invoke();
+            if (!run.Tick(e.TotalTime)) animator.Cancel();
         };
         animator.Start();
+        return run;
     }
 
     /// <summary>Fades <paramref name="view"/> out in real time (as <see cref="CrossFade"/>, for when animators are off), then runs <paramref name="done"/>.</summary>
@@ -172,10 +180,19 @@ internal static class Outside
         catch (Android.Content.ActivityNotFoundException) { return false; }
     }
 
-    public static void CopyText(Context c, string label, string text)
+    /// <param name="sensitive">The text may hold a secret (an address with a token, a magnet with a passkey): Android 13+ masks it in its preview.</param>
+    public static void CopyText(Context c, string label, string text, bool sensitive = false)
     {
         var cm = (ClipboardManager)c.GetSystemService(Context.ClipboardService)!;
-        cm.PrimaryClip = ClipData.NewPlainText(label, text);
+        var clip = ClipData.NewPlainText(label, text)!;
+        if (sensitive && OperatingSystem.IsAndroidVersionAtLeast(33))
+        {
+            var extras = new Android.OS.PersistableBundle();
+            extras.PutBoolean("android.content.extra.IS_SENSITIVE", true);
+            clip.Description!.Extras = extras;
+        }
+
+        cm.PrimaryClip = clip;
     }
 
     public static string? ClipboardText(Context c)
@@ -351,5 +368,57 @@ internal sealed class RingSpinner : View
         _box.Set(inset, inset, Width - inset, Height - inset);
         canvas.DrawOval(_box, _track);
         canvas.DrawArc(_box, _angle, _sweep, false, _arc);
+    }
+}
+
+/// <summary>
+/// F07: a long-press copies a line's exact value. Below Android 13 a 2 s snackbar names it; from 13 on the system shows its own preview.
+/// While pressed the line is held in the selection colour (mockups f1, f4): only the value takes the selection's text colour.
+/// TalkBack offers the same as its own custom action "Copy" (f-copy-values-notes.md), and not on a line with nothing to copy.
+/// </summary>
+internal static class LongCopy
+{
+    /// <param name="radiusDp">The pressed shape's corners: 14 for a line of the list, 12 for the title.</param>
+    /// <param name="texts">The value drawn on the pressed shape: it takes the selection's own text colour while pressed. A line's
+    /// label and the title keep their colours (f1, f4), so they are not passed.</param>
+    public static void Attach(MainActivity activity, View view, Func<CopyValue> value, float radiusDp, params Android.Widget.TextView[] texts)
+    {
+        view.LongClickable = true;
+        var pressed = new Android.Graphics.Drawables.GradientDrawable();
+        pressed.SetCornerRadius(Motion.Dp(activity, radiusDp));
+        pressed.SetColor(Motion.Attr(activity, Resource.Attribute.colorSecondaryContainer));
+        var states = new Android.Graphics.Drawables.StateListDrawable();
+        states.AddState([Android.Resource.Attribute.StatePressed], pressed);
+        states.AddState([], new Android.Graphics.Drawables.ColorDrawable(Android.Graphics.Color.Transparent));
+        view.Background = states;
+        var onSelected = Motion.Attr(activity, Resource.Attribute.colorOnSecondaryContainer);
+        foreach (var text in texts)
+            text.SetTextColor(new Android.Content.Res.ColorStateList([[Android.Resource.Attribute.StatePressed], []], [onSelected, text.CurrentTextColor]));
+        bool Copy()
+        {
+            var v = value();
+            // Nothing to copy (a Host that sent no folder): leave the clipboard alone and say nothing.
+            if (v.IsEmpty) return false;
+            Outside.CopyText(activity, "Inbound", v.Text, v.Sensitive);
+            if (CopyValues.AppConfirms((int)Android.OS.Build.VERSION.SdkInt)) activity.ShowMessage(v.Copied, durationMs: 2000);
+            return true;
+        }
+
+        view.LongClick += (_, e) => e.Handled = Copy();
+        view.SetAccessibilityDelegate(new CopyDelegate(() => !value().IsEmpty, Copy));
+    }
+
+    /// <summary>TalkBack's custom action "Copy", the same as a long-press; offered only when there is something to copy.</summary>
+    private sealed class CopyDelegate(Func<bool> hasValue, Func<bool> copy) : View.AccessibilityDelegate
+    {
+        public override void OnInitializeAccessibilityNodeInfo(View host, Android.Views.Accessibility.AccessibilityNodeInfo info)
+        {
+            base.OnInitializeAccessibilityNodeInfo(host, info);
+            if (hasValue())
+                info.AddAction(new Android.Views.Accessibility.AccessibilityNodeInfo.AccessibilityAction(Resource.Id.copy_value_action, "Copy"));
+        }
+
+        public override bool PerformAccessibilityAction(View host, Android.Views.Accessibility.Action action, Android.OS.Bundle? args)
+            => (int)action == Resource.Id.copy_value_action ? copy() : base.PerformAccessibilityAction(host, action, args);
     }
 }

@@ -55,7 +55,9 @@ internal sealed class DetailsScreen
         _connNote = Root.FindViewById<TextView>(Resource.Id.connections_note)!;
         _segments = Root.FindViewById<LinearLayout>(Resource.Id.segments)!;
         _info = Root.FindViewById<LinearLayout>(Resource.Id.info_lines)!;
-        Root.FindViewById<TextView>(Resource.Id.details_title)!.Text = row.Name;
+        var title = Root.FindViewById<TextView>(Resource.Id.details_title)!;
+        title.Text = row.Name;
+        LongTitle(activity, title, () => CopyValues.Title(_row.Name));
 
         Root.FindViewById<View>(Resource.Id.details_back)!.Click += (_, _) => _activity.CloseRowPage(Root);
         Root.FindViewById<View>(Resource.Id.details_more)!.Click += (_, _) => ShowMenu(Root.FindViewById<View>(Resource.Id.details_more)!);
@@ -157,7 +159,7 @@ internal sealed class DetailsScreen
         _connNote.Text = running ? "Part file in " + DetailsInfo.FolderName(j.DestinationDirectory, sharedDownloadFolder) : "";
         BindSegments();
 
-        var lines = DetailsInfo.Lines(j, _model.Settings, DateTimeOffset.Now, sharedDownloadFolder).ToList();
+        var lines = DetailsInfo.Lines(j, _model.Settings, DateTimeOffset.Now, sharedDownloadFolder, _activity.Capabilities.IsRemote).ToList();
         if (lines.Count == _lines.Count && lines.Select(l => l.Label).SequenceEqual(_lines.Select(l => l.Label)))
         {
             for (var i = 0; i < lines.Count; i++)
@@ -179,7 +181,6 @@ internal sealed class DetailsScreen
     {
         var ctx = _activity;
         var row = new LinearLayout(ctx) { Orientation = Orientation.Horizontal };
-        row.SetPadding(0, Motion.Dp(ctx, 14), 0, Motion.Dp(ctx, 14));
         var label = new TextView(ctx) { Text = line.Label };
         label.SetTextAppearance(Resource.Style.TextAppearance_Material3_BodyMedium);
         label.SetTextColor(new Android.Graphics.Color(Motion.Attr(ctx, Resource.Attribute.colorOnSurfaceVariant)));
@@ -189,9 +190,34 @@ internal sealed class DetailsScreen
         value.SetTextColor(new Android.Graphics.Color(Motion.Attr(ctx, Resource.Attribute.colorOnSurface)));
         row.AddView(value, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WrapContent, 1f));
         row.ContentDescription = line.Label + ", " + line.Value;
+        // F07: the exact value, read when pressed, so a line that changed since it was drawn copies what it says now. The pressed
+        // shape reaches 12dp past the text on each side (f1), so the row is widened by as much and padded back.
+        var name = line.Label;
+        row.SetPadding(Motion.Dp(ctx, 12), Motion.Dp(ctx, 14), Motion.Dp(ctx, 12), Motion.Dp(ctx, 14));
+        row.LayoutParameters = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MatchParent, ViewGroup.LayoutParams.WrapContent)
+            { LeftMargin = -Motion.Dp(ctx, 12), RightMargin = -Motion.Dp(ctx, 12) };
+        LongCopy.Attach(ctx, row, () => CopyValues.Detail(CurrentLine(name), _row.Job), 14, value);
         _lines.Add((line.Label, value, row));
         return row;
     }
+
+    /// <summary>The title as a pressable shape (f4): 8dp/6dp around the text, its margin taken in by as much so the text stays put.</summary>
+    internal static void LongTitle(MainActivity activity, TextView title, Func<CopyValue> value)
+    {
+        title.SetPadding(Motion.Dp(activity, 8), Motion.Dp(activity, 6), Motion.Dp(activity, 8), Motion.Dp(activity, 6));
+        if (title.LayoutParameters is ViewGroup.MarginLayoutParams lp)
+        {
+            lp.LeftMargin -= Motion.Dp(activity, 8);
+            lp.RightMargin -= Motion.Dp(activity, 8);
+            title.LayoutParameters = lp;
+        }
+
+        // f4: the title keeps its own text colour while pressed.
+        LongCopy.Attach(activity, title, value, 12);
+    }
+
+    private InfoLine CurrentLine(string label) =>
+        new(label, _lines.FirstOrDefault(l => l.Label == label).Value?.Text ?? "");
 
     private void BindSegments()
     {
@@ -309,7 +335,7 @@ internal sealed class DetailsScreen
         if (menu.Menu!.Size() == 0) return;
         menu.MenuItemClick += (_, e) =>
         {
-            if (e.Item!.ItemId == 1) { Outside.CopyText(_activity, "Address", _row.Job.Url); _activity.ShowMessage("Address copied"); }
+            if (e.Item!.ItemId == 1) { Outside.CopyText(_activity, "Address", _row.Job.Url, sensitive: true); _activity.ShowMessage("Address copied"); }
             else if (e.Item.ItemId == 3) _activity.ShowRefreshLink(_row);
             else if (e.Item.ItemId == 4) ChooseQueue();
             else _activity.ShowRowFolder(_row);

@@ -78,7 +78,9 @@ internal sealed class TorrentDetailsScreen
         foreach (var name in new[] { "Overview", "Files", "Peers", "Trackers" }) _tabs.AddTab(_tabs.NewTab().SetText(name)!);
         _tabs.TabSelected += (_, e) => { if (e.Tab is { } tab) SelectTab((Tab)tab.Position); };
         Root.FindViewById<FrameLayout>(Resource.Id.td_tabs_slot)!.AddView(_tabs, new FrameLayout.LayoutParams(-1, -2));
-        Root.FindViewById<TextView>(Resource.Id.td_title)!.Text = row.Name;
+        var title = Root.FindViewById<TextView>(Resource.Id.td_title)!;
+        title.Text = row.Name;
+        DetailsScreen.LongTitle(activity, title, () => CopyValues.Title(_row.Name));
 
         Root.FindViewById<View>(Resource.Id.td_back)!.Click += (_, _) => _activity.CloseRowPage(Root);
         Root.FindViewById<View>(Resource.Id.td_more)!.Click += (_, _) => ShowMenu(Root.FindViewById<View>(Resource.Id.td_more)!);
@@ -230,7 +232,7 @@ internal sealed class TorrentDetailsScreen
         if (menu.Menu!.Size() == 0) return;
         menu.MenuItemClick += (_, e) =>
         {
-            if (e.Item!.ItemId == 1) { Outside.CopyText(_activity, "Magnet link", _row.Job.Url); _activity.ShowMessage("Magnet link copied"); }
+            if (e.Item!.ItemId == 1) { Outside.CopyText(_activity, "Magnet link", _row.Job.Url, sensitive: true); _activity.ShowMessage("Magnet link copied"); }
             else _activity.ShowRowFolder(_row);
         };
         menu.Show();
@@ -332,7 +334,8 @@ internal sealed class TorrentDetailsScreen
     private void FillContent()
     {
         if (_closed) return;
-        if (_tab != Tab.Overview) _overview.Clear();
+        // Only Overview's rows draw their pressed shape into the side padding (F07); the other tabs keep the clip they had.
+        if (_tab != Tab.Overview) { _overview.Clear(); _content.SetClipToPadding(true); }
         switch (_tab)
         {
             case Tab.Overview: FillOverview(); break;
@@ -353,6 +356,7 @@ internal sealed class TorrentDetailsScreen
 
     private void FillOverview()
     {
+        _content.SetClipToPadding(false);
         // t4: the folder as Add torrent's Save to writes it ("Download/Torrents/Compressed"), not only its last part.
         var savedTo = SavePathWords.ForField(_details?.DestinationDirectory ?? _row.Job.DestinationDirectory ?? "");
         var lines = TorrentText.Overview(_row.Job, _details, _trackers, _pieces, _model.Settings, savedTo, DateTimeOffset.Now, _activity.Capabilities.IsRemote);
@@ -374,14 +378,20 @@ internal sealed class TorrentDetailsScreen
         foreach (var line in lines)
         {
             var row = new LinearLayout(_activity) { Orientation = Orientation.Horizontal };
-            row.SetPadding(0, Dp(14), 0, Dp(14));
-            row.AddView(Label(line.Label, Resource.Attribute.colorOnSurfaceVariant), new LinearLayout.LayoutParams(Dp(96), -2));
+            // F07: the pressed shape reaches 12dp past the text on each side, so the row is widened by as much and padded back.
+            row.SetPadding(Dp(12), Dp(14), Dp(12), Dp(14));
+            var name = Label(line.Label, Resource.Attribute.colorOnSurfaceVariant);
+            row.AddView(name, new LinearLayout.LayoutParams(Dp(96), -2));
             var value = Label(line.Value, Resource.Attribute.colorOnSurface);
             // t4: a paired PC's long path stays on one line, cut in the middle like Add torrent's Save to.
             if (line.Label == "Saved to") { value.SetSingleLine(true); value.Ellipsize = Android.Text.TextUtils.TruncateAt.Middle; }
             row.AddView(value, new LinearLayout.LayoutParams(0, -2, 1f));
             row.ContentDescription = line.Label + ", " + line.Value;
-            _content.AddView(row);
+            // F07: the exact value, read when pressed (the line is updated in place while the torrent runs).
+            var label = line.Label;
+            LongCopy.Attach(_activity, row, () => CopyValues.Torrent(
+                new TorrentLine(label, _overview.FirstOrDefault(o => o.Label == label).Value?.Text ?? ""), _row.Job, _details), 14, value);
+            _content.AddView(row, new LinearLayout.LayoutParams(-1, -2) { LeftMargin = -Dp(12), RightMargin = -Dp(12) });
             _overview.Add((line.Label, value, row));
         }
     }

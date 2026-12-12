@@ -43,7 +43,7 @@
 
       <com.google.android.material.card.MaterialCardView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="12dp"
           app:cardCornerRadius="28dp" app:cardElevation="0dp" app:strokeWidth="0dp" app:cardBackgroundColor="?attr/colorSurfaceContainer">
-        <LinearLayout android:id="@+id/info_lines" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" android:paddingLeft="20dp" android:paddingRight="20dp" android:paddingTop="8dp" android:paddingBottom="8dp" />
+        <LinearLayout android:id="@+id/info_lines" android:clipToPadding="false" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" android:paddingLeft="20dp" android:paddingRight="20dp" android:paddingTop="8dp" android:paddingBottom="8dp" />
       </com.google.android.material.card.MaterialCardView>
     </LinearLayout>
   </ScrollView>

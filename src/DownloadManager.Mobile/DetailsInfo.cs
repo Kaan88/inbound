@@ -36,12 +36,13 @@ public static class DetailsInfo
     }
 
     /// <summary>The list under the connections: where it comes from, where it goes, which queue, when it was added, the network rule.</summary>
-    public static IReadOnlyList<InfoLine> Lines(JobDto j, SettingsDto settings, DateTimeOffset now, string? sharedDownloadFolder = null)
+    /// <param name="remoteHost">A paired PC: its whole folder, part by part ("D: / Downloads / Disc images", mockup f5).</param>
+    public static IReadOnlyList<InfoLine> Lines(JobDto j, SettingsDto settings, DateTimeOffset now, string? sharedDownloadFolder = null, bool remoteHost = false)
     {
         var lines = new List<InfoLine>
         {
             new("From", HostOf(j)),
-            new("Saved to", DestinationLabel(j.DestinationDirectory, sharedDownloadFolder)),
+            new("Saved to", remoteHost ? PathParts(j.DestinationDirectory) : DestinationLabel(j.DestinationDirectory, sharedDownloadFolder)),
         };
         var queue = j.IsQueued ? settings.Queues.FirstOrDefault(q => q.Id == j.QueueId) : null;
         if (queue is not null && !string.IsNullOrWhiteSpace(queue.Name))
@@ -50,6 +51,16 @@ public static class DetailsInfo
         if (settings.DownloadOnlyOnUnmeteredNetwork || queue?.RequireUnmeteredNetwork == true)
             lines.Add(new("Network", "Unmetered network only"));
         return lines;
+    }
+
+    /// <summary>"D:\Downloads\Disc images" gives "D: / Downloads / Disc images"; "/srv/media" gives "/ srv / media"; "\\nas\share" gives "\\nas / share".</summary>
+    public static string PathParts(string? path)
+    {
+        var p = path ?? "";
+        var parts = p.Split(['/', '\\'], StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length == 0) return p;
+        var root = p.StartsWith(@"\\", StringComparison.Ordinal) ? @"\\" : p.StartsWith('/') ? "/ " : "";
+        return root + string.Join(" / ", parts);
     }
 
     private static string DestinationLabel(string? path, string? sharedDownloadFolder)
@@ -88,9 +99,13 @@ public static class DetailsInfo
         var n = now.ToLocalTime();
         var time = c.ToString("HH:mm", CultureInfo.InvariantCulture);
         var day = c.Date == n.Date ? "Today" : c.Date == n.Date.AddDays(-1) ? "Yesterday" : c.ToString("d MMM", CultureInfo.InvariantCulture);
-        var from = (j.Source ?? "").ToLowerInvariant() switch { "chrome" => "Chrome", "edge" => "Edge", "firefox" => "Firefox", _ => null };
+        var from = BrowserName(j.Source);
         return $"{day} {time}" + (from is null ? "" : ", from " + from);
     }
+
+    /// <summary>"Chrome" for a download a browser sent; null otherwise.</summary>
+    public static string? BrowserName(string? source) =>
+        (source ?? "").ToLowerInvariant() switch { "chrome" => "Chrome", "edge" => "Edge", "firefox" => "Firefox", _ => null };
 
     /// <summary>"8 connections" (those working now when it runs, else the number asked for).</summary>
     public static string ConnectionsTitle(JobRow row)

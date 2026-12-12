@@ -75,6 +75,49 @@ mockups. Found: the Host already serves browsing (`remote.item.get` pages and si
   generation counter), offset paging can trim an item shifted by a delete elsewhere until the next refresh, item-only
   "Fetching" bars don't move until Refresh, an "already in Downloads" wording for a job released from approval. The
   acceptance matrix has an ANDROID.TB1 line listing the states t5 doesn't draw.
+## Android UI audit F07, copy exact values on Details, 2026-12-12 (branch `android-motion-fixes`, not merged)
+
+Owner approved the mockup `docs/plans/android-mockups/f-copy-values.html` ("yep", 2026-12-12; notes in `f-copy-values-notes.md`).
+PNGs of it are not rendered yet (no browser in that session).
+
+- A long-press on Details' title or a line of its list copies the exact value; the line stays short (f1, f4). Same on a
+  torrent's title and Overview lines. `CopyValues` (Mobile) decides the text: Saved to the full folder on the Host (root
+  kept, trailing separator dropped), From the whole address unless hidden (then the site), Added the local time to the
+  second plus the browser or magnet/torrent file, other lines as shown. An empty value copies nothing.
+- Android 13+ shows the system preview and the app says nothing (f2); 12 and older get a 2 s snackbar ("Full path copied", f3).
+- The address is marked sensitive so the 13+ preview masks it; the existing Copy address / Copy magnet link menus now do too.
+- While pressed the line or title is held in the secondary container colour; only a line's value takes that colour's text
+  colour, the label and the title keep theirs (f1, f4; Fable round 2026-12-12 fixed the label and title).
+- A paired PC's Saved to line shows its whole folder part by part ("D: / Downloads / Disc images", f5).
+- TalkBack: each line and the title get the custom action "Copy" (`copy_value_action`), as the approved notes say, only
+  when there is something to copy (Fable round 2026-12-12; it was the long-press action renamed). The title's pressed
+  shape now reaches 8dp past the text on the right too.
+- Tests: `CopyValuesTests` (Mobile), all Mobile tests pass, also under TZ=Pacific/Auckland. Fable review: one compile error
+  (duplicate local) and the mediums (pressed colour per mockup, sensitive clip, empty value wiping the clipboard) fixed.
+- Not done: the Android project was not compiled here (no Android SDK) and nothing was tried on a phone. Open for the owner:
+  the copied time has no zone offset (the approved example has none).
+
+## Android UI audit follow-ups F03 and F05, 2026-12-12 (branch `android-motion-fixes`, not merged)
+
+Owner, 2026-12-12: Android work back on ("yes, along with other android items. mockups should be in the repo. adhere."),
+then "don't merge, reviews need to be done for all the work first." No mockup covers these two; the reference is the
+design's section 7 ("With the system's 'Remove animations' on, everything cross-fades").
+
+- F03: under "Remove animations" each tab change cross-faded with its own timer, so a quick Downloads, Settings,
+  Downloads let the first fade's end hide Downloads (blank tab), and a third tab mid-fade left a part-faded page shown.
+  Now one tab fade at a time (`TabFader`, `CrossFadeRun` in `DownloadManager.Mobile/ReducedMotion.cs`): a change
+  mid-fade stops the old fade where it is, hides every other page and fades on from the current alphas; with
+  animations on, a fade still running is settled before the normal transition. Navigator's page open/close fades
+  use the same run, and a close during an open's fade now takes over instead of racing it (Fable review, low).
+- F05 Android: the predictive back preview (shrink and slide) no longer moves the page under "Remove animations", and a
+  cancelled back resets at once instead of a 150 ms animation (`BackPreview`). The setting is read once per gesture.
+- Tests: `ReducedMotionTests` (11) in Mobile; Mobile 763 passed on Linux (dotnet 10.0.116). The Android project was
+  not compiled here (the Android SDK isn't installed in that environment). Not tried on a phone or emulator.
+- Review: Fable read the diff: no high or medium findings. Lows fixed: Navigator fades coordinated, a test with fresh
+  wrappers per change, the reduced-motion setting read once per back gesture. Left: the phone folder page
+  (`MainActivity.Reach.cs`) appears without a fade under "Remove animations" (predates this, outside F03/F05).
+- ANDROID.8 row corrected: P6 was fixed 2026-11-22, M4 kept on purpose; nothing else in Remote Files is open in the
+  docs besides the owner's check on the phone. SITES.11 (.ppk) was already owner-verified.
 
 ## Owner checks and decisions; docs brought up to date, 2026-12-12
 

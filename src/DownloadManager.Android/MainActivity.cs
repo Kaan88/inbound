@@ -52,6 +52,7 @@ public sealed partial class MainActivity : AppCompatActivity
     private bool _onSettings;
     private bool _onQueues;
     private bool _onRemoteFiles;
+    private readonly TabFader _tabFader = new();
     private RemoteFilesScreen? _remoteFiles;
     private QueuesScreen? _queues;
     private QueueEditorScreen? _queueEditor;
@@ -376,9 +377,12 @@ public sealed partial class MainActivity : AppCompatActivity
         _onRemoteFiles = remoteFiles;
         _queues?.SetVisible(queues);
         if (to == downloads) _downloads?.RefreshScheduledRows();
-        if (Motion.Reduced(this)) Motion.CrossFade(from, to, 150, () => from.Visibility = ViewStates.Gone);
+        // One tab fade at a time: a tab chosen mid-fade takes over from where the pages are (UI audit F03).
+        IFadeTarget[] pages = [new ViewFade(downloads), new ViewFade(settingsPage), new ViewFade(queuesPage), new ViewFade(remoteFilesPage)];
+        if (Motion.Reduced(this)) Motion.Run(_tabFader.Begin(pages, new ViewFade(from), new ViewFade(to), 150));
         else
         {
+            _tabFader.Settle(pages, new ViewFade(from), new ViewFade(to));
             AndroidX.Transitions.TransitionManager.BeginDelayedTransition(FindViewById<ViewGroup>(Resource.Id.pages)!, Motion.Fade());
             from.Visibility = ViewStates.Gone; to.Visibility = ViewStates.Visible;
         }
@@ -426,7 +430,8 @@ public sealed partial class MainActivity : AppCompatActivity
     }
 
     /// <summary>A message for the person; from any thread. Sits above the bottom bar when that is showing.</summary>
-    internal void ShowMessage(string text, string? action = null, Action? onAction = null, bool downloadsFeedback = false)
+    /// <param name="durationMs">A shorter message in milliseconds (F07's "copied" lines: 2 s); null is the usual long one.</param>
+    internal void ShowMessage(string text, string? action = null, Action? onAction = null, bool downloadsFeedback = false, int? durationMs = null)
     {
         RunOnUiThread(() =>
         {
@@ -436,7 +441,7 @@ public sealed partial class MainActivity : AppCompatActivity
             bool withinDownloads = downloadsFeedback && navigation?.Visibility == ViewStates.Visible &&
                 !_onSettings && !_onQueues && !_onRemoteFiles && _nav?.PageOpen != true && _folderPage is null;
             var parent = FindViewById<View>(withinDownloads ? Resource.Id.downloads_root : Resource.Id.root)!;
-            int length = Google.Android.Material.Snackbar.Snackbar.LengthLong;
+            int length = durationMs ?? Google.Android.Material.Snackbar.Snackbar.LengthLong;
 #if INBOUND_TEST_BUILD
             if (RemoteFilesScreen.FixtureMode is not null || Intent?.GetStringExtra("x10_fixture") is not null) length = Google.Android.Material.Snackbar.Snackbar.LengthIndefinite; // so a capture can see it
 #endif
