@@ -24,7 +24,7 @@ release"; "make sure all pushed and docs are updated, so it's resumable from pc"
 - **Next, the owner's steps:** after the tag, read the draft (files, manifests, notes; add the summary paragraph, the extension line and
   Known issues as before), check that the tag's Linux and macOS runs are green, then publish. After publishing, check
   the Docker image and that all manifests are attached. Not done for him: publishing is a person's step.
-- **Android:** the Android code is on main. A GitHub workflow for the APK (CI.7, branch `android-ci-apk`, not merged)
+- **Android:** the Android code is on main. A GitHub workflow for the APK (CI.7, merged into main 2026-12-12)
   compiled it with NativeAOT for arm64: no compile errors in today's Android work, warnings only. No release APK yet
   (see the CI.7 entry below). Still needs: a phone check of My TorBox browsing with the real account, the copy-values
   long press and TalkBack action, and F03/F05 with "Remove animations"; then an `android-v*` release when he wants one.
@@ -36,9 +36,9 @@ release"; "make sure all pushed and docs are updated, so it's resumable from pc"
   a build tool only; npm's only fix is a major downgrade of web-ext, so it is left and listed. The web UI has none. Right
   after main moved, Dependabot started a security update run for css-what in `extensions/chrome`; look for its PR.
 
-## CI.7 Android APK workflow, 2026-12-12 (branch `android-ci-apk`, not merged: waits for the owner's yes)
+## CI.7 Android APK workflow, 2026-12-12 (branch `android-ci-apk`, merged into main 2026-12-12)
 
-Owner, 2026-12-12: "Add the workflow". `.github/workflows/android.yml`, the branch's only file. Three Fable review
+Owner, 2026-12-12: "Add the workflow", then "Merge it". `.github/workflows/android.yml`, the branch's only file. Three Fable review
 rounds (round 1: 3 high, 4 medium; round 2: 1 medium; round 3: 1 medium; all fixed, only lows left).
 
 - **Runs on GitHub** (windows-latest): last run 49018445768 green. The NativeAOT arm64 build of main's Android code
