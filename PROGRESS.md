@@ -1,5 +1,30 @@
 # Progress - session handoff
 
+## Owner checks and decisions; docs brought up to date, 2026-12-12
+
+Docs only, no code. Statuses checked against the commits up to `6ffa5e71` (2026-12-11) and GitHub on 2026-12-12; the
+owner's words are from the project chat, 2026-12-12.
+
+- **Owner-verified ("5. everything works"):** the 2026-11-23 owner-report batch (entry "Owner reports of 2026-11-23
+  fixed" below): UI.B41, SITES.B1, SITES.B2, T14.B1, TB.F18, EXT.B11, EXT.R18, EXT.B12, plus EXT.R17. TB.F18 and EXT.B11
+  are covered by that blanket answer only; no TorBox failure or kept-in-browser popup was replayed.
+- **Owner-verified:** UI.B40 ("graph is fixed"; no graph code changed after `8abfee03`, so (2) closes on the owner's
+  word); SITES.11 .ppk key login on Android ("ppk works"; `cdc1cef8`, `59ad0dfa`, `bd54ce47`); UPD.D1 and SITES.10
+  ("docker etc too"; SITES.10 (1) for FTPS stays a known limitation with the trust warning, owner 2026-11-23).
+  TB.L4 stays a later idea: "etc" can't cover something not built.
+- **Decided:** AUDIT.Q1, the safer default: `dm remove` keeps the file unless `--delete-file` is given. Not built yet.
+  F06 (settings search by task) scrapped. Android left for now ("leave android for now"), F07 with it.
+- **Not decided:** F08 (first-use flow). The owner's "3. scrap" may mean F07 or F08; F08 is left open until he says.
+- **Corrected stale entries:** ROADMAP's Android table (0.0.11 never published; ANDROID.9 and the redesign shipped in
+  0.1.1; latest Android release 0.1.4 of 2026-11-23), GOAL's Android objective, the Remote sites and torrent section
+  headings ("not started", "in progress on `torrent-t1`"), CI.6 (#14 and #16 were closed by Dependabot after the
+  TypeScript >=7 ignore rule, `6541fa6b`) and DEP.1 (open Dependabot PRs #24, #56-#60, #63, #64, #66, #67; issue #65).
+- **Still open outside Android:** AUDIT.Q1 (build the new default), AUDIT.Q2 (needs live TorBox calls), T2 (repair a
+  damaged finished torrent), DEP.1 (the PRs above, with #24 Uno.Sdk 7 holding MAC.2), issue #65 (libtorrent, 7-Zip
+  pins), CI.5 (Linux and macOS release builds beside Windows; flaky Windows tests in the second CI.5 row), CI.6
+  (blocked), F08 (owner). Deferred: T4 (torrents on the Linux desktop, owner 2026-11-12). Later ideas: TB.L4 and the
+  "Possible later features" list.
+
 ## TorBox changelog check, 2026-12-11
 
 Read torbox.app/changelog back to v9 (2026-07-01), AI items skipped. No change needed: `/mylist` still includes files unless `files=false` is sent (checked read-only on the live account: torrents and web downloads, with and without the option); the `/createtorrent` limits and offline-hoster refusals go through the existing rate-limit and failure mapping; device-code sign-in isn't used; `airlocked`/`active` are extra fields. `/requestdl/batch` recorded as a later idea (ROADMAP TB.L4).
@@ -5282,7 +5307,7 @@ Waiting on the owner (asked 2026-11-12; ROADMAP AUDIT.Q1 and AUDIT.Q2):
 
 - **AUDIT.Q1 (L10): should `dm remove` keep deleting a finished download's file by default?** Today it does, and
   `dm remove --help` now says so. The desktop and web UI ask each time. Options: keep it; or keep the file unless
-  `--delete-file` is given (safer, but changes what scripts that use `dm remove` do). Nothing changes until answered.
+  `--delete-file` is given (safer, but changes what scripts that use `dm remove` do). Nothing changes until answered. **Owner, 2026-12-12: the safer default** (not built yet).
 - **AUDIT.Q2 (L25): TorBox, sending a failed item's hash again.** When a TorBox item fails and the app sends the same
   torrent or link again, the app can't tell whether TorBox makes a new item or answers with the old failed one, so a
   retry may keep finding the failed item. Fixing it needs a few live calls on the TorBox account (allowed by the
