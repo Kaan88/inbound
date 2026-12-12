@@ -9,14 +9,14 @@ licence text is. Inbound's own licence is in `LICENSE`.
 | Component | Version | Licence | Where | Licence text |
 | --- | --- | --- | --- | --- |
 | 7-Zip, by Igor Pavlov | 26.04 in Setup and the update zip; 26.06 in the Docker image | GNU LGPL 2.1 or later, with the unRAR licence restriction for its RAR decoder | Setup and the update zip (`tools\7-Zip`), the Docker image (`/app/tools/7-Zip`): extracting archives | `tools/7-Zip/License.txt`; source at https://www.7-zip.org |
-| libtorrent, by Arvid Norberg and contributors | 2.1.3 | BSD-3-Clause (with Zlib, BSL-1.0, APSL-2.0 and BSD-4-Clause parts) | built into `inbound-torrent` (the torrent worker) | https://github.com/arvidn/libtorrent/blob/v2.1.3/LICENSE |
+| libtorrent, by Arvid Norberg and contributors | 2.1.3 (2.1.2 in the Android APK) | BSD-3-Clause (with Zlib, BSL-1.0, APSL-2.0 and BSD-4-Clause parts) | built into `inbound-torrent` (the torrent worker) | https://github.com/arvidn/libtorrent/blob/v2.1.3/LICENSE |
 | Boost (the libtorrent dependencies: Asio, JSON and others) | as pinned by the vcpkg baseline in `native/torrent-worker` | Boost Software License 1.0 | built into `inbound-torrent` | https://www.boost.org/LICENSE_1_0.txt |
 | OpenSSL | as pinned by the vcpkg baseline in `native/torrent-worker` | Apache License 2.0 | built into `inbound-torrent` (encrypted torrent connections) | https://www.openssl.org/source/license.html |
 | .NET runtime and ASP.NET Core, by Microsoft and the .NET Foundation | 10.0 | MIT | every program (self-contained where it is published that way), the Docker base image | https://github.com/dotnet/runtime/blob/main/LICENSE.TXT |
-| Windows App SDK (WinUI 3), by Microsoft | 2.7.0 | MIT | the Windows window | https://github.com/microsoft/WindowsAppSDK/blob/main/LICENSE |
+| Windows App SDK (WinUI 3), by Microsoft | 2.7.2 | MIT | the Windows window | https://github.com/microsoft/WindowsAppSDK/blob/main/LICENSE |
 | Uno Platform, with SkiaSharp and HarfBuzzSharp | Uno.Sdk 6.7.49 | Apache License 2.0 (Uno); MIT (SkiaSharp, HarfBuzzSharp); BSD-3-Clause (Skia) | the Linux window (AppImage) | https://github.com/unoplatform/uno/blob/master/License.md |
 | Tmds.DBus.Protocol, by Tom Deseyn | 0.95.2 | MIT | the Linux window and Host (tray, key store, desktop settings) | https://github.com/tmds/Tmds.DBus/blob/main/LICENSE |
-| Svelte, by the Svelte contributors | 5.57.3 | MIT | the web UI's script (`wwwroot`) | https://github.com/sveltejs/svelte/blob/main/LICENSE.md |
+| Svelte, by the Svelte contributors | 5.59.2 | MIT | the web UI's script (`wwwroot`) | https://github.com/sveltejs/svelte/blob/main/LICENSE.md |
 | Tailwind CSS, by Tailwind Labs | 4.3.5 | MIT | the web UI's style sheet | https://github.com/tailwindlabs/tailwindcss/blob/main/LICENSE |
 
 ## Downloaded when you use it
