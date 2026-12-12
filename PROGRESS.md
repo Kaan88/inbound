@@ -12,9 +12,16 @@ release"; "make sure all pushed and docs are updated, so it's resumable from pc"
   issue #65 are still open on GitHub (close them by hand once 0.9.3 is out).
 - **Release 0.9.3:** version, `changelog.json` (dated 2026-12-12), installer and script defaults bumped; extension
   unchanged at 0.7.2, so `extensions/firefox-updates.json` stays on v0.9.2's XPI (same file and hash; the Windows build
-  takes it from there). Tag `v0.9.3` pushed alone after main; windows.yml builds the draft, and with CI.5 the Linux and
-  macOS builds attach to it (first use of the tag path; Docker still waits for publishing).
-- **Next, the owner's steps:** read the draft (files, manifests, notes; add the summary paragraph, the extension line and
+  takes it from there). Release commit `9ff1b4c` on main. Evidence on that commit (branch `release-0.9.3`): CI run
+  48999507205 green on Linux and Windows (all ten test projects; the first Windows attempt failed only
+  `A_failed_update_puts_the_entry_back_at_the_old_version`, the known flaky one, and passed on the rerun), Linux
+  packages run 48999509280 and the Windows test build (Setup and zip, unsigned) 48999515908 green. Fable also reviewed
+  the merged result: no medium.
+- **Tag not pushed:** pushing `v0.9.3` from the agent's environment was refused (HTTP 403), so the tag is the owner's
+  first step on the PC: `git fetch origin`, `git tag -a v0.9.3 -m "Inbound 0.9.3" <the commit this entry is in>`,
+  `git push origin v0.9.3` (the tag alone). windows.yml then builds the draft, and with CI.5 the Linux and macOS builds
+  attach to it (first use of the tag path; Docker still waits for publishing).
+- **Next, the owner's steps:** after the tag, read the draft (files, manifests, notes; add the summary paragraph, the extension line and
   Known issues as before), check that the tag's Linux and macOS runs are green, then publish. After publishing, check
   the Docker image and that all manifests are attached. Not done for him: publishing is a person's step.
 - **Android:** the Android code is on main, but no Android build or APK was made (no Android SDK here; CLAUDE.md wants an
@@ -26,7 +33,8 @@ release"; "make sure all pushed and docs are updated, so it's resumable from pc"
 - **Security alerts:** GitHub showed 4 open alerts on main before the merge (the alert list itself isn't readable from
   here). `npm audit` on the lockfiles: main's extension had cross-spawn (critical) and node-forge (low), both fixed by
   the merged updates (#67, #66). What remains is css-what (3 advisories, moderate in npm) under web-ext's addons-linter,
-  a build tool only; npm's only fix is a major downgrade of web-ext, so it is left and listed. The web UI has none.
+  a build tool only; npm's only fix is a major downgrade of web-ext, so it is left and listed. The web UI has none. Right
+  after main moved, Dependabot started a security update run for css-what in `extensions/chrome`; look for its PR.
 
 ## AUDIT.Q1 built: `dm remove` keeps a finished file by default, 2026-12-12
 
