@@ -387,7 +387,9 @@ public sealed partial class RemoteJobCoordinator
             return;
         }
 
-        var found = await FindByHashAsync(entry, record.Kind, hash, pass, cancellationToken).ConfigureAwait(false);
+        // AUDIT.Q2: retried after the provider reported its item failed, so a failed item under this hash is no
+        // answer: adopting it would only fail again. Anything that isn't failed is still taken.
+        var found = await FindByHashAsync(entry, record.Kind, hash, pass, cancellationToken, skipFailed: record.RetriedFailedItemId is not null).ConfigureAwait(false);
         if (await AdoptIfFoundAsync(work, record, found, cancellationToken).ConfigureAwait(false))
         {
             return;
@@ -807,7 +809,8 @@ public sealed partial class RemoteJobCoordinator
     }
 
     /// <summary>The account's own list, then its queue, by hash. Failures are left to the caller and never mean absent.</summary>
-    private static async Task<FindAnswer> FindByHashAsync(RemoteProviderEntry entry, RemoteItemKind kind, string hash, PassScope pass, CancellationToken cancellationToken)
+    /// <param name="skipFailed">Failed items under the hash count as not there (AUDIT.Q2: a retry of a failed item).</param>
+    private static async Task<FindAnswer> FindByHashAsync(RemoteProviderEntry entry, RemoteItemKind kind, string hash, PassScope pass, CancellationToken cancellationToken, bool skipFailed = false)
     {
         if (entry.Catalog is not { } catalog)
         {
@@ -817,7 +820,7 @@ public sealed partial class RemoteJobCoordinator
         var (items, listComplete) = await pass.ListAsync(catalog, kind, cancellationToken).ConfigureAwait(false);
         // One hash can have several items, such as an old failure and a newer success. What can be
         // downloaded comes first, then what is still working, and the latest of those wins.
-        var matches = items.Where(item => RemoteJobRules.SameHash(item, hash)).ToList();
+        var matches = items.Where(item => RemoteJobRules.SameHash(item, hash) && !(skipFailed && item.Stage == RemoteStage.Failed)).ToList();
         var match = matches.Find(item => item.Stage == RemoteStage.Ready)
             ?? matches.FindLast(item => item.Stage != RemoteStage.Failed)
             ?? matches.LastOrDefault();
@@ -1080,7 +1083,9 @@ public sealed partial class RemoteJobCoordinator
                 {
                     State = RemoteJobState.Failed,
                     FailureKind = RemoteFailureKind.Rejected,
-                    FailureMessage = reason ?? $"{entry.DisplayName} reports that this item failed: {Words(entry, item.Error ?? item.RawState, 500, SecretsOf(record)) ?? "no reason given"}.",
+                    FailureMessage = record.RetriedFailedItemId is { } retried && retried == item.Ref.ItemId
+                        ? FailedItemCameBack(entry)
+                        : reason ?? $"{entry.DisplayName} reports that this item failed: {Words(entry, item.Error ?? item.RawState, 500, SecretsOf(record)) ?? "no reason given"}.",
                     NextCheckAt = null,
                 },
                 RemoteItemOutcome.Ready => WhenReady(record, next, item, entry.DisplayName, now),
@@ -1333,6 +1338,13 @@ public sealed partial class RemoteJobCoordinator
     /// <summary>For something this app sent, or saw on the account, and can't find any more.</summary>
     private static string GoneFromAccount(RemoteProviderEntry entry)
         => $"This item is no longer on your {entry.DisplayName} account. It may have been removed there.";
+
+    /// <summary>
+    /// AUDIT.Q2: the input was sent again on a retry, and the provider answered with the item that had failed,
+    /// which is still failed. Only removing that item lets it start over, and that is the user's call.
+    /// </summary>
+    internal static string FailedItemCameBack(RemoteProviderEntry entry)
+        => $"{entry.DisplayName} answered the retry with the same failed item instead of starting it again. Delete that item from your {entry.DisplayName} account, then retry this.";
 
     internal static string NotOnAccount(RemoteProviderEntry entry)
         => $"This item is not on your {entry.DisplayName} account. A folder link only works for the account it came from, and the item may have been removed.";

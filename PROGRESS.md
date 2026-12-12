@@ -26,6 +26,15 @@ owner's words are from the project chat, 2026-12-12.
   (blocked). Deferred: T4 (torrents on the Linux desktop, owner 2026-11-12). Later ideas: TB.L4 and the
   "Possible later features" list.
 
+## AUDIT.Q2 retry of a failed TorBox item, 2026-12-12 (branch `fix/torbox-retry-failed-item`, not merged)
+
+No TorBox key in this session, so no live calls. TorBox's public docs don't say what a create does for a failed item's hash; the app's own live runs only showed that a link already on the account returns the same id (entry "Comparison with another download manager's TorBox support").
+
+- **Before:** Retry on an item TorBox reported failed looked it up by hash, found the same failed item and failed again; it never sent the input again.
+- **Now:** such a retry sends the input again through the usual checks (a ready or working item under the hash is still adopted; failed ones are skipped). The failed item's id is kept on the job (`RetriedFailedItemId`). If TorBox makes a new item, it is used. If it answers with the same failed item, directly or after `DUPLICATE_ITEM`, the job fails once with "TorBox answered the retry with the same failed item ... Delete that item from your TorBox account, then retry this." Nothing on the account is deleted by the app (`IRemoteItemRemover` stays for explicit, confirmed removal only). First adds are unchanged: a failed item under the hash is still adopted.
+- Mock: `FailedItemsAreReplaced` plays the "new item" answer. Tests: three new in `RuntimeRemoteReviewTests` (new item; same failed item, with and without `DUPLICATE_ITEM`; deleted on the account then retried), and `ScenarioD_AnItemThatFailsOnTheProviderShowsItsReasonAndIsNeverSentAgain` now expects one send per retry.
+- **Live check still open:** one create of a known-failed item's hash on the real account, to learn which answer TorBox gives. Either is handled.
+
 ## TorBox changelog check, 2026-12-11
 
 Read torbox.app/changelog back to v9 (2026-07-01), AI items skipped. No change needed: `/mylist` still includes files unless `files=false` is sent (checked read-only on the live account: torrents and web downloads, with and without the option); the `/createtorrent` limits and offline-hoster refusals go through the existing rate-limit and failure mapping; device-code sign-in isn't used; `airlocked`/`active` are extra fields. `/requestdl/batch` recorded as a later idea (ROADMAP TB.L4).

@@ -1322,11 +1322,13 @@ public sealed partial class RuntimeServiceTests
         await rig.AdvanceAsync(3600);
         Assert.Equal(calls, rig.Mock.TotalApiCalls);
 
-        // The user can look again, which asks the provider and doesn't submit anything.
+        // AUDIT.Q2: the user's retry sends it once more. This mock answers with the same failed item, which is said.
         Assert.True((await rig.Jobs.RetryAsync(job.Id)).Ok);
         await rig.RunAsync();
+        await rig.AdvanceAsync(65);
         Assert.Equal(RemoteJobState.Failed, rig.View(job.Id).State);
-        Assert.Single(rig.Mock.Submissions);
+        Assert.Contains("answered the retry with the same failed item", rig.View(job.Id).FailureMessage);
+        Assert.Equal(2, rig.Mock.Submissions.Count);
         Assert.Equal(0, rig.Mock.HosterRequests);
         Assert.Empty(rig.Children());
     }

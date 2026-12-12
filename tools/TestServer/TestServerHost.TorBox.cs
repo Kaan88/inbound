@@ -243,6 +243,11 @@ public sealed partial class MockTorBox
     /// <summary>Not what the real service does, which answers <c>data:[]</c>. Only for the client's tolerance of that older answer.</summary>
     public bool EmptyListIsNotFound { get; set; }
     public bool DuplicatesAreErrors { get; set; }
+    /// <summary>
+    /// AUDIT.Q2: a create whose only items under the hash have failed makes a new item. Off, it answers with the
+    /// failed item, as for any item already on the account. Which one the real service does is not known yet.
+    /// </summary>
+    public bool FailedItemsAreReplaced { get; set; }
     public int? CdnBytesPerSecond { get; set; }
     public int AccountPlan { get; set; }
     public string? PremiumExpiresAt { get; set; }
@@ -295,6 +300,7 @@ public sealed partial class MockTorBox
             ExpiredLinkStatus = 403;
             EmptyListIsNotFound = false;
             DuplicatesAreErrors = false;
+            FailedItemsAreReplaced = false;
             CdnBytesPerSecond = null;
             AccountPlan = 2;
             PremiumExpiresAt = "2030-01-01T00:00:00Z";
@@ -1163,7 +1169,8 @@ public sealed partial class MockTorBox
     {
         var existing = _items.FirstOrDefault(item => item.Kind == kind &&
             (item.Hash.Equals(hash, StringComparison.OrdinalIgnoreCase) ||
-             item.AlternativeHashes.Contains(hash, StringComparer.OrdinalIgnoreCase)));
+             item.AlternativeHashes.Contains(hash, StringComparer.OrdinalIgnoreCase)) &&
+            !(FailedItemsAreReplaced && item.Current.DownloadState is "failed" or "error"));
         if (existing is { InQueue: true })
         {
             return Err(400, "DIFF_ISSUE", "Download already queued.");

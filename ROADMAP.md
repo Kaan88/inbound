@@ -653,7 +653,7 @@ Research: `docs/plans/native-torrent-research.md`; roadmap: `docs/plans/native-t
 | --- | --- | --- | --- | --- |
 | AUDIT.1 | Whole-codebase audit (4 parts) and fixes of its high and medium findings | partial (merged 2026-11-12; not tried in the running app) | - | Reports in `tmp\audit\` (local); see PROGRESS "AUDIT.1" |
 | AUDIT.Q1 | `dm remove` deletes a finished download's file by default (audit L10): keep or change | **decided (owner, 2026-12-12): the safer default.** `dm remove` keeps the file unless `--delete-file` is given, as the window and web UI already ask. Not built yet (open) | - | PROGRESS "AUDIT.1", Waiting on the owner |
-| AUDIT.Q2 | TorBox: resubmitting a failed item's hash (audit L25) | blocked (needs live TorBox calls) | - | PROGRESS "AUDIT.1", Waiting on the owner |
+| AUDIT.Q2 | TorBox: resubmitting a failed item's hash (audit L25) | partial (built on branch `fix/torbox-retry-failed-item`, 2026-12-12; mock tests only, not merged, review pending): a retry of an item TorBox reports failed sends the input again instead of adopting the failed item; if TorBox answers with that failed item (or `DUPLICATE_ITEM`), the job says so once and asks the user to delete it on the account and retry. Nothing is deleted automatically. **Still needs one live check:** what TorBox answers to a create for a failed item's hash | - | PROGRESS "AUDIT.Q2 retry" and "AUDIT.1" |
 ## What's new popup (owner, 2026-11-12: "definitely in next release")
 
 | ID | Item | Status | Depends | Notes |

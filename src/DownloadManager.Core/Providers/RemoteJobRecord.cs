@@ -93,6 +93,12 @@ public sealed record RemoteJobRecord
     /// <summary>What the provider knows the input by, worked out here, so it can be found after a lost answer.</summary>
     public string? PredictedHash { get; set; }
     public string? ItemId { get; set; }
+    /// <summary>
+    /// AUDIT.Q2: the provider's item that had failed when the user last retried this job. The retry sends the input
+    /// again rather than adopting that item, and if the provider answers with it once more, the job says so. Never
+    /// used to remove anything from the provider.
+    /// </summary>
+    public string? RetriedFailedItemId { get; set; }
     public string? Name { get; set; }
     /// <summary>Host name only, without path or key.</summary>
     public string? DisplayHost { get; set; }

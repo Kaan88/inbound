@@ -662,6 +662,92 @@ public sealed partial class RuntimeServiceTests
         Assert.Equal(1, rig.Mock.Calls(CreateWeb));
     }
 
+    // ---- AUDIT.Q2: retrying an item that failed on the provider ------------------------------------
+    // Whether TorBox makes a new item for a failed item's hash, answers with the failed one, or refuses it as a
+    // duplicate wasn't seen live. Each answer is played by the mock, and none of them deletes anything.
+
+    [Fact]
+    public async Task RetryingAFailedItemSendsItAgainAndTakesTheNewItemWhenTheProviderMakesOne()
+    {
+        await using var rig = await RemoteRig.CreateAsync(_server);
+        rig.Mock.FailedItemsAreReplaced = true;
+        var (link, hash, file) = rig.ScriptHoster("again", MockTorBoxState.Failed("It went wrong."));
+        var job = await rig.AddAsync(new RemoteAddRequest { Input = link, ApprovedUncached = true, Selection = RemoteSelectionMode.All });
+        await rig.RunAsync();
+        Assert.Equal(RemoteJobState.Failed, rig.View(job.Id).State);
+        var old = rig.View(job.Id).ItemId;
+
+        rig.Mock.ScriptSubmission(hash, [file], [MockTorBoxState.Ready]);
+        Assert.True((await rig.Jobs.RetryAsync(job.Id)).Ok);
+        await rig.RunAsync();
+        await rig.AdvanceAsync(65);
+
+        var view = rig.View(job.Id);
+        Assert.Equal(2, rig.Mock.Calls(CreateWeb));
+        Assert.Equal(RemoteJobState.LocalStarted, view.State);
+        Assert.NotEqual(old, view.ItemId);
+        // The failed item is left on the account as it was.
+        Assert.Empty(rig.Mock.Deleted);
+        Assert.NotNull(rig.Mock.FindItem(RemoteItemKind.WebDownload, hash));
+        await rig.AssertCompletedAsync(file, "again", "again.bin");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RetryingAFailedItemThatTheProviderAnswersWithAgainSaysSoOnce(bool duplicatesAreErrors)
+    {
+        await using var rig = await RemoteRig.CreateAsync(_server);
+        rig.Mock.DuplicatesAreErrors = duplicatesAreErrors;
+        var (link, _, _) = rig.ScriptHoster("stuck", MockTorBoxState.Failed("It went wrong."));
+        var job = await rig.AddAsync(new RemoteAddRequest { Input = link, ApprovedUncached = true, Selection = RemoteSelectionMode.All });
+        await rig.RunAsync();
+        var old = rig.View(job.Id).ItemId;
+        Assert.Contains("It went wrong.", rig.View(job.Id).FailureMessage);
+
+        Assert.True((await rig.Jobs.RetryAsync(job.Id)).Ok);
+        await rig.RunAsync();
+        await rig.AdvanceAsync(65);
+        await rig.AdvanceAsync(65);
+
+        var view = rig.View(job.Id);
+        Assert.Equal(RemoteJobState.Failed, view.State);
+        Assert.Equal(old, view.ItemId);
+        Assert.Contains("answered the retry with the same failed item", view.FailureMessage);
+        Assert.Contains("Delete that item from your TorBox account", view.FailureMessage);
+        Assert.Null(view.NextCheckAt);
+        Assert.Equal(2, rig.Mock.Calls(CreateWeb));
+        Assert.Empty(rig.Mock.Deleted);
+
+        // Sent once per retry, never again by itself.
+        await rig.AdvanceAsync(3600);
+        Assert.Equal(2, rig.Mock.Calls(CreateWeb));
+    }
+
+    [Fact]
+    public async Task RetryingAFailedItemAfterItWasDeletedOnTheAccountMakesANewOne()
+    {
+        await using var rig = await RemoteRig.CreateAsync(_server);
+        var (link, hash, file) = rig.ScriptHoster("deleted", MockTorBoxState.Failed("It went wrong."));
+        var job = await rig.AddAsync(new RemoteAddRequest { Input = link, ApprovedUncached = true, Selection = RemoteSelectionMode.All });
+        await rig.RunAsync();
+        Assert.True((await rig.Jobs.RetryAsync(job.Id)).Ok);
+        await rig.RunAsync();
+        await rig.AdvanceAsync(65);
+        Assert.Contains("answered the retry with the same failed item", rig.View(job.Id).FailureMessage);
+
+        // What the message asks: the user deletes it on the account, then retries.
+        rig.Mock.RemoveItem(rig.Mock.FindItem(RemoteItemKind.WebDownload, hash)!);
+        rig.Mock.ScriptSubmission(hash, [file], [MockTorBoxState.Ready]);
+        Assert.True((await rig.Jobs.RetryAsync(job.Id)).Ok);
+        await rig.RunAsync();
+        await rig.AdvanceAsync(65);
+
+        Assert.Equal(3, rig.Mock.Calls(CreateWeb));
+        Assert.Equal(RemoteJobState.LocalStarted, rig.View(job.Id).State);
+        await rig.AssertCompletedAsync(file, "deleted", "deleted.bin");
+    }
+
     [Fact]
     public async Task AReadyItemWithALeftoverErrorIsDownloadedAndTheErrorIsNoted()
     {
