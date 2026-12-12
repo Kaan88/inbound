@@ -81,6 +81,34 @@ public sealed class ReducedMotionTests
         Assert.All(all, p => Assert.Equal(1f, p.Alpha));
     }
 
+    private sealed class Surface { public float Alpha = 1f; public bool Visible; }
+
+    /// <summary>As on the phone: each tab change wraps the same views in new wrappers, equal by the view they wrap.</summary>
+    private sealed record Wrapped(Surface S) : IFadeTarget
+    {
+        public float Alpha { get => S.Alpha; set => S.Alpha = value; }
+        public bool Visible { get => S.Visible; set => S.Visible = value; }
+    }
+
+    [Fact]
+    public void Fresh_wrappers_for_each_change_still_recognise_the_two_pages_in_the_fade()
+    {
+        Surface d = new() { Visible = true }, s = new(), q = new();
+        IFadeTarget[] Pages() => [new Wrapped(d), new Wrapped(s), new Wrapped(q)];
+        var fader = new TabFader();
+        var first = fader.Begin(Pages(), new Wrapped(d), new Wrapped(s), 150);
+        first.Tick(60);
+        var second = fader.Begin(Pages(), new Wrapped(s), new Wrapped(d), 150);
+        Assert.True(d.Visible); // not hidden as an "other" page
+        Assert.True(s.Visible);
+        Assert.Equal(0.6f, d.Alpha, 3);
+        second.Tick(150);
+        first.Tick(150);
+        Assert.True(d.Visible);
+        Assert.False(s.Visible);
+        Assert.False(q.Visible);
+    }
+
     [Fact]
     public void A_change_without_the_fade_stops_a_running_one_and_restores_full_alpha()
     {

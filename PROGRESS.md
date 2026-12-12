@@ -1,5 +1,27 @@
 # Progress - session handoff
 
+## Android UI audit follow-ups F03 and F05, 2026-12-12 (branch `android-motion-fixes`, not merged)
+
+Owner, 2026-12-12: Android work back on ("yes, along with other android items. mockups should be in the repo. adhere."),
+then "don't merge, reviews need to be done for all the work first." No mockup covers these two; the reference is the
+design's section 7 ("With the system's 'Remove animations' on, everything cross-fades").
+
+- F03: under "Remove animations" each tab change cross-faded with its own timer, so a quick Downloads, Settings,
+  Downloads let the first fade's end hide Downloads (blank tab), and a third tab mid-fade left a part-faded page shown.
+  Now one tab fade at a time (`TabFader`, `CrossFadeRun` in `DownloadManager.Mobile/ReducedMotion.cs`): a change
+  mid-fade stops the old fade where it is, hides every other page and fades on from the current alphas; with
+  animations on, a fade still running is settled before the normal transition. Navigator's page open/close fades
+  use the same run, and a close during an open's fade now takes over instead of racing it (Fable review, low).
+- F05 Android: the predictive back preview (shrink and slide) no longer moves the page under "Remove animations", and a
+  cancelled back resets at once instead of a 150 ms animation (`BackPreview`). The setting is read once per gesture.
+- Tests: `ReducedMotionTests` (11) in Mobile; Mobile 763 passed on Linux (dotnet 10.0.116). The Android project was
+  not compiled here (the Android SDK isn't installed in that environment). Not tried on a phone or emulator.
+- Review: Fable read the diff: no high or medium findings. Lows fixed: Navigator fades coordinated, a test with fresh
+  wrappers per change, the reduced-motion setting read once per back gesture. Left: the phone folder page
+  (`MainActivity.Reach.cs`) appears without a fade under "Remove animations" (predates this, outside F03/F05).
+- ANDROID.8 row corrected: P6 was fixed 2026-11-22, M4 kept on purpose; nothing else in Remote Files is open in the
+  docs besides the owner's check on the phone. SITES.11 (.ppk) was already owner-verified.
+
 ## Owner checks and decisions; docs brought up to date, 2026-12-12
 
 Docs only, no code. Statuses checked against the commits up to `6ffa5e71` (2026-12-11) and GitHub on 2026-12-12; the

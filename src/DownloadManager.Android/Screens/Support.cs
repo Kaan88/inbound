@@ -49,11 +49,11 @@ internal static class Motion
     /// A cross-fade that runs even when animators are turned off (a TimeAnimator ticks in real time and is not scaled). Used instead of
     /// the container transform when the system asks for no animation, so a change is still gentle, and progress still updates.
     /// </summary>
-    public static void CrossFade(View from, View to, int ms = 150, Action? done = null) =>
+    public static CrossFadeRun CrossFade(View from, View to, int ms = 150, Action? done = null) =>
         Run(new CrossFadeRun(new ViewFade(from), new ViewFade(to), ms, done));
 
     /// <summary>Ticks <paramref name="run"/> in real time until it ends or is abandoned for a newer fade.</summary>
-    public static void Run(CrossFadeRun run)
+    public static CrossFadeRun Run(CrossFadeRun run)
     {
         var animator = new Android.Animation.TimeAnimator();
         animator.Time += (_, e) =>
@@ -61,6 +61,7 @@ internal static class Motion
             if (!run.Tick(e.TotalTime)) animator.Cancel();
         };
         animator.Start();
+        return run;
     }
 
     /// <summary>Fades <paramref name="view"/> out in real time (as <see cref="CrossFade"/>, for when animators are off), then runs <paramref name="done"/>.</summary>

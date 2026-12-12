@@ -29,6 +29,7 @@ internal sealed class Navigator
     private View? _page;
     private bool _closing;
     private int _generation;
+    private CrossFadeRun? _fade; // the page's cross-fade under "Remove animations"; a close during an open's fade takes over
 
     public Navigator(AppCompatActivity activity, ViewGroup root, FrameLayout overlay, Func<BackStep> plan, Action<BackStep> perform)
     {
@@ -78,7 +79,8 @@ internal sealed class Navigator
         UpdateBack();
         if (Motion.Reduced(_activity))
         {
-            Motion.CrossFade(_column, page, 150);
+            _fade?.Abandon();
+            _fade = Motion.CrossFade(_column, page, 150);
             return;
         }
 
@@ -119,7 +121,8 @@ internal sealed class Navigator
             HiddenCard = null;
             // The overlay is see-through, so this is a true cross-fade: the page out, the list in.
             _column.Alpha = 0f;
-            Motion.CrossFade(page, _column, 150, Finish);
+            _fade?.Abandon();
+            _fade = Motion.CrossFade(page, _column, 150, Finish);
             return;
         }
 
@@ -153,6 +156,8 @@ internal sealed class Navigator
     private void Gone(Action? closed)
     {
         _generation++;
+        _fade?.Abandon();
+        _fade = null;
         _page = null;
         _pageBack = null; _handlesBack = null;
         _closing = false;
@@ -174,6 +179,8 @@ internal sealed class Navigator
 
     private sealed class BackCallback(Navigator owner, Func<BackStep> plan, Action<BackStep> perform) : OnBackPressedCallback(false)
     {
+        private bool _reduced; // read once per gesture, not on every progress event
+
         public Func<BackStep> Plan => plan;
 
         public override void HandleOnBackPressed()
@@ -185,11 +192,13 @@ internal sealed class Navigator
 
         // Predictive back: the page shrinks a little and slides with the finger; cancelled, it springs back. Under "Remove
         // animations" nothing moves until the back is finished (UI audit F05).
+        public override void HandleOnBackStarted(BackEventCompat backEvent) => _reduced = Motion.Reduced(owner._activity);
+
         public override void HandleOnBackProgressed(BackEventCompat backEvent)
         {
             if (owner.Page is not { } p || owner._closing || owner._handlesBack?.Invoke() == true) return;
             var (scale, x) = BackPreview.Transform(backEvent.Progress, backEvent.SwipeEdge == BackEventCompat.EdgeLeft,
-                Motion.Reduced(owner._activity), Motion.Dp(owner._activity, 24));
+                _reduced, Motion.Dp(owner._activity, 24));
             p.ScaleX = p.ScaleY = scale;
             p.TranslationX = x;
         }
@@ -197,7 +206,7 @@ internal sealed class Navigator
         public override void HandleOnBackCancelled()
         {
             if (owner.Page is not { } p || owner._closing) return;
-            var ms = BackPreview.SpringBackMs(Motion.Reduced(owner._activity));
+            var ms = BackPreview.SpringBackMs(_reduced);
             if (ms == 0) { p.Animate()!.Cancel(); p.ScaleX = p.ScaleY = 1f; p.TranslationX = 0f; }
             else p.Animate()!.ScaleX(1f).ScaleY(1f).TranslationX(0f).SetDuration(ms).Start();
         }
