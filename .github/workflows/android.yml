@@ -1,0 +1,331 @@
+# Android build (CI.7): builds the phone's arm64 release APK the way scripts/build-android.ps1 builds it on the owner's
+# PC, so every change to the Android app or the code it shares is compiled with NativeAOT.
+#
+# - The three native programs the APK bundles are built from their pinned sources with the pinned tools, on Windows
+#   like the PC builds: rclone (tools/AndroidApp/build-rclone-arm64.ps1, Go 1.27.3), 7-Zip
+#   (tools/AndroidApp/build-7zip-android.sh) and the torrent worker (native/torrent-worker/build-android.sh, vcpkg;
+#   long). NDK 28.2.13676358 from the runner's Android SDK. Each is checked against the SHA-256 the csproj pins and
+#   cached only when it matches, so a cached copy is never a different build.
+# - When all three match: the release APK (Release, NativeAOT, android-arm64; check-apk.py --release and the 16 KiB
+#   zipalign check run inside build-android.ps1). Without signing it is debug-signed: fine for a compile check and an
+#   adb install, never a release.
+# - When one does not match: the csproj would refuse it, so the job builds the same code as a NativeAOT arm64 test build
+#   without the bundled programs (a compile check only), keeps that as the artifact, and fails at the end with a
+#   table of the hashes.
+# - Release signing runs only on a by-hand run with release_signing ticked, and only if both repository secrets exist:
+#     ANDROID_RELEASE_KEYSTORE_BASE64    the PKCS12 keystore (alias "inbound"), base64
+#     ANDROID_RELEASE_KEYSTORE_PASSWORD  its password (store and key are the same)
+#   They are written to files in the runner's temp folder for apksigner alone (release-apk.py) and deleted afterwards.
+#   release-apk.py refuses any signer but Inbound's pinned release certificate. The repository is public, so a signed
+#   APK in run artifacts can be downloaded by anyone signed in to GitHub; that is why signing is never automatic.
+#
+# Nothing is published: no release, no tag, and the android-latest feed is not touched (docs/android-updates.md).
+# Android releases stay separate from desktop releases (CLAUDE.md).
+# Actions are pinned to the commit of the release named beside each.
+name: Android build
+
+on:
+  push:
+    branches: [main, "android-**", "android/**"]
+    paths: &android_paths
+      - "src/DownloadManager.Android/**"
+      - "src/DownloadManager.Mobile/**"
+      - "src/DownloadManager.Core/**"
+      - "src/DownloadManager.Contracts/**"
+      - "src/DownloadManager.Engine/**"
+      - "src/DownloadManager.Persistence/**"
+      - "src/DownloadManager.Runtime/**"
+      - "src/DownloadManager.Providers.TorBox/**"
+      - "src/DownloadManager.Torrents/**"
+      - "src/DownloadManager.Host/RemoteProviderSetup.cs"
+      - "native/torrent-worker/**"
+      - "third_party/rclone/**"
+      - "third_party/7-Zip/android/**"
+      - "third_party/torrent-worker/**"
+      - "tools/AndroidApp/build-7zip-android.sh"
+      - "tools/AndroidApp/build-rclone-arm64.ps1"
+      - "tools/AndroidApp/check-apk.py"
+      - "tools/AndroidApp/release-apk.py"
+      - "scripts/build-android.ps1"
+      - "Directory.Build.props"
+      - "Directory.Build.targets"
+      - "global.json"
+      - ".github/workflows/android.yml"
+  pull_request:
+    paths: *android_paths
+  workflow_dispatch:
+    inputs:
+      release_signing:
+        description: "Sign with the release key (needs the ANDROID_RELEASE_KEYSTORE_BASE64 and ANDROID_RELEASE_KEYSTORE_PASSWORD secrets). The signed APK is a run artifact, not a release."
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+  DOTNET_NOLOGO: "1"
+  NDK_VERSION: "28.2.13676358"
+  GO_VERSION: "1.27.3"
+  GO_ZIP_SHA256: "f26081f438319757f8a1b46d7d0b2c5ec7583d4038e485e0aa725cfde7885fff"
+  RCLONE_TAG: "v1.76.0"
+  SEVENZIP_SOURCE: "https://www.7-zip.org/a/7z2604-src.tar.xz"
+
+jobs:
+  apk:
+    if: github.repository == 'Kaan88/inbound'
+    runs-on: windows-latest
+    timeout-minutes: 240
+    env:
+      SIGN: ${{ github.event_name == 'workflow_dispatch' && inputs.release_signing && 'true' || '' }}
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: .NET SDK 10
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Android workload
+        shell: pwsh
+        run: |
+          dotnet workload install android
+          if ($LASTEXITCODE) { throw "dotnet workload install android failed ($LASTEXITCODE)" }
+          dotnet workload list
+
+      - name: Android SDK, NDK and JDK from the runner
+        shell: pwsh
+        run: |
+          $sdk = $env:ANDROID_SDK_ROOT
+          if (-not $sdk) { $sdk = $env:ANDROID_HOME }
+          if (-not $sdk -or -not (Test-Path -LiteralPath $sdk -PathType Container)) { throw "No Android SDK on the runner." }
+          $ndk = Join-Path $sdk "ndk\$env:NDK_VERSION"
+          if (-not (Test-Path -LiteralPath (Join-Path $ndk 'source.properties'))) {
+              # Only with the licences the runner image already accepted: an empty answer to a prompt is a no.
+              $sdkmanager = Join-Path $sdk 'cmdline-tools\latest\bin\sdkmanager.bat'
+              if (-not (Test-Path -LiteralPath $sdkmanager)) { throw "NDK $env:NDK_VERSION is not on the runner and sdkmanager is missing." }
+              Write-Host "Installing NDK $env:NDK_VERSION with the runner's accepted licences"
+              '' | & $sdkmanager --install "ndk;$env:NDK_VERSION"
+              if ($LASTEXITCODE -or -not (Test-Path -LiteralPath (Join-Path $ndk 'source.properties'))) {
+                  throw "NDK $env:NDK_VERSION could not be installed (a licence the runner has not accepted?)."
+              }
+          }
+          $jdk = @($env:JAVA_HOME_17_X64, $env:JAVA_HOME_21_X64) |
+              Where-Object { $_ -and (Test-Path -LiteralPath (Join-Path $_ 'bin\java.exe')) } | Select-Object -First 1
+          if (-not $jdk) { throw "No JDK 17 or 21 on the runner." }
+          "INBOUND_ANDROID_SDK=$sdk" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "INBOUND_NDK=$ndk" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "INBOUND_JDK=$jdk" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "SDK $sdk; NDK $ndk; JDK $jdk"
+
+      - name: Pinned hashes from the csproj
+        shell: pwsh
+        run: |
+          $csproj = Get-Content -Raw -LiteralPath src/DownloadManager.Android/DownloadManager.Android.csproj
+          $pins = @{ RCLONE = '_InboundRcloneActualSha256'; SEVENZIP = '_Inbound7ZipActualSha256'; TORRENT = '_InboundTorrentWorkerActualSha256' }
+          foreach ($name in $pins.Keys) {
+              $m = [regex]::Match($csproj, "'\`$\($($pins[$name])\)' != '([0-9A-Fa-f]{64})'")
+              if (-not $m.Success) { throw "No pinned hash for $name in the csproj." }
+              "PIN_$name=$($m.Groups[1].Value.ToLowerInvariant())" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          }
+          $version = [regex]::Match($csproj, '<ApplicationDisplayVersion>([^<]+)</ApplicationDisplayVersion>').Groups[1].Value
+          if (-not $version) { throw "No ApplicationDisplayVersion in the csproj." }
+          "APK_VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      # rclone ------------------------------------------------------------------------------------------------------
+
+      - name: rclone from the cache
+        id: rclone-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: artifacts/android-app/rclone/arm64-v8a/librclone.so
+          key: android-rclone-${{ env.RCLONE_TAG }}-go${{ env.GO_VERSION }}-ndk${{ env.NDK_VERSION }}-${{ hashFiles('tools/AndroidApp/build-rclone-arm64.ps1') }}
+
+      - name: Build rclone
+        if: steps.rclone-cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          $work = Join-Path $env:RUNNER_TEMP 'rclone-build'
+          New-Item -ItemType Directory -Path $work | Out-Null
+          $zip = Join-Path $work "go.zip"
+          Invoke-WebRequest -Uri "https://go.dev/dl/go$env:GO_VERSION.windows-amd64.zip" -OutFile $zip
+          if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant() -ne $env:GO_ZIP_SHA256) { throw "Unexpected Go archive." }
+          Expand-Archive -LiteralPath $zip -DestinationPath $work
+          $source = Join-Path $work 'rclone'
+          git -c advice.detachedHead=false clone --quiet --depth 1 --branch $env:RCLONE_TAG https://github.com/rclone/rclone.git $source
+          if ($LASTEXITCODE) { throw "rclone clone failed." }
+          $out = 'artifacts/android-app/rclone/arm64-v8a/librclone.so'
+          New-Item -ItemType Directory -Force -Path (Split-Path $out) | Out-Null
+          ./tools/AndroidApp/build-rclone-arm64.ps1 -SourceDirectory $source -Go (Join-Path $work 'go\bin\go.exe') -NdkDirectory $env:INBOUND_NDK -Output $out
+
+      # 7-Zip -------------------------------------------------------------------------------------------------------
+
+      - name: 7-Zip from the cache
+        id: sevenzip-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: artifacts/android-app/7zip/arm64-v8a/lib7zz.so
+          key: android-7zip-ndk${{ env.NDK_VERSION }}-${{ hashFiles('tools/AndroidApp/build-7zip-android.sh') }}
+
+      - name: Build 7-Zip
+        if: steps.sevenzip-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          work="$(cygpath -u "$RUNNER_TEMP")/7zip-build"
+          mkdir -p "$work"
+          curl -fsSL --retry 3 -o "$work/7z-src.tar.xz" "$SEVENZIP_SOURCE"
+          # The script checks the source archive's SHA-256.
+          bash tools/AndroidApp/build-7zip-android.sh "$work/7z-src.tar.xz" artifacts/android-app/7zip/arm64-v8a/lib7zz.so "$(cygpath -u "$INBOUND_NDK")"
+
+      # Torrent worker ----------------------------------------------------------------------------------------------
+
+      - name: Torrent worker from the cache
+        id: torrent-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: artifacts/android-app/torrent/arm64-v8a/libinbound-torrent.so
+          key: android-torrent-ndk${{ env.NDK_VERSION }}-${{ hashFiles('native/torrent-worker/**') }}
+
+      - name: Build the torrent worker (vcpkg; long)
+        if: steps.torrent-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          vcpkg="$(cygpath -u "$RUNNER_TEMP")/idm-deps/vcpkg"
+          git clone --quiet https://github.com/microsoft/vcpkg.git "$vcpkg"
+          cmd //c "$(cygpath -w "$vcpkg/bootstrap-vcpkg.bat")" -disableMetrics
+          # The top-level CMake configure uses Ninja; vcpkg brings its own copy.
+          ninja=$("$vcpkg/vcpkg.exe" fetch ninja | tail -n 1 | tr -d '\r')
+          export PATH="$(dirname "$(cygpath -u "$ninja")"):$PATH"
+          export INBOUND_VCPKG_ROOT="$vcpkg"
+          bash native/torrent-worker/build-android.sh "$(cygpath -u "$INBOUND_NDK")"
+          mkdir -p artifacts/android-app/torrent/arm64-v8a
+          cp artifacts/torrent-worker/android-arm64/libinbound-torrent.so artifacts/android-app/torrent/arm64-v8a/libinbound-torrent.so
+
+      # Pins --------------------------------------------------------------------------------------------------------
+
+      - name: Check the native programs against their pins
+        id: pins
+        shell: pwsh
+        run: |
+          $rows = @(
+              @{ Name = 'rclone'; Path = 'artifacts/android-app/rclone/arm64-v8a/librclone.so'; Pin = $env:PIN_RCLONE; Key = 'rclone' },
+              @{ Name = '7-Zip'; Path = 'artifacts/android-app/7zip/arm64-v8a/lib7zz.so'; Pin = $env:PIN_SEVENZIP; Key = 'sevenzip' },
+              @{ Name = 'torrent worker'; Path = 'artifacts/android-app/torrent/arm64-v8a/libinbound-torrent.so'; Pin = $env:PIN_TORRENT; Key = 'torrent' })
+          $summary = @('### Bundled native programs', '', '| Program | Built SHA-256 | Pinned SHA-256 | Match |', '| --- | --- | --- | --- |')
+          $all = $true
+          foreach ($row in $rows) {
+              $hash = if (Test-Path -LiteralPath $row.Path -PathType Leaf) { (Get-FileHash -LiteralPath $row.Path -Algorithm SHA256).Hash.ToLowerInvariant() } else { 'missing' }
+              $ok = $hash -eq $row.Pin
+              if (-not $ok) { $all = $false }
+              "$($row.Key)=$($ok.ToString().ToLowerInvariant())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+              $summary += "| $($row.Name) | ``$hash`` | ``$($row.Pin)`` | $(if ($ok) { 'yes' } else { '**no**' }) |"
+              Write-Host "$($row.Name): built $hash, pinned $($row.Pin)"
+          }
+          "all=$($all.ToString().ToLowerInvariant())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          $summary | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+
+      - name: Keep rclone in the cache
+        if: steps.rclone-cache.outputs.cache-hit != 'true' && steps.pins.outputs.rclone == 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: artifacts/android-app/rclone/arm64-v8a/librclone.so
+          key: ${{ steps.rclone-cache.outputs.cache-primary-key }}
+
+      - name: Keep 7-Zip in the cache
+        if: steps.sevenzip-cache.outputs.cache-hit != 'true' && steps.pins.outputs.sevenzip == 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: artifacts/android-app/7zip/arm64-v8a/lib7zz.so
+          key: ${{ steps.sevenzip-cache.outputs.cache-primary-key }}
+
+      - name: Keep the torrent worker in the cache
+        if: steps.torrent-cache.outputs.cache-hit != 'true' && steps.pins.outputs.torrent == 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: artifacts/android-app/torrent/arm64-v8a/libinbound-torrent.so
+          key: ${{ steps.torrent-cache.outputs.cache-primary-key }}
+
+      # APK ---------------------------------------------------------------------------------------------------------
+
+      - name: Release APK (NativeAOT arm64, debug-signed)
+        if: steps.pins.outputs.all == 'true' && env.SIGN != 'true'
+        shell: pwsh
+        run: |
+          ./scripts/build-android.ps1 -Mode phone -AndroidSdkDirectory $env:INBOUND_ANDROID_SDK -JavaSdkDirectory $env:INBOUND_JDK
+          $apk = 'src/DownloadManager.Android/bin/Release/net10.0-android/android-arm64/publish/app.inbound.android-Signed.apk'
+          $dest = Join-Path $env:RUNNER_TEMP "apk/Inbound-android-$env:APK_VERSION-arm64-debug-signed.apk"
+          New-Item -ItemType Directory -Force -Path (Split-Path $dest) | Out-Null
+          Copy-Item -LiteralPath $apk -Destination $dest
+          "APK_PATH=$dest" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "APK_KIND=release build, debug-signed (not for publishing)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Release APK (NativeAOT arm64, release-signed)
+        if: steps.pins.outputs.all == 'true' && env.SIGN == 'true'
+        shell: pwsh
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_RELEASE_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_RELEASE_KEYSTORE_PASSWORD }}
+        run: |
+          if (-not $env:KEYSTORE_BASE64 -or -not $env:KEYSTORE_PASSWORD) {
+              throw "release_signing needs the ANDROID_RELEASE_KEYSTORE_BASE64 and ANDROID_RELEASE_KEYSTORE_PASSWORD repository secrets."
+          }
+          $keys = Join-Path $env:RUNNER_TEMP 'release-key'
+          New-Item -ItemType Directory -Path $keys | Out-Null
+          try {
+              [IO.File]::WriteAllBytes((Join-Path $keys 'inbound-android-release.jks'), [Convert]::FromBase64String($env:KEYSTORE_BASE64))
+              [IO.File]::WriteAllText((Join-Path $keys 'inbound-android-release.pass'), $env:KEYSTORE_PASSWORD, [Text.UTF8Encoding]::new($false))
+              ./scripts/build-android.ps1 -Mode phone -ReleaseSigning -SigningDirectory $keys -AndroidSdkDirectory $env:INBOUND_ANDROID_SDK -JavaSdkDirectory $env:INBOUND_JDK
+          } finally {
+              Remove-Item -LiteralPath $keys -Recurse -Force -ErrorAction SilentlyContinue
+          }
+          $apk = @(Get-ChildItem -Path artifacts/android-app/signed-builds/*/Inbound-android-release.apk)
+          if ($apk.Count -ne 1) { throw "Expected one signed APK, found $($apk.Count)." }
+          $dest = Join-Path $env:RUNNER_TEMP "apk/Inbound-android-$env:APK_VERSION-arm64-release-signed.apk"
+          New-Item -ItemType Directory -Force -Path (Split-Path $dest) | Out-Null
+          Copy-Item -LiteralPath $apk[0].FullName -Destination $dest
+          "APK_PATH=$dest" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "APK_KIND=release build, signed with the release key (a run artifact, not a release)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Compile check without the bundled programs (a pin did not match)
+        if: steps.pins.outputs.all != 'true'
+        shell: pwsh
+        run: |
+          Write-Host "::warning::A native program did not match its pin, so the release APK can't be built. Building the same code as a NativeAOT arm64 test build (no bundled programs, test hooks on) to check that it compiles."
+          ./scripts/build-android.ps1 -Mode phone -TestBuild -AndroidSdkDirectory $env:INBOUND_ANDROID_SDK -JavaSdkDirectory $env:INBOUND_JDK
+          $apk = 'src/DownloadManager.Android/bin/Release-test/net10.0-android/android-arm64/publish/app.inbound.android-Signed.apk'
+          $dest = Join-Path $env:RUNNER_TEMP "apk/Inbound-android-$env:APK_VERSION-arm64-TEST-no-natives.apk"
+          New-Item -ItemType Directory -Force -Path (Split-Path $dest) | Out-Null
+          Copy-Item -LiteralPath $apk -Destination $dest
+          "APK_PATH=$dest" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "APK_KIND=TEST build without rclone, 7-Zip or the torrent worker (compile check only)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: APK size and hash
+        shell: pwsh
+        run: |
+          $file = Get-Item -LiteralPath $env:APK_PATH
+          $hash = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          $line = "{0}: {1:N0} bytes ({2:N1} MB), SHA-256 {3}. {4}." -f $file.Name, $file.Length, ($file.Length / 1MB), $hash, $env:APK_KIND
+          Write-Host $line
+          @('', '### APK', '', $line) | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+
+      - name: Keep the APK as a run artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: android-apk-${{ env.APK_VERSION }}-${{ github.run_number }}
+          path: ${{ env.APK_PATH }}
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Fail when a native program did not match its pin
+        if: steps.pins.outputs.all != 'true'
+        shell: pwsh
+        run: throw "A bundled native program did not match the hash the csproj pins (see the job summary). The code compiled, but no release APK was built."
