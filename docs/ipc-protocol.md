@@ -1282,8 +1282,7 @@ by `jobId` except `torrent.inspect` and `torrent.add`.
   `torrent.recheck` is refused with "The torrent is being repaired."; with torrents allowed on Wi-Fi only and no Wi-Fi,
   with "Torrents download only on Wi-Fi, so the repair waits for Wi-Fi. Try again then." Removal, Stop All, a queue's
   stop and turning torrents off stop a repair too. The fields are additive: an older client ignores them and shows the
-  job as completed; an older Host refuses the recheck of a finished torrent that isn't seeding ("start seeding it
-  first").
+  job as completed; an older Host refuses the recheck of a finished torrent that isn't seeding ("A finished torrent's files are checked while it seeds. Start seeding it, then check it.").
 - T3, `torrent.announce` `{jobId}` → `torrent.actionResult`: asks the trackers (and the DHT when on) for peers now.
   Refused for a torrent that isn't running (paused, queued, finished and neither seeding nor being repaired). `torrent.trackers` rows carry
   `nextAnnounce` (seconds; -1 when none is due).
