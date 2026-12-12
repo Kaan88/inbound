@@ -19,8 +19,10 @@ release"; "make sure all pushed and docs are updated, so it's resumable from pc"
   `ci5-linux-macos-release-and-flaky-tests` (CI.5). Held out: #24 Uno.Sdk 7 (still broken). The Dependabot PRs and
   issue #65 are still open on GitHub (close them by hand once 0.9.3 is out).
 - **Release 0.9.3:** version, `changelog.json` (dated 2026-12-12), installer and script defaults bumped; extension
-  unchanged at 0.7.2, so `extensions/firefox-updates.json` stays on v0.9.2's XPI (same file and hash; the Windows build
-  takes it from there). Release commit `9ff1b4c` on main. Evidence on that commit (branch `release-0.9.3`): CI run
+  unchanged at 0.7.2, so `extensions/firefox-updates.json` points at the same XPI attached to v0.9.3 (same file and hash; the Windows build
+  takes it from v0.9.2). Corrected 2026-12-13: the first tag build failed because the file still named v0.9.2's link and
+  `prepare-release.ps1` requires this release's; the link now names v0.9.3 and the tag was moved to that commit
+  (nothing had been published). Release commit `9ff1b4c` on main. Evidence on that commit (branch `release-0.9.3`): CI run
   48999507205 green on Linux and Windows (all ten test projects; the first Windows attempt failed only
   `A_failed_update_puts_the_entry_back_at_the_old_version`, the known flaky one, and passed on the rerun), Linux
   packages run 48999509280 and the Windows test build (Setup and zip, unsigned) 48999515908 green. Fable also reviewed
