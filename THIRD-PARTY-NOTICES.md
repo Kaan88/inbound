@@ -8,7 +8,7 @@ licence text is. Inbound's own licence is in `LICENSE`.
 
 | Component | Version | Licence | Where | Licence text |
 | --- | --- | --- | --- | --- |
-| 7-Zip, by Igor Pavlov | 26.04 in Setup and the update zip; 26.06 in the Docker image | GNU LGPL 2.1 or later, with the unRAR licence restriction for its RAR decoder | Setup and the update zip (`tools\7-Zip`), the Docker image (`/app/tools/7-Zip`): extracting archives | `tools/7-Zip/License.txt`; source at https://www.7-zip.org |
+| 7-Zip, by Igor Pavlov | 26.04 in Setup, the update zip and the Android APK; 26.06 in the Docker image | GNU LGPL 2.1 or later, with the unRAR licence restriction for its RAR decoder | Setup and the update zip (`tools\7-Zip`), the Docker image (`/app/tools/7-Zip`): extracting archives | `tools/7-Zip/License.txt`; source at https://www.7-zip.org |
 | libtorrent, by Arvid Norberg and contributors | 2.1.3 (2.1.2 in the Android APK) | BSD-3-Clause (with Zlib, BSL-1.0, APSL-2.0 and BSD-4-Clause parts) | built into `inbound-torrent` (the torrent worker) | https://github.com/arvidn/libtorrent/blob/v2.1.3/LICENSE |
 | Boost (the libtorrent dependencies: Asio, JSON and others) | as pinned by the vcpkg baseline in `native/torrent-worker` | Boost Software License 1.0 | built into `inbound-torrent` | https://www.boost.org/LICENSE_1_0.txt |
 | OpenSSL | as pinned by the vcpkg baseline in `native/torrent-worker` | Apache License 2.0 | built into `inbound-torrent` (encrypted torrent connections) | https://www.openssl.org/source/license.html |

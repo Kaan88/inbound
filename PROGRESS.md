@@ -17,6 +17,13 @@ left open and untouched.
   run 48991493962 built the worker with libtorrent 2.1.3 and its self-test passed. Locally (Node 22): extension type
   check, 404/404 tests, build; web UI svelte-check, 860/860 tests, build. macOS packages run 48992377391 was still
   queued for a runner. Review (Fable): no blockers; its notice findings are fixed.
+- **Fable review, round 2 (2026-12-12):** two mediums, fixed. `scripts/check-pins.py` read 7-Zip only from the
+  Dockerfile and libtorrent only from the overlay port, so after merge upkeep would have closed #65 while Windows and
+  Android still ship 7-Zip 26.04 and the Android worker libtorrent 2.1.2; it now reports Docker, Windows and Android
+  7-Zip and the Android worker as their own rows. The Docker image with 7-Zip 26.06 is not built yet (`docker.yml`
+  runs only for a published v* release): both pinned SHA-256 values were checked against the files on the official
+  GitHub release 26.06 and both archives hold `7zz`, `License.txt` and `readme.txt`, but the image build and the
+  Archives tests against 26.06's `7zz` are first run at release time.
 
 ## Owner checks and decisions; docs brought up to date, 2026-12-12
 
