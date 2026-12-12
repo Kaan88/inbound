@@ -21,6 +21,29 @@ public sealed record TorBoxRow(
 {
     /// <summary>"Fetching · 37% · 30 files · 41.7 GB", as TalkBack reads it.</summary>
     public string Line => Details.Length == 0 ? Word : Word + " · " + Details;
+
+    /// <summary>The item on the account this card stands for, when the account was read; null for a job TorBox has no item for yet.</summary>
+    public RemoteItemDto? Item { get; init; }
+
+    /// <summary>A job here follows the item (<see cref="Id"/> is that job). False for an item only TorBox knows of: Id is empty.</summary>
+    public bool HasJob => Id != Guid.Empty;
+
+    /// <summary>
+    /// The files come from the item on the account (remote.item.get), not from a job: no job follows it, or only a failed one.
+    /// </summary>
+    public bool FilesByItem => Item is not null && (!HasJob || JobState == "failed");
+
+    /// <summary>Get goes through remote.add of the item (no job here can take a choice), not remote.select of the job.</summary>
+    public bool GetsByItem => Action == TorBoxRowAction.Get && FilesByItem;
+
+    /// <summary>The followed job's state, when there is one.</summary>
+    public string? JobState { get; init; }
+
+    /// <summary>Delete from TorBox can name what to delete: the item, or a job that knows its item.</summary>
+    public bool CanDeleteFromTorBox => Item is not null || HasItem;
+
+    /// <summary>Stable across reads: the job's id, or the item's kind and id.</summary>
+    public string Key => HasJob ? Id.ToString("N") : TorBoxRows.Key(Item?.Kind ?? "", Item?.ItemId);
 }
 
 /// <summary>The jobs of the TorBox provider as cards: their words, groups, counts and the chip filter. Plain logic, no views.</summary>
@@ -70,14 +93,102 @@ public static class TorBoxRows
         return new TorBoxRow(job.Id, name, "Waiting", TorBoxTone.Waiting, Join(facts), null, TorBoxGroup.OnTorBox, TorBoxRowAction.None, torrent, hasItem, job.CreatedAt);
     }
 
-    private static List<string> Facts(RemoteJobDto job, TorBoxItemInfo? info)
+    private static List<string> Facts(RemoteJobDto job, TorBoxItemInfo? info) => Facts(job.Kind, info);
+
+    private static List<string> Facts(string kind, TorBoxItemInfo? info)
     {
         var facts = new List<string>();
-        if (job.Kind == "webdl") facts.Add("web download");
-        else if (job.Kind == "usenet") facts.Add("usenet");
+        if (kind == "webdl") facts.Add("web download");
+        else if (kind == "usenet") facts.Add("usenet");
         else if (info is { FileCount: > 0 }) facts.Add(info.FileCount == 1 ? "1 file" : $"{info.FileCount} files");
         if (info is { Size: > 0 }) facts.Add(Fmt.Bytes(info.Size));
         return facts;
+    }
+
+    /// <summary>
+    /// An item of the account that no job here follows (or only a failed one): the words of t5 from TorBox's own stage. Ready gets Get,
+    /// which adds it to Downloads; a failed item gets the trash; one TorBox is still fetching shows how far it is.
+    /// </summary>
+    public static TorBoxRow FromItem(RemoteItemDto item, RemoteJobDto? failedJob = null)
+    {
+        var torrent = item.Kind == "torrents";
+        var name = !string.IsNullOrWhiteSpace(item.Name) ? item.Name!.Trim() : ItemNoun(item.Kind) + " " + item.ItemId;
+        var facts = Facts(item.Kind, new TorBoxItemInfo(item.Size, item.FileCount));
+        var created = item.CreatedAt ?? failedJob?.CreatedAt ?? DateTimeOffset.MinValue;
+        var id = failedJob?.Id ?? Guid.Empty;
+        var state = failedJob?.State;
+
+        if (item.Stage == "failed" || !string.IsNullOrWhiteSpace(item.Error))
+            return new TorBoxRow(id, name, "Failed on TorBox", TorBoxTone.Failed, string.IsNullOrWhiteSpace(item.Error) ? "" : item.Error.Trim(), null,
+                TorBoxGroup.Failed, TorBoxRowAction.Delete, torrent, true, created) { Item = item, JobState = state };
+
+        if (item.Stage == "ready")
+            return new TorBoxRow(id, name, "Ready", TorBoxTone.Done, Join(facts), null, TorBoxGroup.Ready, TorBoxRowAction.Get, torrent, true, created)
+                { Item = item, JobState = state };
+
+        var progress = double.IsNaN(item.Progress) ? 0 : Math.Clamp(item.Progress, 0, 1);
+        if (item.Stage == "stalled")
+            return new TorBoxRow(id, name, "Stalled", TorBoxTone.Waiting, Join(progress > 0 ? [$"{(int)Math.Round(progress * 100)}%", .. facts] : facts), null,
+                TorBoxGroup.OnTorBox, TorBoxRowAction.None, torrent, true, created) { Item = item, JobState = state };
+
+        if (item.Stage == "processing" || progress > 0)
+        {
+            var percent = (int)Math.Round(progress * 100);
+            return new TorBoxRow(id, name, "Fetching", TorBoxTone.Active, Join([$"{percent}%", .. facts]), progress, TorBoxGroup.OnTorBox,
+                TorBoxRowAction.None, torrent, true, created) { Item = item, JobState = state };
+        }
+
+        return new TorBoxRow(id, name, "Waiting", TorBoxTone.Waiting, Join(facts), null, TorBoxGroup.OnTorBox, TorBoxRowAction.None, torrent, true, created)
+            { Item = item, JobState = state };
+    }
+
+    private static string ItemNoun(string kind) => kind switch { "torrents" => "Torrent", "webdl" => "Web download", "usenet" => "Usenet item", _ => "Item" };
+
+    /// <summary>
+    /// The job here that follows this item, or a failed one if that is all there is (the web UI's <c>jobFor</c>).
+    /// </summary>
+    public static RemoteJobDto? JobFor(IEnumerable<RemoteJobDto> jobs, RemoteItemDto item)
+    {
+        RemoteJobDto? best = null;
+        foreach (var job in jobs)
+        {
+            if (job.ItemId != item.ItemId || job.Kind != item.Kind || !IsTorBox(job)) continue;
+            if (best is null) { best = job; continue; }
+            var bestFailed = best.State == "failed";
+            var failed = job.State == "failed";
+            if (bestFailed != failed ? bestFailed : job.UpdatedAt > best.UpdatedAt) best = job;
+        }
+
+        return best;
+    }
+
+    /// <summary>
+    /// The cards of t5 from both sources: every item on the account, worded from the job that follows it when there is one (that job's
+    /// pushes are live; the account is read once), and every job TorBox has no listed item for yet (just sent, waiting, not sent).
+    /// </summary>
+    public static IReadOnlyList<TorBoxRow> Merge(IEnumerable<RemoteJobDto> jobs, IEnumerable<RemoteItemDto> items, string where)
+    {
+        var all = jobs.Where(IsTorBox).ToList();
+        // Indexed once: an account can hold thousands of items, and the list is merged again on every push.
+        var byItem = all.Where(j => !string.IsNullOrEmpty(j.ItemId)).ToLookup(j => Key(j.Kind, j.ItemId), StringComparer.Ordinal);
+        var used = new HashSet<Guid>();
+        var rows = new List<TorBoxRow>();
+        foreach (var item in items)
+        {
+            var same = byItem[Key(item.Kind, item.ItemId)];
+            var job = JobFor(same, item);
+            // Every job on this item is accounted for by its card, so none shows twice.
+            foreach (var j in same) used.Add(j.Id);
+            var info = new TorBoxItemInfo(item.Size, item.FileCount);
+            // The item's own date keeps the card where it was when Get makes a job for it.
+            rows.Add(job is null || job.State == "failed"
+                ? FromItem(item, job)
+                : From(job, info, where) with { Item = item, JobState = job.State, CreatedAt = item.CreatedAt ?? job.CreatedAt });
+        }
+
+        foreach (var job in all.Where(j => !used.Contains(j.Id)))
+            rows.Add(From(job, null, where) with { JobState = job.State });
+        return Order(rows);
     }
 
     private static string Join(IEnumerable<string> parts, string? last = null) =>

@@ -84,6 +84,12 @@ Trackers; Stop seeding in the main button's place while it seeds, which the mock
 (captures `t1-*`, `t3-*`, `t4-*`, `t7-torrents-off`). Left out pending the owner: t7 "Wi-Fi only", the Wi-Fi part of t4's
 Network row and t1's line, "Wi-Fi and charging" in Seeding. Not yet: the paired-host pass.
 
+ANDROID.TB1 (2026-12-12, branch `android-torbox-browse`): t5 My TorBox reworked to browse the whole account (one list,
+four chips with counts, Get / chevron / trash, fetching-ready-failed order, foot hint), compared with `t5-my-torbox.png`
+in code only. Not yet: an Android build, and t5 side by side on the S24 with a real TorBox account. States t5 doesn't
+draw, for the owner to look at: the "Stalled" status word, the "Reading your TorBox account…" and "Nothing on your TorBox
+account yet…" texts, the 2,000-item cap sentence under the foot hint, and the delete question's wording.
+
 Speed (owner report, 2026-11-21)
 15. "mobile remote files loads directories very slowly compared to desktop with the same google drive account." Matches item 5. The [review](android-review-49f5663c-c745317f.md) found that only the phone asks for folder item counts on every browse (up to +2 s per folder, Back and breadcrumb), rclone stops after 60 s idle so most opens are cold, and Back never reuses a listing. Fable: that explains the 4-5 s subfolders but only 5-8 s of the 20 s first open; measure before fixing. Measured on the S24 on 2026-11-21 ([timing](android-review-49f5663c-c745317f.md#timing-on-the-s24-fe-2026-11-21)): our code adds about 0.5 s plus the 2 s count budget; rclone's Drive list varied from 0.7 s to 34.5 s for the same folders, which fits Drive throttling. Confirmed and fixed the same day: Google rate-limited rclone's shared client ID, and the phone had no way to enter the owner's own (the desktop has one). With the phone's new client ID fields and lazy counts, Drive folders show in 0.5-1.3 s on the S24 ([cause](android-review-49f5663c-c745317f.md#cause-found-and-fixed-2026-11-21)). Item 5's progress indicator is still part of the redesign.
 

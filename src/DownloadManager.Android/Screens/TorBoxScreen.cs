@@ -16,9 +16,10 @@ using Google.Android.Material.ProgressIndicator;
 namespace Inbound.App.Screens;
 
 /// <summary>
-/// TorBox (t5): the account's jobs as cards with the chips All, Ready, On TorBox and Failed. The Host's remote.list gives the first list
-/// and remote.changed pushes keep it. Get opens the file choice and adds the files to Downloads; a card opens its files; a long press
-/// offers Delete from TorBox.
+/// TorBox (t5): everything on the TorBox account as one list of cards with the chips All, Ready, On TorBox and Failed. The account's
+/// items come from remote.item.get, every kind read to its end (<see cref="TorBoxCatalog"/>); the jobs here come from remote.list and
+/// remote.changed pushes keep them, so a card a job follows stays live. Get opens the file choice and adds the files to Downloads; a
+/// card opens its files; a long press offers Delete from TorBox. An account without a catalog shows only the jobs, as before.
 /// </summary>
 internal sealed class TorBoxScreen
 {
@@ -26,16 +27,20 @@ internal sealed class TorBoxScreen
     private readonly DownloadsModel _host;
     private readonly TorBoxClient _client;
     private readonly TorBoxList _list = new();
+    private readonly TorBoxCatalog _catalog = new();
     private readonly Handler _ui = new(Looper.MainLooper!);
     private readonly LinearLayout _cards;
-    private readonly TextView _error, _empty;
+    private readonly TextView _error, _empty, _hint;
     private readonly EditText _search;
     private readonly Dictionary<TorBoxChip, Chip> _chips = new();
     private readonly HashSet<string> _described = new(StringComparer.Ordinal);
     private TorBoxChip _chip = TorBoxChip.All;
+    private Dictionary<string, (TorBoxRow Row, View Card)> _built = new(StringComparer.Ordinal);
+    private List<string> _shown = [];
     private Java.Lang.IRunnable? _renderLater;
+    private string? _jobError;
     private Android.App.Dialog? _dialog;
-    private bool _loaded, _disposed, _visible = true, _dirty;
+    private bool _loaded, _disposed, _visible = true, _dirty, _accountPending;
 
     public TorBoxScreen(MainActivity activity, DownloadsModel host, TorBoxClient client)
     {
@@ -49,7 +54,8 @@ internal sealed class TorBoxScreen
         _error = Root.FindViewById<TextView>(Resource.Id.torbox_error)!;
         _empty = Root.FindViewById<TextView>(Resource.Id.torbox_empty)!;
         _search = Root.FindViewById<EditText>(Resource.Id.torbox_search_input)!;
-        Root.FindViewById<TextView>(Resource.Id.torbox_hint)!.Text = TorBoxText.FootHint;
+        _hint = Root.FindViewById<TextView>(Resource.Id.torbox_hint)!;
+        _hint.Text = TorBoxText.FootHint;
         Root.FindViewById<View>(Resource.Id.torbox_back)!.Click += (_, _) => _activity.CloseRowPage(Root);
         Root.FindViewById<View>(Resource.Id.torbox_search)!.Click += (_, _) => ToggleSearch();
         Root.FindViewById<View>(Resource.Id.torbox_more)!.Click += (_, e) => MoreMenu(Root.FindViewById<View>(Resource.Id.torbox_more)!);
@@ -66,8 +72,8 @@ internal sealed class TorBoxScreen
         }
 
         host.RemoteChanged += OnChanged;
-        host.HostHelloChanged += Load; // a reconnected PC: the account's items are asked again
-        Load();
+        host.HostHelloChanged += Reload; // a reconnected PC (maybe another one, with another key): everything is asked again
+        Load(account: true);
         Render();
     }
 
@@ -77,7 +83,7 @@ internal sealed class TorBoxScreen
     {
         _disposed = true;
         _host.RemoteChanged -= OnChanged;
-        _host.HostHelloChanged -= Load;
+        _host.HostHelloChanged -= Reload;
         if (_renderLater is not null) _ui.RemoveCallbacks(_renderLater);
         _dialog?.Dismiss();
     }
@@ -93,9 +99,25 @@ internal sealed class TorBoxScreen
 
     private string Where => _activity.Capabilities.IsRemote ? "on " + _activity.HostName : "on this phone";
 
-    private void Load()
+    private void Reload() => Load(account: true, reset: true);
+
+    /// <summary>The jobs here, and with <paramref name="account"/> which kinds the account lists, read again from their first page.</summary>
+    /// <param name="reset">Another Host may hold another key: what was read goes instead of staying on show.</param>
+    private void Load(bool account, bool fresh = false, bool reset = false)
     {
-        _error.Visibility = ViewStates.Gone;
+        _jobError = null;
+        if (reset)
+        {
+            // Nothing of the old Host's account stays on show (or can be acted on) while the new one is read: an open
+            // files sheet or delete question for the old Host's item goes too, so its button can't act on the new one.
+            _dialog?.Dismiss();
+            _dialog = null;
+            _catalog.Reset([]);
+            _list.Load([]);
+            _loaded = false;
+            Render();
+        }
+
         TorBoxUi.Run(_activity, () => _client.ListAsync(), result =>
         {
             if (_disposed) return;
@@ -105,11 +127,58 @@ internal sealed class TorBoxScreen
             Render();
             Describe();
         }, Fail);
+        if (account) ReadAccount(fresh, reset);
     }
 
-    /// <summary>The account's items carry the sizes and file counts a job does not; asked once per item seen, best effort.</summary>
+    /// <summary>
+    /// Which kinds the account lists (remote.account), then every page of each. The same kinds are read again in place, so the cards
+    /// stay on show; other kinds (another key) start over.
+    /// </summary>
+    private void ReadAccount(bool fresh, bool reset)
+    {
+        _accountPending = true;
+        TorBoxUi.Run(_activity, () => _client.AccountAsync(), result =>
+        {
+            if (_disposed) return;
+            _accountPending = false;
+            if (!result.Ok) { Fail(TorBoxText.Failure(result.Error, result.FailureKind)); return; }
+            Browse(TorBoxCatalog.BrowsableKinds(result.Accounts.FirstOrDefault()), fresh, reset);
+        }, words => { _accountPending = false; Fail(words); });
+    }
+
+    private void Browse(IReadOnlyList<string> kinds, bool fresh, bool reset)
+    {
+        if (!reset && kinds.SequenceEqual(_catalog.Kinds) && _catalog.Kinds.Count > 0) _catalog.Refresh(fresh);
+        else _catalog.Reset(kinds);
+        Render();
+        ReadPages();
+    }
+
+    /// <summary>Asks for every page the catalog wants, one request per kind at a time, until each kind is read to its end.</summary>
+    private void ReadPages()
+    {
+        while (!_disposed && _catalog.NextPage() is { } next)
+        {
+            var request = next;
+            TorBoxUi.Run(_activity, () => _client.ItemPageAsync(request.Kind, request.Offset, request.Limit, request.Fresh), result =>
+            {
+                if (_disposed || !_catalog.Apply(request, result)) return;
+                RenderSoon();
+                ReadPages();
+            }, words =>
+            {
+                if (!_disposed && _catalog.Fail(request, words)) RenderSoon();
+            });
+        }
+    }
+
+    /// <summary>
+    /// Without a catalog the jobs carry no sizes or file counts: the account's first page of each kind is asked once per item seen, best
+    /// effort. With one, the catalog's items already carry them.
+    /// </summary>
     private void Describe()
     {
+        if (_catalog.Kinds.Count > 0) return;
         foreach (var kind in _list.KindsToDescribe())
         {
             if (!_described.Add(kind + "/" + _list.Jobs.Count)) continue;
@@ -125,17 +194,34 @@ internal sealed class TorBoxScreen
     private void Fail(string words)
     {
         if (_disposed) return;
-        _error.Text = words;
-        _error.Visibility = ViewStates.Visible;
+        _jobError = words;
         Render();
     }
 
     private void OnChanged(RemoteChangedDto change)
     {
-        if (_disposed || !_list.Apply(change)) return;
+        if (_disposed) return;
+        if (change.Change == "account")
+        {
+            // A new or cleared key: what was read belongs to the old one.
+            if (change.Account is { } account && string.Equals(account.Provider, TorBoxClient.ProviderId, StringComparison.OrdinalIgnoreCase))
+            {
+                var kinds = TorBoxCatalog.BrowsableKinds(account);
+                if (!kinds.SequenceEqual(_catalog.Kinds) || _catalog.Kinds.Count > 0) { _catalog.Reset(kinds); RenderSoon(); ReadPages(); }
+            }
+
+            return;
+        }
+
+        if (!_list.Apply(change)) return;
         _loaded = true;
-        // A push can come several times a second while TorBox fetches: the cards are drawn at most four times a second.
-        if (_renderLater is not null) return;
+        RenderSoon();
+    }
+
+    /// <summary>A push can come several times a second while TorBox fetches: the cards are drawn at most four times a second.</summary>
+    private void RenderSoon()
+    {
+        if (_disposed || _renderLater is not null) return;
         _renderLater = new Java.Lang.Runnable(() => { _renderLater = null; Render(); Describe(); });
         _ui.PostDelayed(_renderLater, 250);
     }
@@ -164,10 +250,11 @@ internal sealed class TorBoxScreen
         menu.Menu!.Add(0, 2, 1, "Ask TorBox now");
         menu.MenuItemClick += (_, e) =>
         {
-            if (e.Item!.ItemId == 1) Load();
+            if (e.Item!.ItemId == 1) Load(account: true);
             else TorBoxUi.Run(_activity, () => _client.CheckNowAsync(), r =>
             {
-                if (!r.Ok) Fail(TorBoxText.Failure(r.Error));
+                if (!r.Ok) { Fail(TorBoxText.Failure(r.Error)); return; }
+                Load(account: true, fresh: true); // past TorBox's cache, so the list shows what it just said
             }, Fail);
         };
         menu.Show();
@@ -178,13 +265,40 @@ internal sealed class TorBoxScreen
         if (_disposed) return;
         if (!_visible) { _dirty = true; return; }
         _dirty = false;
-        var all = _list.Rows(Where);
+        var browsing = _catalog.Kinds.Count > 0;
+        var all = browsing ? TorBoxRows.Merge(_list.Jobs, _catalog.Items, Where) : _list.Rows(Where);
         foreach (var (chip, view) in _chips) view.Text = TorBoxRows.ChipLabel(all, chip);
         var rows = TorBoxRows.Filter(all, _chip, _search.Text);
-        _cards.RemoveAllViews();
-        foreach (var row in rows) _cards.AddView(Card(row));
-        _empty.Visibility = rows.Count == 0 && _loaded ? ViewStates.Visible : ViewStates.Gone;
-        _empty.Text = all.Count == 0 ? "Nothing on TorBox yet. Send a magnet from Add torrent." : "Nothing here.";
+
+        // A card is built again only when what it shows changed: a push redraws the list often, and an account can hold many items.
+        // When the same cards stand in the same order (a push, a progress tick), only the changed ones are swapped in place.
+        var built = new Dictionary<string, (TorBoxRow Row, View Card)>(StringComparer.Ordinal);
+        var keys = rows.Select(r => r.Key).ToList();
+        var inPlace = keys.SequenceEqual(_shown, StringComparer.Ordinal) && _cards.ChildCount == keys.Count;
+        if (!inPlace) _cards.RemoveAllViews();
+        for (var i = 0; i < rows.Count; i++)
+        {
+            var row = rows[i];
+            var same = _built.TryGetValue(row.Key, out var known) && known.Row == row;
+            var card = same ? known.Card : Card(row);
+            built.TryAdd(row.Key, (row, card));
+            if (!inPlace) _cards.AddView(card);
+            else if (!same) { _cards.RemoveViewAt(i); _cards.AddView(card, i); }
+        }
+
+        _built = built;
+        _shown = keys;
+        var error = _jobError ?? _catalog.Failure;
+        _error.Text = error;
+        _error.Visibility = error is null ? ViewStates.Gone : ViewStates.Visible;
+        var reading = _accountPending || (browsing && !_catalog.Done);
+        var nothing = all.Count == 0;
+        // An empty account says so only once every kind is read; under an error the error says why the list is empty.
+        _empty.Visibility = rows.Count == 0 && !(nothing && error is not null) && (_loaded || browsing || reading) ? ViewStates.Visible : ViewStates.Gone;
+        _empty.Text = nothing && reading ? TorBoxText.ReadingAccount
+            : !nothing ? TorBoxText.EmptyFilter
+            : browsing ? TorBoxText.EmptyAccount : TorBoxText.EmptyJobs;
+        _hint.Text = _catalog.Capped ? TorBoxText.FootHint + "\n\n" + TorBoxText.Capped : TorBoxText.FootHint;
     }
 
     private View Card(TorBoxRow row)
@@ -250,31 +364,50 @@ internal sealed class TorBoxScreen
     {
         if (_disposed) return;
         _dialog?.Dismiss();
-        _dialog = TorBoxFilesSheet.Show(_activity, _client, row, choose, () => _activity.ShowAdded("Added to Downloads from TorBox", _host.DefaultDownloadDirectory, newRow: false));
+        _dialog = TorBoxFilesSheet.Show(_activity, _client, row, choose,
+            () => _activity.ShowAdded("Added to Downloads from TorBox", _host.DefaultDownloadDirectory, newRow: false),
+            item => { if (_disposed) return; _catalog.Update(item); RenderSoon(); });
     }
 
     private void ConfirmDelete(TorBoxRow row, bool fromMenu = false)
     {
         if (_disposed) return;
-        var builder = new MaterialAlertDialogBuilder(_activity).SetTitle(fromMenu ? row.Name : "Remove " + row.Name + "?")!
+        // Remove from list takes the job here off; a listed item then stays on the list as the account's, without the job.
+        var listOnly = row.HasJob;
+        if (!row.CanDeleteFromTorBox && !listOnly) return;
+        var builder = new MaterialAlertDialogBuilder(_activity)
+            .SetTitle(fromMenu ? row.Name : (row.CanDeleteFromTorBox ? "Delete " : "Remove ") + row.Name + "?")!
             .SetNegativeButton("Cancel", (IDialogInterfaceOnClickListener?)null)!;
-        var message = row.HasItem
-            ? "Delete from TorBox removes it from your TorBox account for good. Files already added to Downloads stay."
-            : "";
-        builder.SetMessage((message + (message.Length > 0 ? "\n\n" : "") + "Remove from this list only takes it off here; it stays on TorBox.").Trim());
-        if (row.HasItem)
-            builder.SetPositiveButton("Delete from TorBox", (_, _) => Run(() => _client.DeleteFromTorBoxAsync(row.Id), row.Id));
-        builder.SetNeutralButton("Remove from list", (_, _) => Run(() => _client.RemoveAsync(row.Id), row.Id, listOnly: true));
+        var message = row.CanDeleteFromTorBox ? TorBoxText.DeleteForGood : "";
+        if (listOnly)
+            message = (message + (message.Length > 0 ? "\n\n" : "") + (row.Item is null ? TorBoxText.RemoveFromListOnly : TorBoxText.StopFollowing)).Trim();
+        builder.SetMessage(message);
+        if (row.Item is { } item)
+            // By the item: the Host deletes it on TorBox and takes off any job here that follows it.
+            builder.SetPositiveButton("Delete from TorBox", (_, _) => Run(() => _client.DeleteItemAsync(item.Kind, item.ItemId), row));
+        else if (row.HasItem)
+            builder.SetPositiveButton("Delete from TorBox", (_, _) => Run(() => _client.DeleteFromTorBoxAsync(row.Id), row));
+        if (listOnly)
+            builder.SetNeutralButton("Remove from list", (_, _) => Run(() => _client.RemoveAsync(row.Id), row, listOnly: true));
         _dialog = builder.Show();
     }
 
-    private void Run(Func<Task<RemoteActionResultDto>> work, Guid id, bool listOnly = false) =>
+    private void Run(Func<Task<RemoteActionResultDto>> work, TorBoxRow row, bool listOnly = false) =>
         TorBoxUi.Run(_activity, work, result =>
         {
             if (_disposed) return;
             if (!result.Ok) { Fail(TorBoxText.Failure(result.Error)); return; }
+            // An earlier action's failure no longer stands once this one went through.
+            _jobError = null;
             // The Host also pushes the change; this makes the card go even if that push is late.
-            _list.Apply(new RemoteChangedDto { Change = "removed", JobId = id });
+            if (row.HasJob) _list.Apply(new RemoteChangedDto { Change = "removed", JobId = row.Id });
+            if (!listOnly && row.Item is { } item)
+            {
+                _catalog.Remove(item.Kind, item.ItemId);
+                // Every job here on that item goes with it on the Host; they go here too rather than flash up as cards of their own.
+                foreach (var gone in _list.Jobs.Where(j => j.Kind == item.Kind && j.ItemId == item.ItemId).Select(j => j.Id).ToList())
+                    _list.Apply(new RemoteChangedDto { Change = "removed", JobId = gone });
+            }
             Render();
             _activity.ShowMessage(listOnly ? "Removed from the list" : "Deleted from TorBox");
         }, Fail);

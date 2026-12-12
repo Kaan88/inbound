@@ -55,6 +55,52 @@ public sealed class TorBoxClient
         RequestAsync<RemoteItemResult>(MessageTypes.RemoteItemGet,
             new RemoteItemRequest { Provider = ProviderId, Kind = kind, Limit = 250 }, MessageTypes.RemoteItemResult, cancellationToken);
 
+    /// <summary>One page of the account's items of one kind, as TorBox lists them (My TorBox browses the whole account, not only Inbound's jobs).</summary>
+    public Task<RemoteItemResult> ItemPageAsync(string kind, int offset, int limit, bool fresh = false, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(kind);
+        return RequestAsync<RemoteItemResult>(MessageTypes.RemoteItemGet,
+            new RemoteItemRequest { Provider = ProviderId, Kind = kind, Offset = Math.Max(0, offset), Limit = limit, Fresh = fresh },
+            MessageTypes.RemoteItemResult, cancellationToken);
+    }
+
+    /// <summary>One item of the account with its files, read past TorBox's cache when <paramref name="fresh"/>.</summary>
+    public Task<RemoteItemResult> ItemAsync(string kind, string itemId, bool fresh = false, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(kind);
+        ArgumentException.ThrowIfNullOrWhiteSpace(itemId);
+        return RequestAsync<RemoteItemResult>(MessageTypes.RemoteItemGet,
+            new RemoteItemRequest { Provider = ProviderId, Kind = kind, ItemId = itemId, Fresh = fresh },
+            MessageTypes.RemoteItemResult, cancellationToken);
+    }
+
+    /// <summary>
+    /// Adds an item already on the account to the Host's downloads, into its default folder: all its files, or the chosen ones. The
+    /// Host answers with the job it made, or with the one that already covers the item and a note.
+    /// </summary>
+    public Task<RemoteAddResultDto> AddItemAsync(string kind, string itemId, IReadOnlyList<string> fileIds, bool all, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(kind);
+        ArgumentException.ThrowIfNullOrWhiteSpace(itemId);
+        ArgumentNullException.ThrowIfNull(fileIds);
+        if (!all && fileIds.Count == 0) throw new ArgumentException("Choose at least one file.", nameof(fileIds));
+        return AddAsync(new RemoteAddRequestDto
+        {
+            Provider = ProviderId, ItemKind = kind, ItemId = itemId, StartMode = "startNow",
+            Selection = all ? "all" : "chosen", FileIds = all ? null : fileIds.ToList(),
+        }, cancellationToken);
+    }
+
+    /// <summary>Deletes an item no job here knows from TorBox for good (TB.F17). Ask the person first.</summary>
+    public Task<RemoteActionResultDto> DeleteItemAsync(string kind, string itemId, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(kind);
+        ArgumentException.ThrowIfNullOrWhiteSpace(itemId);
+        return RequestAsync<RemoteActionResultDto>(MessageTypes.RemoteDeleteRemote,
+            new RemoteDeleteRequest { Provider = ProviderId, Kind = kind, ItemId = itemId, Confirmed = true },
+            MessageTypes.RemoteActionResult, cancellationToken);
+    }
+
     public Task<RemoteFilesResultDto> FilesAsync(Guid jobId, CancellationToken cancellationToken = default) =>
         RequestAsync<RemoteFilesResultDto>(MessageTypes.RemoteFiles, new RemoteJobIdRequest { JobId = jobId },
             MessageTypes.RemoteFilesResult, cancellationToken);

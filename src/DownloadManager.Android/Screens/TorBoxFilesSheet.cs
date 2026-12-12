@@ -1,5 +1,6 @@
 using Android.Views;
 using Android.Widget;
+using DownloadManager.Contracts;
 using DownloadManager.Mobile.TorBox;
 using Google.Android.Material.BottomSheet;
 using Google.Android.Material.Button;
@@ -7,13 +8,17 @@ using Google.Android.Material.Button;
 namespace Inbound.App.Screens;
 
 /// <summary>
-/// The files of one TorBox job. With <c>choose</c> (Get) the person picks files and Add to Downloads hands them to the Host through
-/// remote.select; otherwise it is a read-only list. A dialog, not a fragment, like the folder sheet: turning the phone closes it.
+/// The files of one TorBox card. A job's come from remote.files and Add to Downloads hands the choice to that job (remote.select); an
+/// item of the account that no job here follows (or only a failed one) reads its files with remote.item.get and Add to Downloads adds
+/// the item (remote.add) into the default download folder. Without <c>choose</c> it is a read-only list. A dialog, not a fragment, like
+/// the folder sheet: turning the phone closes it.
 /// </summary>
 internal static class TorBoxFilesSheet
 {
-    public static BottomSheetDialog Show(MainActivity activity, TorBoxClient client, TorBoxRow row, bool choose, Action added)
+    /// <param name="itemRead">The fresher read of the item, for the list to show (its size and stage can have moved on).</param>
+    public static BottomSheetDialog Show(MainActivity activity, TorBoxClient client, TorBoxRow row, bool choose, Action added, Action<RemoteItemDto>? itemRead = null)
     {
+        var byItem = row.FilesByItem;
         var dp = (int d) => Motion.Dp(activity, d);
         var dialog = new BottomSheetDialog(activity);
         var root = new LinearLayout(activity) { Orientation = Orientation.Vertical };
@@ -69,25 +74,31 @@ internal static class TorBoxFilesSheet
             if (tree is null || busy || tree.SelectedCount == 0) return;
             busy = true; add.Enabled = false; add.Text = "Adding…"; error.Visibility = ViewStates.Gone;
             var ids = tree.SelectedFileIds;
-            TorBoxUi.Run(activity, () => client.SelectAsync(row.Id, ids, false), r =>
+            var all = TorBoxItemFiles.AllChosen(tree);
+            var item = row.Item;
+            TorBoxUi.Run(activity, async () => byItem && item is not null
+                ? TorBoxItemFiles.FromAdd(await client.AddItemAsync(item.Kind, item.ItemId, ids, all).ConfigureAwait(false))
+                : TorBoxItemFiles.FromSelect(await client.SelectAsync(row.Id, ids, false).ConfigureAwait(false)), outcome =>
             {
                 busy = false; add.Text = "Add to Downloads";
-                if (r.Ok) { dialog.Dismiss(); added(); return; }
+                if (outcome.Done) { dialog.Dismiss(); added(); return; }
                 Changed();
-                error.Text = TorBoxText.Failure(r.Error); error.Visibility = ViewStates.Visible;
+                error.Text = outcome.Words; error.Visibility = ViewStates.Visible;
             }, words => { busy = false; add.Text = "Add to Downloads"; Changed(); error.Text = words; error.Visibility = ViewStates.Visible; });
         };
 
-        TorBoxUi.Run(activity, () => client.FilesAsync(row.Id), files =>
+        TorBoxUi.Run(activity, async () => byItem && row.Item is { } item
+            ? TorBoxItemFiles.FromItem(await client.ItemAsync(item.Kind, item.ItemId).ConfigureAwait(false))
+            : TorBoxItemFiles.FromJob(await client.FilesAsync(row.Id).ConfigureAwait(false)), read =>
         {
-            if (!files.Ok || files.Pending || files.Files.Count == 0)
+            if (read.Item is { } fresher) itemRead?.Invoke(fresher);
+            if (!read.HasFiles)
             {
-                summary.Text = !files.Ok ? TorBoxText.Failure(files.Error)
-                    : files.Pending ? "TorBox hasn't listed the files yet. Try again in a moment." : "TorBox lists no files for this item.";
+                summary.Text = read.Words;
                 return;
             }
 
-            tree = new TorBoxFileTree(files.Files);
+            tree = new TorBoxFileTree(read.Files);
             TorBoxTreeView.Render(activity, list, tree, !choose, Changed);
             Changed();
         }, words => summary.Text = words);
