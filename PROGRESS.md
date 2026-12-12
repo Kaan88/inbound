@@ -23,6 +23,13 @@ mockups. Found: the Host already serves browsing (`remote.item.get` pages and si
   every card in a LinearLayout (a RecyclerView would scale better).
 - **Unverified:** the Android project was not compiled (no Android SDK on the build machine) and t5 was not compared on a
   real account or the owner's phone, as CLAUDE.md asks before merge.
+- Fable review round 2 (2026-12-12): no code finding above low; the one medium is the gate just above, which code review
+  can't close. Fixed: a Host reconnect also closes an open files sheet or delete question of the old Host's item; an
+  action's error banner clears once a later action goes through. Lows left: switching chips re-inflates cards (carry the
+  card cache across filters), overlapping account reads and a late `remote.list` answer after a reconnect (a load
+  generation counter), offset paging can trim an item shifted by a delete elsewhere until the next refresh, item-only
+  "Fetching" bars don't move until Refresh, an "already in Downloads" wording for a job released from approval. The
+  acceptance matrix has an ANDROID.TB1 line listing the states t5 doesn't draw.
 
 ## Owner checks and decisions; docs brought up to date, 2026-12-12
 

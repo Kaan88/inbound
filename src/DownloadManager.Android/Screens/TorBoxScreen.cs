@@ -108,7 +108,10 @@ internal sealed class TorBoxScreen
         _jobError = null;
         if (reset)
         {
-            // Nothing of the old Host's account stays on show (or can be acted on) while the new one is read.
+            // Nothing of the old Host's account stays on show (or can be acted on) while the new one is read: an open
+            // files sheet or delete question for the old Host's item goes too, so its button can't act on the new one.
+            _dialog?.Dismiss();
+            _dialog = null;
             _catalog.Reset([]);
             _list.Load([]);
             _loaded = false;
@@ -394,6 +397,8 @@ internal sealed class TorBoxScreen
         {
             if (_disposed) return;
             if (!result.Ok) { Fail(TorBoxText.Failure(result.Error)); return; }
+            // An earlier action's failure no longer stands once this one went through.
+            _jobError = null;
             // The Host also pushes the change; this makes the card go even if that push is late.
             if (row.HasJob) _list.Apply(new RemoteChangedDto { Change = "removed", JobId = row.Id });
             if (!listOnly && row.Item is { } item)
