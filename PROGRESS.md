@@ -1,5 +1,18 @@
 # Progress - session handoff
 
+## Desktop window port to markdown-shared-rs: two studies, 2026-12-14 (docs only)
+
+Two read-only studies of replacing the WinUI window with the owner's Rust toolkit markdown-shared-rs (read at `0588e518`); nothing is built and no port is decided.
+- `docs/plans/mdshared-port/` (Sol): Plan A, existing toolkit parts only (20–30 person-weeks), and Plan B, with new toolkit parts (28–42), each with a mockup of every view. Recommendation: a 2–3 week feasibility check, then Plan B.
+- `docs/plans/mdshared-port-antigravity/` (Antigravity, then completed by a Sonnet worker and reviewed by Claude): Alternative B, a redesign with a docked inspector beside the list, a command bar with Ctrl+K, one Add dialog and fixes on the rows. 52-scene mockup `mockup-alt-b.html`; first version 20.5–28.5 person-weeks (23.5–33.0 with separate windows).
+
+Owner decisions, 2026-12-14, recorded in the Alternative B plan and mockup:
+- The TorBox drawer is dropped (My TorBox opens as a full view only). This was the owner's own idea; it replaces the UI.R32 drawer option.
+- Accessibility hardening (Narrator, UIA, the `C8` toolkit work) is deferred to a later phase and is outside the first version's estimate. The basics (names, roles, keyboard focus) stay.
+- Options gets no search box, as with the Android settings search (F06) that was scrapped.
+
+Claude checked the mockup's screenshots (10 scenes, light and dark), the sample data (legitimate items, no personal paths or links) and the toolkit claims against its source. A separate read-only review of porting the C# Host to Rust (Sol, 2026-12-13) advises against a full port; at most a measured pilot of the HTTP engine (4–7 person-weeks). Its report is only in the worker log, not in the repo.
+
 ## Release 0.9.3 published, 2026-12-13
 
 Owner, 2026-12-13: "you can push the tag", then "release it". The first tag build failed (`firefox-updates.json` still named v0.9.2's link; fixed in `e1fc8cef`); the protected tag was moved to that commit after the owner disabled the "Protect release tags" ruleset for it, and it is active again. Tag runs: Windows 49033531798, Linux 49033531777, macOS 49033531819, all green; the draft had 24 files. Notes finished on the draft (summary, the extension line "stays at 0.7.2", Known issues: a repair stops if Inbound closes, Android shows a repairing torrent on a paired PC as completed, plus 0.9.2's two drag limits) and `release-notes-0.9.3.md` replaced with the same text (not in any SHA256SUMS). Published as latest: https://github.com/Kaan88/inbound/releases/tag/v0.9.3. `latest/download/manifest.json` and `hub.txt` answer 0.9.3. Publishing started the Docker image and the Linux/macOS follow-up runs. Afterwards (owner: "yes"): closed #64 as superseded (main has newer versions). Left open because their updates are not on main: #71 (npm group, web-ext 10.9.0), #72 (test SDK 18.13.0), #56 and #57 (Docker dotnet digests); #24 stays held. Issue #65 left open: `check-pins.py` still reports rclone 1.76.1, nfpm 2.49.2 and the Windows and Android 7-Zip 26.04 (kept by the owner); libtorrent and the Docker 7-Zip are current.
