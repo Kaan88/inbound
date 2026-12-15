@@ -1,5 +1,27 @@
 # Progress - session handoff
 
+## 2026-12-16 - Graph, confirmation keys and numbered input
+
+`done36.log`: 747 library + 21 integration + 55 render = 823
+passed, 3 ignored. Separate 150% render: 55 passed, 1 ignored.
+
+G06: late history, all four periods, summary figures, hover times
+and live upload fallback tested. Idle tails stay blue; expanding the
+summary requests a fresh hour even with no running job. Statistics
+visibility gates and outstanding reads are covered by `desktop/polling.rs`.
+
+G09: confirmation arrows stop at edges, modified keys cannot accept
+or arm Delete, and zero targets leave only Cancel. `confirm_acceptance`
+and a correlated bulk-pause reply test cover disk choice and reporting
+one refusal among three, including a duplicate reply.
+
+G12: Smart Add preserves filename tags and date stamps. A malformed
+range remains an unsupported row on explicit paste and is skipped on
+clipboard prefill. Over-limit batches still fail as a whole. Review
+caught loss of valid clipboard neighbors and incorrect handling of
+hyphenated lists. Fixed both and added a mixed clipboard/magnet
+regression; re-review cleared both.
+
 ## 2026-12-15 - Torrent rail, HTTP connections and package consistency
 
 `final35.log`: 742 library + 16 integration + 55 render = 813 passed,

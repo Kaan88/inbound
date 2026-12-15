@@ -38,6 +38,8 @@ checked at 150%. F0.2 remains open pending stable measurements.
 G04/G17/G18: conditional torrent filters, precise HTTP range details
 and shared package calculations tested. Installed segmented transfers
 and child/Back passed; see PROGRESS for remaining acceptance.
+G06/G09/G12: history backfill, guarded confirmation navigation and
+mixed numbered input are covered in the Rust suite; see PROGRESS.
 
 **Checkpoint:** seven fixes in `3b1239ee`. Rust Phase 0 partial:
 real Host transport/Runtime fixture and synthetic restart tests pass.

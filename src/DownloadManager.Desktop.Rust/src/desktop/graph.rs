@@ -660,7 +660,6 @@ impl Graph {
         let dot = |p: &mut Painter<'_>, x: f32, v: f64, color: Rgb| {
             p.rbox(Rect::new(x - 2.5, y_at(v) - 2.5, 5., 5.), 2.5, color);
         };
-        let has_positive_upload = series.iter().any(|&(_, up)| positive(up) > 0.);
         let wave_top = (plot.y - 3.).max(chart.y);
         let wave_bottom = (plot.bottom() + 3.).min(chart.bottom());
         let wave_clip = p.clip(Rect::new(
@@ -669,27 +668,10 @@ impl Graph {
             plot.w,
             (wave_bottom - wave_top).max(0.),
         ));
-        // Recorded zeros for a running torrent are meaningful; paint only
-        // measured runs underneath downloads so coincident idle lines stay blue.
-        if self.live_upload.is_some() && !has_positive_upload {
-            let y = plot.bottom() - inset;
-            let mut start = 0;
-            for run in series.chunk_by(|a, b| a.1.is_finite() == b.1.is_finite()) {
-                if run[0].1.is_finite() {
-                    let x = x_at(start);
-                    if run.len() == 1 {
-                        p.rbox(Rect::new(x - 2.5, y - 2.5, 5., 5.), 2.5, orange);
-                    } else {
-                        let end = x_at(start + run.len() - 1);
-                        p.fill(Rect::new(x, y - 1., end - x, 2.), orange);
-                    }
-                }
-                start += run.len();
-            }
-        }
-        for upload in [false, true] {
-            if upload && !has_positive_upload {
-                break;
+        // Keep coincident idle lines blue even after a positive upload sample.
+        for upload in [true, false] {
+            if upload && self.live_upload.is_none() {
+                continue;
             }
             let color = if upload { orange } else { accent };
             let mut path = Path::new();
@@ -758,6 +740,49 @@ mod graph_render_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn late_open_reuses_the_host_hour_across_periods_and_hovers_the_same_second() {
+        let mut graph = Graph::default();
+        let mut down = vec![0; 3600];
+        let mut up = vec![0; 3600];
+        for (age, rate) in [(3599, 800), (1800, 400), (300, 200), (60, 100), (0, 20)] {
+            down[3599 - age] = rate;
+        }
+        up[3539] = 42;
+        let now = Instant::now();
+        assert!(graph.reply_at(
+            "speed.historyResult",
+            &json!({"jobId":null, "start":"2026-12-15T12:00:01+00:00",
+                    "intervalSeconds":1, "bytesPerSecond":down, "uploadBytesPerSecond":up}),
+            now,
+            false,
+        ));
+        graph.sync_upload(
+            &[json!({"state":"completed","torrent":{"seeding":true,"uploadRate":99}})],
+            graph.host_now(),
+        );
+        let clock = local_clock(list::timestamp("2026-12-15T12:59:00Z").unwrap() as i64).unwrap();
+        let plot = Rect::new(10., 20., 600., 80.);
+        for (period, mean, peak) in [
+            (60, 120. / 61., 100.),
+            (300, 320. / 301., 200.),
+            (1800, 720. / 1801., 400.),
+            (3600, 1520. / 3600., 800.),
+        ] {
+            assert!(graph.action(&format!("graph:{period}")));
+            assert_eq!(summary(graph.visible()), [20., mean, peak, 0.]);
+            assert_eq!(graph.upload_figure(summary(graph.visible())[3]), Some(0.));
+            let (slots, _, series) = graph.series_for(0.);
+            let x = plot.right() - plot.w * 60. / period as f32;
+            let age = hover_age(plot, slots, 0., x);
+            assert_eq!(
+                graph.tooltip(age, series[slots - age]),
+                format!("↓ 100 B/s   ↑ 42 B/s · {clock} · 1 min 00 s ago")
+            );
+            assert!(graph.next_frame_at(now, false).is_none());
+        }
+    }
 
     #[test]
     fn backfill_uses_host_interval_and_hover_wraps_at_midnight() {

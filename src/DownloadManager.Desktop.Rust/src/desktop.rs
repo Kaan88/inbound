@@ -220,12 +220,44 @@ mod tests {
         ui.command("graph:summary");
         assert!(draw(&mut ui).unwrap() > expanded + 50.);
         assert!(ui.history_bounds.is_none());
+        assert!(!ui.history_due());
         ui.command("graph:300");
         ui.command("graph:summary");
+        assert!(
+            ui.history_due(),
+            "expansion requests fresh history even at idle"
+        );
         assert_eq!(draw(&mut ui), Some(expanded));
         ui.command("speed");
         assert_eq!(draw(&mut ui), None);
     }
+    #[test]
+    fn bulk_replies_count_refusals_once_even_out_of_order() {
+        let mut ui = Desktop::default();
+        ui.online = true;
+        for id in ["one", "two", "three"] {
+            ui.pending
+                .insert(id.into(), ("job.pause".into(), Some(id.into())));
+            ui.bulk_pending.insert(id.into());
+        }
+        let reply = |id: &str, ok: bool| {
+            Update::Reply(json!({"type":"job.actionResult","replyTo":id,"payload":{"ok":ok}}))
+        };
+        ui.apply(reply("two", false));
+        ui.apply(reply("two", false));
+        ui.apply(reply("one", true));
+        assert_eq!(ui.refused, 1);
+        assert_eq!(ui.bulk_pending.len(), 1);
+        ui.apply(reply("three", true));
+        assert!(
+            ui.notice.starts_with("1 action was refused"),
+            "{}",
+            ui.notice
+        );
+        assert!(ui.bulk_pending.is_empty());
+        assert_eq!(ui.refused, 0);
+    }
+
     #[test]
     fn remote_activity_before_opening_sites_uses_the_latest_snapshot() {
         let mut ui = Desktop::default();
@@ -623,8 +655,13 @@ impl Desktop {
             }
         }
         if self.bulk_pending.is_empty() && self.refused != 0 {
+            let actions = if self.refused == 1 {
+                "action was"
+            } else {
+                "actions were"
+            };
             self.notice = format!(
-                "{} actions were refused or not sent. Check the affected downloads.",
+                "{} {actions} refused or not sent. Check the affected downloads.",
                 self.refused
             );
             self.refused = 0;
@@ -1741,6 +1778,10 @@ impl Desktop {
         }
         if id == "graph:summary" && self.online && self.graph {
             self.graph_summary = !self.graph_summary;
+            if !self.graph_summary {
+                self.graph_refresh = true;
+                self.refresh_history();
+            }
             return;
         }
         if self.online && self.graph && self.chart.action(id) {

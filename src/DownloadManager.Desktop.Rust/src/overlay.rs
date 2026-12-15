@@ -799,6 +799,14 @@ impl Overlay {
             _ => return None,
         };
         let key = k.name.as_ref()?;
+        // A shortcut must not silently arm the destructive button. Only
+        // Shift+Tab needs a modifier inside a confirmation.
+        if confirmation
+            && *key != Escape
+            && (k.mods.ctrl || k.mods.control || k.mods.alt || (k.mods.shift && *key != Tab))
+        {
+            return None;
+        }
         match key {
             Escape => return Some("cancel".into()),
             Char('k') if k.mods.ctrl && !confirmation && !k.repeat => {
@@ -838,6 +846,7 @@ impl Overlay {
             _ => return None,
         }
         let choices: Vec<_> = match self.kind {
+            Kind::Delete if matches!(self.summary, Some((0, _, _))) => vec![2],
             Kind::Delete if self.completed_only => vec![1, 2],
             Kind::Delete => vec![0, 1, 2],
             kind if kind.confirmation() => vec![1, 2],
@@ -857,6 +866,9 @@ impl Overlay {
         let next = match key {
             Home => 0,
             End => n - 1,
+            // DialogArrowRules: arrows stop at either end; Tab still cycles.
+            Left | Up if confirmation => pos.saturating_sub(1),
+            Right | Down if confirmation => (pos + 1).min(n - 1),
             _ if !self.keyboard
                 && matches!(
                     self.kind,
@@ -1410,7 +1422,10 @@ impl Overlay {
                 format!("Also delete the downloaded files from disk ({amount} so far)"),
             )
         });
-        let (_, name, label) = self.summary.as_ref().unwrap();
+        let (count, name, label) = self.summary.as_ref().unwrap();
+        if *count == 0 {
+            self.focus = 2;
+        }
         let w = r.w;
         let left = r.x + 19.;
         let cy = confirmation_line(r.y + 80.5, p.scale);
@@ -1449,7 +1464,9 @@ impl Overlay {
             );
             return;
         }
-        hit(check, "confirm.toggleFiles");
+        if *count != 0 {
+            hit(check, "confirm.toggleFiles");
+        }
         let box_rect = Rect::new(left + 4., check.cy() - 6.5, 13., 13.);
         if self.focus == 0 {
             focus(p, box_rect, 2., c.popup, c.hi);

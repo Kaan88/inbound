@@ -77,7 +77,13 @@ fn collapsed_upload_shows_live_total_until_a_sample_including_zero_arrives() {
         }
     };
     graph.sync_upload(&jobs, 10.);
+    assert!(graph.reply(
+        "speed.historyResult",
+        &json!({"start":"1970-01-01T00:00:09+00:00", "intervalSeconds":1,
+                "bytesPerSecond":[100,0], "uploadBytesPerSecond":null}),
+    ));
     check(&mut graph, "↑ Now 1 KB/s");
+    assert!(!orange(&render(&mut graph, false), graph.plot));
     graph.sync_upload(&jobs, 11.);
     check(&mut graph, "↑ Now 768 B/s");
     for rate in [512, 0] {
@@ -87,6 +93,27 @@ fn collapsed_upload_shows_live_total_until_a_sample_including_zero_arrives() {
         );
         check(&mut graph, &format!("↑ Now {rate} B/s"));
     }
+}
+
+#[test]
+fn idle_tail_stays_blue_after_upload_activity() {
+    let mut graph = Graph::default();
+    assert!(graph.action("graph:60"));
+    graph.sync_upload(
+        &[json!({"state":"completed","torrent":{"seeding":true}})],
+        0.,
+    );
+    assert!(graph.reply(
+        "speed.historyResult",
+        &json!({"start":"2026-12-15T12:00:00+00:00","intervalSeconds":1,
+                "bytesPerSecond":[0,0,0,0,0,0],"uploadBytesPerSecond":[512,512,0,0,0,0]}),
+    ));
+    let image = render(&mut graph, false);
+    let plot = graph.plot;
+    let tail = Rect::new(plot.right() - 24., plot.bottom() - 3., 20., 4.);
+    assert!(orange(&image, plot));
+    assert!(blue(&image, tail));
+    assert!(!orange(&image, tail));
 }
 
 #[test]

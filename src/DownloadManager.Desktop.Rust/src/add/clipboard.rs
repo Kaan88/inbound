@@ -28,7 +28,11 @@ fn links(text: &str) -> Option<String> {
         if !clipboard_url(input) && !magnet(input) {
             continue;
         }
-        let expanded = inputs::expand_input(input, remaining).ok()?;
+        let expanded = match inputs::expand_input(input, remaining) {
+            Ok(urls) => urls,
+            Err(super::numbered::BAD) => continue,
+            Err(_) => return None,
+        };
         remaining -= expanded.len();
         for url in &expanded {
             bytes = bytes.checked_sub(url.len())?;
@@ -88,6 +92,20 @@ mod tests {
         assert_eq!(add.rows.len(), 3);
         assert_eq!(add.handoff("add.torrent.2"), Some(("torrent-add", magnet)));
         assert!(add.action("add.next").is_none());
+    }
+
+    #[test]
+    fn malformed_clipboard_ranges_do_not_hide_valid_links_or_magnet_handoffs() {
+        let mut add = Add::default();
+        let magnet = "magnet:?xt=urn:btih:abc&dn=sample";
+        add.seed_clipboard(||Some(format!(
+            "https://files.test/[1-]\nhttps://files.test/[part-1,part-2]\nhttps://files.test/[a-b,,c]\n{magnet}"
+        )));
+        assert_eq!(add.rows.len(), 3);
+        assert_eq!(add.rows[0].url, "https://files.test/part-1");
+        assert_eq!(add.rows[1].url, "https://files.test/part-2");
+        assert_eq!(add.handoff("add.torrent.2"), Some(("torrent-add", magnet)));
+        assert!(add.due.is_none());
     }
 
     #[test]

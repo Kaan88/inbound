@@ -341,86 +341,8 @@ impl Default for Add {
     }
 }
 
-// Keep expansion bounded in both count and bytes, even for malicious clipboard input.
-fn expand(line: &str, limit: usize) -> Result<Vec<String>, &'static str> {
-    const BAD: &str = "Invalid range or list";
-    const BIG: &str = "Too many links or too much text";
-    if line.len() > 8192 || limit == 0 || line.matches('[').count() > 32 {
-        return Err(BIG);
-    }
-    let mut rest = line;
-    let mut values = vec![String::new()];
-    // A bracketed IPv6 address isn't a batch expression.
-    if let Some((_, tail)) = line.split_once("://[")
-        && let Some((addr, after)) = tail.split_once(']')
-        && addr.parse::<std::net::Ipv6Addr>().is_ok()
-    {
-        values[0].push_str(&line[..line.len() - after.len()]);
-        rest = after;
-    }
-    while let Some((prefix, tail)) = rest.split_once('[') {
-        let (token, next) = tail.split_once(']').ok_or(BAD)?;
-        if token.contains('[') {
-            return Err(BAD);
-        }
-        let cap = limit / values.len();
-        let mut parts = Vec::new();
-        if token.contains(',') {
-            for item in token.split(',').map(str::trim) {
-                if item.is_empty() {
-                    return Err(BAD);
-                }
-                if parts.len() >= cap {
-                    return Err(BIG);
-                }
-                parts.push(item.to_owned());
-            }
-        } else {
-            let (a, b) = token.split_once('-').ok_or(BAD)?;
-            let (a, b) = (a.trim(), b.trim());
-            if let (Ok(start), Ok(end)) = (a.parse::<u32>(), b.parse::<u32>()) {
-                let width =
-                    if (a.len() > 1 && a.starts_with('0')) || (b.len() > 1 && b.starts_with('0')) {
-                        a.len().max(b.len())
-                    } else {
-                        0
-                    };
-                if start.abs_diff(end) as usize >= cap || width > 32 {
-                    return Err(BIG);
-                }
-                for i in 0..=start.abs_diff(end) {
-                    let n = if start <= end { start + i } else { start - i };
-                    parts.push(format!("{n:0width$}"));
-                }
-            } else if let ([a], [b]) = (a.as_bytes(), b.as_bytes())
-                && a.is_ascii_alphabetic()
-                && b.is_ascii_alphabetic()
-                && a.is_ascii_uppercase() == b.is_ascii_uppercase()
-            {
-                if a.abs_diff(*b) as usize >= cap {
-                    return Err(BIG);
-                }
-                for i in 0..=a.abs_diff(*b) {
-                    parts.push(char::from(if a <= b { *a + i } else { *a - i }).to_string());
-                }
-            } else {
-                return Err(BAD);
-            }
-        }
-        let mut product = Vec::new();
-        for head in values {
-            for part in &parts {
-                product.push(format!("{head}{prefix}{part}"));
-            }
-        }
-        values = product;
-        rest = next;
-    }
-    for value in &mut values {
-        value.push_str(rest);
-    }
-    Ok(values)
-}
+mod numbered;
+use numbered::expand;
 
 // Decode only the key. The signed URL and its values must never be rewritten.
 fn query_key(key: &str) -> Option<String> {
@@ -1082,8 +1004,9 @@ impl Add {
             .enumerate()
             .flat_map(|(index, line)| inputs::extract(line).map(move |input| (index, input)))
         {
-            let urls = match inputs::expand_input(line, LIMIT - self.rows.len()) {
-                Ok(urls) => urls,
+            let (urls, malformed) = match inputs::expand_input(line, LIMIT - self.rows.len()) {
+                Ok(urls) => (urls, false),
+                Err(numbered::BAD) => (vec![line.to_owned()], true),
                 Err(reason) => {
                     self.rows.clear();
                     self.notice = format!("Line {}: {reason} (limit {LIMIT}).", index + 1);
@@ -1110,6 +1033,8 @@ impl Add {
                 let checked =
                     if self.managed.is_some() && (url == BLOCKED || embedded_credentials(&url)) {
                         Err(BLOCKED)
+                    } else if malformed {
+                        Err(numbered::BAD)
                     } else {
                         address(&url)
                     };
