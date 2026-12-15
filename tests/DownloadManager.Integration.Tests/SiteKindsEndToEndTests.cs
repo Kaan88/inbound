@@ -55,14 +55,17 @@ public sealed partial class SiteTransfersEndToEndTests
     }
 
     [SiteTransfersFact]
-    public async Task ConditionalDeviceCreateFailsClosedOnProductionHost()
+    public async Task ConditionalDeviceCreateFailsClosedForWebDavOnProductionHost()
     {
-        var commands = Open();
-        var status = await Call<SitesStatusDto>(commands, SitesMessageTypes.SetEnabled,
-            new SitesSetEnabledRequest { Enabled = true, OwnRclonePath = Rclone });
-        Assert.True(status.Enabled);
+        var port = StartServer(slow: false, "webdav", []);
+        var (commands, site) = await SaveKindAsync(new SiteSaveRequest
+            { Name = "DAV", Kind = SiteKinds.WebDav, Url = $"http://127.0.0.1:{port}/" }, uploadProbe: false);
+        var browse = await Call<SiteBrowseResultDto>(commands, SitesMessageTypes.Browse,
+            new SiteBrowseRequest { Id = site.Id, Path = "/pub" });
+        Assert.True(browse.Ok, browse.Message);
+        Assert.Null(browse.DeviceCreateLimitBytes);
         var result = await Call<SiteDeviceStreamDto>(commands, SitesMessageTypes.DeviceCreateOpen,
-            new SiteDeviceOpenRequest { Listing = "confirmed", Size = 3 });
+            new SiteDeviceOpenRequest { Id = site.Id, Folder = "/pub", Name = "refused.txt", Listing = browse.Listing, Size = 3 });
         Assert.False(result.Ok);
         Assert.Null(result.StreamId);
         Assert.Contains("does not support", result.Message);

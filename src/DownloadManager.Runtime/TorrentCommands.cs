@@ -142,7 +142,25 @@ public sealed partial class DownloadManagerService
     public async Task<TorrentInspectResult> InspectTorrentAsync(TorrentInspectRequest request, CancellationToken cancellationToken = default, CallerScope? caller = null)
     {
         if (TorrentsRefusal() is { } refused) return new TorrentInspectResult { Error = refused };
-        var (input, error) = request.FromJobId is { } fromJob
+        if (caller is null && OperatingSystem.IsWindows() && request.FromJobId is { } source)
+        {
+            string? path;
+            lock (_sync) path = _jobs.GetValueOrDefault(source)?.Job.FinalFilePath;
+            if (path is not null)
+            {
+                var result = await WithProviderSourceAsync<TorrentInspectResult>(source, path, null,
+                    (bytes, proof) => InspectTorrentCoreAsync(request, cancellationToken, caller, bytes, proof),
+                    _ => false, (_, _) => { }, error => new() { Error = error }, cancellationToken).ConfigureAwait(false);
+                if (result.Ok) return result;
+            }
+        }
+        return await InspectTorrentCoreAsync(request, cancellationToken, caller).ConfigureAwait(false);
+    }
+
+    private async Task<TorrentInspectResult> InspectTorrentCoreAsync(TorrentInspectRequest request, CancellationToken cancellationToken,
+        CallerScope? caller, byte[]? sourceBytes = null, string? proof = null)
+    {
+        var (input, error) = sourceBytes is not null ? TorrentFromBytes(sourceBytes) : request.FromJobId is { } fromJob
             ? await ReadTorrentFileJobAsync(fromJob, caller, cancellationToken).ConfigureAwait(false)
             : string.IsNullOrWhiteSpace(request.Data)
                 ? await ReadTorrentInputAsync(request.Input, caller, cancellationToken).ConfigureAwait(false)
@@ -162,6 +180,7 @@ public sealed partial class DownloadManagerService
             free = await FreeBytesAtAsync(destination, cancellationToken).ConfigureAwait(false);
         return new TorrentInspectResult
         {
+            SourceToken = proof,
             Ok = true,
             Kind = input.Kind,
             InfoHash = input.InfoHash,
@@ -216,21 +235,42 @@ public sealed partial class DownloadManagerService
 
     public async Task<TorrentAddResult> AddTorrentAsync(TorrentAddRequest request, CancellationToken cancellationToken = default, CallerScope? caller = null)
     {
+        if (request.ExpectedSourceHash is not null || request.SourceToken is not null)
+        {
+            const string changed = "The source download changed. Inspect it again before adding it.";
+            if (caller is not null || request.FromJobId is not { } source || request.SourceToken is not { Length: 64 } proof
+                || string.IsNullOrWhiteSpace(request.ExpectedSourceHash))
+                return new() { Error = changed };
+            string? path;
+            lock (_sync) path = _jobs.GetValueOrDefault(source)?.Job.FinalFilePath;
+            if (path is null) return new() { Error = changed };
+            bool Listed(TorrentAddResult added)
+            {
+                lock (_sync)
+                    return added.Ok && added.Job is not null && FindTorrentJobLocked(request.ExpectedSourceHash)?.Job.Id == added.Job.Id;
+            }
+            return await WithProviderSourceAsync<TorrentAddResult>(source, path, proof,
+                (bytes, _) => AddTorrentCoreAsync(request, cancellationToken, null, bytes),
+                Listed, (added, removed) => added.SourceRemoved = removed ? true : null,
+                error => new() { Error = error }, cancellationToken).ConfigureAwait(false);
+        }
         var result = await AddTorrentCoreAsync(request, cancellationToken, caller).ConfigureAwait(false);
         // T10: added from a finished .torrent download, new or already in the list: that download and its file go.
         if (request.FromJobId is { } fromJob && result.Ok) await RemoveTorrentFileJobAsync(fromJob, caller).ConfigureAwait(false);
         return result;
     }
 
-    private async Task<TorrentAddResult> AddTorrentCoreAsync(TorrentAddRequest request, CancellationToken cancellationToken, CallerScope? caller)
+    private async Task<TorrentAddResult> AddTorrentCoreAsync(TorrentAddRequest request, CancellationToken cancellationToken, CallerScope? caller, byte[]? sourceBytes = null)
     {
         if (TorrentsRefusal() is { } refused) return new TorrentAddResult { Error = refused };
-        var (input, error) = request.FromJobId is { } fromJob
+        var (input, error) = sourceBytes is not null ? TorrentFromBytes(sourceBytes) : request.FromJobId is { } fromJob
             ? await ReadTorrentFileJobAsync(fromJob, caller, cancellationToken).ConfigureAwait(false)
             : string.IsNullOrWhiteSpace(request.Data)
                 ? await ReadTorrentInputAsync(request.Input, caller, cancellationToken).ConfigureAwait(false)
                 : ReadTorrentData(request.Data);
         if (input is null) return new TorrentAddResult { Error = error };
+        if (request.ExpectedSourceHash is { } reviewed && !string.Equals(reviewed, input.InfoHash, StringComparison.OrdinalIgnoreCase))
+            return new() { Error = "The inspected torrent changed. Review the file again." };
         if (caller is not null && await DescribeTorrentAddressesAsync(input, cancellationToken).ConfigureAwait(false) is { } local)
             return new TorrentAddResult { Error = local };
         lock (_sync)

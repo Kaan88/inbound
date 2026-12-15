@@ -366,6 +366,7 @@ public sealed class SitesSetEnabledRequest
 /// <summary>A saved site as clients see it: never a secret, only whether one is stored.</summary>
 public sealed class SiteDto
 {
+    public string Revision { get; set; } = "";
     public int? DeviceCreateLimitBytes { get; set; }
     public bool? DeviceReadListingGuard { get; set; }
     /// <summary>Changes on explicit sign-in, not automatic token renewal.</summary>
@@ -503,6 +504,8 @@ public sealed class SiteRememberRequest
 /// <summary>SITES.13, <c>sites.preview</c>.</summary>
 public sealed class SitePreviewRequest
 {
+    public string? ExpectedRevision { get; set; }
+    public string? Listing { get; set; }
     public string Id { get; set; } = "";
 
     /// <summary>The file on the server, absolute.</summary>
@@ -779,6 +782,7 @@ public sealed class SiteSignInResultDto
 
 public sealed class SiteIdRequest
 {
+    public string? ExpectedRevision { get; set; }
     /// <summary>Optional ownership check for sites.signInCancel.</summary>
     public string? SessionId { get; set; }
     public string Id { get; set; } = "";
@@ -857,6 +861,7 @@ public sealed class SiteProbeResultDto
 
 public sealed class SiteTrustRequest
 {
+    public string? ExpectedRevision { get; set; }
     public string Id { get; set; } = "";
     public string? ExpectedHost { get; set; }
     public int? ExpectedPort { get; set; }
@@ -1173,6 +1178,7 @@ public sealed class SiteRenameRequest
 /// <summary><c>sites.count</c> and <c>sites.delete</c>: items of one folder by name.</summary>
 public sealed class SiteChangeRequest
 {
+    public string? ExpectedRevision { get; set; }
     public const string DeleteFilesCapability = "sitesDeleteFiles";
     /// <summary>Files-only deletion requires the token of the folder that was shown to the user.</summary>
     public string? Listing { get; set; }

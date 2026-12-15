@@ -7,6 +7,27 @@ page gives the framing rules, the remote provider messages and the archive messa
 
 ## Reviewed removals
 
+Three additional guards are negotiated separately. A client relying on one
+must refuse the operation if the Host does not advertise it.
+
+- `remoteRemovalGuard`: linked `remote.deleteRemote` includes `jobId`,
+  `confirmed:true`, `expectedItemKind`, `expectedItemId` and `dequeueOnly`.
+  Only an empty expected ID with `dequeueOnly:true` permits dequeue. A
+  changed job cannot authorize provider deletion or subsequent list cleanup.
+- `torrentSourceGuard`: for a local Windows `torrent.inspect` with `fromJobId`,
+  retain the returned `sourceToken` and `infoHash`. Send both as `sourceToken`
+  and `expectedSourceHash` on `torrent.add` with the same `fromJobId`, including
+  `onlyIfListed`. The Host checks the opened file's identity and complete bytes
+  against the proof and adds from those bytes. Only `sourceRemoved:true`
+  confirms cleanup; a successful add alone does not. Never retry an uncertain add.
+- `sitesReviewGuard`: send `expectedRevision` from the reviewed site's
+  `revision` on `sites.remove`, `sites.close`, `sites.trust`,
+  `sites.trustSftpEndpoint`, `sites.preview`, `sites.count`, `sites.delete`
+  and `sites.deleteFiles`. The last four also take the reviewed folder's
+  `listing`. The Host checks unambiguous names and types; a file that became
+  a directory cannot authorize recursive deletion. These checks do not lock
+  the remote filesystem or freeze descendants of a reviewed directory.
+
 With `removeSelectionGuard`, send `job.remove` with `jobIds` and an
 `expectedJobs` array containing exactly one `{jobId,fileName,finalFilePath}`
 per reviewed ID. `completedOnly:true` requires `deleteFile:false` and
@@ -1031,7 +1052,7 @@ registered. Kinds are `torrents`, `webdl` and `usenet`.
 | `remote.startQueued` | `jobId` | `remote.actionResult` |
 | `remote.archivePassword` | `jobId`, `password` | `remote.actionResult` |
 | `remote.container.preview` | `path` | `remote.container.previewResult` |
-| `remote.container.add` | `previewId`, `entryIds`, `destination?`, `queueId?`, `startMode?`, `approveUncached?` | `remote.container.addResult` |
+| `remote.container.add` | `previewId`, `entryIds`, `destination?`, `queueId?`, `startMode?`, `approveUncached?`, `keepAsOnePackage?` | `remote.container.addResult` |
 | `remote.container.sendToJd` | `path` | `remote.container.sendResult` |
 
 **`remote.account.*`** replies carry `accounts`: `provider`, `providerName`, `capabilities`, `itemKinds`,
@@ -1206,6 +1227,10 @@ download; nothing from a container is ever requested directly. A link naming a f
 refused, and so is a direct link holding an account key.
 
 **`remote.container.add`** adds the chosen entries one at a time, each through the same path as `remote.add`.
+When the preview offers `canCombinePackages`, `keepAsOnePackage:true` gives new jobs
+one shared list group while retaining original destination subfolders. Otherwise
+the original groups are preserved. Combining is refused across groups with
+archive passwords. The first submission fixes grouping for that preview.
 So the cache check, the approval of uncached items, the spacing between creations and the dedupe all apply,
 and adding only saves the intent. `outcomes` has one line per entry: `entryId`, `ok`, `error`, `note`,
 `existing`, `inputKind`, `jobId` and `job`. The reply's `ok` means at least one was added. An expired or unknown

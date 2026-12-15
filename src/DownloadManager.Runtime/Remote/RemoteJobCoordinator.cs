@@ -1358,7 +1358,10 @@ public sealed partial class RemoteJobCoordinator : IAsyncDisposable
     /// as they are: removing it from the provider is <see cref="RemoveRemoteItemAsync"/>, and local
     /// downloads have their own controls.
     /// </summary>
-    public async Task<RemoteActionResult> RemoveAsync(Guid id, CancellationToken cancellationToken = default)
+    public Task<RemoteActionResult> RemoveAsync(Guid id, CancellationToken cancellationToken = default)
+        => RemoveIfCurrentAsync(id, null, cancellationToken);
+
+    private async Task<RemoteActionResult> RemoveIfCurrentAsync(Guid id, Func<RemoteJobRecord, bool>? matches, CancellationToken cancellationToken)
     {
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
@@ -1370,6 +1373,8 @@ public sealed partial class RemoteJobCoordinator : IAsyncDisposable
                 return new RemoteActionResult(false, "That item is not on the list.");
             }
 
+            if (matches is not null && !matches(record))
+                return new RemoteActionResult(false, "The provider operation finished, but the job changed and was kept. Refresh the list.");
             if (record.State == RemoteJobState.Submitting)
             {
                 // The request is out. Forgetting the job now would leave whatever it makes on the
@@ -1407,7 +1412,11 @@ public sealed partial class RemoteJobCoordinator : IAsyncDisposable
     /// Deletes the item from the provider. Only for an explicit, confirmed choice of this job's item
     /// by the user. Nothing else in this class calls it, and pausing or cancelling downloads never does.
     /// </summary>
-    public async Task<RemoteActionResult> RemoveRemoteItemAsync(Guid id, bool confirmed, CancellationToken cancellationToken = default)
+    public Task<RemoteActionResult> RemoveRemoteItemAsync(Guid id, bool confirmed, CancellationToken cancellationToken = default)
+        => RemoveReviewedItemAsync(id, confirmed, null, null, cancellationToken);
+
+    internal async Task<RemoteActionResult> RemoveReviewedItemAsync(Guid id, bool confirmed,
+        RemoteItemKind? expectedKind, string? expectedId, CancellationToken cancellationToken)
     {
         if (!confirmed)
         {
@@ -1420,6 +1429,10 @@ public sealed partial class RemoteJobCoordinator : IAsyncDisposable
             return new RemoteActionResult(false, "That item is not on the list.");
         }
 
+        // Use the same immutable snapshot for comparison and for the provider call.
+        // An empty expected ID authorizes queue removal only, never item deletion.
+        if (expectedKind is not null && (view.Kind != expectedKind || view.ItemId != (expectedId == "" ? null : expectedId)))
+            return new RemoteActionResult(false, "The provider item changed. Review it again before removing it.");
         var entry = _providers.Find(view.Provider);
         if (entry?.Remover is not { } remover)
         {
@@ -1451,7 +1464,8 @@ public sealed partial class RemoteJobCoordinator : IAsyncDisposable
         }
 
         // The item is gone now, so a client leaving can't be allowed to keep the job on the list.
-        return await RemoveAsync(id, CancellationToken.None).ConfigureAwait(false);
+        return await RemoveIfCurrentAsync(id, current => current.Provider == view.Provider && current.Kind == view.Kind
+            && current.ItemId == itemId, CancellationToken.None).ConfigureAwait(false);
     }
 
     /// <summary>TB.F17: the job that holds this item of the account, if one does.</summary>
@@ -1471,7 +1485,7 @@ public sealed partial class RemoteJobCoordinator : IAsyncDisposable
 
         if (FindByItem(item.Provider, item.Kind, item.ItemId) is { } holder)
         {
-            return await RemoveRemoteItemAsync(holder.Id, confirmed, cancellationToken).ConfigureAwait(false);
+            return await RemoveReviewedItemAsync(holder.Id, confirmed, item.Kind, item.ItemId, cancellationToken).ConfigureAwait(false);
         }
 
         var entry = _providers.Find(item.Provider);
@@ -1553,7 +1567,9 @@ public sealed partial class RemoteJobCoordinator : IAsyncDisposable
 
         if (action == RemoteQueueAction.Remove)
         {
-            return await RemoveAsync(id, CancellationToken.None).ConfigureAwait(false);
+            return await RemoveIfCurrentAsync(id, current => current.Provider == record.Provider && current.Kind == record.Kind
+                && current.PredictedHash == record.PredictedHash && current is { State: RemoteJobState.Waiting, Stage: RemoteStage.Queued, ItemId: null },
+                CancellationToken.None).ConfigureAwait(false);
         }
 
         _log?.Invoke($"Remote job {id:N}: started from the {name} queue at the user's request.");

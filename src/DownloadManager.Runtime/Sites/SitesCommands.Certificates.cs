@@ -105,6 +105,8 @@ public sealed partial class SitesCommands
             // Read again under the gate: the site may have been edited while the certificate was read.
             if (await _sites.GetAsync(site.Id, cancellationToken).ConfigureAwait(false) is not { } current)
                 return Fail("That remote no longer exists.");
+            if (request.ExpectedRevision is { } expected && current.Revision.ToString("N") != expected)
+                return Fail("The remote changed. Review its certificates again.");
             if (current.Host != site.Host || current.Port != site.Port || current.Tls != site.Tls)
                 return Fail("The remote's server changed while its certificate was read. Test it again.");
             List<SiteCertificateRecord> list = added is null ? [] :
@@ -116,7 +118,7 @@ public sealed partial class SitesCommands
             saved = current with { TrustedCertificates = list, ModifiedAt = DateTimeOffset.UtcNow };
             try
             {
-                await _sites.SaveAsync(saved, cancellationToken).ConfigureAwait(false);
+                saved = await _sites.SaveAsync(saved, cancellationToken).ConfigureAwait(false);
             }
             catch (SiteStoreException e)
             {

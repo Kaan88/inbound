@@ -611,6 +611,72 @@ public sealed partial class RuntimeServiceTests
     }
 
     [Fact]
+    public async Task CombiningPackagesWithoutPasswordsKeepsTheirFoldersInOneDownloadGroup()
+    {
+        await using var rig = await ContainerRig.CreateAsync(_server);
+        var (one, oneFile) = rig.OnAccount("first.bin");
+        var (two, twoFile) = rig.OnAccount("second.bin");
+        var path = rig.Write("combined.ccf", MixedCcf(
+            ContainerFixtures.PackageXml("First", null, null, ContainerFixtures.DownloadXml(one)),
+            ContainerFixtures.PackageXml("Second", null, null, ContainerFixtures.DownloadXml(two))));
+
+        var preview = await rig.PreviewAsync(path);
+        Assert.True(preview.Ok, preview.Error);
+        Assert.Equal(2, preview.Packages.Count);
+        Assert.True(preview.CanCombinePackages);
+
+        var added = await rig.Commands.ContainerAddAsync(new RemoteContainerAddRequest
+        {
+            PreviewId = preview.PreviewId!.Value,
+            EntryIds = [1, 2],
+            Destination = rig.Remote.Destination,
+            KeepAsOnePackage = true,
+        });
+        Assert.True(added.Ok, added.Error);
+        Assert.Equal(2, added.Outcomes.Count);
+        Assert.All(added.Outcomes, outcome => Assert.True(outcome.Ok, outcome.Error));
+
+        await rig.Remote.RunAsync();
+        var group = Assert.Single(rig.Remote.Ctx.Service.GetDownloadGroups());
+        Assert.Equal(2, group.JobIds.Count);
+        Assert.All(rig.Remote.Jobs.List(), job => Assert.Equal(group.Id, job.PackageId));
+        await rig.Remote.AssertCompletedAsync(oneFile, "First", "first.bin");
+        await rig.Remote.AssertCompletedAsync(twoFile, "Second", "second.bin");
+    }
+
+    [Fact]
+    public async Task PackagesWithDifferentArchivePasswordsRefuseCombinationBeforeAddingAnyJob()
+    {
+        await using var rig = await ContainerRig.CreateAsync(_server);
+        var (one, _) = rig.OnAccount("first.rar");
+        var (two, _) = rig.OnAccount("second.rar");
+        var path = rig.Write("separate.ccf", MixedCcf(
+            ContainerFixtures.PackageXml("First", ContainerPassword, null, ContainerFixtures.DownloadXml(one)),
+            ContainerFixtures.PackageXml("Second", "Invented-Second-Pw", null, ContainerFixtures.DownloadXml(two))));
+
+        var preview = await rig.PreviewAsync(path);
+        Assert.True(preview.Ok, preview.Error);
+        Assert.Equal(2, preview.Packages.Count);
+        Assert.All(preview.Packages, package => Assert.True(package.HasArchivePassword));
+        Assert.True(Entry(preview, 1).CanAdd);
+        Assert.True(Entry(preview, 2).CanAdd);
+        Assert.False(preview.CanCombinePackages);
+
+        var refused = await rig.Commands.ContainerAddAsync(new RemoteContainerAddRequest
+        {
+            PreviewId = preview.PreviewId!.Value,
+            EntryIds = [1, 2],
+            Destination = rig.Remote.Destination,
+            KeepAsOnePackage = true,
+        });
+        Assert.False(refused.Ok);
+        Assert.False(string.IsNullOrWhiteSpace(refused.Error));
+        Assert.Empty(rig.Remote.Jobs.List());
+        Assert.Empty(rig.Remote.Children());
+        Assert.Empty(rig.Mock.Submissions);
+    }
+
+    [Fact]
     public async Task LinksInNoPackageMeetInTheDestinationAndAnItemWithManyFilesKeepsItsFolders()
     {
         await using var rig = await ContainerRig.CreateAsync(_server);

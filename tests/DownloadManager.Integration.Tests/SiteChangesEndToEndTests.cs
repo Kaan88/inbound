@@ -72,6 +72,83 @@ public sealed partial class SiteTransfersEndToEndTests
     }
 
     [SiteTransfersFact]
+    public async Task PreviewCountAndDeleteCheckTheRevisionAndListingIndependently()
+    {
+        var port = StartServer(slow: false);
+        var (commands, siteId) = await OpenSiteAsync(port);
+        var before = Assert.Single((await Call<SitesListDto>(commands, SitesMessageTypes.ListRequest, new { })).Sites);
+        var edited = await Call<SiteResultDto>(commands, SitesMessageTypes.Save, new SiteSaveRequest
+        {
+            Id = siteId, Name = "Updated", Kind = SiteKinds.Sftp, Host = "127.0.0.1", Port = port,
+            User = User, Password = Password, RemoteFolder = "/pub"
+        });
+        Assert.True(edited.Ok, edited.Message);
+        var revision = edited.Site!.Revision;
+        Assert.False(string.IsNullOrWhiteSpace(before.Revision));
+        Assert.False(string.IsNullOrWhiteSpace(revision));
+        Assert.NotEqual(before.Revision, revision);
+
+        async Task CheckReview(string? expectedRevision, string folder, bool valid)
+        {
+            var page = await Call<SiteBrowseResultDto>(commands, SitesMessageTypes.Browse,
+                new SiteBrowseRequest { Id = siteId, Path = folder });
+            Assert.True(page.Ok, page.Message);
+            Assert.False(string.IsNullOrWhiteSpace(page.Listing));
+            var preview = await Call<SitePreviewDto>(commands, SitesMessageTypes.Preview, new SitePreviewRequest
+            {
+                Id = siteId, Path = "/pub/readme.txt", Listing = page.Listing, ExpectedRevision = expectedRevision
+            });
+            Assert.Equal(valid, preview.Ok);
+            if (valid) Assert.Equal("read me"u8.ToArray(), preview.Data);
+            else Assert.Null(preview.Data);
+
+            var request = new SiteChangeRequest
+            {
+                Id = siteId, Path = "/pub", Listing = page.Listing, ExpectedRevision = expectedRevision,
+                Items = [new() { Name = "readme.txt" }]
+            };
+            var count = await Call<SiteCountResultDto>(commands, SitesMessageTypes.Count, request);
+            Assert.Equal(valid, count.Ok);
+            if (valid) Assert.Equal(1, count.Files);
+            var deleted = await Call<SiteChangeResultDto>(commands, SitesMessageTypes.Delete, request);
+            Assert.Equal(valid, deleted.Ok);
+            Assert.Equal(!valid, File.Exists(Path.Combine(Served, "pub", "readme.txt")));
+        }
+
+        await CheckReview(before.Revision, "/pub", false);
+        await CheckReview(revision, "/pub/docs", false);
+        await CheckReview(revision, "/pub", true);
+    }
+
+    [SiteTransfersFact]
+    public async Task ReviewedDeleteCannotPurgeAFolderThatReplacedACountedFile()
+    {
+        var (commands, siteId) = await OpenSiteAsync(StartServer(slow: false));
+        var site = Assert.Single((await Call<SitesListDto>(commands, SitesMessageTypes.ListRequest, new { })).Sites);
+        var page = await Call<SiteBrowseResultDto>(commands, SitesMessageTypes.Browse,
+            new SiteBrowseRequest { Id = siteId, Path = "/pub" });
+        Assert.True(page.Ok, page.Message);
+        Assert.False(Assert.Single(page.Items, item => item.Name == "readme.txt").IsFolder);
+        var request = new SiteChangeRequest
+        {
+            Id = siteId, Path = "/pub", ExpectedRevision = site.Revision, Listing = page.Listing,
+            Items = [new() { Name = "readme.txt", IsFolder = false }]
+        };
+        var count = await Call<SiteCountResultDto>(commands, SitesMessageTypes.Count, request);
+        Assert.True(count.Ok, count.Message);
+        Assert.Equal(1, count.Files);
+
+        var path = Path.Combine(Served, "pub", "readme.txt");
+        File.Delete(path);
+        Directory.CreateDirectory(path);
+        var child = Path.Combine(path, "keep.txt");
+        await File.WriteAllTextAsync(child, "not reviewed");
+        var deleted = await Call<SiteChangeResultDto>(commands, SitesMessageTypes.Delete, request);
+        Assert.False(deleted.Ok);
+        Assert.Equal("not reviewed", await File.ReadAllTextAsync(child));
+    }
+
+    [SiteTransfersFact]
     public async Task FileOnlyDeleteLeavesAFolderAndItsContentsAlone()
     {
         var (commands, siteId) = await OpenSiteAsync(StartServer(slow: false));

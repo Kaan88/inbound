@@ -405,6 +405,105 @@ public sealed partial class HostCommandDispatcherTests
     }
 
     [Fact]
+    public async Task Adding_the_reviewed_torrent_reports_that_the_source_was_removed()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var service = await TorrentServiceAsync();
+        var (bytes, hash) = SingleFileTorrent("ubuntu.iso", 40_000);
+        var server = await TorrentFileServerAsync(bytes);
+        var done = await DownloadFromBrowserAsync(service, server, "", "ubuntu.torrent", TorrentFileRule.ContentType);
+        var dispatcher = Dispatcher(service);
+        var session = Session();
+        var inspected = (await AskAsync(dispatcher, session, TorrentMessageTypes.Inspect, new TorrentInspectRequest { FromJobId = done.Id }))
+            .GetPayload<TorrentInspectResult>();
+        Assert.True(inspected.Ok, inspected.Error);
+        Assert.Equal(hash, inspected.InfoHash);
+        Assert.False(string.IsNullOrWhiteSpace(inspected.SourceToken));
+
+        var added = (await AskAsync(dispatcher, session, TorrentMessageTypes.Add, new TorrentAddRequest
+        {
+            FromJobId = done.Id, ExpectedSourceHash = inspected.InfoHash, SourceToken = inspected.SourceToken, StartMode = "later",
+        })).GetPayload<TorrentAddResult>();
+        Assert.True(added.Ok, added.Error);
+        Assert.True(added.SourceRemoved);
+        Assert.Equal(hash, added.Job!.Torrent!.InfoHash);
+        Assert.Null(service.GetJob(done.Id));
+        Assert.False(File.Exists(done.FinalFilePath));
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task A_changed_torrent_after_inspection_is_neither_added_nor_removed_as_a_listed_copy(bool onlyIfListed, bool identicalCopy)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var service = await TorrentServiceAsync();
+        var (bytes, hash) = SingleFileTorrent("ubuntu.iso", 40_000);
+        var (replacement, replacementHash) = identicalCopy ? (bytes, hash) : SingleFileTorrent("debian.iso", 40_000);
+        var server = await TorrentFileServerAsync(bytes);
+        var done = await DownloadFromBrowserAsync(service, server, "", "ubuntu.torrent", TorrentFileRule.ContentType);
+        var dispatcher = Dispatcher(service);
+        var session = Session();
+        var inspected = (await AskAsync(dispatcher, session, TorrentMessageTypes.Inspect, new TorrentInspectRequest { FromJobId = done.Id }))
+            .GetPayload<TorrentInspectResult>();
+        Assert.True(inspected.Ok, inspected.Error);
+        Assert.Equal(hash, inspected.InfoHash);
+        Assert.False(string.IsNullOrWhiteSpace(inspected.SourceToken));
+
+        if (onlyIfListed)
+        {
+            // Without the source guard, the replacement would qualify for duplicate cleanup.
+            var listed = (await AskAsync(dispatcher, session, TorrentMessageTypes.Add, new TorrentAddRequest
+            {
+                Data = Convert.ToBase64String(replacement), StartMode = "later",
+            })).GetPayload<TorrentAddResult>();
+            Assert.True(listed.Ok, listed.Error);
+            Assert.Equal(replacementHash, listed.Job!.Torrent!.InfoHash);
+        }
+
+        var path = done.FinalFilePath;
+        var modified = File.GetLastWriteTimeUtc(path);
+        if (identicalCopy)
+        {
+            File.Copy(path, path + ".copy");
+            File.Move(path + ".copy", path, overwrite: true);
+        }
+        else
+        {
+            await File.WriteAllBytesAsync(path, replacement);
+        }
+        File.SetLastWriteTimeUtc(path, modified);
+        var refused = (await AskAsync(dispatcher, session, TorrentMessageTypes.Add, new TorrentAddRequest
+        {
+            FromJobId = done.Id, ExpectedSourceHash = inspected.InfoHash, SourceToken = inspected.SourceToken,
+            OnlyIfListed = onlyIfListed, StartMode = "later",
+        })).GetPayload<TorrentAddResult>();
+        Assert.False(refused.Ok);
+        if (!identicalCopy)
+        {
+            // A current token must not override the hash the user reviewed.
+            var current = (await AskAsync(dispatcher, session, TorrentMessageTypes.Inspect, new TorrentInspectRequest { FromJobId = done.Id }))
+                .GetPayload<TorrentInspectResult>();
+            Assert.True(current.Ok, current.Error);
+            Assert.Equal(replacementHash, current.InfoHash);
+            Assert.False(string.IsNullOrWhiteSpace(current.SourceToken));
+            var mismatch = (await AskAsync(dispatcher, session, TorrentMessageTypes.Add, new TorrentAddRequest
+            {
+                FromJobId = done.Id, ExpectedSourceHash = inspected.InfoHash, SourceToken = current.SourceToken,
+                OnlyIfListed = onlyIfListed, StartMode = "later",
+            })).GetPayload<TorrentAddResult>();
+            Assert.False(mismatch.Ok);
+        }
+        Assert.NotNull(service.GetJob(done.Id));
+        Assert.Equal(replacement, await File.ReadAllBytesAsync(done.FinalFilePath));
+        var torrents = service.GetSnapshot().Jobs.Where(job => job.Torrent is not null);
+        if (onlyIfListed) Assert.Equal(replacementHash, Assert.Single(torrents).Torrent!.InfoHash);
+        else Assert.Empty(torrents);
+    }
+
+    [Fact]
     public async Task A_torrent_already_in_the_list_removes_the_copy_and_shows_the_existing_one()
     {
         var service = await TorrentServiceAsync();

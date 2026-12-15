@@ -485,6 +485,40 @@ public sealed class SitesCommandsTests : IAsyncLifetime
         Assert.Equal(SitePreviewKinds.Text, svg.Kind); // shown as text, never drawn
     }
 
+    [Theory]
+    [InlineData(SitesMessageTypes.Remove)]
+    [InlineData(SitesMessageTypes.Close)]
+    public async Task RemovingOrClosingRequiresTheReviewedRevisionWhenSupplied(string action)
+    {
+        var commands = Open();
+        await On(commands);
+        var temporary = action == SitesMessageTypes.Close;
+        var original = temporary
+            ? await Call<SiteResultDto>(commands, SitesMessageTypes.OpenOnce, new SiteOpenOnceRequest { Address = "ftp://me@files.example.org/pub" })
+            : await Call<SiteResultDto>(commands, SitesMessageTypes.Save, Site());
+        Assert.True(original.Ok, original.Message);
+        var site = original.Site!;
+        Assert.False(string.IsNullOrWhiteSpace(site.Revision));
+
+        var edit = temporary
+            ? await Call<SiteResultDto>(commands, SitesMessageTypes.OpenOnce, new SiteOpenOnceRequest { Id = site.Id, Password = Secret })
+            : await Call<SiteResultDto>(commands, SitesMessageTypes.Save, Site(site.Id, host: "other.example"));
+        Assert.True(edit.Ok, edit.Message);
+        var reviewed = Assert.Single((await Call<SitesListDto>(commands, SitesMessageTypes.ListRequest)).Sites);
+        Assert.Equal(site.Id, reviewed.Id);
+        Assert.False(string.IsNullOrWhiteSpace(reviewed.Revision));
+        Assert.NotEqual(site.Revision, reviewed.Revision);
+        Assert.Equal(edit.Site!.Revision, reviewed.Revision);
+
+        var request = new SiteIdRequest { Id = site.Id, ExpectedRevision = site.Revision };
+        Assert.False((await Call<SiteResultDto>(commands, action, request)).Ok);
+        Assert.Equal(reviewed.Revision, Assert.Single((await Call<SitesListDto>(commands, SitesMessageTypes.ListRequest)).Sites).Revision);
+        request.ExpectedRevision = reviewed.Revision;
+        var accepted = await Call<SiteResultDto>(commands, action, request);
+        Assert.True(accepted.Ok, accepted.Message);
+        Assert.Empty((await Call<SitesListDto>(commands, SitesMessageTypes.ListRequest)).Sites);
+    }
+
     [Fact]
     public async Task ARemovedSiteIsGoneAndRemovingItAgainIsRefused()
     {

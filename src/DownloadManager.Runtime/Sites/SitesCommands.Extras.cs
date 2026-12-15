@@ -70,6 +70,10 @@ public sealed partial class SitesCommands
             return new SitePreviewDto { Message = NoSuchRemote };
         if (SitePaths.Normalize(request.Path) is not { } path || path == "/") return new SitePreviewDto { Message = "That file can't be read." };
         var name = path[(path.LastIndexOf('/') + 1)..];
+        var parent = path[..path.LastIndexOf('/')];
+        if (request.ExpectedRevision is { } expected && !MatchesReview(site, parent.Length == 0 ? "/" : parent,
+            request.Listing, expected, [new SiteChangeItemDto { Name = name }]))
+            return new SitePreviewDto { Problem = SiteProblems.ListingChanged, Message = "The remote or listing changed. Refresh the folder." };
         if (site.NeedsHostKey)
             return new SitePreviewDto { Name = name, Problem = SiteProblems.HostKeyNotAccepted, Message = "The server's key has not been accepted yet." };
         var most = request.MaxBytes is > 0 and <= SitePreviewLimits.MaxBytes ? request.MaxBytes : SitePreviewLimits.MaxBytes;

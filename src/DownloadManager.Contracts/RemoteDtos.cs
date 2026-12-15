@@ -324,6 +324,9 @@ public sealed class RemoteCheckNowRequest
 
 public sealed class RemoteDeleteRequest
 {
+    public string? ExpectedItemId { get; set; }
+    public string? ExpectedItemKind { get; set; }
+    public bool? DequeueOnly { get; set; }
     /// <summary>The job whose item goes. Empty when the item is named below instead (TB.F17).</summary>
     public Guid JobId { get; set; }
     /// <summary>TB.F17: an item on the account that no job here knows. Used only when <see cref="JobId"/> is empty.</summary>
@@ -395,6 +398,7 @@ public sealed class RemoteContainerEntryDto
 
 public sealed class RemoteContainerPreviewResult
 {
+    public bool CanCombinePackages { get; set; }
     public bool Ok { get; set; }
     public string? Error { get; set; }
     /// <summary>rsdf, ccf, dlc or unknown.</summary>
@@ -418,6 +422,7 @@ public sealed class RemoteContainerPreviewResult
 
 public sealed class RemoteContainerAddRequest
 {
+    public bool KeepAsOnePackage { get; set; }
     public Guid PreviewId { get; set; }
     public List<int> EntryIds { get; set; } = [];
     /// <summary>A full path. Null uses the default download folder.</summary>

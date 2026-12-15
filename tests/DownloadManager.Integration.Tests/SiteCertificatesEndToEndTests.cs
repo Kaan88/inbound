@@ -64,8 +64,19 @@ public sealed partial class SiteTransfersEndToEndTests
         Assert.Contains(listed.Items, item => item.Name == "readme.txt");
         Assert.True((await Call<SiteCertificateResultDto>(commands, SitesMessageTypes.Certificate, new SiteIdRequest { Id = id })).TrustedBySite);
 
+        // An older dialog must not clear trust granted since it opened.
+        Assert.False(string.IsNullOrWhiteSpace(saved.Site.Revision));
+        Assert.NotEqual(saved.Site.Revision, trusted.Site.Revision);
+        var forget = new SiteTrustRequest { Id = id, ForgetCertificates = true, ExpectedRevision = saved.Site.Revision };
+        Assert.False((await Call<SiteResultDto>(commands, SitesMessageTypes.Trust, forget)).Ok);
+        var current = Assert.Single((await Call<SitesListDto>(commands, SitesMessageTypes.ListRequest, new { })).Sites);
+        Assert.Single(current.TrustedCertificates);
+        Assert.False(string.IsNullOrWhiteSpace(current.Revision));
+        Assert.Equal(trusted.Site.Revision, current.Revision);
+
         // Forgotten, the site is refused again; trusted again, it works again.
-        var forgotten = await Call<SiteResultDto>(commands, SitesMessageTypes.Trust, new SiteTrustRequest { Id = id, ForgetCertificates = true });
+        forget.ExpectedRevision = current.Revision;
+        var forgotten = await Call<SiteResultDto>(commands, SitesMessageTypes.Trust, forget);
         Assert.True(forgotten.Ok, forgotten.Message);
         Assert.Empty(forgotten.Site!.TrustedCertificates);
         // The unused file stays until rclone's next start: it is never taken from under a running rclone.

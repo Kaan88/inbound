@@ -272,7 +272,7 @@ public sealed class SiteStore
     /// record keeps the <see cref="SiteRecord.Revision"/> it was read with, so listings taken under it stay usable
     /// (Fable, merge review: such a write after the first page made deletes, uploads and "load more" fail as changed).
     /// </param>
-    public async Task SaveAsync(SiteRecord site, CancellationToken cancellationToken = default, bool keepRevision = false)
+    public async Task<SiteRecord> SaveAsync(SiteRecord site, CancellationToken cancellationToken = default, bool keepRevision = false)
     {
         Validate(site);
         // Opaque content revision on every other write (memory copies of unsaved addresses too), so cached listings know it changed.
@@ -284,8 +284,7 @@ public sealed class SiteStore
             {
                 if (_unsaved.ContainsKey(site.Id))
                 {
-                    _unsaved[site.Id] = site with { Unsaved = true };
-                    return;
+                    return _unsaved[site.Id] = site with { Unsaved = true };
                 }
             }
 
@@ -293,6 +292,7 @@ public sealed class SiteStore
             var path = PathFor(site.Id);
             var bytes = JsonSerializer.SerializeToUtf8Bytes(site, SitesJsonContext.Default.SiteRecord);
             await AtomicFile.WriteBytesAsync(path, bytes, cancellationToken).ConfigureAwait(false);
+            return site;
         }
         finally
         {

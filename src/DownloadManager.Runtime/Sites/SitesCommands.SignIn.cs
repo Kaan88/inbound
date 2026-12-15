@@ -328,7 +328,7 @@ public sealed partial class SitesCommands
                 ScheduledSync = null,
                 ModifiedAt = DateTimeOffset.UtcNow
             };
-            await _sites.SaveAsync(saved, cancellationToken).ConfigureAwait(false);
+            saved = await _sites.SaveAsync(saved, cancellationToken).ConfigureAwait(false);
         }
         catch (SiteStoreException e)
         {
@@ -357,7 +357,7 @@ public sealed partial class SitesCommands
             // Signed in again meanwhile: the renewal of the older grant is not kept.
             if (StoredToken(current.SealedSignIn) != previousToken) return;
             var saved = current with { SealedSignIn = SecretProtector.ProtectSiteSecret(settings.ToJsonString()) };
-            await _sites.SaveAsync(saved, cancellationToken).ConfigureAwait(false);
+            await _sites.SaveAsync(saved, cancellationToken, keepRevision: true).ConfigureAwait(false);
             _log("A site's sign-in was renewed by its provider and saved.");
         }
         catch (SiteStoreException e)

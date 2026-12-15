@@ -215,7 +215,7 @@ public sealed partial class SitesCommands : ISitesCommands, IAsyncDisposable
             case SitesMessageTypes.Save:
                 return Result(request, await SaveAsync(request.GetPayload<SiteSaveRequest>() ?? new SiteSaveRequest(), cancellationToken).ConfigureAwait(false));
             case SitesMessageTypes.Remove:
-                return Result(request, await RemoveAsync(request.GetPayload<SiteIdRequest>()?.Id ?? "", cancellationToken).ConfigureAwait(false));
+                return Result(request, await RemoveAsync(request.GetPayload<SiteIdRequest>() ?? new(), cancellationToken).ConfigureAwait(false));
             case SitesMessageTypes.Probe:
                 return IpcMessage.Create(SitesMessageTypes.ProbeResult,
                     await ProbeAsync(request.GetPayload<SiteProbeRequest>() ?? new SiteProbeRequest(), cancellationToken).ConfigureAwait(false), request.Id);
@@ -283,7 +283,7 @@ public sealed partial class SitesCommands : ISitesCommands, IAsyncDisposable
             case SitesMessageTypes.OpenOnce:
                 return Result(request, await OpenOnceAsync(request.GetPayload<SiteOpenOnceRequest>() ?? new SiteOpenOnceRequest(), cancellationToken).ConfigureAwait(false));
             case SitesMessageTypes.Close:
-                return Result(request, await CloseAsync(request.GetPayload<SiteIdRequest>()?.Id ?? "", cancellationToken).ConfigureAwait(false));
+                return Result(request, await CloseAsync(request.GetPayload<SiteIdRequest>() ?? new(), cancellationToken).ConfigureAwait(false));
             case SitesMessageTypes.Keep:
                 return Result(request, await KeepAsync(request.GetPayload<SiteKeepRequest>() ?? new SiteKeepRequest(), cancellationToken).ConfigureAwait(false));
             case SitesMessageTypes.Here:
@@ -656,7 +656,7 @@ public sealed partial class SitesCommands : ISitesCommands, IAsyncDisposable
                 if (built.Failure is not null) return built.Failure;
                 saved = built.Record!;
                 droppedCertificates = existing is { TrustedCertificates.Count: > 0 } && saved.TrustedCertificates.Count == 0;
-                await _sites.SaveAsync(saved, cancellationToken).ConfigureAwait(false);
+                saved = await _sites.SaveAsync(saved, cancellationToken).ConfigureAwait(false);
             }
             catch (SiteStoreException e)
             {
@@ -866,15 +866,11 @@ public sealed partial class SitesCommands : ISitesCommands, IAsyncDisposable
     /// SITES.11 <c>sites.close</c>: refused, inside the gate, when the site is (by now) a saved one; its batches are
     /// canceled after the gate, once the record is gone.
     /// </param>
-    private async Task<SiteResultDto> RemoveAsync(string id, CancellationToken cancellationToken, bool unsavedOnly = false)
+    private async Task<SiteResultDto> RemoveAsync(SiteIdRequest request, CancellationToken cancellationToken, bool unsavedOnly = false)
     {
+        var id = request.Id;
         bool removed;
         var hadCertificates = false;
-        if (!unsavedOnly)
-        {
-            if (SiteStore.IsId(id)) await _transfers.CancelSiteAsync(id, "Canceled because the remote was removed.").ConfigureAwait(false);
-            CancelSignIn(id);
-        }
 
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
@@ -882,7 +878,11 @@ public sealed partial class SitesCommands : ISitesCommands, IAsyncDisposable
             // Checked and removed under the gate, which "Remember" takes too: a site kept meanwhile stays saved, its
             // transfers untouched; once removed here, "Remember" no longer finds it.
             if (unsavedOnly && !_sites.IsUnsaved(id)) return Fail("That remote was saved meanwhile; remove it in Options › Remote files.");
-            hadCertificates = SiteStore.IsId(id) && await _sites.GetAsync(id, cancellationToken).ConfigureAwait(false) is { TrustedCertificates.Count: > 0 };
+            if (!SiteStore.IsId(id) || await _sites.GetAsync(id, cancellationToken).ConfigureAwait(false) is not { } current)
+                return Fail("That remote no longer exists.");
+            if (request.ExpectedRevision is { } expected && expected != current.Revision.ToString("N"))
+                return Fail("The remote changed. Review it again.");
+            hadCertificates = current.TrustedCertificates.Count > 0;
             removed = SiteStore.IsId(id) && await _sites.RemoveAsync(id, cancellationToken).ConfigureAwait(false);
         }
         finally
@@ -890,11 +890,11 @@ public sealed partial class SitesCommands : ISitesCommands, IAsyncDisposable
             _gate.Release();
         }
 
-        if (unsavedOnly && removed)
+        if (removed)
         {
             // After the gate, as for a saved remote: a file being stopped may still need a lease, and leases are taken
             // under the gate.
-            await _transfers.CancelSiteAsync(id, "Canceled because the address was closed.").ConfigureAwait(false);
+            await _transfers.CancelSiteAsync(id, unsavedOnly ? "Canceled because the address was closed." : "Canceled because the remote was removed.").ConfigureAwait(false);
             CancelSignIn(id);
         }
 
@@ -928,7 +928,8 @@ public sealed partial class SitesCommands : ISitesCommands, IAsyncDisposable
         {
             if (request.Entries.Count is 0 or > 16 || !SiteStore.IsId(request.Id)
                 || await _sites.GetAsync(request.Id, cancellationToken).ConfigureAwait(false) is not { Kind: SiteKinds.Sftp } site
-                || site.Host != request.ExpectedHost || site.Port != request.ExpectedPort)
+                || site.Host != request.ExpectedHost || site.Port != request.ExpectedPort
+                || request.ExpectedRevision is { } reviewed && reviewed != site.Revision.ToString("N"))
                 return Fail("The SFTP location changed. Open it and review the keys again.");
             var offered = await ProbeAsync(new SiteProbeRequest { Host = site.Host, Port = site.Port }, cancellationToken).ConfigureAwait(false);
             if (!offered.Ok) return Fail(offered.Message ?? "Could not verify the server keys.");
@@ -948,6 +949,8 @@ public sealed partial class SitesCommands : ISitesCommands, IAsyncDisposable
             if (!SiteStore.IsId(request.Id) || await _sites.GetAsync(request.Id, cancellationToken).ConfigureAwait(false) is not { } site)
                 return Fail("That remote no longer exists.");
             if (site.Kind != SiteKinds.Sftp) return Fail("The remote changed while it was trusted. Try again.");
+            if (request.ExpectedRevision is { } expected && expected != site.Revision.ToString("N"))
+                return Fail("The SSH remote changed. Review the keys again.");
             if (requireEndpoint && (!_config.Enabled || verified is null || site.Host != verified.Host || site.Port != verified.Port
                 || site.ModifiedAt != verified.ModifiedAt))
                 return Fail("The SFTP location changed. Open it and review the keys again.");
@@ -955,7 +958,7 @@ public sealed partial class SitesCommands : ISitesCommands, IAsyncDisposable
             saved = site with { HostKeys = [.. request.Entries.Distinct(StringComparer.Ordinal)], ModifiedAt = DateTimeOffset.UtcNow };
             try
             {
-                await _sites.SaveAsync(saved, cancellationToken).ConfigureAwait(false);
+                saved = await _sites.SaveAsync(saved, cancellationToken).ConfigureAwait(false);
             }
             catch (SiteStoreException e)
             {
@@ -1080,6 +1083,7 @@ public sealed partial class SitesCommands : ISitesCommands, IAsyncDisposable
     /// </summary>
     private async Task<SiteBrowseResultDto> BrowseAsync(SiteBrowseRequest request, CancellationToken cancellationToken)
     {
+        var generation = GenerationOf(request.Id ?? "");
         if (!SiteStore.IsId(request.Id) || await _sites.GetAsync(request.Id, cancellationToken).ConfigureAwait(false) is not { } site)
             return new SiteBrowseResultDto { Ok = false, Message = "That remote no longer exists.", Path = request.Path ?? "" };
         var fromSite = string.IsNullOrEmpty(request.Path);
@@ -1120,7 +1124,6 @@ public sealed partial class SitesCommands : ISitesCommands, IAsyncDisposable
         }
         else
         {
-            var generation = GenerationOf(site.Id);
             var (listed, failure) = await ListFolderAsync(site, path, cancellationToken, timing).ConfigureAwait(false);
             if (failure is not null)
             {
@@ -1144,17 +1147,15 @@ public sealed partial class SitesCommands : ISitesCommands, IAsyncDisposable
             var space = request.IncludeFreeSpace && site.Kind == SiteKindCatalog.Sftp
                 ? await TryReadSftpFreeBytesAsync(site, cancellationToken).ConfigureAwait(false) : null;
             timing.SpaceMs = timing.Now - spaceStarted;
-            // A token renewed during the list saved the site and changed its revision: stamp the listing with the revision
-            // it has now, or the counts request and "load more" never find it (Fable F4). An edit meanwhile changed the
-            // generation, so StoreListing drops this listing then. The renewed record is what this browse's later builds
-            // use: with the old one, the next build would make rclone's remote again from the old token and undo the
-            // renewal (Fable F5).
-            var current = SiteKindCatalog.SignsIn(site.Kind)
-                ? await _sites.GetAsync(site.Id, cancellationToken).ConfigureAwait(false) : null;
-            if (current is not null && current.Kind == site.Kind) later = current;
+            // Renewal within one grant keeps its revision. Never relabel old rows with a new account's revision.
+            var current = await _sites.GetAsync(site.Id, cancellationToken).ConfigureAwait(false);
+            if (current is null || current.Revision != site.Revision || current.AuthorizationRevision != site.AuthorizationRevision)
+                return new SiteBrowseResultDto { Problem = SiteProblems.ListingChanged, Path = path, Message = "The remote changed. Refresh this folder." };
+            later = current;
             listing = new Listing(Guid.NewGuid().ToString("N"), path, listed!, _time.GetUtcNow(), later.Revision,
                 request.ChronologicalFiles, space);
-            StoreListing(site.Id, generation, listing);
+            if (!StoreListing(site.Id, generation, listing))
+                return new SiteBrowseResultDto { Problem = SiteProblems.ListingChanged, Path = path, Message = "The folder changed. Refresh this folder." };
             // SITES.11: a user's first page; a later page and Refresh are not a new use.
             if (offset == 0 && !request.Refresh) Touch(site.Id);
         }
@@ -1292,12 +1293,12 @@ public sealed partial class SitesCommands : ISitesCommands, IAsyncDisposable
     /// Keeps a listing unless the site changed (saved, trusted, removed) while it was read: one read from the old server or
     /// with the old login must not be paged after the change.
     /// </summary>
-    private void StoreListing(string siteId, int generation, Listing listing)
+    private bool StoreListing(string siteId, int generation, Listing listing)
     {
         lock (_listings)
         {
             DropExpiredListingsLocked();
-            if (_generations.GetValueOrDefault(siteId) != generation) return;
+            if (_generations.GetValueOrDefault(siteId) != generation) return false;
             if (!_listings.TryGetValue(siteId, out var held)) _listings[siteId] = held = [];
             held.RemoveAll(old => old.Path == listing.Path);
             held.Insert(0, listing);
@@ -1307,6 +1308,7 @@ public sealed partial class SitesCommands : ISitesCommands, IAsyncDisposable
                 items += held[i].Items.Count;
                 if (i > 0 && (i >= ListingsPerSite || items > MaxListingItems)) { held.RemoveRange(i, held.Count - i); break; }
             }
+            return true;
         }
     }
 
@@ -1523,7 +1525,7 @@ public sealed partial class SitesCommands : ISitesCommands, IAsyncDisposable
             saved = site with { Stars = stars, ModifiedAt = DateTimeOffset.UtcNow };
             try
             {
-                await _sites.SaveAsync(saved, cancellationToken).ConfigureAwait(false);
+                saved = await _sites.SaveAsync(saved, cancellationToken, keepRevision: true).ConfigureAwait(false);
             }
             catch (SiteStoreException e)
             {
@@ -1796,6 +1798,7 @@ public sealed partial class SitesCommands : ISitesCommands, IAsyncDisposable
         DeviceReadListingGuard = true,
         DeviceCreateLimitBytes = SupportsDeviceCreate(site) && _rcloneVersion == "1.76.0" ? RcloneClient.MaxConditionalS3UploadBytes : null,
         AuthorizationRevision = site.AuthorizationRevision,
+        Revision = site.Revision.ToString("N"),
         Id = site.Id,
         FreeBytes = RecentFreeBytes(site),
         Name = site.Name,

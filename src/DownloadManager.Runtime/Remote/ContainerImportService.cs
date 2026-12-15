@@ -229,7 +229,13 @@ public sealed class ContainerImportService : IDisposable
         }
 
         result.PreviewId = previewId;
-        result.ExpiresAt = Hold(previewId, heldEntries, heldChars);
+        // An archive password belongs only to the package that offered it.
+        // Don't widen its scope by grouping unrelated entries under one key.
+        var selectedGroups = heldEntries.Values.Where(e => e.Link is not null).Select(e => e.Group).Distinct().ToList();
+        result.CanCombinePackages = selectedGroups.Count == 1 || selectedGroups.All(group => group.ArchivePasswordCandidates.Count == 0);
+        var combined = !result.CanCombinePackages ? null : selectedGroups.Count == 1 ? selectedGroups[0].Placement
+            : new RemoteJobPlacement($"remote:container:{previewId:N}:combined", loose.Placement.PackageName, null);
+        result.ExpiresAt = Hold(previewId, heldEntries, heldChars, combined);
     }
 
     /// <summary>The first value the container states is an archive password. Only a single line can be one, as far as the tool is concerned.</summary>
@@ -372,11 +378,11 @@ public sealed class ContainerImportService : IDisposable
 
     // ---- Keeping them for a while -------------------------------------------------------------
 
-    private DateTimeOffset Hold(Guid previewId, Dictionary<int, HeldEntry> entries, long chars)
+    private DateTimeOffset Hold(Guid previewId, Dictionary<int, HeldEntry> entries, long chars, RemoteJobPlacement? combined)
     {
         var expires = _time.GetUtcNow() + _options.PreviewLifetime;
         var timer = _time.CreateTimer(state => Forget((Guid)state!), previewId, _options.PreviewLifetime, Timeout.InfiniteTimeSpan);
-        var held = new HeldPreview(entries, expires, chars, timer);
+        var held = new HeldPreview(entries, expires, chars, timer, combined);
         List<ITimer> stale = [];
         lock (_sync)
         {
@@ -445,6 +451,14 @@ public sealed class ContainerImportService : IDisposable
             return new ContainerAddAnswer([], "Choose at least one entry.");
         }
 
+        lock (_sync)
+        {
+            if (request.KeepAsOnePackage && preview.Combined is null)
+                return new ContainerAddAnswer([], "Keep these packages separate to preserve their archive passwords.");
+            if (preview.Grouping is { } grouping && grouping != request.KeepAsOnePackage)
+                return new ContainerAddAnswer([], "Grouping already chosen. Read the container again to change it.");
+            preview.Grouping = request.KeepAsOnePackage;
+        }
         var outcomes = new List<ContainerAddOutcome>(chosen.Count);
         foreach (var entryId in chosen)
         {
@@ -491,7 +505,9 @@ public sealed class ContainerImportService : IDisposable
                 ApprovedUncached = request.ApproveUncached,
                 ArchivePassword = entry.Group.ArchivePassword,
                 ArchivePasswordOffered = true,
-                Placement = entry.Group.Placement,
+                Placement = request.KeepAsOnePackage
+                    ? preview.Combined! with { Subfolder = entry.Group.Placement.Subfolder }
+                    : entry.Group.Placement,
                 NameHint = entry.Name,
                 SourceRoots = _jobRoots,
                 DestinationRoots = _jobRoots,
@@ -564,8 +580,10 @@ public sealed class ContainerImportService : IDisposable
         public Guid? AddedJob { get; set; }
     }
 
-    private sealed class HeldPreview(Dictionary<int, HeldEntry> entries, DateTimeOffset expiresAt, long chars, ITimer timer)
+    private sealed class HeldPreview(Dictionary<int, HeldEntry> entries, DateTimeOffset expiresAt, long chars, ITimer timer, RemoteJobPlacement? combined)
     {
+        public RemoteJobPlacement? Combined { get; } = combined;
+        public bool? Grouping { get; set; }
         public Dictionary<int, HeldEntry> Entries { get; } = entries;
         public DateTimeOffset ExpiresAt { get; } = expiresAt;
         public long Chars { get; } = chars;

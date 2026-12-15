@@ -115,6 +115,9 @@ public sealed partial class HostCommandDispatcher
         capabilities.Add(JobActionRequest.StopUnfinishedCapability);
         capabilities.Add("moveSourceGuard");
         capabilities.Add("removeSelectionGuard");
+        capabilities.Add("remoteRemovalGuard");
+        capabilities.Add("torrentSourceGuard");
+        capabilities.Add("sitesReviewGuard");
         capabilities.Add("groupMembershipGuard");
         if (rights.Scope is null && rights.Capabilities.SupportsFolderPicker) capabilities.Add("orphanScanGuard");
         // Issue #68: job.drag, only for the person at this machine.

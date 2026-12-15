@@ -80,12 +80,22 @@ public sealed partial class SitesCommands
         return failure ?? new SiteResultDto { Ok = true, Message = $"Renamed {request.Name} to {request.NewName}." };
     }
 
+    private bool MatchesReview(SiteRecord site, string folder, string? token, string expected, IEnumerable<SiteChangeItemDto> items)
+    {
+        if (site.Revision.ToString("N") != expected || CachedListing(site.Id, folder, token) is not { } listing
+            || listing.SiteRevision != site.Revision) return false;
+        var byName = listing.Items.ToLookup(i => i.Name, StringComparer.Ordinal);
+        return items.All(i => byName[i.Name].Take(2).ToArray() is [var row] && row.IsFolder == i.IsFolder);
+    }
+
     /// <summary>What a delete would remove: the files inside the chosen folders as well, and their size.</summary>
     private async Task<SiteCountResultDto> CountAsync(SiteChangeRequest request, CancellationToken cancellationToken)
     {
         if (await SiteOfAsync(request.Id, cancellationToken).ConfigureAwait(false) is not { } site) return CountFail("That remote no longer exists.");
         if (SitePaths.Normalize(request.Path) is not { } folder) return CountFail("That is not a folder path on the server.");
         if (ItemsProblem(request.Items) is { } problem) return CountFail(problem);
+        if (request.ExpectedRevision is { } expected && !MatchesReview(site, folder, request.Listing, expected, request.Items))
+            return CountFail("The remote or listing changed. Refresh the folder.", SiteProblems.ListingChanged);
         var (count, failure) = await OnServerAsync(site, async (client, fs) =>
         {
             var result = new SiteCountResultDto { Ok = true };
@@ -98,6 +108,9 @@ public sealed partial class SitesCommands
                     continue;
                 }
 
+                if (request.ExpectedRevision is not null && (item["IsDir"] is not JsonValue type
+                    || !type.TryGetValue<bool>(out var actual) || actual != entry.IsFolder))
+                    throw new ChangeRefused("The selected item changed type. Refresh the folder.");
                 if (item["IsDir"] is JsonValue dir && dir.TryGetValue<bool>(out var isDir) && isDir)
                 {
                     result.Folders++;
@@ -129,6 +142,8 @@ public sealed partial class SitesCommands
         if (await SiteOfAsync(request.Id, cancellationToken).ConfigureAwait(false) is not { } site) return ChangeFail("That remote no longer exists.");
         if (SitePaths.Normalize(request.Path) is not { } folder) return ChangeFail("That is not a folder path on the server.");
         if (ItemsProblem(request.Items) is { } problem) return ChangeFail(problem);
+        if (request.ExpectedRevision is { } expected && !MatchesReview(site, folder, request.Listing, expected, request.Items))
+            return ChangeFail("The remote or listing changed. Refresh the folder.", SiteProblems.ListingChanged);
         if (filesOnly && (CachedListing(site.Id, folder, request.Listing) is not { } listing
             || listing.SiteRevision != site.Revision
             || request.Items.Any(item => !listing.Items.Any(entry => !entry.IsFolder && entry.Name == item.Name))))
@@ -150,6 +165,12 @@ public sealed partial class SitesCommands
                     {
                         // Gone already: what the user wanted.
                         line.Message = "It was no longer there.";
+                    }
+                    else if (request.ExpectedRevision is not null && (item["IsDir"] is not JsonValue type
+                        || !type.TryGetValue<bool>(out var actual) || actual != entry.IsFolder))
+                    {
+                        line.Ok = result.Ok = false;
+                        line.Message = "The selection changed type. Nothing at this path was deleted.";
                     }
                     else if (item["IsDir"] is JsonValue dir && dir.TryGetValue<bool>(out var isDir) && isDir)
                     {

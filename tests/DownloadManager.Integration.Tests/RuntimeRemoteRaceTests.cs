@@ -1,3 +1,4 @@
+using DownloadManager.Contracts;
 using DownloadManager.Core.Providers;
 using DownloadManager.Persistence;
 using DownloadManager.Runtime.Remote;
@@ -95,6 +96,96 @@ public sealed partial class RuntimeServiceTests
         Assert.True(withJob.Ok, withJob.Error);
         Assert.Contains(rig.Mock.Deleted, item => item.Id == held.Id);
         Assert.Null(rig.Jobs.Find(job.Id));
+    }
+
+    [Fact]
+    public async Task RemoteDeleteRequiresTheConfirmedItemIdKindAndActionToMatchTheJob()
+    {
+        await using var rig = await RemoteRig.CreateAsync(_server);
+        using var commands = new RemoteCommands(rig.Box.Registry, rig.Jobs, rig.Time);
+        var item = rig.Mock.AddItem(RemoteItemKind.Torrent, "Mine", [MockTorBoxFile.Of(rig.Mock.NextFileId(), "Mine/a.bin", Kb, 1)]);
+        var job = await rig.AddAsync(new RemoteAddRequest { Input = $"https://torbox.app/download?id={item.Id}&type=torrents" });
+        var id = item.Id.ToString();
+
+        RemoteDeleteRequest Approval(string expectedId, string kind, bool dequeueOnly) => new()
+        {
+            JobId = job.Id,
+            Confirmed = true,
+            ExpectedItemId = expectedId,
+            ExpectedItemKind = kind,
+            DequeueOnly = dequeueOnly,
+        };
+
+        foreach (var stale in new[]
+        {
+            Approval((item.Id + 1).ToString(), "torrents", false),
+            Approval(id, "webdl", false),
+            Approval(id, "torrents", true),
+        })
+        {
+            var refused = await commands.DeleteRemoteAsync(stale);
+            Assert.False(refused.Ok);
+            Assert.False(string.IsNullOrWhiteSpace(refused.Error));
+            Assert.Equal(id, rig.View(job.Id).ItemId);
+            Assert.Empty(rig.Mock.Deleted);
+            Assert.Empty(rig.Mock.QueueControls);
+        }
+
+        var removed = await commands.DeleteRemoteAsync(Approval(id, "torrents", false));
+        Assert.True(removed.Ok, removed.Error);
+        Assert.Equal(item.Id, Assert.Single(rig.Mock.Deleted).Id);
+        Assert.Empty(rig.Mock.QueueControls);
+        Assert.Null(rig.Jobs.Find(job.Id));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RemoteDeleteQueueApprovalOnlyRemovesAnEntryStillQueued(bool startedBeforeApproval)
+    {
+        await using var rig = await RemoteRig.CreateAsync(_server);
+        using var commands = new RemoteCommands(rig.Box.Registry, rig.Jobs, rig.Time);
+        var link = rig.HosterLink("queueapproval");
+        var hash = RemoteRig.Md5Of(link);
+        var file = MockTorBoxFile.Of(rig.Mock.NextFileId(), "queueapproval/a.bin", Kb, 1);
+        rig.Mock.ScriptSubmission(hash, [file], [MockTorBoxState.Ready], queued: true);
+        var job = await rig.AddAsync(new RemoteAddRequest { Input = link, Selection = RemoteSelectionMode.All, ApprovedUncached = true });
+        await rig.RunAsync();
+        Assert.Equal(RemoteStage.Queued, rig.View(job.Id).Stage);
+        Assert.Null(rig.View(job.Id).ItemId);
+        var item = rig.Mock.FindItem(RemoteItemKind.WebDownload, hash)!;
+        var request = new RemoteDeleteRequest
+        {
+            JobId = job.Id,
+            ExpectedItemId = string.Empty,
+            ExpectedItemKind = "webdl",
+            DequeueOnly = true,
+        };
+
+        if (startedBeforeApproval)
+        {
+            // The provider starts it while the confirmation is open. Let the job observe the new item.
+            item.InQueue = false;
+            await rig.AdvanceAsync(70);
+            Assert.Equal(item.Id.ToString(), rig.View(job.Id).ItemId);
+        }
+
+        request.Confirmed = true;
+        var result = await commands.DeleteRemoteAsync(request);
+        Assert.Empty(rig.Mock.Deleted);
+        if (startedBeforeApproval)
+        {
+            Assert.False(result.Ok);
+            Assert.False(string.IsNullOrWhiteSpace(result.Error));
+            Assert.Empty(rig.Mock.QueueControls);
+            Assert.Equal(item.Id.ToString(), rig.View(job.Id).ItemId);
+        }
+        else
+        {
+            Assert.True(result.Ok, result.Error);
+            Assert.Equal([("delete", item.Id)], rig.Mock.QueueControls);
+            Assert.Null(rig.Jobs.Find(job.Id));
+        }
     }
 
     [Fact]

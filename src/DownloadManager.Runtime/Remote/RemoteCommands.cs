@@ -546,6 +546,14 @@ public sealed class RemoteCommands : IDisposable
 
     public async Task<RemoteActionResultDto> DeleteRemoteAsync(RemoteDeleteRequest request, CancellationToken cancellationToken = default)
     {
+        if (request.DequeueOnly is not null || request.ExpectedItemId is not null || request.ExpectedItemKind is not null)
+        {
+            if (request.JobId == Guid.Empty || request.DequeueOnly is not { } queued || request.ExpectedItemId is not { } expected
+                || queued != (expected.Length == 0) || !RemoteKinds.TryParse(request.ExpectedItemKind ?? "", out var reviewedKind))
+                return new RemoteActionResultDto { Error = "Review the provider item again before removing it." };
+            return RefuseOutside(request.JobId) ?? ToDto(await _jobs.RemoveReviewedItemAsync(request.JobId, request.Confirmed,
+                reviewedKind, expected, cancellationToken).ConfigureAwait(false));
+        }
         if (request.JobId != Guid.Empty || string.IsNullOrEmpty(request.ItemId))
         {
             return RefuseOutside(request.JobId) ?? ToDto(await _jobs.RemoveRemoteItemAsync(request.JobId, request.Confirmed, cancellationToken).ConfigureAwait(false));

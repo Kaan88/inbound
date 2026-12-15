@@ -146,6 +146,7 @@ public sealed class TorrentInspectRequest
 
 public sealed class TorrentInspectResult
 {
+    public string? SourceToken { get; set; }
     public bool Ok { get; set; }
     public string? Error { get; set; }
     /// <summary><c>magnet</c> or <c>torrentFile</c>.</summary>
@@ -167,6 +168,8 @@ public sealed class TorrentInspectResult
 
 public sealed class TorrentAddRequest
 {
+    public string? ExpectedSourceHash { get; set; }
+    public string? SourceToken { get; set; }
     public string Input { get; set; } = string.Empty;
     /// <summary>Null: the category folder (Save to), as for any download.</summary>
     public string? Destination { get; set; }
@@ -203,6 +206,7 @@ public sealed class TorrentAddRequest
 
 public sealed class TorrentAddResult
 {
+    public bool? SourceRemoved { get; set; }
     public bool Ok { get; set; }
     public string? Error { get; set; }
     /// <summary>The same torrent was already in the list; <see cref="Job"/> is that one.</summary>

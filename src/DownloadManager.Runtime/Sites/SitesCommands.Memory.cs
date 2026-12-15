@@ -197,6 +197,7 @@ public sealed partial class SitesCommands
             CreatedAt = now,
             ModifiedAt = now,
             Unsaved = true,
+            Revision = Guid.NewGuid(),
         };
 
         try
@@ -221,7 +222,7 @@ public sealed partial class SitesCommands
         {
             if (await _sites.GetAsync(id, cancellationToken).ConfigureAwait(false) is not { Unsaved: true } site) return Fail("That address is no longer open.");
             saved = site with { SealedPassword = SecretProtector.ProtectSiteSecret(password), ModifiedAt = now };
-            await _sites.SaveAsync(saved, cancellationToken).ConfigureAwait(false);
+            saved = await _sites.SaveAsync(saved, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception e) when (e is SiteStoreException or InvalidOperationException)
         {
@@ -238,10 +239,11 @@ public sealed partial class SitesCommands
     }
 
     /// <summary><c>sites.close</c>: forgets an unsaved site as <c>sites.remove</c> would. A saved site is refused.</summary>
-    private async Task<SiteResultDto> CloseAsync(string id, CancellationToken cancellationToken)
+    private async Task<SiteResultDto> CloseAsync(SiteIdRequest request, CancellationToken cancellationToken)
     {
+        var id = request.Id;
         if (!SiteStore.IsId(id) || !_sites.IsUnsaved(id)) return Fail("Only an address opened once can be closed.");
-        var result = await RemoveAsync(id, cancellationToken, unsavedOnly: true).ConfigureAwait(false);
+        var result = await RemoveAsync(request, cancellationToken, unsavedOnly: true).ConfigureAwait(false);
         if (result.Ok) _log($"Sites: site {id}, opened once, was closed.");
         return result;
     }

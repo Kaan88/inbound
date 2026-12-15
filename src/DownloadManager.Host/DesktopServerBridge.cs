@@ -67,6 +67,7 @@ internal static class DesktopServerBridge
             await IpcFraming.WriteAsync(output, IpcMessage.Create("server.result", reply, request.Id));
             return 0;
         }
+        catch (RemotePairingEndedException) { return 2; } // Private child exit status only; no remote frame can signal this.
         catch (Exception) { return 1; } // Never print frames, exception data or credential material.
     }
 
