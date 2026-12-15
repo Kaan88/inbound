@@ -1,5 +1,19 @@
 # Progress - session handoff
 
+## 2026-12-16 - Installed guarded failure and restored layout
+
+Windows 11 QA clone, 150%, offline, isolated Flow55, installer SHA-256
+BD88823007924629FE27D8B415D2E37B9AF06A4DD6934AE337793E2A75C3A59F,
+app hash 0E6EBEAB. Three completed loopback files C/B/A; held B's job
+metadata open read-only, Ctrl+A, Delete with disk unchecked. Installed
+notice wrapped visibly: “Removal stopped after 1 of 3. B.bin: The stopped
+download was retained because its removal could not be saved. Access to the
+path is denied.” List and CLI retained B/A; all three SHA-256 comparisons
+to source True. Compact rail and expanded graph persisted in layout JSON
+and reopened after process exit, selection reset to zero. Isolated Host
+and window stopped. Captures in artifacts/desktop-parity: held55, confirm55,
+partial55, hash55, layout55, view55, reopen55, closed55.
+
 ## 2026-12-16 - Default expanded graph replay below baseline
 
 rust55.png (0E6EBEAB, 150%, 2400x1500, focused, 500 jobs/5 active,

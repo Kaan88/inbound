@@ -1,5 +1,8 @@
 # Roadmap and executable work
 
+2026-12-16: G09 installed partial failure and G05 rail/graph restart
+verified on preview 0E6EBEAB. See PROGRESS for file hashes and captures.
+
 2026-12-16: F0.2 default expanded chart below the WinUI CPU and cycle
 baseline on rust55 (three rounds). Full-history workloads, physical
 display and wake measurements remain open.

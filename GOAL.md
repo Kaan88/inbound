@@ -2,8 +2,7 @@
 
 ## Current objectives (2026-12-16)
 
-Verify bulk and guarded-removal failures in the installed client after
-Host fault injection and desktop reconnect checks. Installed checks cover
+Installed checks cover list-only partial removal and rail/graph restart,
 proxy draft reversion and Scheduler limit persistence.
 Continue live and visual acceptance for Options, Scheduler, Remote files,
 container intake, torrent controls and update flow.

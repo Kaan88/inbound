@@ -61,9 +61,11 @@ G09 installed removal evidence: see PROGRESS, “Selection commands and
 removal checks”. G09 fault injection verifies active and second-of-three
 marker failures and retained payloads; desktop tests cover the stopping
 point and refused, unconfirmed and unsent actions across disconnect.
-Installed partial-failure checks remain open.
+Installed list-only partial failure verified with locked second job and
+all three file hashes unchanged (PROGRESS: installed guarded failure).
 G05: tests/layout_acceptance.rs exercises JSON reopen, three rendered
 column layouts, provider settings and selection across live reordering.
+Installed restart verified compact rail, expanded graph, selection reset.
 G13: tests/torrent_intake_acceptance.rs checks stale inspection via API,
 duplicate navigation, retry eligibility and mixed selection. These tests
 do not cover process restart or OS-level intake.
