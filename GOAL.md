@@ -20,6 +20,8 @@ must not overwrite a newer queue order or delete any completed files.
 Smart Add space estimates count remaining known bytes in the destination
 folder and disclose missing sizes. Keep route checks specific to the
 selected source and never infer a TorBox cache hit from web metadata.
+An unchecked magnet must offer local intake or provider review; opening
+the review alone must not contact the provider.
 
 Seven web and extension fixes landed on the audit branch (`3b1239ee`).
 Finish Alternative B Rust desktop feasibility (physical tearing and wake-up

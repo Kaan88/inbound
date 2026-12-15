@@ -1,5 +1,25 @@
 # Progress - session handoff
 
+## 2026-12-15 - Installed Smart Add and presentation
+
+`B5373E9A`, isolated Windows 11 with mock TorBox: Paste opened the
+torrent sheet. Add prefilled the same magnet. Provider options > Check
+links > Done showed Cached, 1 of 1 file and 64 KB. More options >
+Check free space > Fewer options showed 64 KiB selected and 52.7 GiB
+estimated left (`forecast29`). This was a mock result, no live submit.
+55 render tests passed at 150%; the old 92-state baseline at that scale
+had median 4.615%, worst 11.096% (`main-package--extraction`).
+`bench29`: release window harness, 500 jobs/5 active, 2 Hz, focused
+Mica in the 100% guest. Three active rounds: UI cycles/update
+median 23,474,141, worst 24,236,730 including present; CPU time
+unavailable in two rounds. This harness does not measure physical tearing.
+
+The installed check exposed a stepped modal shadow and inert pre-check
+route cards beside a truncated filename. The follow-up uses toolkit modal
+shadows and puts local torrent and provider review actions on the cards
+themselves. `final30.log`: 730 library, 10 integration and 55 render
+passes; the 55 render tests also passed at 150%.
+
 ## 2026-12-15 - Desktop recovery, Smart Add and Undo (partial)
 
 Windows 11 isolated `Redesign27`, app `4DA23DDB`: Ctrl+K / Download next

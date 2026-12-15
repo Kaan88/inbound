@@ -2212,19 +2212,7 @@ pub fn draw(
     let y = panel.y;
     ui.p.fill_a(workspace, [0; 3], if dark { 0.54 } else { 0.28 });
     let clip = ui.p.clip(workspace);
-    // Approximate the 20px-offset, 54px blur. The densest bands sit
-    // inside the shifted silhouette, visible only below the dialog.
-    for (spread, alpha) in [
-        (60_f32, 0.04),
-        (26., 0.08),
-        (11., 0.11),
-        (-3., 0.13),
-        (-14., 0.15),
-    ] {
-        let mut shade = panel.inset(-spread);
-        shade.y += 20.;
-        ui.p.rbox_a(shade, 10. + spread.max(0.), [0; 3], alpha);
-    }
+    crate::overlay::modal_shadow(ui.p, panel, dark);
     ui.p.frame(panel, 10., pal.popup, pal.popup_line);
     if let Some(menu) = state.choices.menu {
         state.draw_choices(&mut ui, panel, menu);

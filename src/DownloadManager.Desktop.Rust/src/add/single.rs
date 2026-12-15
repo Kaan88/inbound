@@ -505,6 +505,8 @@ impl Add {
             Route::Plain => {
                 if let Some((kind, _)) = row.route() {
                     let can_check_provider = self.provider_configured && kind != "Container";
+                    let compact =
+                        !self.single_expanded() && !self.refused && self.uncertain.is_none();
                     SingleRoutes {
                         local: RouteOption {
                             title: local_title,
@@ -515,23 +517,25 @@ impl Add {
                             }
                             .into(),
                             pressed: false,
-                            enabled: false,
+                            enabled: compact,
                             cached: false,
                         },
                         cloud: RouteOption {
                             title: cloud_title,
                             hint: if can_check_provider {
-                                "Check in Provider options"
+                                "Open Provider options"
                             } else {
                                 "Not applicable"
                             }
                             .into(),
                             pressed: false,
-                            enabled: false,
+                            enabled: compact && can_check_provider,
                             cached: false,
                         },
                         note: if can_check_provider {
                             "Open the torrent sheet or check cache in Provider options."
+                        } else if compact {
+                            "Choose This PC to continue."
                         } else {
                             "Use the action below to continue."
                         }
@@ -812,6 +816,23 @@ impl Add {
                 false,
             );
         } else if let Some((kind, action)) = item.route() {
+            if self.single_routes().local.enabled {
+                ui.p.text(
+                    Face::Semibold,
+                    13.,
+                    inner_x,
+                    card.cy(),
+                    &label,
+                    ui.pal.text,
+                    (inner_w - 74.).max(0.),
+                );
+                ui.chip(
+                    Rect::new(inner_x + inner_w - 66., card.cy() - 10., 66., 20.),
+                    kind,
+                    "",
+                );
+                return;
+            }
             let show_provider =
                 self.provider_configured && self.managed.is_none() && kind != "Container";
             let handoff_w = if kind == "Container" { 166. } else { 174. };
@@ -945,6 +966,7 @@ impl Add {
     ) {
         let expanded = self.single_expanded();
         let routes = self.single_routes();
+        let handoff = self.rows.first().and_then(Row::route);
         let gap = 8.;
         let col_w = ((w - gap) / 2.).max(0.);
         let route_h = if expanded { 50. * s } else { 54. * s };
@@ -953,7 +975,11 @@ impl Add {
             Rect::new(x, top, col_w, route_h),
             glyph::SYSTEM,
             &routes.local,
-            "add.routeLocal",
+            match handoff {
+                Some(("Container", _)) => "add.container.0",
+                Some(_) => "add.torrent.0",
+                None => "add.routeLocal",
+            },
             dark,
         );
         draw_route_card(
@@ -961,7 +987,11 @@ impl Add {
             Rect::new(x + col_w + gap, top, col_w, route_h),
             CLOUD,
             &routes.cloud,
-            "add.routeTorbox",
+            if handoff.is_some() {
+                "add.review.open"
+            } else {
+                "add.routeTorbox"
+            },
             dark,
         );
 
@@ -1403,6 +1433,21 @@ mod tests {
         assert!(summary.contains("Download later"));
         assert!(summary.contains("Overwrite"));
         assert!(summary.contains("Compressed"));
+    }
+
+    #[test]
+    fn compact_magnet_cards_open_existing_local_or_provider_review_without_submitting() {
+        let mut add = Add::default();
+        add.set_route_capabilities(&json!({"capabilities": ROUTES}));
+        add.set_provider_configured(true);
+        add.set_links(MAGNET);
+        let hits = render(&mut add, 1280, 720, false);
+        for key in ["add.torrent.0", "add.review.open"] {
+            assert_eq!(hits.iter().filter(|(id, _)| id == key).count(), 1);
+        }
+        assert!(add.action("add.review.open").is_none());
+        assert!(add.action("add.next").is_none());
+        assert_eq!(add.action("add.review.check").unwrap().0, "remote.classify");
     }
 
     #[test]
