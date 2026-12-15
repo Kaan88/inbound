@@ -6,7 +6,7 @@ using DownloadManager.Contracts;
 CultureInfo.DefaultThreadCurrentCulture = CultureInfo.InvariantCulture;
 if (args.Length == 0 || args[0] == "--help")
 {
-    Console.WriteLine("WinUiBenchmark.exe <DownloadManager.Desktop.WinUI.exe> [--at X Y] [--graph-off]");
+    Console.WriteLine("WinUiBenchmark.exe <DownloadManager.Desktop.WinUI.exe> [--rust-sha256 HASH] [--at X Y] [--graph-off]");
     return args.Length == 0 ? 2 : 0;
 }
 
@@ -14,19 +14,26 @@ try
 {
     (int X, int Y)? at = null;
     bool graph = true;
+    string? rustHash = null;
     for (int i = 1; i < args.Length; i++)
     {
         if (args[i] == "--at" && i + 2 < args.Length)
             at = (int.Parse(args[++i]), int.Parse(args[++i]));
         else if (args[i] == "--graph-off") graph = false;
+        else if (args[i] == "--rust-sha256" && i + 1 < args.Length) rustHash = args[++i];
         else throw new ArgumentException($"Unknown or incomplete argument: {args[i]}");
     }
 
     string exe = Path.GetFullPath(args[0]);
-    // The Rust preview uses this same exe name. Require the unpackaged .NET apphost and XAML resources.
-    if (!Path.GetFileName(exe).Equals("DownloadManager.Desktop.WinUI.exe", StringComparison.OrdinalIgnoreCase)
-        || !File.Exists(Path.ChangeExtension(exe, ".pri")) || !File.Exists(Path.ChangeExtension(exe, ".dll"))
-        || File.ReadAllBytes(exe).AsSpan().IndexOf("DownloadManager.Desktop.WinUI.dll\0"u8) < 0)
+    bool rust = rustHash != null;
+    var binary = File.ReadAllBytes(exe);
+    if (!Path.GetFileName(exe).Equals("DownloadManager.Desktop.WinUI.exe", StringComparison.OrdinalIgnoreCase))
+        throw new ArgumentException("Expected the desktop executable.");
+    bool apphost = binary.AsSpan().IndexOf("DownloadManager.Desktop.WinUI.dll\0"u8) >= 0;
+    if (rust && (apphost || !Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(binary))
+        .Equals(rustHash, StringComparison.OrdinalIgnoreCase)))
+        throw new ArgumentException("Expected the hash-pinned Rust preview.");
+    if (!rust && (!apphost || !File.Exists(Path.ChangeExtension(exe, ".pri")) || !File.Exists(Path.ChangeExtension(exe, ".dll"))))
         throw new ArgumentException("Expected the genuine WinUI .NET apphost with adjacent .dll and .pri.");
 
     WindowProbe.UsePhysicalPixels();
@@ -41,10 +48,23 @@ try
             sortKey = "added", sortAscending = false, showSpeedGraph = graph, speedGraphExpanded = true,
             extensionHintDone = true, whatsNewSeen = Protocol.HostVersion
         }));
+        if (rust)
+        {
+            File.WriteAllText(Path.Combine(root.FullName, "rust-layout-local.json"), JsonSerializer.Serialize(new
+            {
+                graph, extensionHintDone = true, seenVersion = Protocol.HostVersion,
+                folded = new[] { "all", "unf", "tor" },
+                table = new { version = 2, widths = Enumerable.Repeat(new { }, 3),
+                    toggles = Enumerable.Repeat(Array.Empty<string>(), 3),
+                    sorts = Enumerable.Repeat(new object?[] { null, false }, 3),
+                    expanded = Array.Empty<string>(), torrents = Array.Empty<string>() }
+            }));
+        }
+        Console.WriteLine($"Client={(rust ? "Rust" : "WinUI")} graph={graph}");
         // HostLauncher checks existence, not ownership. Keep this handle open until the child is gone.
         using var mutex = new Mutex(false, PipeNames.MutexName(), out bool created);
         if (!created) throw new InvalidOperationException("Unexpected instance collision.");
-        using var replay = new Replay(root.FullName);
+        using var replay = new Replay(root.FullName, rust);
         using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(2));
         Console.CancelKeyPress += (_, e) => { e.Cancel = true; timeout.Cancel(); };
         var serving = replay.ServeAsync(timeout.Token);
@@ -62,7 +82,8 @@ try
                 app.Refresh();
                 if (app.HasExited) throw new InvalidOperationException($"WinUI exited: {app.ExitCode}.");
                 if (serving.IsCompleted) await serving;
-                if (replay.Ready && app.MainWindowHandle != 0 && File.Exists(trace))
+                if (rust && replay.Ready && app.MainWindowHandle != 0) break;
+                if (!rust && replay.Ready && app.MainWindowHandle != 0 && File.Exists(trace))
                 {
                     using var reader = new StreamReader(File.Open(trace, FileMode.Open, FileAccess.Read, FileShare.ReadWrite));
                     var log = reader.ReadToEnd();
@@ -73,7 +94,7 @@ try
                         break;
                     }
                 }
-                if (startup.Elapsed.TotalSeconds > 40) throw new TimeoutException("Waiting for 500 rows and both IPC clients.");
+                if (startup.Elapsed.TotalSeconds > 40) throw new TimeoutException("Waiting for the replay client and initial reads.");
                 await Task.Delay(100, timeout.Token);
             }
 

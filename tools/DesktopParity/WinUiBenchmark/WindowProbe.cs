@@ -47,7 +47,7 @@ sealed class WindowProbe : IDisposable
             MonitorFromPoint(new(placement.Right - 1, placement.Bottom - 1), 0))
             throw new InvalidOperationException("Place the whole window on one monitor with --at X Y.");
         SetForegroundWindow(hwnd);
-        Console.WriteLine($"WinUI at {placement.Left},{placement.Top} 144dpi; keep focused through all rounds.");
+        Console.WriteLine($"Desktop at {placement.Left},{placement.Top} 144dpi; keep focused through all rounds.");
         var wait = Stopwatch.StartNew();
         while (GetForegroundWindow() != hwnd && wait.Elapsed < TimeSpan.FromSeconds(20))
             await Task.Delay(100, token);

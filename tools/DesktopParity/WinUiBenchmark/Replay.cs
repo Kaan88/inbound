@@ -6,18 +6,21 @@ using DownloadManager.Contracts;
 sealed class Replay : IDisposable
 {
     private const long MiB = 1 << 20, Total = 10240 * MiB;
-    private static NamedPipeServerStream Listen() => new(PipeNames.HostPipe(), PipeDirection.InOut, 2,
+    private static NamedPipeServerStream Listen(bool hello = false) => new(hello ? PipeNames.HostHelloPipe() : PipeNames.HostPipe(), PipeDirection.InOut, 2,
         PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
-    private readonly NamedPipeServerStream[] pipes = [Listen(), Listen()];
-    private volatile bool history, archives;
-    public bool Ready => history && archives;
+    private readonly NamedPipeServerStream[] pipes;
+    private volatile bool history, archives, selected;
+    private readonly NamedPipeServerStream? commands;
+    public bool Ready => commands != null ? selected : history && archives;
     private readonly SemaphoreSlim writer = new(1);
     private readonly SnapshotDto snapshot;
     public Guid Selected => snapshot.Jobs[0].Id;
     public int Batches { get; private set; }
 
-    public Replay(string root)
+    public Replay(string root, bool rust)
     {
+        pipes = rust ? [Listen()] : [Listen(), Listen()];
+        commands = rust ? Listen(true) : null;
         var now = DateTimeOffset.UtcNow;
         snapshot = new()
         {
@@ -50,7 +53,8 @@ sealed class Replay : IDisposable
     public async Task ServeAsync(CancellationToken token)
     {
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(token);
-        var clients = pipes.Select(p => ServeClientAsync(p, stop.Token)).ToArray();
+        var clients = pipes.Select(p => ServeClientAsync(p, stop.Token)).ToList();
+        if (commands != null) clients.Add(ServeClientAsync(commands, stop.Token));
         var ended = await Task.WhenAny(clients);
         await stop.CancelAsync();
         try { await Task.WhenAll(clients); }
@@ -60,17 +64,23 @@ sealed class Replay : IDisposable
     private async Task ServeClientAsync(NamedPipeServerStream pipe, CancellationToken token)
     {
         await pipe.WaitForConnectionAsync(token);
+        if (pipe == commands && (await IpcFraming.ReadAsync(pipe, token))?.Type != MessageTypes.ClientHello)
+            throw new InvalidDataException("Expected client.hello on command pipe.");
         await IpcFraming.WriteAsync(pipe, IpcMessage.Create(MessageTypes.ServerHello, new HostHelloDto
         {
             HostKind = HostKinds.Windows, HostVersion = Protocol.HostVersion, ProtocolVersion = Protocol.Version,
             StartedAt = snapshot.Status.StartedAt, Capabilities = ["jobs", "status", "settings"]
         }), token);
-        await IpcFraming.WriteAsync(pipe, IpcMessage.Create(MessageTypes.JobsSnapshot, snapshot), token);
+        if (pipe != commands)
+            await IpcFraming.WriteAsync(pipe, IpcMessage.Create(MessageTypes.JobsSnapshot, snapshot), token);
         while (await IpcFraming.ReadAsync(pipe, token) is { } request)
         {
             await writer.WaitAsync(token);
             try
             {
+                Guid? job = request.Type == MessageTypes.SpeedHistoryGet &&
+                    request.Payload is { ValueKind: System.Text.Json.JsonValueKind.Object }
+                    ? request.GetPayload<SpeedHistoryRequest>().JobId : null;
                 var reply = request.Type switch
                 {
                     ArchiveMessageTypes.List => IpcMessage.Create(ArchiveMessageTypes.ListResult,
@@ -78,20 +88,26 @@ sealed class Replay : IDisposable
                     ArchiveMessageTypes.SettingsGet => IpcMessage.Create(ArchiveMessageTypes.SettingsResult,
                         new ArchiveSettingsResult { Ok = true }, request.Id),
                     MessageTypes.SpeedHistoryGet => IpcMessage.Create(MessageTypes.SpeedHistoryResult,
-                        new SpeedHistoryDto { Start = DateTimeOffset.UtcNow, BytesPerSecond = [160 * MiB] }, request.Id),
+                        new SpeedHistoryDto { JobId = job, Start = DateTimeOffset.UtcNow,
+                            BytesPerSecond = [(job.HasValue ? 32 : 160) * MiB] }, request.Id),
+                    MessageTypes.JobSegments => IpcMessage.Create(MessageTypes.JobSegmentsResult,
+                        Array.Empty<SegmentDto>(), request.Id),
+                    MessageTypes.JobConnections => IpcMessage.Create(MessageTypes.JobConnectionsResult,
+                        Array.Empty<ConnectionTelemetryDto>(), request.Id),
                     MessageTypes.JobsQuery => IpcMessage.Create(MessageTypes.JobsSnapshot, snapshot, request.Id),
                     MessageTypes.HostStatus => IpcMessage.Create(MessageTypes.HostStatusResult, snapshot.Status, request.Id),
                     MessageTypes.SettingsGet => IpcMessage.Create(MessageTypes.SettingsResult,
                         new SettingsResult { Ok = true, Settings = snapshot.Settings }, request.Id),
-                    _ => throw new InvalidDataException($"Unexpected WinUI request: {request.Type}")
+                    _ => throw new InvalidDataException($"Unexpected desktop request: {request.Type}")
                 };
                 await IpcFraming.WriteAsync(pipe, reply, token);
                 if (request.Type == MessageTypes.SpeedHistoryGet) history = true;
+                if (job == Selected) selected = true;
                 if (request.Type == ArchiveMessageTypes.List) archives = true;
             }
             finally { writer.Release(); }
         }
-        throw new EndOfStreamException("WinUI disconnected.");
+        throw new EndOfStreamException("Desktop disconnected.");
     }
 
     public async Task TickAsync(CancellationToken token)
@@ -120,6 +136,7 @@ sealed class Replay : IDisposable
     public void Dispose()
     {
         foreach (var pipe in pipes) pipe.Dispose();
+        commands?.Dispose();
         writer.Dispose();
     }
 }
