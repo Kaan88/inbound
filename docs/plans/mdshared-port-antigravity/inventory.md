@@ -118,4 +118,22 @@ Hosted in standalone `SettingsWindow` (`900×720`, min `720×480`, left `190px` 
 
 ---
 
-*Total inventory items tracked across Plans A & B: **48 items** (`MW-01`..`MW-11`, `ADD-01`..`ADD-05`, `DLG-01`..`DLG-11`, `OPT-01`..`OPT-15`, `SITES-01`..`SITES-07`, `FEAT-01`..`FEAT-05`, `INT-01`..`INT-07`).*
+## 8. Port Requirements from the 2026-12-10 UI Audit (`PR`)
+
+Added 2026-12-15 (owner: WinUI is to be retired and gets no fixes; ROADMAP "UI audit 2026-12-10"). These are behaviours the new window must have; none of them is fixed in WinUI. A port built by copying WinUI's current behaviour would bring the bugs back, so each one is a sign-off check for its scene.
+
+| ID | Audit | Requirement for the new window | Applies to |
+|---|---|---|---|
+| **PR-01** | A1 | Saving Options keeps the connection it started with: if the Host is switched during the save, nothing is sent to the new Host. | OPT-01..15, INT-07 |
+| **PR-02** | A2 | Switching Host or server with unsaved Options changes asks "Discard your changes?" (as Scheduler does) instead of closing and dropping them. | OPT, server switcher |
+| **PR-03** | A35 | "Open Options" from the torrents-off prompt opens the Torrents page; for a managed server, which has no Torrents page, the prompt names where the setting is. | FEAT, OPT |
+| **PR-04** | A28 | With Windows animations off, nothing fades or slides in (package rows included). | MW-05, INT |
+| **PR-05** | A16 | Esc closes every secondary surface: Progress Details / inspector pop-outs, Scheduler, the server folder chooser and Update. | DLG, INT |
+| **PR-06** | R3 | When part of a save fails (extraction, Web UI), the message says the rest was saved. | OPT |
+| **PR-07** | A21 | The Extraction page shown for a managed server names that server. | OPT-server |
+| **PR-08** | A4 | Add links and Add magnet titles name the server when one is managed, as Add URL does. | ADD |
+| **PR-09** | A15 | A menu's shortcut label is shown only where the shortcut works. Delete stays list-scoped (a global Delete clashes with Remote files and text boxes), so File > Delete shows no global shortcut or says it acts on the list. | MW-02, INT |
+
+---
+
+*Total inventory items tracked across Plans A & B: **48 items** (`MW-01`..`MW-11`, `ADD-01`..`ADD-05`, `DLG-01`..`DLG-11`, `OPT-01`..`OPT-15`, `SITES-01`..`SITES-07`, `FEAT-01`..`FEAT-05`, `INT-01`..`INT-07`), plus 9 port requirements (`PR-01`..`PR-09`, section 8).*

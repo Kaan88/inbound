@@ -1,5 +1,11 @@
 # Progress - session handoff
 
+## WinUI retired (no fixes), Uno only necessary fixes; handoff for working alone, 2026-12-15 (docs only)
+
+Owner, 2026-12-15, asked whether the audit items are still needed with the WinUI/Uno replacement on the horizon, then: "yes, so no unnecessary fixes are done for winui or uno". Then, the same day: "I intend to retire winui completely. no fixes for it please." So WinUI gets no fixes at all (a serious problem found in it goes to the owner as a question); Uno keeps the "only necessary fixes" rule. ROADMAP "UI audit 2026-12-10" holds both. The next release fixes 7 findings: A3, A29, A18, A26, A33 in the web UI and A34, A17 in the extension. All 9 desktop findings (A1, A2, A35, A28, A16, R3, A21, A4, A15) are port requirements `PR-01` to `PR-09` in `docs/plans/mdshared-port-antigravity/inventory.md` section 8. Nothing is built yet.
+
+Owner asked for a handoff so GPT-6.3 Astra can work alone: `docs/plans/solo-agent-handoff.md` (state, next work, the owner's standing rules that were in Claude's private notes, and the working method). Sol's Host-to-Rust review, until now only in a temp worker log, is saved as `docs/plans/host-rust-review.md`.
+
 ## Desktop window port to markdown-shared-rs: two studies, 2026-12-14 (docs only)
 
 Two read-only studies of replacing the WinUI window with the owner's Rust toolkit markdown-shared-rs (read at `0588e518`); nothing is built and no port is decided.

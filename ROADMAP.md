@@ -8,18 +8,22 @@ Done 2026-12-10 on branch `ui-audit-fixes` (see PROGRESS). Android follow-ups F0
 
 Triaged 2026-12-10 against the code (three read-only verifiers by surface, P1s and main corrections checked by Opus). Nothing built. **Owner, 2026-12-13: fix the confirmed findings for the next release** ("let's do that for the next release"), A1 first on its own branch. None of the three P1s holds a release.
 
+**Owner, 2026-12-15: no unnecessary fixes for WinUI or Uno**, since replacing both with a markdown-shared-rs window is on the horizon (`docs/plans/mdshared-port-antigravity/`, Alternative B). WinUI and Uno get only fixes for data loss, wrong-machine changes, security, crashes or a broken core function; anything else found in them goes into the port inventory as a requirement instead. If the port is turned down, those items come back here.
+
+**Owner, 2026-12-15, later: "I intend to retire winui completely. no fixes for it please."** WinUI gets no fixes at all, A1 and A2 included; if something serious turns up in it (data loss, security), ask the owner instead of fixing it. Uno keeps the rule above. The next release therefore fixes 7 audit findings: the web UI's A3, A29, A18, A26, A33 and the extension's A34, A17. All 9 desktop findings are port requirements (`docs/plans/mdshared-port-antigravity/inventory.md` section 8, `PR-01` to `PR-09`).
+
 | ID | Finding | State |
 | --- | --- | --- |
-| A1 | Desktop Options save re-reads the connection after fetching settings, so a Host switch during that round trip sends the old PC's settings to the new Host | confirmed, fix first (own branch, outside review before merge): the save keeps the connection it started with |
-| A2 | Desktop Host switch closes Options and drops unsaved changes without asking | confirmed, P2: ask "Discard your changes?" as Scheduler does |
+| A1 | Desktop Options save re-reads the connection after fetching settings, so a Host switch during that round trip sends the old PC's settings to the new Host | confirmed; no WinUI fix (owner, 2026-12-15: WinUI is retired), port requirement PR-01: the save keeps the connection it started with |
+| A2 | Desktop Host switch closes Options and drops unsaved changes without asking | confirmed; no WinUI fix (owner, 2026-12-15), port requirement PR-02: ask "Discard your changes?" as Scheduler does |
 | A3 | Web Host-switch links skip the app's unsaved-changes dialog (the browser's own prompt still shows) | confirmed, P2, one-line fix |
-| A35 | Desktop "Open Options" from the torrents-off prompt opens General, not Torrents; a server's Options has no Torrents page, so the prompt's wording is wrong there | confirmed |
-| A28 | Desktop package row fades in with animations off | confirmed |
-| A16 | Esc doesn't close Progress Details, Scheduler, the server folder chooser or Update | confirmed |
-| R3 | When the extraction or Web UI part of a save fails, the message doesn't say the rest was saved | confirmed |
-| A21 | Server-shown Extraction page doesn't name the server | confirmed |
-| A4 | Add links / Add magnet titles don't name the server (Add URL's does) | confirmed |
-| A15 | File > Delete shows Delete as its shortcut, but it works only while the list has focus | confirmed; the audit's global-shortcut fix is wrong (clashes with Remote files' Delete and text boxes; shortcuts on a closed menu crashed before) |
+| A35 | Desktop "Open Options" from the torrents-off prompt opens General, not Torrents; a server's Options has no Torrents page, so the prompt's wording is wrong there | confirmed; WinUI fix not planned, port requirement (owner, 2026-12-15) |
+| A28 | Desktop package row fades in with animations off | confirmed; WinUI fix not planned, port requirement (owner, 2026-12-15) |
+| A16 | Esc doesn't close Progress Details, Scheduler, the server folder chooser or Update | confirmed; WinUI fix not planned, port requirement (owner, 2026-12-15) |
+| R3 | When the extraction or Web UI part of a save fails, the message doesn't say the rest was saved | confirmed; WinUI fix not planned, port requirement (owner, 2026-12-15) |
+| A21 | Server-shown Extraction page doesn't name the server | confirmed; WinUI fix not planned, port requirement (owner, 2026-12-15) |
+| A4 | Add links / Add magnet titles don't name the server (Add URL's does) | confirmed; WinUI fix not planned, port requirement (owner, 2026-12-15) |
+| A15 | File > Delete shows Delete as its shortcut, but it works only while the list has focus | confirmed; the audit's global-shortcut fix is wrong (clashes with Remote files' Delete and text boxes; shortcuts on a closed menu crashed before); WinUI fix not planned, port requirement (owner, 2026-12-15) |
 | A29 | Web: four animations ignore reduced motion | confirmed |
 | A18 | Web: focus lost after a menu opens a dialog in four places (same bug as F04) | confirmed |
 | A26 | Web confirmations put Cancel first | confirmed: main button first, Cancel focused (owner's guideline), not a documented deviation |
