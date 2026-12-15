@@ -68,7 +68,7 @@ column layouts, provider settings and selection across live reordering.
 Installed restart verified compact rail, expanded graph, selection reset.
 Installed 0C93C38A: compact rows restored after upgrade, drag from Size
 across nine completed rows and footer count verified (PROGRESS: Installed
-drag selection and local theme). Live edge scrolling still unverified.
+drag selection and local theme). Bottom edge auto-scroll verified, 28→31.
 G13: tests/torrent_intake_acceptance.rs checks stale inspection via API,
 duplicate navigation, retry eligibility and mixed selection. These tests
 do not cover process restart or OS-level intake.

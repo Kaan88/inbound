@@ -13,6 +13,9 @@ immediately from Options (light61). Setup SHA-256
 6B4EF56BBF6EE9AFDF05DAFE7E017A5F58ABD7947A13EA5A6C820F0840682C8E.
 Concurrent publish hit Core.pdb CS2012 in the contract fixture; rerun
 retry61.log 891 passed; separate 150% render 55 passed, one ignored.
+Bottom edge drag at 150%: while held, Archive12.zip at bottom and 28
+selected; release after auto-scroll showed Archive09.zip and 31 selected
+(edge61), matching Archive39.zip through Archive09.zip inclusive.
 
 ## 2026-12-16 - Colored rail and drag selection from rows
 
