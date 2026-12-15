@@ -1,5 +1,13 @@
 # Progress - session handoff
 
+## 2026-12-16 - Remote files mutation review
+
+G34: a duplicate directory entry for a reviewed name now blocks deletion
+even when both rows have the same type. Rendered mutation tests exercise
+name edits, counted deletion and recursive consent; the duplicate-name
+regression failed before the fix. Synthetic only. Suggested folder names,
+rename stem selection and live acceptance remain.
+
 ## 2026-12-16 - Browser downloads follow Save to category rules
 
 The Host classified both browser sources but deliberately skipped their

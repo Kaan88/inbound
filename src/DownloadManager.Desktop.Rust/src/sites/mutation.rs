@@ -26,18 +26,20 @@ impl Sites {
             let Some(is_folder) = item["isFolder"].as_bool() else {
                 return false;
             };
-            if !leaf(name(item)) || reviewed.insert(name(item), is_folder).is_some() {
+            if !leaf(name(item)) || reviewed.insert(name(item), Some(is_folder)).is_some() {
                 return false;
             }
         }
         for entry in &self.remote.items {
-            if let Some(is_folder) = reviewed.remove(name(entry))
-                && entry["isFolder"] != is_folder
+            // Keep matched names in the map: a second row with the same name
+            // makes the reviewed target ambiguous, even if its type matches.
+            if let Some(expected) = reviewed.get_mut(name(entry))
+                && expected.take().is_none_or(|kind| entry["isFolder"] != kind)
             {
                 return false;
             }
         }
-        reviewed.is_empty()
+        reviewed.values().all(Option::is_none)
     }
 
     pub(super) fn review_supported(&self, site: &Value) -> bool {
@@ -175,6 +177,134 @@ mod tests {
             .push(json!({"name":"report","isFolder":false}));
         s.remote.picked.insert(0);
         s
+    }
+
+    fn hits(s: &mut Sites) -> Vec<String> {
+        let mut gfx = mdshared_ui::gfx::Gfx::new();
+        let mut bitmap = mdshared_text::Bitmap::new(1280, 720);
+        let mut hits = Vec::new();
+        s.draw(
+            &mut Painter::new(&mut bitmap, &mut gfx, 1.),
+            Rect::new(0., 0., 1280., 720.),
+            true,
+            &mut |_, id| hits.push(id.to_owned()),
+        );
+        hits
+    }
+
+    fn click(s: &mut Sites, id: &str) -> Option<Command> {
+        let rendered = hits(s);
+        assert!(
+            rendered.iter().any(|hit| hit == id),
+            "{id} missing: {rendered:?}"
+        );
+        s.action(id)
+    }
+
+    #[test]
+    fn rendered_name_editors_validate_and_preserve_literal_names() {
+        for (action, key) in [("sites.rename", "newName"), ("sites.mkdir", "name")] {
+            let mut s = selected_file();
+            assert!(!hits(&mut s).iter().any(|id| id == "sites.mkdir"));
+            s.site["capabilities"] = json!(["newFolder"]);
+            assert!(click(&mut s, action).is_none());
+            if key == "newName" {
+                assert_eq!(s.value(key), "report");
+                assert!(click(&mut s, "sites.submit").is_none());
+                assert!(!s.modal() && s.next_command().is_none());
+                assert!(click(&mut s, action).is_none());
+            }
+            for invalid in ["", "a/b", ".."] {
+                s.set_field(key, invalid);
+                assert!(!hits(&mut s).iter().any(|id| id == "sites.submit"));
+            }
+            let literal = r" Q4\final ";
+            s.set_field(key, literal);
+            let cmd = click(&mut s, "sites.submit");
+            if key == "name" {
+                assert_eq!(
+                    cmd,
+                    Some((
+                        "sites.mkdir".into(),
+                        json!({"id":"nas","path":"/docs","name":literal})
+                    ))
+                );
+            } else {
+                assert!(cmd.is_none() && s.next_command().is_none());
+                assert!(click(&mut s, "sites.cancel").is_none());
+                assert!(s.next_command().is_none());
+                assert!(click(&mut s, action).is_none());
+                s.set_field(key, literal);
+                assert!(click(&mut s, "sites.submit").is_none());
+                assert_eq!(
+                    click(&mut s, "sites.confirm"),
+                    Some((
+                        "sites.rename".into(),
+                        json!({"id":"nas","path":"/docs","name":"report","newName":literal})
+                    ))
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn rendered_count_review_requires_folder_consent_and_reuses_the_counted_request() {
+        for recursive in [false, true] {
+            let mut s = selected_file();
+            if recursive {
+                s.remote
+                    .items
+                    .push(json!({"name":"photos","isFolder":true}));
+                s.remote.picked.insert(1);
+                assert!(!hits(&mut s).iter().any(|id| id == "sites.rename"));
+            }
+            let (kind, request) = click(&mut s, "sites.delete").unwrap();
+            assert_eq!(kind, "sites.count");
+            assert_eq!(request["listing"], "revision");
+            assert_eq!(request["expectedRevision"], s.site["revision"]);
+            assert_eq!(
+                request["items"].as_array().unwrap().len(),
+                if recursive { 2 } else { 1 }
+            );
+            s.reply(
+                "sites.countResult",
+                &json!({
+                    "ok":true,"files":if recursive { 8 } else { 1 },"folders":u8::from(recursive),
+                    "bytes":2048,"sizeUnknown":true,"missing":0
+                }),
+            );
+            let review = hits(&mut s);
+            assert!(s.confirm.as_ref().unwrap().lines[1].contains("at least"));
+            assert_eq!(review.iter().any(|id| id == "sites.contents"), recursive);
+            if recursive {
+                assert!(!review.iter().any(|id| id == "sites.confirm"));
+                assert!(click(&mut s, "sites.contents").is_none());
+            }
+            let expected = if recursive {
+                "sites.delete"
+            } else {
+                "sites.deleteFiles"
+            };
+            assert_eq!(
+                click(&mut s, "sites.confirm"),
+                Some((expected.into(), request))
+            );
+        }
+    }
+
+    #[test]
+    fn rendered_delete_rejects_a_second_listing_entry_with_the_reviewed_name() {
+        let mut s = selected_file();
+        assert_eq!(click(&mut s, "sites.delete").unwrap().0, "sites.count");
+        s.reply(
+            "sites.countResult",
+            &json!({"ok":true,"files":1,"folders":0,"bytes":12,"missing":0}),
+        );
+        s.remote
+            .items
+            .push(json!({"name":"report","isFolder":true}));
+        assert!(click(&mut s, "sites.confirm").is_none());
+        assert!(!s.modal() && s.next_command().is_none());
     }
 
     #[test]
