@@ -250,6 +250,9 @@ chat light with brief updates, blockers and consolidated results.
 Before merging any implementation, the coordinating agent must review the
 combined diff and verification evidence and resolve blocking findings.
 
+Use Neon for subagents (owner, 2026-12-16). This supersedes the older
+worker model assignments below. Keep coordination and review responsibilities.
+
 Who does what (owner, 2026-11-22):
 
 - Opus (the main model) coordinates: it checks every diff a worker sends back,
