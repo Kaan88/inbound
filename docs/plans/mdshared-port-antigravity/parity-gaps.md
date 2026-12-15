@@ -6,6 +6,12 @@ Use the named scene as the visual baseline. **Missing** means no corresponding w
 
 ## Native verification checkpoint, 2026-12-15
 
+2026-12-16 follow-up: G15 `tests/catalog_acceptance.rs` checks paging,
+On list badge identity, package targets, nested selection and Added/Back.
+G20 `tests/archive_acceptance.rs` and `src/archive.rs` cover standalone
+retry, password correction, cancellation, completion and stale record
+confirmations. Rendered synthetic fixtures only; neither group closed.
+
 The tables below describe the original acceptance exercises. The source
 audit now spans G01–36 and PR-01–09. Evidence is partial; these are not
 blanket passes. See [progress](../../../PROGRESS.md) for the Windows VM runs.

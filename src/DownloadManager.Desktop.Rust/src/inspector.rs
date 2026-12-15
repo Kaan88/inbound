@@ -2882,7 +2882,9 @@ mod tests {
         assert!(!paused.contains_key("inspector.recheck"));
         state.activate("inspector.tab:5");
         let options = render(&mut state, &job);
-        assert_eq!(options["inspector.apply"].y, 389.);
+        // The Download order heading adds 23 DIP before the sequential row.
+        assert_eq!(options["inspector.apply"].y, 412.);
+        assert!(options["inspector.sequential"].bottom() <= options["inspector.apply"].y);
         assert!(options["inspector.goal:hours"].right() <= options["inspector.goalValue"].x);
         let mut package = Inspector {
             jobs: json!([{"id":"b","state":"downloading","canPause":true},{"id":"a","state":"completed"}]),

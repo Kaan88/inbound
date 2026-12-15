@@ -1,5 +1,9 @@
 # Roadmap and executable work
 
+2026-12-16: G15/G20 rendered catalog and standalone extraction checks
+extended; real-host acceptance remains open. F0.2 now has a shared
+production IPC replay. See PROGRESS for the comparison and gaps.
+
 2026-12-16: installed G22 proxy revert and G24 limit persistence verified;
 G14/G19/G27/G34/G35 fixture coverage extended. Remaining live integration
 and visual checks in PROGRESS.

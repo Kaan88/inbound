@@ -152,6 +152,33 @@ fn can_drag(hello: &Value, job: &Value) -> bool {
 mod tests {
     use super::*;
     #[test]
+    fn provider_change_retires_older_snapshot_before_either_view_consumes_it() {
+        let mut ui = Desktop::default();
+        let new_job = json!({"id":"fresh","provider":"torbox","state":"queued"});
+        ui.apply(Update::Ready {
+            hello: json!({}),
+            snapshot: json!({"jobs":[],"settings":{}}),
+        });
+        let list = |id: &str, jobs: Value| {
+            Update::Reply(json!({
+                "type":"remote.listResult","replyTo":id,"payload":{"ok":true,"jobs":jobs}
+            }))
+        };
+        ui.pending
+            .insert("old".into(), ("remote.list".into(), None));
+        ui.apply(Update::Events(vec![
+            json!({"type":"remote.changed","payload":{
+                "change":"added","job":new_job
+            }}),
+        ]));
+        ui.pending
+            .insert("fresh".into(), ("remote.list".into(), None));
+        ui.apply(list("fresh", json!([new_job])));
+        ui.apply(list("old", json!([])));
+        assert_eq!(ui.provider, vec![new_job]);
+    }
+
+    #[test]
     fn graph_damage_at_fractional_dpi_matches_full_scene() {
         let mut ui = Desktop::default();
         ui.apply(Update::Ready {
@@ -1410,6 +1437,9 @@ impl Desktop {
                             self.settings = payload.take();
                         }
                         Some("remote.changed") => {
+                            // The slow and event pipes can deliver replies out of
+                            // order. No earlier list can supersede this push.
+                            self.pending.retain(|_, (kind, _)| kind != "remote.list");
                             if payload["change"] == "account"
                                 && payload["account"]["provider"]
                                     .as_str()
@@ -3063,7 +3093,10 @@ impl host::App for Desktop {
         }
         self.overlay.invalidate_glass();
         self.managed.ui.invalidate_glass();
-        let damage = self.progress_damage(&update);
+        let damage = self
+            .progress_damage(&update)
+            .or_else(|| self.spark_damage(&update));
+        let unchanged = !self.activation_waiting() && self.unchanged_inspector_read(&update);
         self.apply(update);
         #[cfg(windows)]
         self.sync_mini(cx);
@@ -3074,6 +3107,9 @@ impl host::App for Desktop {
         }
         self.dispatch_activation();
         self.finishes.schedule(cx);
+        if unchanged && self.shell_input() && self.notice.is_empty() {
+            return;
+        }
         match damage {
             Some(r) if self.shell_input() => cx.request_redraw(r),
             _ => cx.request_redraw_all(),

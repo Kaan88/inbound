@@ -363,6 +363,17 @@ impl Archive {
             })
         {
             self.show(View::Closed, "");
+        } else if self.pending.is_none()
+            && !self.target.is_empty()
+            && matches!(self.view, View::Remove | View::Again)
+            && self.set(&self.target).is_some_and(|s| {
+                s["state"] == "extracting"
+                    || (self.view == View::Again && (s["state"] != "completed" || !can_run(s)))
+            })
+        {
+            let id = self.target.clone();
+            self.show(View::Details, &id);
+            self.notice = "The extraction changed. Check its current state.".into();
         }
     }
 
@@ -1901,6 +1912,57 @@ mod tests {
             let first = render("abcd", dark);
             assert!(first == render("wxyz", dark));
             assert!(first != render("", dark));
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn wrong_password_notice_reopens_empty_and_retries_only_the_standalone_set() {
+        use mdshared_text::Bitmap;
+        use mdshared_ui::gfx::Gfx;
+        let mut gfx = Gfx::new();
+        let mut render = |a: &mut Archive| {
+            let mut bitmap = Bitmap::new(940, 480);
+            let mut p = Painter::new(&mut bitmap, &mut gfx, 1.);
+            let bounds = Rect::new(0., 0., 940., 480.);
+            let mut hits = HashSet::new();
+            a.bar(&mut p, bounds, false, &mut |_, id| {
+                hits.insert(id.to_owned());
+            });
+            if a.visible() {
+                hits.clear();
+                a.draw(&mut p, bounds, false, &mut |_, id| {
+                    hits.insert(id.to_owned());
+                });
+            }
+            hits
+        };
+        let mut a = Archive::default();
+        for (attempts, failure, password) in [
+            (1, "passwordRequired", "first"),
+            (2, "wrongPassword", "replacement"),
+        ] {
+            a.update(&[json!({"id":"disk","name":"sample.zip","jobIds":[],
+                "state":"failed","failureKind":failure,"attempts":attempts,"needsPassword":true})]);
+            assert!(render(&mut a).contains("archive.noticePassword:disk"));
+            a.action("archive.noticePassword:disk");
+            assert!(a.inline() && !render(&mut a).contains(SUBMIT));
+            assert!(render(&mut a).contains("archive.more"));
+            a.action("archive.more");
+            assert!(!render(&mut a).contains(SUBMIT));
+            a.field.field_mut().set_text(password);
+            assert!(render(&mut a).contains(SUBMIT));
+            assert_eq!(
+                a.action(SUBMIT),
+                Some((
+                    "archive.setPassword".into(),
+                    json!({"setId":"disk","password":password})
+                ))
+            );
+            assert!(!render(&mut a).contains(SUBMIT));
+            a.reply("archive.actionResult", &json!({"ok":true}));
+            a.update(&[json!({"id":"disk","state":"extracting","attempts":attempts+1})]);
+            assert!(render(&mut a).is_empty());
         }
     }
 

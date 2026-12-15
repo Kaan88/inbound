@@ -1,5 +1,31 @@
 # Progress - session handoff
 
+## 2026-12-16 - Catalog, archive and common IPC benchmark
+
+G15/G20: added rendered catalog and extraction flows (see parity-gaps).
+An obsolete `remote.listResult` cleared newer jobs. Reproduced with a
+desktop-level event and two correlated replies (`[]` instead of `fresh`),
+retired earlier requests on `remote.changed`, passed re-review. Fixed a
+stale torrent Apply position assertion after adding the order heading.
+
+F0.2: `tools/DesktopParity/WinUiBenchmark` can now launch the hash-pinned
+Rust client against the same 500 jobs, five active, 150%, 2 Hz, 30 batches
+as WinUI. The existing in-process measurement omits client-side processing.
+VM 1216, graph off, three rounds, median/worst per submitted batch:
+`artifacts/desktop-parity/{rust43res,win43res}.png` show preview 57DE40AC
+UI 73.141/86.848 Mcycles, 23.438/26.562 ms vs WinUI 13.488/16.398 Mcycles,
+3.125/7.812 ms. Rust window captures rust43b/rust43end show 500 rows,
+five active, selected Inspector progress 10.0% then 12.3%. Frozen intervals
+still have active jobs; they do not measure true idle or hardware wakes.
+
+Unchanged Inspector reads now drain without repainting except during
+target changes or blocked reads. Review caught the latter final-read
+case; regression checks both arrival orders, re-review clear. Collapsed
+history damage matches full pixels at 100% and 150%. These changes alone
+did **not** meet the CPU gate (`rust45res`, 91.549 M UI cycles median).
+`artifacts/final45.log`: 869 passed, 3 ignored; `scale45.log`: 55 passed
+at 150%. No physical result, final sign-off or release.
+
 ## 2026-12-16 - Preview `c2d49190`
 
 Rechecked the Time/order layout with four swarm tests and 55 renders at

@@ -1116,12 +1116,21 @@ impl Provider {
                 90.
             };
             c.label(rect(x, y, widths[0] - 10. - tag, line), row.name(), c.ink);
+            let mut badge = None;
             if tag > 0. {
                 let name_width =
                     c.p.measure(Ui, 12., row.name())
                         .min((widths[0] - tag - 10.).max(0.));
+                let chip = rect(x + name_width + 4., y + (line - 17.) / 2., tag - 4., 17.);
+                if free
+                    && chip.y >= view.y
+                    && chip.bottom() <= view.bottom()
+                    && let Some(id) = job.map(|j| text(j, "id")).filter(|id| !id.is_empty())
+                {
+                    badge = Some((chip, format!("provider.show:{id}")));
+                }
                 c.chip(
-                    rect(x + name_width + 4., y + (line - 17.) / 2., tag - 4., 17.),
+                    chip,
                     label,
                     if progress.is_some() { tone } else { c.accent },
                 )
@@ -1185,15 +1194,18 @@ impl Provider {
                     ),
                     i,
                 ));
-                (c.hit)(
-                    rect(
-                        area.x,
-                        y.max(view.y),
-                        area.w,
-                        area.bottom().min(view.bottom()) - y.max(view.y),
-                    ),
-                    &format!("provider.row:{i}"),
-                )
+                let row = self.row_hits.last().unwrap().0;
+                let select = format!("provider.row:{i}");
+                if let Some((chip, show)) = badge.filter(|(r, _)| r.right() < row.right()) {
+                    (c.hit)(rect(row.x, row.y, chip.x - row.x, row.h), &select);
+                    (c.hit)(rect(chip.x, row.y, chip.w, row.h), &show);
+                    (c.hit)(
+                        rect(chip.right(), row.y, row.right() - chip.right(), row.h),
+                        &select,
+                    );
+                } else {
+                    (c.hit)(row, &select);
+                }
             }
         }
         c.p.restore(clip);
@@ -1410,6 +1422,28 @@ impl Provider {
         }
     }
 }
+#[test]
+fn folded_selection_totals_count_only_checked_safe_leaves() {
+    let mut tree = Tree::new(
+        &[
+            json!({"relativePath":"d/sub/a","fileId":"a","selectable":true,"size":1024}),
+            json!({"relativePath":"d/sub/b","fileId":"b","selectable":true,"size":512}),
+            json!({"relativePath":"d/sub/c","fileId":"c","selectable":true,"infected":true,"size":999}),
+        ],
+        None,
+    );
+    assert_eq!(tree.nodes[4].note, "Infected");
+    assert_eq!(selected_bytes(&tree), "1.5 KB");
+    tree.action("tick", Some(2));
+    tree.action("fold", Some(1));
+    assert_eq!(tree.counts(0), (1, 2));
+    assert_eq!(tree.counts(1), (1, 2));
+    assert_eq!(selected_bytes(&tree), "512 B");
+    tree.action("tick", Some(0));
+    assert_eq!(tree.chosen(), ["a", "b"]);
+    assert_eq!(selected_bytes(&tree), "1.5 KB");
+}
+
 fn selected_bytes(tree: &Tree) -> String {
     bytes(&Value::from(
         tree.nodes

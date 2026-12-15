@@ -65,6 +65,57 @@ impl Telemetry {
 }
 
 impl Desktop {
+    // These reads don't affect controls outside the Inspector. A new start
+    // timestamp alone doesn't move its relative, right-aligned speed plot.
+    // Always apply the reply so the request drains and the clock stays current.
+    pub(super) fn unchanged_inspector_read(&self, update: &Update) -> bool {
+        let Update::Reply(msg) = update else {
+            return false;
+        };
+        let Some((kind, Some(job))) = msg["replyTo"].as_str().and_then(|id| self.pending.get(id))
+        else {
+            return false;
+        };
+        if !self.online
+            || !self.shell_input()
+            || self.detail_id() != Some(job.as_str())
+            || self.list.package.is_some()
+            || self.pane.w <= 0.
+            || !self.notice.is_empty()
+        {
+            return false;
+        }
+        // The next draw schedules a replacement for a blocked final read,
+        // even when a completed job has no periodic refresh deadline.
+        if !self.telemetry.blocked.is_empty() || self.telemetry.shown != self.telemetry_target() {
+            return false;
+        }
+        let body = &msg["payload"];
+        match (kind.as_str(), msg["type"].as_str()) {
+            ("job.segments", Some("job.segmentsResult")) => {
+                body.is_array() && body == &self.inspector.segments
+            }
+            ("job.connections", Some("job.connectionsResult")) => {
+                body.is_array() && body == &self.inspector.connections
+            }
+            ("speed.history", Some("speed.historyResult")) => {
+                let old = &self.inspector.history;
+                body["jobId"] == *job
+                    && body["bytesPerSecond"].is_array()
+                    && body["ok"] != false
+                    && [
+                        "jobId",
+                        "intervalSeconds",
+                        "bytesPerSecond",
+                        "uploadBytesPerSecond",
+                    ]
+                    .iter()
+                    .all(|key| body[*key] == old[*key])
+            }
+            _ => false,
+        }
+    }
+
     fn telemetry_target(&self) -> Option<Target> {
         if !self.online || !self.inspector_editable() || self.pane.h <= 0. {
             return None;
@@ -341,6 +392,33 @@ mod tests {
     }
 
     #[test]
+    fn only_unchanged_correlated_inspector_samples_skip_paint() {
+        let mut ui = ui(json!({"id":"a","state":"downloading"}));
+        ui.telemetry_reads(Instant::now());
+        ui.pending
+            .insert("h".into(), ("speed.history".into(), Some("a".into())));
+        ui.inspector.history = json!({"jobId":"a","start":"old","bytesPerSecond":[7]});
+        let history = |n| {
+            Update::Reply(json!({"type":"speed.historyResult","replyTo":"h",
+            "payload":{"jobId":"a","start":"new","bytesPerSecond":[n]}}))
+        };
+        assert!(ui.unchanged_inspector_read(&history(7)));
+        assert!(!ui.unchanged_inspector_read(&history(8)));
+        ui.apply(history(7));
+        assert_eq!(ui.inspector.history["start"], "new");
+        assert!(!ui.unchanged_inspector_read(&history(7)));
+        ui.pending
+            .insert("s".into(), ("job.segments".into(), Some("a".into())));
+        let segments =
+            Update::Reply(json!({"type":"job.segmentsResult","replyTo":"s","payload":[]}));
+        assert!(!ui.unchanged_inspector_read(&segments));
+        ui.inspector.segments = json!([]);
+        assert!(ui.unchanged_inspector_read(&segments));
+        ui.list.focus = Some("b".into());
+        assert!(!ui.unchanged_inspector_read(&segments));
+    }
+
+    #[test]
     fn watch_renews_across_tabs_and_releases_once_when_hidden_or_idle() {
         let mut ui = ui(json!({"id":"a","state":"completed","torrent":{"seeding":true}}));
         let now = Instant::now();
@@ -419,6 +497,10 @@ mod tests {
                 assert_eq!(ui.telemetry_reads(now), ["job.segments"]);
                 assert!(ui.telemetry_reads(now).is_empty());
             }
+            ui.inspector.history = json!({"jobId":"a","bytesPerSecond":[7]});
+            let stale = Update::Reply(json!({"type":"speed.historyResult","replyTo":"old",
+                "payload":ui.inspector.history}));
+            assert!(!ui.unchanged_inspector_read(&stale));
             assert!(ui.take_pending_reply("old").is_none());
             assert!(!ui.pending.contains_key("old"));
             let reads = ui.telemetry_reads(now);

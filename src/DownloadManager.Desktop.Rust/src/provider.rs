@@ -241,6 +241,7 @@ pub struct Provider {
     tab: usize,
     pages: [Page; 3],
     jobs: Vec<Value>,
+    removed_jobs: std::collections::HashSet<String>,
     local: local::Local,
     looking_up: bool,
     fields: [Editor; 4],
@@ -819,9 +820,19 @@ impl Provider {
                 .into();
             }
             "show" => {
-                let id = self.job(&self.row()?.item).filter(|j| on_list(j))?["id"]
-                    .as_str()?
-                    .to_owned();
+                let id = if arg.is_empty() {
+                    text(self.locked()?, "id")
+                } else {
+                    // A badge belongs to the painted job, not the current selection.
+                    self.visible_rows().into_iter().find_map(|i| {
+                        let job = self.job(&self.current().rows[i].item)?;
+                        (on_list(job) && job["id"] == arg).then_some(arg)
+                    })?
+                };
+                if id.is_empty() {
+                    return None;
+                }
+                let id = id.to_owned();
                 self.close();
                 self.show_job = Some(id);
             }
@@ -940,12 +951,26 @@ impl Provider {
         }
         self.reconcile();
     }
+    fn remove_job(&mut self, id: &str) {
+        if !id.is_empty() {
+            self.removed_jobs.insert(id.to_owned());
+            self.jobs.retain(|j| j["id"] != id);
+        }
+    }
     fn update_job(&mut self, job: &Value) {
-        if !torbox(job) || job["id"].is_null() {
+        let id = text(job, "id");
+        if !torbox(job) || id.is_empty() || self.removed_jobs.contains(id) {
             return;
         }
-        self.jobs.retain(|j| j["id"] != job["id"]);
-        if job["state"] != "removed" {
+        if job["state"] == "removed" {
+            self.remove_job(id);
+        } else if let Some(old) = self.jobs.iter_mut().find(|j| j["id"] == id) {
+            let time = |j: &Value| crate::list::timestamp(text(j, "updatedAt"));
+            if time(job).zip(time(old)).is_some_and(|(new, old)| new < old) {
+                return;
+            }
+            *old = job.clone();
+        } else {
             self.jobs.push(job.clone())
         }
     }
@@ -986,12 +1011,19 @@ impl Provider {
                 self.local.groups(body);
                 return;
             }
-            "remote.list" | "remote.listResult" if body["ok"] != false => {
-                self.jobs = list(body, "jobs")
+            "remote.list" | "remote.listResult"
+                if body["ok"] != false && body["jobs"].is_array() =>
+            {
+                let jobs = list(body, "jobs");
+                let ids: std::collections::HashSet<_> = jobs
                     .iter()
                     .filter(|j| torbox(j))
-                    .cloned()
+                    .map(|j| text(j, "id"))
                     .collect();
+                self.jobs.retain(|j| ids.contains(text(j, "id")));
+                for job in jobs {
+                    self.update_job(job);
+                }
                 self.reconcile();
                 return;
             }
@@ -1001,7 +1033,7 @@ impl Provider {
                     return;
                 }
                 if body["change"] == "removed" {
-                    self.jobs.retain(|j| j["id"] != body["jobId"])
+                    self.remove_job(text(body, "jobId"))
                 } else {
                     self.update_job(&body["job"])
                 }
@@ -1022,6 +1054,20 @@ impl Provider {
         }
         if kind != self.pending || kind.is_empty() {
             return;
+        }
+        // The same reply type serves every tab, page and single-item lookup.
+        // An older page must not consume the outstanding request.
+        if kind == "remote.item.get" && body["ok"] == true {
+            let items = list(body, "items");
+            let offset = if self.looking_up { 0 } else { self.offset };
+            if body["offset"].as_u64().is_some_and(|n| n != offset as u64)
+                || (!items.is_empty()
+                    && !items
+                        .iter()
+                        .any(|item| torbox(item) && item["kind"] == KINDS[self.tab]))
+            {
+                return;
+            }
         }
         self.pending = "";
         if self.waiting.is_some() {

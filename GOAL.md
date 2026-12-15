@@ -6,8 +6,9 @@ Installed checks cover proxy draft reversion and Scheduler limit persistence.
 Continue live and visual acceptance for Options, Scheduler, Remote files,
 container intake, torrent controls and update flow.
 
-Steady HTTP progress now beats the graph-off WinUI UI-cycle baseline
-in the VM. Keep active CPU time, variable rates and physical checks open.
+Compare production desktop clients using the shared two-pipe replay.
+The steady HTTP in-process paint result does not establish end-to-end
+CPU parity. Keep variable rates, physical wakes and display checks open.
 
 Implement the owner-approved [desktop redesign](docs/plans/mdshared-port-antigravity/usability-preview.html)
 in Rust with Windows file-type icons. Keep My TorBox distinct from the local download filter, preserve

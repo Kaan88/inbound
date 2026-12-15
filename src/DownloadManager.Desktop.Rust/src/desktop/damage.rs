@@ -1,6 +1,36 @@
 use super::*;
 
 impl Desktop {
+    // A collapsed chart still samples for its status-bar sparkline. Paint
+    // that control, not the 500-row scene. Drawing also rearms history.
+    pub(super) fn spark_damage(&self, update: &Update) -> Option<Rect> {
+        let Update::Reply(msg) = update else {
+            return None;
+        };
+        if self.graph
+            || self.history_bounds.is_some()
+            || !self.online
+            || !self.shell_input()
+            || self.activation_waiting()
+            || !self.notice.is_empty()
+            || self.undo.is_some()
+            || msg["type"] != "speed.historyResult"
+            || !msg["payload"]["jobId"].is_null()
+            || !msg["payload"]["bytesPerSecond"].is_array()
+            || msg["payload"]["ok"] == false
+        {
+            return None;
+        }
+        let (kind, job) = self.pending.get(msg["replyTo"].as_str()?)?;
+        if kind != "speed.history" || job.is_some() {
+            return None;
+        }
+        self.hits
+            .iter()
+            .find(|(_, id)| id == "speed")
+            .map(|(r, _)| r.inset(-2.))
+    }
+
     // Input can arrive between a Host event and the next frame. Retire the
     // previous list geometry, including inline actions, before accepting it.
     pub(super) fn retire_row_hits(&mut self) {
@@ -111,6 +141,40 @@ impl Desktop {
             );
         }
         (r.w > 0.).then(|| r.inset(-2.))
+    }
+}
+
+#[test]
+fn collapsed_history_changes_only_the_footer_sparkline() {
+    let mut ui = Desktop::default();
+    ui.apply(Update::Ready {
+        hello: json!({}),
+        snapshot: json!({"jobs":[],"settings":{}}),
+    });
+    let bounds = Rect::new(0., 0., 1300., 800.);
+    let mut gfx = mdshared_ui::gfx::Gfx::new();
+    for scale in [1., 1.5] {
+        ui.history.clear();
+        let mut image = mdshared_text::Bitmap::new((1300. * scale) as u32, (800. * scale) as u32);
+        ui.draw(&mut Painter::new(&mut image, &mut gfx, scale), bounds);
+        ui.pending
+            .insert("total".into(), ("speed.history".into(), None));
+        let update = Update::Reply(json!({"type":"speed.historyResult","replyTo":"total",
+            "payload":{"bytesPerSecond":[1,5,2,9,0,1]}}));
+        let damage = ui.spark_damage(&update).unwrap();
+        assert!(damage.h < 30.);
+        ui.graph = true;
+        assert!(ui.spark_damage(&update).is_none());
+        ui.graph = false;
+        ui.apply(update);
+        let before = image.pixels.clone();
+        let mut p = Painter::new(&mut image, &mut gfx, scale);
+        p.clip(damage);
+        ui.draw(&mut p, bounds);
+        assert!(before != image.pixels);
+        let mut full = mdshared_text::Bitmap::new(image.width, image.height);
+        ui.draw(&mut Painter::new(&mut full, &mut gfx, scale), bounds);
+        assert!(full.pixels == image.pixels);
     }
 }
 

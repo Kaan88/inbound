@@ -310,6 +310,10 @@ impl Desktop {
                 .retain(|item| item.automatic() || requested_server(&item.intent) != Some(id));
         }
     }
+    pub(super) fn activation_waiting(&self) -> bool {
+        !self.lifecycle.queue.is_empty() || self.finishes.waiting()
+    }
+
     pub(super) fn dispatch_activation(&mut self) {
         if self.lifecycle.close_after_discard {
             return;
@@ -327,7 +331,7 @@ impl Desktop {
                 .queue
                 .retain(|item| !matches!(item.intent, Intent::Updates | Intent::Progress));
         }
-        while !self.lifecycle.queue.is_empty() || self.finishes.waiting() {
+        while self.activation_waiting() {
             if self.managed.ui.visible()
                 || self.add.is_some()
                 || self.screens.covers_inspector()
