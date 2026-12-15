@@ -376,6 +376,52 @@ impl Sites {
     pub fn visible(&self) -> bool {
         self.visible
     }
+    pub(crate) fn rail_key(&self) -> Option<String> {
+        self.visible.then(|| {
+            if self.id().is_empty() {
+                "sites-home".into()
+            } else {
+                format!("remote:{}", self.id())
+            }
+        })
+    }
+    pub(crate) fn rail_details(&self, site: &Value) -> (String, String, f32) {
+        let mut running = 0;
+        let mut directions = 0;
+        let mut bytes = 0f64;
+        let mut done = 0f64;
+        for batch in &self.transfers {
+            if batch["siteId"] == site["id"] && batch["state"] == "running" {
+                running += 1;
+                directions |= match text(batch, "direction") {
+                    "download" => 1,
+                    "upload" => 2,
+                    _ => 4,
+                };
+                bytes += batch["bytes"].as_f64().unwrap_or_default();
+                done += batch["bytesDone"].as_f64().unwrap_or_default();
+            }
+        }
+        (
+            view::kind_label(site),
+            if running > 0 {
+                let symbol = match directions {
+                    1 => "↓",
+                    2 => "↑",
+                    3 => "↓↑",
+                    _ => "⇄",
+                };
+                format!("{symbol}{running}")
+            } else {
+                String::new()
+            },
+            if bytes > 0. {
+                (done / bytes).clamp(0., 1.) as f32
+            } else {
+                0.
+            },
+        )
+    }
     pub(crate) fn prefill_local(&mut self, listing: &Value) {
         assert!(self.local_allowed());
         self.host_folder(listing);

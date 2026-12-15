@@ -1627,7 +1627,7 @@ impl Desktop {
             "extractions",
         ];
         let cat_keys: Vec<_> = cats.iter().map(|c| format!("cat:{c}")).collect();
-        let counts: Vec<_> = keys
+        let mut counts: Vec<_> = keys
             .iter()
             .copied()
             .chain(cat_keys.iter().map(String::as_str))
@@ -1672,14 +1672,30 @@ impl Desktop {
                 .filter_map(|j| j["torrent"]["uploadRate"].as_f64())
                 .sum(),
         );
+        let rail_key = self.screens.sites.rail_key();
+        if !self.sites.is_empty() {
+            counts.push(("sites-home", self.sites.len()));
+        }
+        let details: Vec<_> = self
+            .sites
+            .iter()
+            .map(|site| self.screens.sites.rail_details(site))
+            .collect();
         let remotes: Vec<_> = self
             .sites
             .iter()
-            .map(|s| shell::Remote {
+            .zip(&details)
+            .map(|(s, (kind, activity, progress))| shell::Remote {
                 id: s["id"].as_str().unwrap_or_default(),
                 name: s["name"].as_str().unwrap_or_default(),
-                kind: s["kind"].as_str().unwrap_or_default(),
-                ..Default::default()
+                kind,
+                activity,
+                progress: *progress,
+                tone: match s["reach"].as_str() {
+                    Some("ok") => shell::Tone::Ok,
+                    Some("trouble") => shell::Tone::Warning,
+                    _ => shell::Tone::Muted,
+                },
             })
             .collect();
         let updater = self.supports("updater");
@@ -1817,7 +1833,7 @@ impl Desktop {
             limit: &limit,
             update: self.updates.badge(),
             dark: self.dark,
-            active: &self.active,
+            active: rail_key.as_deref().unwrap_or(&self.active),
             inspector_open: !self.hide_inspector,
             collapsed: self.compact,
             server: if self.unreachable.is_empty() {

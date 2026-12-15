@@ -555,7 +555,7 @@ fn updates(jobs: &[Value]) -> Update {
 
 // The HTML counts the collapsed Apollo entry once. Use its summary for the
 // common scenes; package_workspace exercises real grouping with both volumes.
-fn common_workspace(jobs: &[Value]) -> Desktop {
+fn common_rows(jobs: &[Value]) -> Vec<Value> {
     let mut rows = jobs[..14].to_vec();
     rows[3] = job(
         4,
@@ -569,6 +569,11 @@ fn common_workspace(jobs: &[Value]) -> Desktop {
     rows[3]["categoryId"] = jobs[3]["categoryId"].clone();
     rows[3]["updatedAt"] = jobs[3]["updatedAt"].clone();
     rows[3]["estimatedRemaining"] = jobs[14]["estimatedRemaining"].clone();
+    rows
+}
+
+fn common_workspace(jobs: &[Value]) -> Desktop {
+    let rows = common_rows(jobs);
     let mut ui = desktop(&rows, 1);
     workspace(&mut ui, &rows);
     ui

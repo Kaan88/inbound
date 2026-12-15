@@ -60,7 +60,7 @@ fn batches() -> Value {
 }
 
 fn local_workspace() -> Desktop {
-    let jobs = main_jobs();
+    let jobs = super::super::common_rows(&main_jobs());
     let Update::Ready {
         mut hello,
         snapshot,

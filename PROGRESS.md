@@ -54,6 +54,13 @@ clone after the run. Local screenshots under `artifacts/desktop-parity/`:
   tests passed; 47 render tests passed at 150% too. 92/92 comparisons
   per scale, >30 median/worst 3.516/5.111% at 100% and 3.802/5.083% at
   150%. Both worst cases were `sites-home`.
+- Follow-up: connected the Remote files sidebar to active page, reach,
+  running direction/count and byte progress, showed missing sign-in on
+  home, restored row hover and shared the 14-entry mockup dataset.
+  455 tests passed, 47 render tests also passed at 150%, preview republished.
+  All 92 pairs per scale: 100% median/worst 3.426/4.987% (`sites-conflict`);
+  150% 3.734/5.016% (`confirm-server`). These are pixel differences over
+  30 per channel, not a workflow acceptance score.
 
 ### Alternative B Windows checks and Remote files, 2026-12-15
 

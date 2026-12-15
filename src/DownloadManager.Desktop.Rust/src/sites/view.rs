@@ -11,7 +11,7 @@ mod grid;
 mod onboarding;
 mod trust_review;
 
-fn kind_label(v: &Value) -> String {
+pub(super) fn kind_label(v: &Value) -> String {
     match text(v, "kind") {
         "drive" => "Drive".into(),
         "webdav" => "WebDAV".into(),
@@ -1313,6 +1313,10 @@ impl Ui<'_, '_> {
         s.home_scroll = s.home_scroll.min(s.sites.len().saturating_sub(n));
         for (i, v) in s.sites.iter().skip(s.home_scroll).take(n).enumerate() {
             let y = list.y + 29. + i as f32 * 34.;
+            let row = r(list.x + 1., y, list.w - 2., 34.);
+            if self.active && row.contains(self.pointer.0, self.pointer.1) {
+                self.p.fill(row, pal.selection);
+            }
             self.p.fill(r(list.x + 1., y, list.w - 2., 1.), pal.line);
             let ink = match text(v, "reach") {
                 "ok" => [44, 168, 109],
@@ -1349,7 +1353,10 @@ impl Ui<'_, '_> {
             let activity = if v["encrypted"] == false {
                 "Not encrypted".into()
             } else if count > 0 {
-                format!("{count} running")
+                format!(
+                    "{count} transfer{} running",
+                    if count == 1 { "" } else { "s" }
+                )
             } else if s.transfers.iter().any(|t| {
                 t["siteId"] == v["id"] && t["state"] == "paused" && t["waitsForSchedule"] == true
             }) {
@@ -1384,6 +1391,13 @@ impl Ui<'_, '_> {
         self.p
             .fill(r(list.x + 1., footer, list.w - 2., 1.), pal.line);
         let mut summary = format!("{} remotes", s.sites.len());
+        if let Some(site) = s
+            .sites
+            .iter()
+            .find(|v| has(v, "signIn") && v["signedIn"] == false && v["signingIn"] != true)
+        {
+            summary.push_str(&format!(" · {} is not signed in yet", name(site)));
+        }
         if let Some(host) = &self.host {
             summary.push_str(&format!(" · {host}"));
         }
