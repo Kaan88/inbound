@@ -1,71 +1,208 @@
 use super::*;
 
 const LISTED: &str = "294cc5ba-4733-4ed1-99af-12dc2567c1c4";
+const INFO_HASH: &str = "847ade80641d57b5cd77da6640b90f14408aa7d8";
+const LOCAL_TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+const PROVIDER_TOKEN: &str = "FEDCBA9876543210FEDCBA9876543210FEDCBA9876543210FEDCBA9876543210";
+fn inspected_source(listed: bool) -> Value {
+    json!({"ok":true,"kind":"torrentFile","infoHash":INFO_HASH,"sourceToken":LOCAL_TOKEN,
+        "existingJobId":listed.then_some(LISTED),"files":[{"index":0,"path":"one"}]})
+}
 fn completed() -> Value {
     json!({"id":"231322ca-ae34-4042-b735-38fa9f1c226d","state":"completed",
         "torrentFileReady":true,"finalFilePath":"/downloads/private/final.torrent"})
 }
 
 #[test]
-fn listed_copy_needs_separate_review_and_live_source_and_torrent() {
-    for host in [hello(), managed()] {
-        let mut s = Intake::default();
-        let jobs = [completed(), json!({"id":LISTED,"torrent":{}})];
-        let request = s.open_as_torrent(&jobs[0], &settings(), &host);
-        if host["managed"] == true {
-            assert!(request.is_none());
-            assert_eq!(s.action("intake.confirm").unwrap().0, INSPECT);
-        } else {
-            assert_eq!(request.unwrap().0, INSPECT);
+fn account_survives_cancel_show_and_cancelled_picker() {
+    let mut s = Intake::default();
+    s.set_torrent_account(true);
+    s.open("torrent-add", "magnet:?xt=one", &settings(), &hello());
+    s.action("intake.cancel");
+    s.open("container-import", "", &settings(), &hello());
+    assert!(!s.visible());
+    s.open("torrent-add", "magnet:?xt=two", &settings(), &hello());
+    assert!(s.can_provider());
+    s.reply(
+        INSPECT,
+        &json!({"ok":true,"kind":"magnet","existingJobId":LISTED}),
+    );
+    s.action(&format!("intake.show.{LISTED}"));
+    assert_eq!(s.take_show_job().as_deref(), Some(LISTED));
+    let request = s.open(
+        "torrent-add",
+        "magnet:?xt=three",
+        &json!({"torrentRoute":"provider"}),
+        &hello(),
+    );
+    assert_eq!(request.unwrap().0, CLASSIFY);
+}
+
+#[test]
+fn key_replacement_retires_classifications_cached_ids_and_removal_consent() {
+    let mut s = Intake::default();
+    s.set_torrent_account(true);
+    let options = json!({"torrentRoute":"provider"});
+    s.open_as_torrent(&completed(), &options, &hello());
+    s.track_request("old");
+    s.account_replaced();
+    assert!(s.can_provider() && !s.current_request("old"));
+    assert!(s.action("intake.next").is_none());
+    assert_eq!(s.action("intake.read").unwrap().0, CLASSIFY);
+    s.reply(CLASSIFY,&json!({"ok":true,"kind":"torrentFile","sourceToken":PROVIDER_TOKEN,
+        "cached":true,"files":[{"relativePath":"video","fileId":"old","selectable":true,"size":100}]}));
+    s.action("intake.add");
+    assert!(s.review == Some(Review::ProviderRemoval));
+    s.account_replaced();
+    assert!(s.groups[0].provider_token.is_none() && s.groups[0].rows.is_empty());
+    assert!(s.groups[0].cache.is_empty());
+    assert!(s.review.is_none());
+    assert!(s.action("intake.add-remove").is_none());
+    assert!(s.action("intake.add").is_none());
+}
+
+#[test]
+fn key_replacement_revokes_managed_route_and_preview_without_auto_sending() {
+    let mut s = Intake::default();
+    s.set_torrent_account(true);
+    s.open("torrent-add", "magnet:?xt=one", &settings(), &managed());
+    s.action("intake.confirm").unwrap();
+    s.reply(INSPECT, &json!({"ok":true,"kind":"magnet"}));
+    s.action("intake.route.0");
+    assert!(s.review == Some(Review::Route(0)));
+    s.account_replaced();
+    assert!(s.review.is_none());
+    assert!(s.action("intake.confirm").is_none());
+    assert!(s.groups[0].chosen() && !s.groups[0].provider);
+    s.action("intake.cancel");
+    s.open(
+        "container-import",
+        r"C:\test\one.dlc",
+        &settings(),
+        &hello(),
+    );
+    s.track_request("old-preview");
+    s.account_replaced();
+    assert!(!s.current_request("old-preview"));
+    assert_eq!(s.action("intake.read").unwrap().0, PREVIEW);
+    s.reply(PREVIEW,&json!({"ok":true,"previewId":"old","entries":[{"entryId":42,"canAdd":true,"kind":"magnet"}]}));
+    assert_eq!(s.chosen(), 1);
+    s.account_replaced();
+    assert!(s.preview.is_none() && s.action("intake.add").is_none());
+}
+
+#[test]
+fn guarded_add_and_cleanup_require_local_windows_capability_and_both_proofs() {
+    let mut nonlocal = managed();
+    nonlocal["capabilities"] = json!(["torrents", "torrentSourceGuard"]);
+    let legacy = json!({"hostKind":"windows","capabilities":["torrents"]});
+    for listed in [false, true] {
+        for (host, key, value) in [
+            (nonlocal.clone(), "sourceToken", json!(LOCAL_TOKEN)),
+            (legacy.clone(), "sourceToken", json!(LOCAL_TOKEN)),
+            (hello(), "sourceToken", Value::Null),
+            (hello(), "sourceToken", json!("a".repeat(63))),
+            (hello(), "sourceToken", json!("z".repeat(64))),
+            (hello(), "infoHash", Value::Null),
+            (hello(), "infoHash", json!("bad")),
+        ] {
+            let mut s = Intake::default();
+            let mut inspected = inspected_source(listed);
+            inspected[key] = value;
+            s.open_as_torrent(&completed(), &settings(), &host);
+            if host["managed"] == true {
+                s.action("intake.confirm").unwrap();
+            }
+            s.reply(INSPECT, &inspected);
+            assert!(s.groups[0].local_proof.is_none());
+            assert!(!s.groups[0].status.is_empty());
+            assert!(s.action("intake.add").is_none());
+            s.action("intake.cleanup");
+            assert!(s.review.is_none());
+            assert!(s.action("intake.remove-copy").is_none());
         }
-        s.reply(
-            INSPECT,
-            &json!({"ok":true,"kind":"torrentFile","existingJobId":LISTED}),
-        );
-        assert!(s.action("intake.add").is_none());
-        assert!(s.action("intake.remove-copy").is_none());
-        assert!(s.action("intake.cleanup").is_none());
-        assert!(s.review == Some(Review::Cleanup));
-        assert!(s.action("intake.confirm").is_none());
-        assert!(s.action("intake.next").is_none());
-        assert!(s.action("intake.keep").is_none());
-        assert!(s.review.is_none() && s.pending.is_none());
-        s.action("intake.cleanup");
-        let (kind, mut body) = s.action("intake.remove-copy").unwrap();
-        assert_eq!(kind, ADD);
-        assert_eq!(s.resolve_job_input(&jobs[..1], &kind, &mut body), Err(()));
-        assert_eq!(s.resolve_job_input(&jobs[1..], &kind, &mut body), Err(()));
-        let mut unsafe_body = body.clone();
-        unsafe_body["onlyIfListed"] = json!(false);
-        assert_eq!(s.resolve_job_input(&jobs, &kind, &mut unsafe_body), Err(()));
-        assert_eq!(s.resolve_job_input(&jobs, &kind, &mut body), Ok(true));
-        assert_eq!(
-            body,
-            json!({"fromJobId":jobs[0]["id"], "input":"",
-            "startMode":"later","onlyIfListed":true})
-        );
-        assert!(s.action("intake.remove-copy").is_none());
-        s.reply("torrent.addResult", &json!({"ok":true,"existing":true}));
-        assert!(s.notice.contains("requested"));
-        assert!(s.action("intake.next").is_none());
-        s.action(&format!("intake.show.{LISTED}"));
-        assert_eq!(s.take_show_job().as_deref(), Some(LISTED));
     }
 }
 
 #[test]
-fn refused_or_uncertain_cleanup_never_falls_back_to_an_add_or_remove() {
-    for result in [json!({"ok":false}), Value::Null, json!({"ok":true})] {
+fn guarded_local_add_claims_cleanup_only_on_positive_confirmation() {
+    for removed in [Value::Null, json!(false), json!(true)] {
         let mut s = Intake::default();
         s.open_as_torrent(&completed(), &settings(), &hello());
-        s.reply(
-            INSPECT,
-            &json!({"ok":true,"kind":"torrentFile","existingJobId":LISTED}),
+        s.reply(INSPECT, &inspected_source(false));
+        let (kind, mut body) = s.action("intake.add").unwrap();
+        let mut injected = body.clone();
+        injected["sourceToken"] = json!(PROVIDER_TOKEN);
+        assert_eq!(
+            s.resolve_job_input(&[completed()], &kind, &mut injected),
+            Err(())
         );
+        assert_eq!(
+            s.resolve_job_input(&[completed()], &kind, &mut body),
+            Ok(true)
+        );
+        s.reply(ADD, &json!({"ok":true,"sourceRemoved":removed}));
+        assert_eq!(s.notice.contains("file removed"), removed == true);
+        assert!(s.action("intake.add").is_none());
+    }
+}
+
+#[test]
+fn listed_copy_needs_separate_review_and_live_source_and_torrent() {
+    let mut s = Intake::default();
+    let jobs = [completed(), json!({"id":LISTED,"torrent":{}})];
+    let request = s.open_as_torrent(&jobs[0], &settings(), &hello());
+    assert_eq!(request.unwrap().0, INSPECT);
+    s.reply(INSPECT, &inspected_source(true));
+    assert!(s.action("intake.add").is_none());
+    assert!(s.action("intake.remove-copy").is_none());
+    assert!(s.action("intake.cleanup").is_none());
+    assert!(s.review == Some(Review::Cleanup));
+    assert!(s.action("intake.confirm").is_none());
+    assert!(s.action("intake.next").is_none());
+    assert!(s.action("intake.keep").is_none());
+    assert!(s.review.is_none() && s.pending.is_none());
+    s.action("intake.cleanup");
+    let (kind, mut body) = s.action("intake.remove-copy").unwrap();
+    assert_eq!(kind, ADD);
+    assert_eq!(s.resolve_job_input(&jobs[..1], &kind, &mut body), Err(()));
+    assert_eq!(s.resolve_job_input(&jobs[1..], &kind, &mut body), Err(()));
+    let mut unsafe_body = body.clone();
+    unsafe_body["onlyIfListed"] = json!(false);
+    assert_eq!(s.resolve_job_input(&jobs, &kind, &mut unsafe_body), Err(()));
+    assert_eq!(s.resolve_job_input(&jobs, &kind, &mut body), Ok(true));
+    assert_eq!(
+        body,
+        json!({"fromJobId":jobs[0]["id"], "input":"",
+            "expectedSourceHash":INFO_HASH, "sourceToken":LOCAL_TOKEN,
+            "startMode":"later","onlyIfListed":true})
+    );
+    assert!(s.action("intake.remove-copy").is_none());
+    s.reply(
+        "torrent.addResult",
+        &json!({"ok":true,"existing":true,"sourceRemoved":true}),
+    );
+    assert!(s.notice.contains("file removed"));
+    assert!(s.action("intake.next").is_none());
+    s.action(&format!("intake.show.{LISTED}"));
+    assert_eq!(s.take_show_job().as_deref(), Some(LISTED));
+}
+
+#[test]
+fn refused_or_uncertain_cleanup_never_falls_back_to_an_add_or_remove() {
+    for result in [
+        json!({"ok":false}),
+        Value::Null,
+        json!({"ok":true,"existing":true}),
+        json!({"ok":true,"existing":true,"sourceRemoved":false}),
+    ] {
+        let mut s = Intake::default();
+        s.open_as_torrent(&completed(), &settings(), &hello());
+        s.reply(INSPECT, &inspected_source(true));
         s.action("intake.cleanup");
         s.action("intake.remove-copy").unwrap();
         s.reply(ADD, &result);
-        assert!(!s.notice.contains("requested"));
+        assert!(!s.notice.contains("file removed"));
         for action in [
             "intake.next",
             "intake.cleanup",
@@ -91,6 +228,7 @@ fn provider_removal_needs_specific_consent_and_never_replays() {
         (Value::Null, "Unconfirmed"),
     ] {
         let mut s = Intake::default();
+        s.set_torrent_account(true);
         let mut job = completed();
         job["finalFilePath"] = json!(r"C:\private\one.torrent");
         let jobs = std::slice::from_ref(&job);
@@ -105,7 +243,7 @@ fn provider_removal_needs_specific_consent_and_never_replays() {
         );
         s.reply(
             "remote.classifyResult",
-            &json!({"ok":true,"kind":"torrentFile","sourceToken":"00aBcD"}),
+            &json!({"ok":true,"kind":"torrentFile","sourceToken":PROVIDER_TOKEN}),
         );
         assert!(s.action("intake.add-remove").is_none());
         assert!(s.action("intake.add").is_none());
@@ -130,11 +268,12 @@ fn provider_removal_needs_specific_consent_and_never_replays() {
         assert_eq!(s.resolve_job_input(jobs, &kind, &mut body), Ok(true));
         assert_eq!(body["fromJobId"], job["id"]);
         assert_eq!(body["input"], job["finalFilePath"]);
-        assert_eq!(body["sourceToken"], "00aBcD");
+        assert_eq!(body["sourceToken"], PROVIDER_TOKEN);
+        assert!(body.get("expectedSourceHash").is_none());
         assert!(s.action("intake.add-remove").is_none());
         s.reply("remote.addResult", &reply);
         assert!(s.notice.contains(expected), "{}", s.notice);
-        assert!(s.groups[0].source_token.is_none());
+        assert!(s.groups[0].provider_token.is_none());
         for id in [
             "intake.next",
             "intake.add",
@@ -149,22 +288,23 @@ fn provider_removal_needs_specific_consent_and_never_replays() {
 #[test]
 fn reinspection_discards_provider_token_and_legacy_add_is_path_only() {
     let mut s = Intake::default();
+    s.set_torrent_account(true);
     let job = completed();
     s.open_as_torrent(&job, &json!({"torrentRoute":"provider"}), &hello());
     s.reply(
         CLASSIFY,
-        &json!({"ok":true,"kind":"torrentFile","sourceToken":"abcd"}),
+        &json!({"ok":true,"kind":"torrentFile","sourceToken":PROVIDER_TOKEN}),
     );
     assert_eq!(s.action("intake.route.0").unwrap().0, INSPECT);
-    assert!(s.groups[0].source_token.is_none());
+    assert!(s.groups[0].provider_token.is_none());
     s.reply(INSPECT, &Value::Null);
     assert_eq!(s.action("intake.route.0").unwrap().0, CLASSIFY);
     s.reply(
         CLASSIFY,
-        &json!({"ok":true,"kind":"torrentFile","sourceToken":"abcd"}),
+        &json!({"ok":true,"kind":"torrentFile","sourceToken":PROVIDER_TOKEN}),
     );
     assert_eq!(s.action("intake.read").unwrap().0, CLASSIFY);
-    assert!(s.groups[0].source_token.is_none());
+    assert!(s.groups[0].provider_token.is_none());
     s.reply(
         CLASSIFY,
         &json!({"ok":true,"kind":"torrentFile","sourceToken":"not hex"}),
@@ -185,6 +325,7 @@ fn reinspection_discards_provider_token_and_legacy_add_is_path_only() {
 fn provider_success_keeps_the_source_even_for_existing_items() {
     for existing in [true, false] {
         let mut s = Intake::default();
+        s.set_torrent_account(true);
         let settings = json!({"torrentRoute":"provider","torrentsEnabled":true});
         assert_eq!(
             s.open_as_torrent(&completed(), &settings, &hello())
@@ -280,10 +421,7 @@ fn open_as_torrent_revalidates_before_inspect_and_add() {
     assert_eq!(s.resolve_job_input(jobs, &kind, &mut body), Ok(true));
     assert_eq!(body["fromJobId"], job["id"]);
     assert_eq!(body["input"], "");
-    s.reply(
-        INSPECT,
-        &json!({"ok":true,"kind":"torrentFile","files":[{"index":0,"path":"one"}]}),
-    );
+    s.reply(INSPECT, &inspected_source(false));
     let (kind, mut body) = s.action("intake.add").unwrap();
     assert_eq!(kind, ADD);
     let mut stale = body.clone();
@@ -293,6 +431,8 @@ fn open_as_torrent_revalidates_before_inspect_and_add() {
     assert_eq!(s.resolve_job_input(&[changed], &kind, &mut body), Err(()));
     assert_eq!(s.resolve_job_input(jobs, &kind, &mut body), Ok(true));
     assert_eq!(body["fromJobId"], job["id"]);
+    assert_eq!(body["sourceToken"], LOCAL_TOKEN);
+    assert_eq!(body["expectedSourceHash"], INFO_HASH);
     assert!(!body.to_string().contains("private"));
     s.action("intake.cancel");
     assert_eq!(s.resolve_job_input(jobs, &kind, &mut stale), Err(()));
@@ -301,6 +441,7 @@ fn open_as_torrent_revalidates_before_inspect_and_add() {
 #[test]
 fn managed_row_is_not_a_local_upload_and_route_changes_need_consent() {
     let mut s = Intake::default();
+    s.set_torrent_account(true);
     let mut job = completed();
     let path = r"C:\private\one.torrent";
     job["finalFilePath"] = json!(path);
@@ -376,6 +517,7 @@ fn routing_and_expiry_are_checked_before_dispatch() {
 #[test]
 fn disabled_engine_does_not_silently_choose_provider() {
     let mut s = Intake::default();
+    s.set_torrent_account(true);
     assert!(
         s.open(
             "torrent-add",
@@ -421,6 +563,7 @@ fn disabled_local_only_keeps_private_draft_and_edits_across_options() {
 #[test]
 fn disabled_managed_guidance_never_opens_local_options_or_skips_review() {
     let mut s = Intake::default();
+    s.set_torrent_account(true);
     let mut server = managed();
     server["capabilities"] = json!(["torrents", "remote", "settings", "settingsCompareAndSwap"]);
     let off = json!({"revision":1,"torrentsEnabled":false});
@@ -455,7 +598,7 @@ fn unsupported_and_read_only_hosts_do_not_offer_options() {
 }
 
 fn hello() -> Value {
-    json!({"hostKind":"windows","capabilities":["torrents","remote"]})
+    json!({"hostKind":"windows","capabilities":["torrents","remote","torrentSourceGuard"]})
 }
 fn settings() -> Value {
     json!({"torrentsEnabled":true,"queues":[{"id":1,"name":"Main"},{"id":7,"name":"Night"}],"defaultQueueId":7})
@@ -514,6 +657,7 @@ fn managed_mixed_batch_waits_for_one_explicit_review_before_any_inspection() {
 #[test]
 fn managed_paste_requires_fresh_review_for_route_and_edited_inputs() {
     let mut s = Intake::default();
+    s.set_torrent_account(true);
     assert!(s.open("torrent-add", "", &settings(), &managed()).is_none());
     s.editors.source.set_text("magnet:?xt=first&tr=private");
     assert!(s.action("intake.read").is_none());
@@ -537,6 +681,7 @@ fn managed_paste_requires_fresh_review_for_route_and_edited_inputs() {
 fn managed_provider_only_and_default_provider_do_not_bypass_review() {
     for enabled in [false, true] {
         let mut s = Intake::default();
+        s.set_torrent_account(true);
         let path = r"D:\test\one.torrent";
         let options =
             json!({"torrentsEnabled":enabled,"torrentRoute":if enabled{"provider"}else{"ask"}});
@@ -666,6 +811,43 @@ fn torrent_uses_host_indexes_and_priority_not_row_offsets() {
 }
 
 #[test]
+fn torrent_selection_toggles_restore_each_file_priority() {
+    let mut s = Intake::default();
+    s.open(
+        "torrent-add",
+        r"C:\test\sample.torrent",
+        &settings(),
+        &hello(),
+    );
+    s.reply(
+        INSPECT,
+        &json!({"ok":true,"kind":"torrentFile","files":[
+        {"path":"first","index":8},{"path":"second","index":2},{"path":"third","index":4}]}),
+    );
+    s.action("intake.priority.0.0");
+    s.action("intake.priority.0.1");
+    s.action("intake.priority.0.1");
+    for (off, on) in [
+        ("intake.none", "intake.all"),
+        ("intake.group.0", "intake.group.0"),
+    ] {
+        s.action(off);
+        assert_eq!(s.chosen(), 0);
+        assert!(s.groups[0].rows.iter().all(|r| r.effective_priority() == 0));
+        s.action(on);
+    }
+    s.action("intake.row.0.0");
+    s.action("intake.row.0.0");
+    let (_, add) = s.action("intake.add").unwrap();
+    assert_eq!(add["files"], "all");
+    assert_eq!(
+        add["priorities"],
+        json!([
+        {"index":8,"priority":"high"},{"index":2,"priority":"low"}])
+    );
+}
+
+#[test]
 fn ambiguous_write_stops_multi_magnet_batch() {
     let mut s = Intake::default();
     s.open(
@@ -694,6 +876,7 @@ fn ambiguous_write_stops_multi_magnet_batch() {
 #[test]
 fn provider_route_chooses_safe_cached_ids_only() {
     let mut s = Intake::default();
+    s.set_torrent_account(true);
     s.open("torrent-add", "magnet:?xt=example", &settings(), &hello());
     s.reply(INSPECT, &json!({"ok":true,"kind":"magnet"}));
     assert_eq!(s.action("intake.route.0").unwrap().0, CLASSIFY);
@@ -708,6 +891,97 @@ fn provider_route_chooses_safe_cached_ids_only() {
     assert_eq!(kind, PROVIDER);
     assert_eq!(add["fileIds"], json!(["b"]));
     assert!(add["priorities"].is_null());
+}
+
+#[test]
+fn container_selection_keeps_identically_named_packages_and_loose_links_independent() {
+    let mut s = Intake::default();
+    s.open(
+        "container-import",
+        r"C:\test\links.dlc",
+        &settings(),
+        &hello(),
+    );
+    let preview = "50000000-0000-4000-8000-000000000001";
+    s.reply(
+        "remote.container.previewResult",
+        &json!({"ok":true,"previewId":preview,"canSendToJd":true,
+        "packages":[{"index":2,"name":"Mirror"},{"index":8,"name":"Mirror"}],
+        "entries":[
+            {"entryId":4,"packageIndex":8,"kind":"hosterLink","canAdd":true},
+            {"entryId":5,"packageIndex":2,"kind":"magnet","canAdd":true},
+            {"entryId":6,"kind":"folderLink","canAdd":true},
+            {"entryId":7,"packageIndex":8,"kind":"undetermined","canAdd":true},
+            {"entryId":8,"kind":"unsupported","canAdd":false}
+        ]}),
+    );
+    assert!(!s.send);
+    assert_eq!(s.groups.len(), 3);
+    assert_eq!(s.chosen(), 3);
+    s.action("intake.group.0");
+    s.action("intake.group.1");
+    s.action("intake.mode");
+    // The Host retains each entry's placement. Only the preview and selected
+    // entry IDs identify the groups, even when their display names collide.
+    let (command, body) = s.action("intake.add").unwrap();
+    assert_eq!(command, IMPORT);
+    assert_eq!(
+        body,
+        json!({
+            "previewId":preview, "entryIds":[4,7,6], "approveUncached":true,
+            "destination":null, "queueId":7, "startMode":"later"
+        })
+    );
+}
+
+#[test]
+fn container_grouping_is_bound_to_the_preview_and_survives_retry() {
+    for combine in [true, false] {
+        let mut s = Intake::default();
+        s.open(
+            "container-import",
+            r"C:\test\links.dlc",
+            &settings(),
+            &hello(),
+        );
+        let mut preview = json!({"ok":true,"previewId":"first","canCombinePackages":true,
+            "packages":[{"index":0,"name":"One"},{"index":1,"name":"Two"}],
+            "entries":[{"entryId":3,"packageIndex":0,"kind":"magnet","canAdd":true},
+                       {"entryId":8,"packageIndex":1,"kind":"magnet","canAdd":true}]});
+        s.reply(PREVIEW, &preview);
+        if !combine {
+            s.action("intake.package");
+        }
+        let first = s.action("intake.add").unwrap();
+        assert_eq!(first.0, IMPORT);
+        assert_eq!(first.1["entryIds"], json!([3, 8]));
+        assert_eq!(first.1["keepAsOnePackage"], combine);
+        s.action("intake.package");
+        assert_eq!(s.separate_packages, !combine);
+        s.reply(
+            IMPORT,
+            &json!({"ok":false,"outcomes":[
+            {"entryId":3,"ok":false},{"entryId":8,"ok":false}]}),
+        );
+        s.action("intake.package");
+        assert_eq!(s.action("intake.add").unwrap(), first);
+        s.reply(IMPORT, &json!({"ok":false,"outcomes":[]}));
+        assert_eq!(s.action("intake.read").unwrap().0, PREVIEW);
+        preview["previewId"] = json!("second");
+        s.reply(PREVIEW, &preview);
+        assert_eq!(
+            s.action("intake.add").unwrap().1["keepAsOnePackage"],
+            combine
+        );
+        s.reply(
+            IMPORT,
+            &json!({"ok":false,"outcomes":[
+            {"entryId":3,"ok":true},{"entryId":8,"ok":false}]}),
+        );
+        s.action("intake.package");
+        assert_eq!(s.separate_packages, !combine);
+        assert!(s.action("intake.add").is_none());
+    }
 }
 
 #[test]
@@ -726,7 +1000,7 @@ fn container_preserves_packages_and_never_replays_partial_import() {
     s.reply(
         "remote.container.previewResult",
         &json!({"ok":true,"previewId":"00000000-0000-0000-0000-000000000001",
-        "packages":[{"index":3,"name":"Test","hasArchivePassword":true}],
+        "canCombinePackages":false,"packages":[{"index":3,"name":"Test","hasArchivePassword":true}],
         "entries":[
             {"entryId":12,"packageIndex":3,"canAdd":true,"kind":"magnet"},
             {"entryId":17,"packageIndex":3,"canAdd":true,"kind":"hosterLink","reason":"Warning"},
@@ -738,8 +1012,11 @@ fn container_preserves_packages_and_never_replays_partial_import() {
     s.action("intake.group.0");
     assert_eq!(s.chosen(), 2);
     s.action("intake.all");
+    s.action("intake.package");
+    assert!(!s.separate_packages);
     let (command, add) = s.action("intake.add").unwrap();
     assert_eq!(command, IMPORT);
+    assert!(add.get("keepAsOnePackage").is_none());
     assert_eq!(add["entryIds"], json!([12, 17, 5]));
     assert!(add["path"].is_null());
     assert!(add["entries"].is_null());
@@ -752,6 +1029,228 @@ fn container_preserves_packages_and_never_replays_partial_import() {
     assert_eq!(s.groups[1].rows[0].detail, "Check download list");
     assert!(s.action("intake.add").is_none());
     assert!(s.action("intake.read").is_none());
+}
+
+#[test]
+fn remote_capability_alone_never_releases_a_torrent_to_a_provider() {
+    let mut s = Intake::default();
+    let options = json!({"torrentsEnabled":false,"torrentRoute":"provider"});
+    assert!(
+        s.open("torrent-add", "magnet:?xt=one", &options, &hello())
+            .is_none()
+    );
+    assert!(s.action("intake.provider").is_none());
+    s.set_torrent_account(true);
+    assert!(s.action("intake.next").is_none());
+    assert_eq!(s.action("intake.provider").unwrap().0, CLASSIFY);
+    s.track_request("old-account");
+    s.set_torrent_account(false);
+    assert!(!s.current_request("old-account"));
+    s.reply(CLASSIFY, &json!({"ok":true,"kind":"magnet"}));
+    assert!(s.action("intake.add").is_none());
+    assert!(s.action("intake.next").is_none());
+}
+
+#[test]
+fn replacement_inspection_retires_same_kind_reply_and_old_batch() {
+    let mut s = Intake::default();
+    s.open(
+        "torrent-add",
+        "magnet:?xt=one\nmagnet:?xt=two",
+        &settings(),
+        &hello(),
+    );
+    s.track_request("first");
+    s.editors.source.set_text("magnet:?xt=three");
+    let (kind, body) = s.action("intake.read").unwrap();
+    assert_eq!(kind, INSPECT);
+    assert_eq!(body["input"], "magnet:?xt=three");
+    s.track_request("second");
+    assert!(!s.current_request("first"));
+    assert!(s.current_request("second"));
+    s.reply(INSPECT, &json!({"ok":true,"kind":"magnet","name":"new"}));
+    assert!(!s.current_request("second"));
+    assert!(s.action("intake.next").is_none());
+    assert_eq!(
+        s.action("intake.add").unwrap().1["input"],
+        "magnet:?xt=three"
+    );
+}
+
+#[test]
+fn destination_measurement_coalesces_edits_and_sums_selected_bytes_per_folder() {
+    let mut s = Intake::default();
+    s.open(
+        "torrent-add",
+        "C:\\one.torrent\nC:\\two.torrent\nC:\\three.torrent",
+        &settings(),
+        &hello(),
+    );
+    for path in ["A", "B", "A"] {
+        s.reply(
+            INSPECT,
+            &json!({"ok":true,"kind":"torrentFile","destination":path,"freeBytes":100,
+            "files":[{"index":3,"path":"file","size":60}]}),
+        );
+        s.action("intake.next");
+    }
+    assert!(s.space_summary().unwrap().1.contains("Not enough"));
+    s.action("intake.priority.0.0");
+    s.editors.dest.field_mut().set_text("D:\\old");
+    s.destination_changed();
+    assert_eq!(
+        s.action("intake.next").unwrap(),
+        (SPACE.into(), json!({"paths":["D:\\old"]}))
+    );
+    s.editors.dest.field_mut().set_text("D:\\new");
+    s.destination_changed();
+    assert!(s.action("intake.next").is_none());
+    s.reply(
+        SPACE,
+        &json!({"ok":true,"folders":[{"path":"D:\\old","freeBytes":12}]}),
+    );
+    assert!(s.groups.iter().all(|g| g.free.is_none()));
+    assert_eq!(
+        s.action("intake.next").unwrap().1,
+        json!({"paths":["D:\\new"]})
+    );
+    s.reply(
+        SPACE,
+        &json!({"ok":true,"folders":[{"path":"D:\\new","freeBytes":175}]}),
+    );
+    assert!(s.space_summary().unwrap().1.contains("Not enough"));
+    s.action("intake.group.2");
+    assert!(!s.space_summary().unwrap().1.contains("Not enough"));
+    s.editors.dest.field_mut().set_text("");
+    s.destination_changed();
+    assert_eq!(
+        s.action("intake.next").unwrap().1,
+        json!({"paths":["A","B"]})
+    );
+    s.reply(
+        SPACE,
+        &json!({"ok":true,"folders":[{"path":"B","freeBytes":40},{"path":"A","freeBytes":200}]}),
+    );
+    assert_eq!(s.groups[0].free, Some(200));
+    assert_eq!(s.groups[0].rows[0].priority, 2);
+    assert!(s.space_summary().unwrap().0.ends_with('B'));
+}
+
+#[test]
+fn a_transport_error_is_not_a_refused_add() {
+    for (kind, retry) in [("error", false), ("torrent.addResult", true)] {
+        let mut s = Intake::default();
+        s.open("torrent-add", "magnet:?xt=one", &settings(), &hello());
+        s.reply(INSPECT, &json!({"ok":true,"kind":"magnet"}));
+        let first = s.action("intake.add").unwrap();
+        s.reply(kind, &json!({"ok":false}));
+        assert!(s.action("intake.next").is_none());
+        assert_eq!(s.action("intake.add"), retry.then_some(first));
+    }
+}
+
+#[test]
+fn space_requests_respect_host_limit_and_do_not_block_add() {
+    let mut s = Intake::default();
+    let input = (0..65)
+        .map(|i| format!("magnet:?xt={i}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    s.open("torrent-add", &input, &settings(), &hello());
+    for i in 0..65 {
+        s.reply(
+            INSPECT,
+            &json!({"ok":true,"kind":"magnet","destination":format!("D:\\folder{i}")}),
+        );
+        s.action("intake.next");
+    }
+    s.destination_changed();
+    let (_, first) = s.action("intake.next").unwrap();
+    assert_eq!(items(&first["paths"]).len(), 64);
+    s.reply(SPACE, &json!({"ok":true,"folders":[]}));
+    assert_eq!(
+        s.action("intake.next").unwrap().1,
+        json!({"paths":["D:\\folder64"]})
+    );
+    s.track_request("last-space");
+    assert_eq!(s.action("intake.add").unwrap().0, ADD);
+    s.track_request("first-add");
+    assert!(!s.current_request("last-space"));
+    assert!(s.current_request("first-add"));
+    s.reply("error", &json!({"ok":false}));
+    assert!(s.action("intake.next").is_none());
+}
+
+#[test]
+fn only_explicit_rejection_unlocks_container_retry() {
+    for (kind, result, retry) in [
+        (
+            IMPORT,
+            json!({"ok":false,"outcomes":[{"entryId":7,"ok":false}]}),
+            true,
+        ),
+        (
+            IMPORT,
+            json!({"ok":false,"outcomes":[{"entryId":8,"ok":false}]}),
+            false,
+        ),
+        ("error", json!({"ok":false}), false),
+        (IMPORT, Value::Null, false),
+    ] {
+        let mut s = Intake::default();
+        s.open(
+            "container-import",
+            r"C:\test\one.dlc",
+            &settings(),
+            &hello(),
+        );
+        s.reply(
+            PREVIEW,
+            &json!({"ok":true,"previewId":"preview",
+            "entries":[{"entryId":7,"kind":"magnet","canAdd":true}]}),
+        );
+        let first = s.action("intake.add").unwrap();
+        s.reply(kind, &result);
+        assert!(s.action("intake.next").is_none());
+        assert_eq!(s.action("intake.add"), retry.then_some(first));
+    }
+}
+
+#[test]
+fn stopped_or_uncertain_handoff_stays_visible_without_replay() {
+    for status in [
+        "stop",
+        "failed",
+        "timedOut",
+        "rejected",
+        "notRunning",
+        "invalidInput",
+        "sent",
+    ] {
+        let mut s = Intake::default();
+        s.open(
+            "container-import",
+            r"C:\test\one.ccf",
+            &settings(),
+            &hello(),
+        );
+        s.reply(PREVIEW, &json!({"ok":false,"canSendToJd":true}));
+        let sent = s.action("intake.send").unwrap();
+        s.track_request("handoff");
+        if status == "stop" {
+            s.action("intake.stop");
+            assert!(!s.current_request("handoff"));
+            s.reply(SEND, &json!({"ok":false,"status":"rejected"}));
+            assert!(s.notice.contains("Stopped waiting"));
+        } else {
+            s.reply(SEND, &json!({"ok":status=="sent","status":status}));
+        }
+        assert!(s.visible());
+        assert!(s.action("intake.next").is_none());
+        let retry = matches!(status, "rejected" | "notRunning" | "invalidInput");
+        assert_eq!(s.action("intake.send"), retry.then_some(sent));
+        assert!(s.action("intake.read").is_none());
+    }
 }
 
 #[test]

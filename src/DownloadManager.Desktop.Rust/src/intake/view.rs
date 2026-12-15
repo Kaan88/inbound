@@ -38,6 +38,7 @@ struct Form<'a, 'p> {
     pal: Palette,
     hit: &'a mut dyn FnMut(Rect, &str),
     locked: bool,
+    container_sheet: bool,
     viewport: Rect,
 }
 impl Form<'_, '_> {
@@ -46,7 +47,7 @@ impl Form<'_, '_> {
             || self.locked
                 && !matches!(
                     id,
-                    "intake.cancel" | "intake.up" | "intake.down" | "intake.next"
+                    "intake.cancel" | "intake.stop" | "intake.up" | "intake.down" | "intake.next"
                 )
         {
             return;
@@ -72,7 +73,7 @@ impl Form<'_, '_> {
             && (!self.locked
                 || matches!(
                     id,
-                    "intake.cancel" | "intake.up" | "intake.down" | "intake.next"
+                    "intake.cancel" | "intake.stop" | "intake.up" | "intake.down" | "intake.next"
                 ));
         let pal = self.pal;
         if primary && enabled {
@@ -81,10 +82,24 @@ impl Form<'_, '_> {
             self.p.frame(r, 6., pal.pane, pal.line)
         }
         let clip = self.p.clip(r.inset(2.));
+        let mut caption = r;
+        if self.container_sheet {
+            caption.y -= 0.75;
+        }
         self.p.text_center(
-            Face::Ui,
-            if r.h > 26. { 13. } else { 12. },
-            r,
+            if self.container_sheet && (primary || r.h <= 26.) {
+                Face::Semibold
+            } else {
+                Face::Ui
+            },
+            if r.h <= 26. {
+                12.
+            } else if self.container_sheet {
+                12.5
+            } else {
+                13.
+            },
+            caption,
             s,
             if !enabled {
                 pal.faint
@@ -117,7 +132,13 @@ impl Form<'_, '_> {
         self.p.frame(r, 6., self.pal.field, self.pal.line);
         self.p.text(
             Face::Ui,
-            if r.h == 26. { 12. } else { 13. },
+            if r.h == 26. {
+                12.
+            } else if self.container_sheet {
+                12.5
+            } else {
+                13.
+            },
             r.x + 14.,
             r.cy(),
             s,
@@ -269,9 +290,9 @@ impl Form<'_, '_> {
         );
         self.p.text(
             Face::Semibold,
-            12.,
+            12.5,
             r.x + 42.,
-            head.cy(),
+            head.cy() - 0.25,
             &g.name,
             self.pal.text,
             r.w - 144.,
@@ -280,6 +301,13 @@ impl Form<'_, '_> {
             Rect::new(r.x + r.w - 100., r.y, 92., 31.),
             &count(g.rows.len(), "link"),
         );
+        let rule = if self.pal.dark {
+            [47; 3]
+        } else {
+            self.pal.line
+        };
+        self.p
+            .fill(Rect::new(head.x, head.bottom() - 0.5, head.w, 1.), rule);
         let first = ((self.viewport.y - r.y) / 31.).floor().max(0.) as usize;
         for (j, item) in g.rows.iter().enumerate().skip(first.saturating_sub(1)) {
             let line = row(j + 1);
@@ -287,7 +315,7 @@ impl Form<'_, '_> {
                 break;
             }
             self.p
-                .fill(Rect::new(line.x, line.y, line.w, 1.), self.pal.line);
+                .fill(Rect::new(line.x, line.bottom() - 0.5, line.w, 1.), rule);
             let id = format!("intake.row.{i}.{j}");
             self.check(
                 Rect::new(r.x + 24., line.y, r.w - 32., 31.),
@@ -511,7 +539,7 @@ impl Form<'_, '_> {
                 if g.provider && item.selected() {
                     "Wanted"
                 } else {
-                    PRIORITIES[item.priority]
+                    PRIORITIES[item.effective_priority()]
                 },
                 self.pal.muted,
             );
@@ -813,7 +841,54 @@ impl Intake {
         );
     }
     pub(super) fn busy(&self) -> bool {
-        self.pending.is_some() || self.finished || !self.reads.is_empty() || !self.writes.is_empty()
+        self.pending.is_some_and(|(kind, _)| kind != SPACE)
+            || self.finished
+            || !self.reads.is_empty()
+            || !self.writes.is_empty()
+    }
+    pub(super) fn space_summary(&self) -> Option<(String, String)> {
+        let mut folders = BTreeMap::<&str, (u64, Option<u64>, bool)>::new();
+        for g in self.groups.iter().filter(|g| g.chosen() && !g.provider) {
+            let path = self.destination().unwrap_or(&g.category);
+            let (wanted, free, temporary) = folders.entry(path).or_insert((0_u64, None, false));
+            *wanted = wanted.saturating_add(g.bytes());
+            *free = match (*free, g.free) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
+            };
+            *temporary |= g.inside_container;
+        }
+        let (&path, &(wanted, free, temporary)) =
+            folders
+                .iter()
+                .max_by_key(|(_, (wanted, free, temporary))| {
+                    (
+                        free.is_some_and(|n| n < *wanted),
+                        *temporary,
+                        free.is_none(),
+                    )
+                })?;
+        let msg = match free {
+            Some(n) if n < wanted => format!(
+                "Not enough space · {} free, {} selected",
+                size(n),
+                size(wanted)
+            ),
+            _ if temporary => "Not on a mounted volume · files can be lost".into(),
+            Some(n) => format!("{} free", size(n)),
+            None if self.space_dirty || matches!(self.pending, Some((SPACE, _))) => {
+                "Checking space…".into()
+            }
+            None => "Free space unknown".into(),
+        };
+        let description = if folders.len() > 1 {
+            format!("{} destinations · {path}", folders.len())
+        } else if path.is_empty() {
+            "Torrents use the download folders configured in Options.".into()
+        } else {
+            format!("Torrents go to {path}.")
+        };
+        Some((description, msg))
     }
     pub fn draw(
         &mut self,
@@ -827,7 +902,10 @@ impl Intake {
         }
         let c = self.container;
         let width = bounds.w.min(if c { 760. } else { 720. });
-        let h = bounds.h.min(if c { 700. } else { 780. });
+        // The handoff hint occupies two 12px lines at 1.45 line height.
+        let hint_line = 12. * 1.45;
+        let handoff_h = 24. + 2. * hint_line + 6. + 26.;
+        let h = bounds.h.min(if c { 610. + handoff_h } else { 780. });
         let panel = Rect::new(bounds.cx() - width / 2., bounds.cy() - h / 2., width, h);
         let pal = if dark {
             Palette {
@@ -848,6 +926,7 @@ impl Intake {
             pal,
             hit,
             locked: self.busy(),
+            container_sheet: c && self.review.is_none() && !self.cleanup_sent,
             viewport: bounds,
         };
         if self.cleanup_sent {
@@ -875,7 +954,7 @@ impl Intake {
             Face::Semibold,
             16.,
             x,
-            y + 28.,
+            y + if c { 27.5 } else { 28. },
             if c {
                 "Import Link Container"
             } else {
@@ -897,7 +976,7 @@ impl Intake {
         let top = if c { 166. } else { 189. };
         let compact = h < if c { 590. } else { 606. };
         let bottom = h - if c {
-            if compact { 215. } else { 298. }
+            if compact { 215. } else { 208. + handoff_h }
         } else if compact {
             204.
         } else {
@@ -915,7 +994,13 @@ impl Intake {
         self.page = (card.h as usize).saturating_sub(31).max(1);
         self.max_scroll = length.saturating_sub(card.h as usize);
         self.scroll = self.scroll.min(self.max_scroll);
-        let summary_right = w - if self.max_scroll > 0 { 54. } else { 0. };
+        let page_after_selection = c && self.max_scroll > 0 && w >= 450.;
+        let page_left = if page_after_selection { 168. } else { w - 50. };
+        let summary_right = w - if self.max_scroll > 0 && !page_after_selection {
+            54.
+        } else {
+            0.
+        };
         let source = if c {
             let name = self.path.rsplit(['\\', '/']).next().unwrap_or_default();
             let format = name
@@ -932,16 +1017,18 @@ impl Intake {
             let expiry = if self.expired() {
                 " Preview expired. Read the file again.".into()
             } else if let Some(time) = self.expires.get(11..16) {
-                format!(" These stay ready until {time}. After that, read the file again.")
+                format!(
+                    " These stay ready until {time}. After that, the file has to be read again."
+                )
             } else {
                 String::new()
             };
             ui.label(
-                line(72., 17.),
+                line(72., 16.),
                 &format!("Read {name} ({format}): {}.{expiry}", count(total, "link")),
             );
             ui.label(
-                rect(0., 100., w - 92., 17.),
+                rect(0., 100., w - 92., 16.),
                 &format!(
                     "About this file: {}. Adding lets the provider fetch uncached links.",
                     count(self.package_count, "package")
@@ -955,8 +1042,9 @@ impl Intake {
                 "Select none",
                 false,
             );
+            let summary_left = if page_after_selection { 224. } else { 166. };
             ui.right(
-                rect(166., 128., summary_right - 166., 26.),
+                rect(summary_left, 128., summary_right - summary_left, 26.),
                 &format!("{n} of {total} selected. {refused} can't be added."),
             );
             None
@@ -969,7 +1057,7 @@ impl Intake {
                     "Paste magnet links or .torrent file paths"
                 },
             );
-            if self.local || self.remote {
+            if self.local || self.can_provider() {
                 ui.link(rect(w - 50., 69., 50., 22.), "intake.read", "Inspect");
             }
             if let Some(reason) = self.disabled_reason() {
@@ -1035,17 +1123,21 @@ impl Intake {
                 } else if self
                     .groups
                     .first()
-                    .is_some_and(|g| g.source_token.is_some())
+                    .is_some_and(|g| g.provider_token.is_some())
                 {
                     "Adding to TorBox requests deletion of the original .torrent file. Review before sending."
                 } else if matches!(self.pending, Some((CLASSIFY, _))) {
                     "Checking the completed download…"
                 } else if self.groups.first().is_some_and(|g| g.provider) {
                     "Adding to TorBox leaves the original download and its .torrent file in place."
+                } else if !self.local_windows {
+                    "Guarded cleanup is unavailable on this target. Add from the Windows PC that holds the file."
+                } else if !self.source_guard {
+                    "Update the Host to verify the original download before adding or removing it."
                 } else if self.listed_source().is_some() {
                     "This torrent is already listed. You can remove the completed .torrent copy separately."
                 } else {
-                    "Adding this torrent removes the completed download and its .torrent file."
+                    "Adding this torrent requests removal of the completed download and its .torrent file."
                 };
                 ui.label(line(119., 22.), note);
                 None
@@ -1055,13 +1147,13 @@ impl Intake {
         };
         if self.max_scroll > 0 {
             ui.button(
-                rect(w - 50., top - 37., 23., 24.),
+                rect(page_left, top - 37., 23., 24.),
                 if self.scroll > 0 { "intake.up" } else { "" },
                 "↑",
                 false,
             );
             ui.button(
-                rect(w - 25., top - 37., 23., 24.),
+                rect(page_left + 25., top - 37., 23., 24.),
                 if self.scroll < self.max_scroll {
                     "intake.down"
                 } else {
@@ -1089,7 +1181,7 @@ impl Intake {
                         row,
                         g,
                         i,
-                        self.remote && self.local,
+                        self.can_provider() && self.local,
                         self.managed.is_some(),
                         self.editors.source.text() == self.editors.reviewed,
                     )
@@ -1104,7 +1196,7 @@ impl Intake {
                     "Reading…"
                 } else if c {
                     "Choose a .dlc, .ccf or .rsdf file."
-                } else if !self.local && !self.remote {
+                } else if !self.local && !self.can_provider() {
                     "No torrent download route is available."
                 } else {
                     "Paste or choose torrents, then inspect the files."
@@ -1114,7 +1206,21 @@ impl Intake {
         ui.p.restore(list_clip);
         ui.viewport = bounds;
         if !c {
-            ui.label(line(bottom+12.,17.),if self.managed.is_some(){"Server: other peers see the server's address. TorBox can fetch uncached files."}else{"This PC: other peers see this PC's address. TorBox: TorBox fetches uncached files, then sends them over HTTPS."});
+            let warning = match (self.managed.is_some(), self.can_provider()) {
+                (true, true) => {
+                    "Server: other peers see the server's address. TorBox can fetch uncached files."
+                }
+                (false, true) => {
+                    "This PC: other peers see this PC's address. TorBox: TorBox fetches uncached files, then sends them over HTTPS."
+                }
+                (true, false) => {
+                    "Other peers see the server's address. TorBox requires a usable torrent account."
+                }
+                (false, false) => {
+                    "Other peers see this PC's address. TorBox requires a usable torrent account."
+                }
+            };
+            ui.label(line(bottom + 12., 17.), warning);
         }
         let folder = bottom + if c { 12. } else { 41. };
         ui.label(
@@ -1134,6 +1240,8 @@ impl Intake {
         } else {
             "Same folders as other downloads"
         };
+        let locked = ui.locked;
+        ui.locked &= !self.inspecting();
         ui.editors(
             &mut self.editors,
             source,
@@ -1145,6 +1253,7 @@ impl Intake {
             ),
             placeholder,
         );
+        ui.locked = locked;
         if self.managed.is_none() {
             ui.button(
                 rect(w - 110., folder + 24., 72., 26.),
@@ -1163,24 +1272,12 @@ impl Intake {
             "★",
             false,
         );
-        if !c && !compact {
-            let local = self.groups.iter().find(|g| g.chosen() && !g.provider);
-            let dest = self
-                .destination()
-                .or_else(|| local.map(|g| g.category.as_str()).filter(|s| !s.is_empty()));
-            let description = match dest {
-                Some(path) => format!("Torrents go to {path}."),
-                None => "Torrents use the download folders configured in Options.".into(),
-            };
-            ui.label(line(folder + 62., 16.), &description);
-            if let Some(g) = local
-                && let Some(free) = g.free
-            {
-                let msg = if free < g.bytes() {
-                    format!("Not enough space · {} free", size(free))
-                } else {
-                    format!("{} free", size(free))
-                };
+        if !c && let Some((description, msg)) = self.space_summary() {
+            if compact {
+                let left = if self.managed.is_some() { 195. } else { 60. };
+                ui.label(rect(left, folder, w - left, 16.), &msg);
+            } else {
+                ui.label(line(folder + 62., 16.), &description);
                 let chip = ui.p.measure(Face::Ui, 11., &msg) + 18.;
                 ui.chip(rect(6., folder + 78., chip, 21.), &msg, false);
             }
@@ -1192,7 +1289,12 @@ impl Intake {
         } else {
             h - 122.
         };
-        let sw = (if c { 160_f32 } else { 180_f32 }).min((w - 8.) / 2.);
+        let reserved = if self.can_combine_packages.is_some() {
+            184.
+        } else {
+            0.
+        };
+        let sw = (if c { 160_f32 } else { 180_f32 }).min(((w - 8. - reserved) / 2.).max(50.));
         ui.label(rect(0., start, sw, 16.), "Start");
         ui.label(rect(sw + 8., start, sw, 16.), "Queue");
         ui.select(
@@ -1209,16 +1311,67 @@ impl Intake {
             },
             &self.queues[self.queue].1,
         );
+        if let Some(compatible) = self.can_combine_packages {
+            let left = 2. * sw + 24.;
+            let option = rect(left, start + 20., 162., 30.);
+            let enabled = compatible && !self.grouping_locked;
+            ui.check(
+                option,
+                if enabled { "intake.package" } else { "" },
+                compatible && !self.separate_packages,
+                false,
+            );
+            ui.p.text(
+                Face::Ui,
+                12.5,
+                option.x + 21.,
+                option.cy(),
+                "Keep as one package",
+                if enabled { pal.text } else { pal.faint },
+                option.w - 21.,
+            );
+            if !compatible {
+                ui.label(
+                    rect(left, start, w - left, 16.),
+                    "Archive passwords differ.",
+                );
+            }
+        }
         let waiting = matches!(self.pending, Some((SEND, _)));
         if c {
             let top = start + 62.;
             if !compact {
-                ui.p.frame(line(top, 90.), 8., pal.pane, pal.line);
-                ui.label(rect(12.,top+12.,w-24.,17.),if self.managed.is_some(){"JDownloader must be running on the selected server. Confirm the handoff there."}else{"This is a separate choice. JDownloader has to be running on this computer, and it asks you to confirm there."});
-                ui.label(rect(12.,top+29.,w-24.,17.),"The links stay in JDownloader: they don't come back here. Closing only stops waiting.");
+                ui.p.frame(line(top, handoff_h), 8., pal.pane, pal.line);
+                let hint = if self.managed.is_some() {
+                    "JDownloader must be running on the selected server. Confirm the handoff there."
+                } else {
+                    "This is a separate choice. JDownloader has to be running on this computer, and it asks you to confirm there."
+                };
+                let available = w - 24.;
+                let extended = format!("{hint} The links stay in");
+                let (first, second) = if ui.p.measure(Face::Ui, 12., &extended) <= available {
+                    (
+                        extended.as_str(),
+                        "JDownloader: they don't come back here. Closing only stops waiting.",
+                    )
+                } else {
+                    (
+                        hint,
+                        "The links stay in JDownloader: they don't come back here. Closing only stops waiting.",
+                    )
+                };
+                ui.label(rect(12., top + 12., available, hint_line), first);
+                ui.label(
+                    rect(12., top + 12. + hint_line, available, hint_line),
+                    second,
+                );
             }
-            let controls = if compact { h - 86. } else { top + 52. };
-            let send_w = 408_f32.min(w - 119.);
+            let controls = if compact {
+                h - 86.
+            } else {
+                top + handoff_h - 38.
+            };
+            let send_w = 408.2_f32.min(w - 117.5);
             ui.button(
                 rect(12., controls, send_w, 26.),
                 if self.send { "intake.send" } else { "" },
@@ -1226,8 +1379,8 @@ impl Intake {
                 false,
             );
             ui.button(
-                rect(20. + send_w, controls, 87., 26.),
-                if waiting { "intake.cancel" } else { "" },
+                rect(20. + send_w, controls, 85.4, 26.),
+                if waiting { "intake.stop" } else { "" },
                 "Stop waiting",
                 false,
             );
@@ -1241,13 +1394,14 @@ impl Intake {
                 "Adding… Closing won't undo an add. Check the download list before retrying."
             }
             Some((SEND, _)) => "Waiting for JDownloader…",
+            Some((SPACE, _)) => &self.notice,
             Some(_) => "Reading…",
             None => &self.notice,
         };
         let cancel_w = if waiting { 100. } else { 65. };
         let cancel = rect(w - cancel_w, foot + 13., cancel_w, 30.);
         let mut status_w = w - cancel_w - 14.;
-        if !self.finished && (c || self.local || self.remote) {
+        if !self.finished && (c || self.local || self.can_provider()) {
             let more = !self.reads.is_empty() || !self.writes.is_empty();
             let edited = !c && self.editors.source.text() != self.editors.reviewed;
             let (action, title) = if self.listed_source().is_some() {
@@ -1258,7 +1412,7 @@ impl Intake {
                 ("intake.provider", "Check TorBox".into())
             } else if more {
                 ("intake.next", "Continue".into())
-            } else if n > 0 && self.groups.iter().any(|g| g.source_token.is_some()) {
+            } else if n > 0 && self.groups.iter().any(|g| g.provider_token.is_some()) {
                 ("intake.add", "Review…".into())
             } else {
                 (
@@ -1273,7 +1427,11 @@ impl Intake {
             let add_w = (ui.p.measure(Face::Ui, 13., &title) + 26.).max(50.);
             ui.button(
                 rect(w - cancel_w - 8. - add_w, foot + 13., add_w, 30.),
-                if self.pending.is_none() { action } else { "" },
+                if self.pending.is_none_or(|(kind, _)| kind == SPACE) {
+                    action
+                } else {
+                    ""
+                },
                 &title,
                 true,
             );
@@ -1288,7 +1446,11 @@ impl Intake {
         ui.p.rbox(cancel.inset(-2.), 8., pal.bar);
         ui.button(
             cancel,
-            "intake.cancel",
+            if waiting {
+                "intake.stop"
+            } else {
+                "intake.cancel"
+            },
             if self.finished {
                 "Close"
             } else if waiting {
@@ -1299,7 +1461,7 @@ impl Intake {
             false,
         );
         ui.p.restore(clip);
-        if !ui.locked {
+        if !ui.locked || self.inspecting() {
             if self.editors.focus_source {
                 self.editors.source.draw_menu(ui.p, &pal, bounds)
             } else {
@@ -1308,7 +1470,11 @@ impl Intake {
         }
     }
     pub fn timer<M: 'static>(&mut self, cx: &mut Cx<'_, M>, name: &str) {
-        if !self.visible || self.busy() || self.review.is_some() || self.cleanup_sent {
+        if !self.visible
+            || (self.busy() && !self.inspecting())
+            || self.review.is_some()
+            || self.cleanup_sent
+        {
             return;
         }
         let e = &mut self.editors;
@@ -1322,7 +1488,8 @@ impl Intake {
         if !self.visible {
             return false;
         }
-        let busy = self.busy() || self.review.is_some() || self.cleanup_sent;
+        let busy =
+            (self.busy() && !self.inspecting()) || self.review.is_some() || self.cleanup_sent;
         let e = &mut self.editors;
         if !busy {
             cx.set_ime_focus(e.caret);
@@ -1348,6 +1515,11 @@ impl Intake {
                     if result == Outcome::Focus {
                         e.focus_source = true
                     }
+                    if result == Outcome::Edited {
+                        self.supersede_read();
+                        cx.request_redraw_all();
+                        return true;
+                    }
                     if result.taken() {
                         cx.request_redraw_all();
                         return true;
@@ -1360,9 +1532,9 @@ impl Intake {
                         e.focus_source = false
                     }
                     if result == FieldOutcome::Edited {
-                        for g in &mut self.groups {
-                            g.free = None
-                        }
+                        self.destination_changed();
+                        cx.request_redraw_all();
+                        return true;
                     }
                     if result.taken() {
                         cx.request_redraw_all();

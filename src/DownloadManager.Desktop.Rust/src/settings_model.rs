@@ -435,6 +435,9 @@ impl SettingsModel {
         let Some(fields) = draft.as_object() else {
             return Some(("", "Reload Options.".into()));
         };
+        // Either page can invalidate the other, including during a fresh DTO rebase.
+        let check_proxy =
+            draft["torrentUseProxy"] == true && !self.bridge() && self.has("torrents");
         fields
             .iter()
             .filter(|(key, v)| self.original.get(key.as_str()) != Some(*v))
@@ -442,6 +445,13 @@ impl SettingsModel {
                 self.validate_field(key, v)
                     .err()
                     .map(|msg| (key.as_str(), msg))
+            })
+            .chain(if check_proxy {
+                validate_torrent_proxy(&draft["proxy"])
+                    .err()
+                    .map(|msg| ("torrentUseProxy", msg))
+            } else {
+                None
             })
             .min_by_key(|(key, _)| (page(key), *key))
     }
@@ -650,6 +660,28 @@ fn validate_proxy(old: &Value, proxy: &Value) -> Result<(), String> {
     Ok(())
 }
 
+fn validate_torrent_proxy(proxy: &Value) -> Result<(), String> {
+    let mode = proxy["mode"].as_str().unwrap_or_default();
+    let address = text(proxy, "address")?.trim();
+    let scheme = address.split_once("://").map_or("http", |(s, _)| s);
+    let problem = if mode.eq_ignore_ascii_case("system") {
+        "Torrents can't use the system proxy. Type the proxy in Options > Proxy"
+    } else if !mode.eq_ignore_ascii_case("manual") || address.is_empty() {
+        "Torrents can use only a proxy typed in Options > Proxy. Set one there first"
+    } else if scheme.eq_ignore_ascii_case("socks4") {
+        "Torrents can't use a SOCKS4 proxy. Choose SOCKS5 or HTTP in Options > Proxy"
+    } else if scheme.eq_ignore_ascii_case("socks4a") {
+        "Torrents can't use a SOCKS4a proxy. Choose SOCKS5 or HTTP in Options > Proxy"
+    } else if !proxy_address(address) {
+        "The proxy address in Options > Proxy needs a host and a port for torrents"
+    } else {
+        return Ok(());
+    };
+    Err(format!(
+        "{problem}, or turn off \"Use the proxy\" in Options > Torrents."
+    ))
+}
+
 fn validate_logins(old: &Value, rows: &Value) -> Result<(), String> {
     let mut ids = HashSet::new();
     let id_of = |row: &Value| row["id"].as_str().and_then(|id| Uuid::parse_str(id).ok());
@@ -671,14 +703,18 @@ fn validate_logins(old: &Value, rows: &Value) -> Result<(), String> {
         let previous = old
             .as_array()
             .and_then(|a| a.iter().find(|r| id.is_some() && id_of(r) == id));
+        // MapSiteLogins stores passwordless rows. Only a saved credential
+        // would be lost if its identity changed without a replacement.
         if text(row, "password")?.is_empty()
-            && !previous.is_some_and(|r| {
+            && previous.is_some_and(|r| {
                 r["hasPassword"] == true
-                    && site.eq_ignore_ascii_case(r["site"].as_str().unwrap_or_default())
-                    && r["username"] == user
+                    && (!site.eq_ignore_ascii_case(r["site"].as_str().unwrap_or_default().trim())
+                        || r["username"].as_str().unwrap_or_default().trim() != user)
             })
         {
-            return Err("Enter a password for each new or changed site login.".into());
+            return Err(
+                "Re-enter the password for a login whose site or user name changed.".into(),
+            );
         }
     }
     Ok(())
@@ -860,6 +896,45 @@ mod tests {
         refresh(&mut m, &live);
         m.load(&hello("server"), &settings(), true);
         assert!(m.take_request().is_none() && !m.busy());
+    }
+
+    #[test]
+    fn blank_login_password_keeps_only_an_unchanged_saved_identity() {
+        let old = settings()["siteLogins"].clone();
+        let mut rows = old.clone();
+        rows[0]["site"] = " EXAMPLE.ORG ".into();
+        rows[0]["password"] = "".into();
+        rows.as_array_mut().unwrap().push(json!({
+            "id":Uuid::new_v4().to_string(),"site":"other.example","username":"two"
+        }));
+        assert!(validate_logins(&old, &rows).is_ok());
+
+        let mut edited = rows.clone();
+        edited[1]["username"] = "three".into();
+        assert!(validate_logins(&rows, &edited).is_ok());
+        edited[0]["username"] = "One".into();
+        edited[0]["hasPassword"] = false.into();
+        assert!(validate_logins(&rows, &edited).is_err());
+        edited[0]["password"] = "replacement".into();
+        assert!(validate_logins(&rows, &edited).is_ok());
+    }
+
+    #[test]
+    fn torrent_proxy_is_rechecked_after_concurrent_proxy_change() {
+        let mut h = hello("desktop");
+        h["capabilities"]
+            .as_array_mut()
+            .unwrap()
+            .push("torrents".into());
+        let mut m = SettingsModel::default();
+        m.load(&h, &settings(), false);
+        m.set("torrentUseProxy", true.into());
+        let mut fresh = settings();
+        fresh["revision"] = 1.into();
+        fresh["proxy"] = json!({"mode":"system"});
+        refresh(&mut m, &fresh);
+        assert!(m.take_request().is_none());
+        assert!(m.error.contains("system proxy"));
     }
 
     #[test]

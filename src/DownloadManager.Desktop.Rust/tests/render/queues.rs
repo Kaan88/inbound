@@ -195,8 +195,18 @@ fn queue_dialogs_cancel_back_to_list_and_protect_the_default() {
         if scene != "confirm-queue" {
             canvas.draw(&mut ui);
             assert!(canvas.dialog_content() != opened, "{scene} ignored edit");
+            let edited = canvas.dialog_content();
+            ui.command("queue.cancel");
+            canvas.draw(&mut ui);
+            assert!(canvas.dialog_content() != list && canvas.dialog_content() != edited);
+            ui.command("queue.cancel");
+            canvas.draw(&mut ui);
+            assert!(canvas.dialog_content() == edited, "{scene} lost edits");
+            ui.command("queue.cancel");
+            ui.command("queue.discard");
+        } else {
+            ui.command("queue.cancel");
         }
-        ui.command("queue.cancel");
         canvas.draw(&mut ui);
         assert!(canvas.dialog_content() == list, "{scene} failed to cancel");
     }

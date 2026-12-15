@@ -1,5 +1,26 @@
 use super::*;
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
+use std::time::{Duration, Instant};
+
+#[derive(Default)]
+pub(super) struct Watch {
+    ids: HashSet<String>,
+    armed: Option<Instant>,
+    overflow: bool,
+}
+
+impl Watch {
+    fn include(&mut self, job: &Value) {
+        if !self.overflow && allows(job, "choose") {
+            self.ids.insert(text(job, "id").to_owned());
+            // Truncating could make an ambiguous batch look like a single job.
+            if self.ids.len() > 256 {
+                self.ids.clear();
+                self.overflow = true;
+            }
+        }
+    }
+}
 
 // Keep this order in sync with RemoteRowActions.Primary.
 pub(super) const ACTIONS: &[(&str, &str)] = &[
@@ -55,6 +76,9 @@ pub(super) struct Waiting {
     pub tree: Tree,
     pub ready: bool,
     pub errors: Vec<String>,
+    released: Watch,
+    removal_guard: bool,
+    refresh_ids: Option<HashSet<String>>,
 }
 
 impl Waiting {
@@ -73,6 +97,18 @@ impl Waiting {
         }
     }
     pub fn offers(&self, mode: &str) -> bool {
+        if matches!(mode, "dequeue" | "erase")
+            && (!self.removal_guard
+                || self
+                    .rows
+                    .iter()
+                    .any(|j| !valid_delete(j, mode == "dequeue")))
+        {
+            return false;
+        }
+        if matches!(mode, "retry" | "check") {
+            return self.rows.iter().any(|j| allows(j, mode));
+        }
         if mode == "take-all" {
             return self.rows.iter().filter(|j| allows(j, mode)).count() >= 2;
         }
@@ -92,21 +128,86 @@ impl Waiting {
     pub fn confirming(&self) -> bool {
         !self.running && matches!(self.mode, "remove" | "dequeue" | "erase")
     }
+    pub fn can_continue(&self) -> bool {
+        self.mode == "choose" && self.ready && self.rows.len() > 1
+    }
 }
 
 impl Provider {
+    /// Arm once per completed add batch, with only that batch's returned jobs.
+    pub fn arm_file_choice(&mut self, jobs: &[Value]) {
+        self.disarm_file_choice();
+        for job in jobs {
+            self.watch.include(job);
+        }
+        self.watch.armed = Some(Instant::now());
+    }
+    /// Call on key/pointer press, focus loss and Host switch.
+    pub fn disarm_file_choice(&mut self) {
+        self.watch = Watch::default();
+    }
+    /// Check after arming and after applying updates to the shell's full job list.
+    pub fn take_file_choice(
+        &mut self,
+        jobs: &[Value],
+        foreground: bool,
+        popup_open: bool,
+    ) -> Option<String> {
+        if !foreground || self.watch.armed?.elapsed() > Duration::from_secs(30) {
+            self.disarm_file_choice();
+            return None;
+        }
+        self.watch.ids.retain(|id| {
+            jobs.iter()
+                .any(|j| j["id"] == id.as_str() && allows(j, "choose"))
+        });
+        if self.watch.ids.is_empty() {
+            self.disarm_file_choice();
+            return None;
+        }
+        if self.watch.ids.len() != 1 {
+            return None;
+        }
+        let id = self.watch.ids.iter().next()?;
+        let job = jobs
+            .iter()
+            .find(|j| j["id"] == id.as_str() && allows(j, "take-all"))?;
+        self.disarm_file_choice();
+        (!popup_open && !self.visible())
+            .then(|| format!("provider:waiting:choose:{}", text(job, "id")))
+    }
+    fn finish_waiting(&mut self) {
+        let released = self.waiting.take().map(|w| w.released);
+        self.close();
+        if let Some(mut watch) = released.filter(|w| !w.ids.is_empty()) {
+            watch.armed = Some(Instant::now());
+            self.watch = watch;
+        }
+    }
     /// `provider:waiting:<menu|enter|action>:<id>,...` in displayed list order.
     pub(super) fn open_waiting(&mut self, spec: &str) -> Request {
         let (action, ids) = spec.split_once(':')?;
-        let mut w = Waiting::default();
+        let mut w = Waiting {
+            removal_guard: self.removal_guard,
+            ..Default::default()
+        };
         for id in ids.split(',') {
-            let job = self
+            let Some(job) = self
                 .jobs
                 .iter()
-                .find(|j| j["id"] == id && allows(j, "remove"))?;
+                .find(|j| j["id"] == id && allows(j, "remove"))
+            else {
+                if matches!(action, "retry" | "check") {
+                    continue;
+                }
+                return None;
+            };
             if !w.rows.iter().any(|j| j["id"] == id) {
                 w.rows.push_back(job.clone())
             }
+        }
+        if w.rows.is_empty() {
+            return None;
         }
         let action = if action == "enter" {
             ACTIONS
@@ -122,7 +223,11 @@ impl Provider {
     }
     pub(super) fn waiting_action(&mut self, id: &str) -> Request {
         if matches!(id, "close" | "cancel") {
-            self.close();
+            if self.waiting.as_ref().is_some_and(|w| w.mode == "done") {
+                self.finish_waiting();
+            } else {
+                self.close();
+            }
             return None;
         }
         if !self.pending.is_empty() {
@@ -135,6 +240,7 @@ impl Provider {
                 return None;
             }
             w.mode = mode;
+            w.rows.retain(|j| allows(j, mode));
             if mode == "password" {
                 self.fields[PASSWORD].field.set_secret(true);
                 self.focus = Some(PASSWORD);
@@ -164,12 +270,25 @@ impl Provider {
             self.focus = None;
             let body = json!({"jobId":job["id"],"linkPassword":secret.field.text(),"linkPasswordForArchives":reuse && w.archives});
             return self.request("remote.retry", body);
+        } else if id == "continue"
+            && w.can_continue()
+            && (!self.notice.is_empty() || w.current(&self.jobs).is_none())
+        {
+            w.rows.pop_front();
+            w.ready = false;
+            w.refresh_ids = None;
+            w.tree = Tree::default();
+            self.notice.clear();
         } else if w.mode == "choose" && w.ready {
             let job = w.current(&self.jobs)?;
             let (cmd, arg) = id.split_once(':').unwrap_or((id, ""));
             match cmd {
                 "all" | "none" | "fold" | "tick" => w.tree.action(cmd, arg.parse().ok()),
                 "reload" => {
+                    if w.tree.selectable > 0 {
+                        w.refresh_ids =
+                            Some(w.tree.chosen().into_iter().map(str::to_owned).collect());
+                    }
                     w.ready = false;
                     return self.request("remote.files", json!({"jobId":job["id"]}));
                 }
@@ -178,7 +297,7 @@ impl Provider {
                     if cmd == "selected" && chosen.is_empty() {
                         return None;
                     }
-                    let all = cmd == "download" || chosen.len() == w.tree.selectable;
+                    let all = cmd == "download";
                     let body =
                         json!({"jobId":job["id"],"all":all,"fileIds":(!all).then_some(chosen)});
                     return self.request("remote.select", body);
@@ -216,8 +335,8 @@ impl Provider {
                 "check" => "remote.checkNow",
                 "start" => "remote.startQueued",
                 "remove" => "remote.remove",
-                "dequeue" | "erase" => {
-                    body["confirmed"] = true.into();
+                "dequeue" | "erase" if self.removal_guard => {
+                    body = guarded_delete(job, w.mode == "dequeue")?;
                     "remote.deleteRemote"
                 }
                 _ => return None,
@@ -225,7 +344,7 @@ impl Provider {
             return self.request(kind, body);
         }
         if w.errors.is_empty() {
-            self.close()
+            self.finish_waiting()
         } else {
             w.mode = "done";
             w.running = false
@@ -237,6 +356,9 @@ impl Provider {
         if kind == "remote.files" {
             let Some(job) = w.current(&self.jobs) else {
                 w.rows.pop_front();
+                w.refresh_ids = None;
+                w.tree = Tree::default();
+                self.notice.clear();
                 return;
             };
             w.ready = true;
@@ -253,7 +375,11 @@ impl Provider {
                 String::new()
             };
             let chosen = list(job, "selectedFileIds");
-            if job["state"] == "awaitingSelection" && !chosen.is_empty() {
+            if let Some(ids) = &w.refresh_ids {
+                for n in &mut w.tree.nodes {
+                    n.checked = n.id.as_ref().is_some_and(|id| ids.contains(id));
+                }
+            } else if job["state"] == "awaitingSelection" && !chosen.is_empty() {
                 for n in &mut w.tree.nodes {
                     n.checked =
                         n.id.as_deref()
@@ -282,14 +408,35 @@ impl Provider {
                 w.errors.push(format!("{}: {error}", text(j, "name")))
             }
         }
+        if w.mode == "approve"
+            && body["ok"] == true
+            && w.rows.front().is_some_and(|j| j["id"] == body["job"]["id"])
+        {
+            w.released.include(&body["job"]);
+        }
         w.rows.pop_front();
         w.ready = false;
+        w.refresh_ids = None;
         w.tree = Tree::default();
         self.notice.clear();
         if w.rows.is_empty() && w.errors.is_empty() {
-            self.close();
+            self.finish_waiting();
         } else if body["ok"] == true {
             self.update_job(&body["job"])
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn stale_or_oversized_batches_never_open_a_choice() {
+    let jobs: Vec<_> = (0..257)
+        .map(|id| json!({"provider":"torbox","id":id.to_string(),"state":"awaitingSelection"}))
+        .collect();
+    let mut p = Provider::default();
+    p.arm_file_choice(&jobs);
+    assert!(p.take_file_choice(&jobs[..1], true, false).is_none());
+    p.arm_file_choice(&jobs[..1]);
+    p.watch.armed = Some(Instant::now() - Duration::from_secs(31));
+    assert!(p.take_file_choice(&jobs, true, false).is_none());
 }

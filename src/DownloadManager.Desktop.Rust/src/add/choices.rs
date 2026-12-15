@@ -20,6 +20,11 @@ pub(super) struct Choices {
     pub(super) space_due: Option<Instant>,
     pub(super) measured: Option<(String, Value)>,
     pub(super) needed: Option<u64>,
+    disabled: bool,
+    folders_by_category: HashMap<String, String>,
+    custom: Vec<Value>,
+    pub(super) metadata_name: Option<String>,
+    pub(super) category_folder: Option<String>,
 }
 
 impl Choices {
@@ -28,6 +33,20 @@ impl Choices {
     }
     pub(super) fn load(&mut self, settings: &Value) {
         let mut changed = false;
+        if let Some(enabled) = settings["useCategoryFolders"].as_bool() {
+            self.disabled = !enabled;
+        }
+        if let Some(folders) = settings["categoryFolders"].as_object() {
+            self.folders_by_category = folders
+                .iter()
+                .filter_map(|(id, folder)| {
+                    Some((id.to_ascii_lowercase(), folder.as_str()?.trim().to_owned()))
+                })
+                .collect();
+        }
+        if let Some(custom) = settings["customCategories"].as_array() {
+            self.custom.clone_from(custom);
+        }
         if let Some(urls) = settings["recentUrls"].as_array() {
             let recent: Vec<_> = urls
                 .iter()
@@ -127,9 +146,74 @@ fn space_text(row: &Value, needed: Option<u64>) -> (String, bool) {
 }
 
 impl Add {
+    fn category_folder(&self) -> Option<&str> {
+        if self.choices.disabled {
+            return None;
+        }
+        let id = if self.category != 0 {
+            self.categories[self.category].0.as_str()
+        } else {
+            // In automatic batch mode the Host resolves each file independently.
+            if !self.single() {
+                return None;
+            }
+            let name = self
+                .value(NAME)
+                .or(self.choices.metadata_name.as_deref())
+                .unwrap_or(address(&self.rows[0].url).ok()?.1);
+            let ext = name.rsplit_once('.').map_or("", |(_, ext)| ext);
+            if let Some(id) = self.choices.custom.iter().find_map(|c| {
+                c["extensions"]
+                    .as_array()?
+                    .iter()
+                    .any(|v| v.as_str().is_some_and(|s| s.eq_ignore_ascii_case(ext)))
+                    .then(|| c["id"].as_str())
+                    .flatten()
+            }) {
+                id
+            } else {
+                // Use the sidebar's FileCategories fallback for a name with no explicit ID.
+                let file = json!({"fileName":name});
+                return self
+                    .choices
+                    .folders_by_category
+                    .iter()
+                    .find_map(|(id, folder)| {
+                        (!folder.is_empty()
+                            && crate::filters::matches(&file, &format!("cat:{id}"), ""))
+                        .then_some(folder.as_str())
+                    });
+            }
+        };
+        self.choices
+            .custom
+            .iter()
+            .find(|c| c["id"] == id)
+            .and_then(|c| c["destinationDirectory"].as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                self.choices
+                    .folders_by_category
+                    .get(&id.to_ascii_lowercase())
+                    .map(String::as_str)
+                    .filter(|s| !s.is_empty())
+            })
+    }
+    pub(super) fn refresh_category_folder(&mut self) {
+        let folder = self.category_folder().map(str::to_owned);
+        if folder == self.choices.category_folder {
+            return;
+        }
+        self.choices.category_folder = folder;
+        if self.value(DEST).is_none() && !self.single_folder {
+            self.choices.measured = None;
+            self.choices.space_due =
+                (self.managed.is_none() && self.space_path().is_some()).then(Instant::now);
+        }
+    }
     fn space_path(&self) -> Option<&str> {
         self.destination()
-            .or_else(|| (!self.default_folder.is_empty()).then_some(self.default_folder.as_str()))
             .filter(|path| !path.contains("://") && !path.chars().any(char::is_control))
     }
     pub(super) fn measure_space(&mut self) -> Option<(String, Value)> {

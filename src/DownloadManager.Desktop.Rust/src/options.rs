@@ -114,6 +114,12 @@ pub struct Options {
     notice: String,
     pending: String,
     close_after_save: bool,
+    saving_web: bool,
+    followup: Option<Command>,
+    extraction_failure: Option<String>,
+    validating_saved_key: bool,
+    rclone_deferred: bool,
+    rclone_retry: bool,
     local_offline: bool,
     server_offline: bool,
     saved_targets: Vec<String>,
@@ -185,6 +191,18 @@ impl Options {
     pub fn visible(&self) -> bool {
         self.visible
     }
+    pub(crate) fn closing_draft(&self) -> bool {
+        self.visible
+            && !self.busy()
+            && self.combo.is_empty()
+            && self.confirm.is_empty()
+            && self.folder_target.is_empty()
+            && !self.firewall.reset_pending()
+            && self.dirty()
+    }
+    pub(crate) fn force_cancel(&mut self) {
+        *self = Self::default();
+    }
     pub fn caret(&self) -> Option<Rect> {
         self.caret
     }
@@ -192,6 +210,11 @@ impl Options {
         self.pending_action.take()
     }
     pub fn take_request(&mut self) -> Option<Command> {
+        if let Some(cmd) = self.followup.take()
+            && self.pending == cmd.0
+        {
+            return Some(cmd);
+        }
         if let Some(cmd) = self.model.take_request() {
             return Some(cmd);
         }
@@ -295,6 +318,9 @@ impl Options {
         }
     }
     fn partial_notice(&mut self) {
+        if let Some(error) = self.extraction_failure.take() {
+            self.notice = format!("Extraction: {error}. {}", self.notice);
+        }
         if !self.saved_targets.is_empty() {
             self.notice = format!("Saved: {}. {}", self.saved_targets.join(", "), self.notice);
             self.saved_targets.clear();
@@ -304,7 +330,18 @@ impl Options {
         if self.managed && self.command_is_local() != local {
             return;
         }
-        if self.model.busy() || self.local.as_ref().is_some_and(SettingsModel::busy) {
+        if self.pending == "remote.account.setKey" && kind == "remote.account.result" {
+            if body["ok"] != true || body["error"].is_string() {
+                self.reply("error", body);
+                return;
+            }
+            self.pending.clear();
+            self.update_account(body);
+            self.editors.remove("$secret.api");
+            self.validating_saved_key = true;
+            self.followup = self.request("remote.account.validate", json!({"provider":"torbox"}));
+            self.notice = "Key saved. Validating…".into();
+        } else if self.model.busy() || self.local.as_ref().is_some_and(SettingsModel::busy) {
             self.reply(
                 if kind == "settings.result" {
                     kind
@@ -330,20 +367,48 @@ impl Options {
             || self.pending.starts_with("webui.")
             || self.pending.starts_with("sites.")
     }
-    fn busy(&self) -> bool {
+    pub(crate) fn busy(&self) -> bool {
         self.firewall_running()
             || self.model.busy()
             || self.local.as_ref().is_some_and(SettingsModel::busy)
             || !self.pending.is_empty()
     }
-    fn dirty(&self) -> bool {
+    pub(crate) fn dirty(&self) -> bool {
         self.model.dirty()
             || self.local.as_ref().is_some_and(SettingsModel::dirty)
             || self.extra["archive"] != self.archive_saved
+            || self.web_dirty()
+            || self.unsaved_password()
             || !self.invalid.is_empty()
             || !self.secret("$secret.api").is_empty()
     }
+    fn scoped_extraction(&self) -> bool {
+        self.managed && self.hello["hostKind"] == "windows"
+    }
+    // Match HostCommandDispatcher.RefuseArchiveFor against the last accepted
+    // settings, not the draft: turning an option off is reversible until Apply.
+    fn extraction_choice_allowed(&self, key: &str, value: &str) -> bool {
+        if !self.scoped_extraction() {
+            return true;
+        }
+        match key {
+            "$archive.folder" => value.trim() == text(&self.archive_saved["folder"]).trim(),
+            "$archive.destination" if value == "folder" => {
+                !text(&self.archive_saved["folder"]).trim().is_empty()
+            }
+            "$archive.deleteArchives" if value == "true" => {
+                self.archive_saved["deleteArchives"] == true
+            }
+            "$archive.conflictPolicy" if value.trim().eq_ignore_ascii_case("overwrite") => {
+                text(&self.archive_saved["conflictPolicy"]).eq_ignore_ascii_case("overwrite")
+            }
+            _ => true,
+        }
+    }
     fn allowed(&self, key: &str) -> bool {
+        if key == "$archive.folder" && self.scoped_extraction() {
+            return false;
+        }
         if self.local_page() && self.local.is_none() {
             return false;
         }
@@ -370,7 +435,9 @@ impl Options {
         }
     }
     fn set(&mut self, key: &str, v: Value) {
-        if !self.allowed(key) {
+        if !self.allowed(key)
+            || (key.starts_with("$archive.") && !self.extraction_choice_allowed(key, &text(&v)))
+        {
             return;
         }
         if key.starts_with("eventSoundFiles.") && !self.edited_sounds.iter().any(|k| k == key) {
@@ -498,7 +565,20 @@ impl Options {
                     return;
                 }
             }
-            k if k.ends_with(".extensions") || k == "$web.alsoReachableAs" => json!(
+            "$web.alsoReachableAs" => {
+                let mut names = Vec::new();
+                for name in s
+                    .split(|c: char| c.is_whitespace() || c == ',' || c == ';')
+                    .map(|t| t.trim_end_matches('.').to_lowercase())
+                    .filter(|t| !t.is_empty())
+                {
+                    if !names.contains(&name) {
+                        names.push(name);
+                    }
+                }
+                json!(names)
+            }
+            k if k.ends_with(".extensions") => json!(
                 s.split(|c: char| c.is_whitespace() || c == ',' || c == ';')
                     .filter(|t| !t.is_empty())
                     .collect::<Vec<_>>()
@@ -822,6 +902,31 @@ impl Options {
             self.notice = message;
             return None;
         }
+        if let Some(problem) = self.web_problem() {
+            self.select_web();
+            self.notice = problem.into();
+            return None;
+        }
+        if self.scoped_extraction()
+            && ["folder", "destination", "deleteArchives", "conflictPolicy"]
+                .iter()
+                .any(|&key| {
+                    let value = &self.extra["archive"][key];
+                    value != &self.archive_saved[key]
+                        && !self.extraction_choice_allowed(&format!("$archive.{key}"), &text(value))
+                })
+        {
+            self.select_page(
+                MANAGED
+                    .iter()
+                    .position(|&name| name == "Extraction")
+                    .unwrap(),
+            );
+            self.notice =
+                "Change the folder or enable deletion or overwrite in the app on the remote PC."
+                    .into();
+            return None;
+        }
         if self.server_offline
             && (self.model.dirty() || self.extra["archive"] != self.archive_saved)
         {
@@ -850,18 +955,7 @@ impl Options {
                 }
             }
         }
-        if let Some(m) = self.local.as_mut()
-            && m.dirty()
-        {
-            return match m.save() {
-                Ok(cmd) => Some(cmd),
-                Err(e) => {
-                    self.notice = e;
-                    None
-                }
-            };
-        }
-        self.save_archive(close)
+        self.save_remaining(close)
     }
     fn sound_problem(&self) -> Option<String> {
         let sounds = self
@@ -890,7 +984,9 @@ impl Options {
         }
         None
     }
-    fn save_archive(&mut self, close: bool) -> Option<Command> {
+    fn save_remaining(&mut self, close: bool) -> Option<Command> {
+        // Extraction belongs to the selected Host. In managed mode its
+        // acknowledgement must precede both writes to This PC.
         if self.extra["archive"] != self.archive_saved {
             let mut changes = json!({});
             for k in [
@@ -906,6 +1002,20 @@ impl Options {
                 }
             }
             return self.request("archive.settings.set", changes);
+        }
+        if let Some(m) = self.local.as_mut()
+            && m.dirty()
+        {
+            return match m.save() {
+                Ok(cmd) => Some(cmd),
+                Err(e) => {
+                    self.notice = e;
+                    None
+                }
+            };
+        }
+        if self.web_dirty() {
+            return self.start_web_save();
         }
         if close {
             *self = Self::default()
@@ -937,7 +1047,7 @@ impl Options {
             } else if !self.secret("$secret.api").is_empty() {
                 self.show_unsaved_key();
             } else {
-                *self = Self::default()
+                self.force_cancel()
             }
             return None;
         }
@@ -1088,14 +1198,21 @@ impl Options {
             }
             "password" if !self.managed || self.local_page() => {
                 let password = self.secret("$secret.password").to_owned();
-                if password.chars().count() < 8 || password != self.secret("$secret.again") {
-                    self.notice = "Enter matching passwords of at least 8 characters.".into();
+                if !(8..=1024).contains(&password.encode_utf16().count())
+                    || password != self.secret("$secret.again")
+                {
+                    self.notice = "Enter matching passwords of 8 to 1024 characters.".into();
                     return None;
                 }
                 return self.request("webui.setPassword",json!({"password":password,"keepPairedBrowsers":self.checked("$web.keepPairedBrowsers")}));
             }
-            "webSave" | "webToggle" if !self.managed || self.local_page() => {
-                return self.preflight_status(op);
+            "webToggle" if self.allowed("$web.enabled") => {
+                let on = !self.checked("$web.enabled");
+                if on && !self.checked("$web.hasPassword") {
+                    self.notice = "Set a password before enabling the Web UI.".into();
+                } else {
+                    self.set("$web.enabled", json!(on));
+                }
             }
             "webCheck" if !self.managed || self.local_page() => {
                 return self.request("webui.recheck", json!({}));
@@ -1108,10 +1225,18 @@ impl Options {
             {
                 return self.preflight_status(op);
             }
-            "sitesCheck" if !self.managed || self.local_page() => {
+            "sitesLater" if self.can_download_rclone() => {
+                self.rclone_deferred = true;
+            }
+            "sitesDownload" if self.can_download_rclone() => {
+                self.rclone_deferred = false;
+                self.rclone_retry = true;
+                return self.request("sites.rclone.install", json!({"version":null}));
+            }
+            "sitesCheck" if self.can_check_rclone() => {
                 return self.request("sites.rclone.check", json!({}));
             }
-            "sitesInstall" if !self.managed || self.local_page() => {
+            "sitesInstall" if self.can_update_rclone() => {
                 return self.request(
                     "sites.rclone.install",
                     json!({"version":self.extra["sites"]["rcloneUpdate"]["version"]}),
@@ -1189,6 +1314,35 @@ impl Options {
         });
         saved
     }
+    fn saved_leg(&mut self, target: String) {
+        if self.dirty() {
+            self.saved_targets.push(target);
+            self.continuing = true;
+            self.pending_action = Some(
+                if self.close_after_save {
+                    "options.ok"
+                } else {
+                    "options.apply"
+                }
+                .into(),
+            );
+        } else if self.close_after_save {
+            *self = Self::default();
+        } else {
+            self.edited_sounds.clear();
+            self.saved_targets.clear();
+            self.notice = "Settings saved.".into();
+        }
+    }
+    fn update_account(&mut self, body: &Value) {
+        if let Some(rows) = body["accounts"].as_array() {
+            self.extra["account"] = rows
+                .iter()
+                .find(|a| a["provider"] == "torbox")
+                .cloned()
+                .unwrap_or_default();
+        }
+    }
     pub fn reply(&mut self, kind: &str, body: &Value) {
         if !self.visible {
             return;
@@ -1209,23 +1363,7 @@ impl Options {
                 self.server().to_owned()
             };
             if self.settings_reply(kind, body, local) {
-                if self.dirty() {
-                    self.saved_targets.push(target);
-                    self.continuing = true;
-                    self.pending_action = Some(
-                        if self.close_after_save {
-                            "options.ok"
-                        } else {
-                            "options.apply"
-                        }
-                        .into(),
-                    )
-                } else if self.close_after_save {
-                    *self = Self::default()
-                } else {
-                    self.edited_sounds.clear();
-                    self.notice = "Settings saved.".into()
-                }
+                self.saved_leg(target);
             } else if !self.busy() {
                 let m = if local {
                     self.local.as_ref().unwrap()
@@ -1240,6 +1378,10 @@ impl Options {
         if self.pending.is_empty() {
             return;
         }
+        if self.pending == "remote.account.setKey" && kind != "error" {
+            // Only correlated() can acknowledge a write and authorize validation.
+            return;
+        }
         // A broadcast can arrive between an action and its correlated reply.
         // In particular, sites.changed must not consume a pending password/key request.
         let expected = match self.pending.as_str() {
@@ -1252,6 +1394,16 @@ impl Options {
             k if k.starts_with("remote.account.") => "remote.account.result",
             _ => return,
         };
+        // ArchiveIpcDispatcher reports parsing and persistence failures with
+        // the generic archive action envelope even for settings.get/set.
+        let kind = if expected == "archive.settings.result"
+            && kind == "archive.actionResult"
+            && body["ok"] == false
+        {
+            "error"
+        } else {
+            kind
+        };
         if kind != "error" && kind != expected {
             return;
         }
@@ -1260,7 +1412,12 @@ impl Options {
             self.folder_target.clear();
             return;
         }
-        let failed = kind == "error" || body["ok"] == false;
+        let failed = kind == "error"
+            || body["ok"] == false
+            || (request == "archive.settings.set"
+                && (body["ok"] != true || !body["settings"].is_object()))
+            || (request == "remote.account.validate"
+                && (body["ok"] != true || body["error"].is_string()));
         if failed {
             if request.starts_with("webui.") {
                 self.firewall.web_verified = false;
@@ -1272,8 +1429,29 @@ impl Options {
                 .unwrap_or("The Host could not complete this request.")
                 .into();
             if request == "archive.settings.set" {
-                self.notice = format!("Extraction: {}", self.notice);
-                self.partial_notice();
+                self.extraction_failure = Some(std::mem::take(&mut self.notice));
+                if !self.managed && self.web_dirty() {
+                    self.followup = self.start_web_save();
+                } else {
+                    if self.managed
+                        && (self.web_dirty()
+                            || self.local.as_ref().is_some_and(SettingsModel::dirty))
+                    {
+                        self.notice = "This PC changes were not saved.".into();
+                    }
+                    self.partial_notice();
+                }
+                return;
+            }
+            if self.saving_web {
+                self.web_save_failed();
+            }
+            if request == "remote.account.validate"
+                && std::mem::take(&mut self.validating_saved_key)
+            {
+                self.notice = format!("Key saved. Validation failed: {}", self.notice);
+            } else if request == "remote.account.setKey" {
+                self.notice = format!("Key save failed: {}", self.notice);
             }
             if request == "host.pickFolder"
                 || request == "folders.browse" && self.folder_list.is_null()
@@ -1297,11 +1475,12 @@ impl Options {
                 self.extra["tool"] = body["tool"].clone();
                 self.editors.remove("$archive.folder");
                 if request == "archive.settings.set" {
-                    if self.close_after_save {
-                        *self = Self::default()
+                    let target = if self.managed {
+                        format!("{} Extraction", self.server())
                     } else {
-                        self.notice = "Settings saved.".into()
-                    }
+                        "Extraction".into()
+                    };
+                    self.saved_leg(target);
                 }
             }
             "webui.openTicket" => {
@@ -1317,18 +1496,21 @@ impl Options {
                     self.notice = "Could not open the local Web UI.".into();
                 }
             }
-            k if k.starts_with("webui.") || k.starts_with("sites.") => self.accept_status(k, body),
+            k if k.starts_with("webui.") || k.starts_with("sites.") => {
+                self.accept_status(k, body);
+                if self.saving_web && self.pending.is_empty() {
+                    self.finish_web_save(k, body);
+                }
+            }
             k if k.starts_with("remote.account.") => {
-                self.extra["account"] = body["accounts"]
-                    .as_array()
-                    .and_then(|rows| rows.iter().find(|a| a["provider"] == "torbox"))
-                    .cloned()
-                    .unwrap_or_default();
+                self.update_account(body);
                 if k != "remote.account.get" {
-                    if k == "remote.account.setKey" {
-                        self.editors.remove("$secret.api");
-                    }
                     self.notice = match k {
+                        "remote.account.validate"
+                            if std::mem::take(&mut self.validating_saved_key) =>
+                        {
+                            "Key saved. TorBox accepted this key."
+                        }
                         "remote.account.validate" => "TorBox accepted this key.",
                         "remote.account.clearKey" => "Key cleared.",
                         _ => "Key saved.",
@@ -1543,7 +1725,7 @@ impl Options {
         }
         ui.state.max_scroll = (ui.y - start + 21. - content.h).max(0.);
         ui.state.scroll = ui.state.scroll.min(ui.state.max_scroll);
-        if ui.state.max_scroll > 0. {
+        if ui.state.max_scroll > 0. && (ui.hot(content) || ui.state.scroll > 0.) {
             let bar = (content.h * content.h / (content.h + ui.state.max_scroll)).max(22.);
             ui.p.rbox(
                 Rect::new(
@@ -1654,11 +1836,11 @@ impl Form<'_, '_> {
         let pal = self.pal;
         let on = enabled && self.enabled && !self.state.busy();
         if primary && on {
-            self.p.rbox(r, 5., pal.accent)
+            self.p.rbox(r, 6., pal.accent)
         } else {
             self.p.frame(
                 r,
-                5.,
+                6.,
                 if on && self.hot(r) {
                     pal.hover
                 } else {
@@ -1669,8 +1851,8 @@ impl Form<'_, '_> {
         }
         let c = self.p.clip(r.inset(3.));
         self.p.text_center(
-            Face::Ui,
-            if r.h <= 26. { 12. } else { 13. },
+            if primary { Face::Semibold } else { Face::Ui },
+            if r.h <= 26. { 12. } else { 12.5 },
             r,
             label,
             if !on {
@@ -1784,7 +1966,7 @@ impl Form<'_, '_> {
         }
         self.p.text(
             Face::Ui,
-            13.,
+            12.5,
             r.x + 27.,
             r.cy(),
             label,
@@ -1814,7 +1996,7 @@ impl Form<'_, '_> {
                 &format!("choose:{key}:{v}"),
                 name,
                 checked,
-                self.state.allowed(key),
+                self.state.allowed(key) && self.state.extraction_choice_allowed(key, v),
                 true,
             );
         }
@@ -2016,18 +2198,14 @@ impl Form<'_, '_> {
     }
     fn general(&mut self) {
         if self.state.managed {
-            self.hint(&format!("This PC’s own choices. They are saved on this PC, whichever server the window shows, and never change {}.", self.state.server()));
-            let row = self.row(30.);
-            self.p.text(
-                Face::Ui,
-                13.,
-                row.x + 12.,
-                row.cy(),
-                "All of This PC’s options",
-                self.pal.text,
-                row.w - 12.,
-            );
-            self.hint("Switch to This PC to see its downloads and open its Options, including folders and connection settings.");
+            self.hint(&format!("This PC's own choices. They are saved on this PC, whichever server the window shows, and never change {}.", self.state.server()));
+            let label = "All of This PC's options…";
+            let mut button = self.row(30.);
+            button.w = button
+                .w
+                .min(166.4_f32.max(self.p.measure(Face::Ui, 12.5, label) + 26.));
+            self.button(button, "allLocal", label, false, true);
+            self.hint("Shows this PC's downloads in the window and opens this PC's Options, with its folders, connection and the rest.");
         }
         self.section("Startup");
         self.check("launchAtStartup", "Start Inbound when I sign in to Windows");
@@ -2838,6 +3016,9 @@ impl Form<'_, '_> {
         if self.state.managed {
             self.hint(&format!("Applied to {}.", self.state.server()))
         }
+        if self.state.scoped_extraction() {
+            self.hint("Change the extraction folder or enable deletion or overwrite in the app on the remote PC. You can turn either option off here.");
+        }
         self.section("When a download finishes");
         self.check(
             "$archive.autoExtract",
@@ -2912,7 +3093,7 @@ impl Form<'_, '_> {
             "Set password",
             !self.state.secret("$secret.password").is_empty(),
         )]);
-        self.hint("At least 8 characters. It is set only here.");
+        self.hint("Set password takes effect immediately. Use 8 to 1024 characters.");
         self.section("2. Turn it on");
         let enabled = self.state.checked("$web.enabled");
         self.tick(
@@ -2943,14 +3124,12 @@ impl Form<'_, '_> {
             "nas, nas.example.com",
         );
         self.hint("Names that other devices use for this PC, such as nas or nas.local. Separate them with commas.");
-        self.actions(&[
-            ("webSave", "Save port and names", true),
-            (
-                "webOpen",
-                "Open in browser",
-                self.state.get("$web.state") == "running",
-            ),
-        ]);
+        self.hint("Apply or OK saves the checkbox, port and names. Firewall changes take effect immediately.");
+        self.actions(&[(
+            "webOpen",
+            "Open in browser",
+            self.state.get("$web.state") == "running",
+        )]);
         for i in 0..self.count("$web.addresses") {
             self.hint(&self.state.display(&format!("$web.addresses.{i}")))
         }
@@ -3002,8 +3181,27 @@ impl Form<'_, '_> {
         if installing {
             self.hint("Installing rclone…")
         }
-        if update.is_empty() {
-            self.actions(&[("sitesCheck", "Check for updates", true)])
+        if self.state.can_download_rclone() {
+            if self.state.rclone_deferred {
+                self.actions(&[("sitesDownload", "Download rclone", true)]);
+            } else {
+                self.hint("Remote files needs rclone. Download about 32 MB from downloads.rclone.org now? Inbound checks it before use.");
+                let label = if self.state.rclone_retry {
+                    "Retry download"
+                } else {
+                    "Download rclone"
+                };
+                self.actions(&[
+                    ("sitesDownload", label, true),
+                    ("sitesLater", "Not now", true),
+                ]);
+            }
+        } else if !self.state.can_update_rclone() {
+            self.actions(&[(
+                "sitesCheck",
+                "Check for updates",
+                self.state.can_check_rclone(),
+            )])
         } else {
             self.actions(&[
                 ("sitesCheck", "Check for updates", true),
@@ -3018,7 +3216,7 @@ impl Form<'_, '_> {
             "sitesAuto",
             "Update rclone automatically",
             self.state.checked("$sites.autoUpdateRclone"),
-            true,
+            self.state.automatic_rclone(),
             false,
         );
         self.hint("rclone is free software under the MIT licence (rclone.org). Inbound downloads it from downloads.rclone.org, about 32 MB, and checks it before using it. A new release is installed a week after it comes out.");
@@ -3322,6 +3520,85 @@ mod tests {
         assert_eq!(body["expectedRevision"], 9);
         assert_eq!(body["settings"]["launchAtStartup"], true);
         assert!(body["settings"].get("useCategoryFolders").is_none());
+    }
+
+    #[test]
+    fn extraction_scope_only_restricts_a_managed_windows_bridge() {
+        for (kind, managed) in [
+            ("windows", true),
+            ("windows", false),
+            ("server", true),
+            ("linux", true),
+        ] {
+            let mut o = Options::default();
+            let h = json!({"hostKind":kind,"capabilities":["archives","folders","folderPicker"]});
+            o.open(&h, &json!({"revision":1}), managed);
+            o.action(if managed {
+                "options.page:4"
+            } else {
+                "options.page:10"
+            });
+            o.reply("archive.settings.result", &json!({"ok":true,"settings":{
+                "destination":"nextToArchive","folder":null,"deleteArchives":false,"conflictPolicy":"rename"
+            }}));
+            o.action("options.choose:$archive.destination:folder");
+            o.edit("$archive.folder", "C:/new");
+            o.action("options.choose:$archive.deleteArchives:true");
+            o.action("options.choose:$archive.conflictPolicy:overwrite");
+            if managed && kind == "windows" {
+                assert!(!o.dirty());
+                assert!(o.action("options.browse:$archive.folder").is_none());
+                o.extra["archive"]["deleteArchives"] = json!(true);
+                assert!(o.action("options.apply").is_none() && !o.busy() && o.dirty());
+            } else {
+                assert_eq!(
+                    o.action("options.apply").unwrap().1,
+                    json!({
+                        "destination":"folder","folder":"C:/new","deleteArchives":true,"conflictPolicy":"overwrite"
+                    })
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn bridge_can_reuse_saved_folder_and_reverse_destructive_options_until_applied() {
+        let mut o = Options::default();
+        o.open(
+            &json!({"hostKind":"windows","capabilities":["archives"]}),
+            &json!({"revision":1}),
+            true,
+        );
+        o.action("options.page:4");
+        let mut saved = json!({"destination":"subfolder","folder":"C:/saved","deleteArchives":true,"conflictPolicy":"overwrite"});
+        o.reply(
+            "archive.settings.result",
+            &json!({"ok":true,"settings":saved}),
+        );
+        o.action("options.choose:$archive.deleteArchives:false");
+        o.action("options.choose:$archive.conflictPolicy:skip");
+        assert!(o.dirty());
+        o.action("options.choose:$archive.deleteArchives:true");
+        o.action("options.choose:$archive.conflictPolicy:overwrite");
+        assert!(!o.dirty());
+        o.action("options.choose:$archive.destination:folder");
+        o.edit("$archive.folder", "C:/different");
+        o.action("options.choose:$archive.deleteArchives:false");
+        o.action("options.choose:$archive.conflictPolicy:rename");
+        assert_eq!(
+            o.action("options.apply").unwrap().1,
+            json!({"destination":"folder","deleteArchives":false,"conflictPolicy":"rename"})
+        );
+        saved["destination"] = json!("folder");
+        saved["deleteArchives"] = json!(false);
+        saved["conflictPolicy"] = json!("rename");
+        o.reply(
+            "archive.settings.result",
+            &json!({"ok":true,"settings":saved}),
+        );
+        o.action("options.choose:$archive.deleteArchives:true");
+        o.action("options.choose:$archive.conflictPolicy:overwrite");
+        assert!(!o.dirty());
     }
 
     #[test]

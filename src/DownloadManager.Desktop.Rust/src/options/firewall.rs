@@ -35,6 +35,9 @@ pub(super) struct Firewall {
 }
 
 impl Firewall {
+    pub(super) fn reset_pending(&self) -> bool {
+        self.review.is_some()
+    }
     pub(super) fn reset_consent(&mut self) -> bool {
         self.review.take().is_some()
     }

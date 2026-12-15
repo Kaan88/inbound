@@ -17,6 +17,7 @@ pub(super) struct Transfer {
     listing: String,
     pending: Option<Uuid>,
     read_id: Option<String>,
+    retired: bool,
 }
 
 impl Sites {
@@ -99,6 +100,7 @@ impl Sites {
             listing: self.remote.listing.clone(),
             pending: None,
             read_id: None,
+            retired: false,
         });
     }
     pub(super) fn review_device_files(&mut self, files: &[std::path::PathBuf]) {
@@ -210,6 +212,28 @@ impl Sites {
         }
         true
     }
+    /// The account changed on the same connection. While true, keep the
+    /// transfer dialog, pending correlation and cleanup queue through reset.
+    pub(super) fn retire_device(&mut self) -> bool {
+        let Some(t) = self.device.as_mut() else {
+            return false;
+        };
+        if self.dialog == Dialog::Confirm {
+            return false; // Unconfirmed review: ordinary reset drops it.
+        }
+        t.retired = true;
+        self.queue.retain(|(k, _)| k == "sites.device.close");
+        // A staged command has a transfer token but no envelope yet. Don't
+        // send it to the changed account or wait for a reply that cannot come.
+        if self.pending.is_none() && self.queue.is_empty() && t.pending.is_some() {
+            self.device_reply("error", &Value::Null);
+        } else {
+            // Retire reads immediately; drain outstanding opens and writes
+            // so we can close a late stream or report a final PUT accurately.
+            self.device_action("cancel");
+        }
+        self.device.is_some()
+    }
     pub(super) fn device_reply(&mut self, kind: &str, body: &Value) {
         let Some(t) = self.device.as_mut() else {
             return;
@@ -218,17 +242,27 @@ impl Sites {
             return;
         };
         t.read_id = None;
-        if matches!(kind, "error" | "host.actionResult") {
-            self.reset_dialog();
-            self.notice =
-                "Transfer interrupted. Refresh to verify the destination before retrying.".into();
-            return;
-        }
+        // A correlated failure consumes this step too. Only the transfer
+        // knows whether a stream still needs closing or a PUT may have run.
         match &mut t.direction {
             Direction::Receive(rx) => rx.reply(token, kind, body),
             Direction::Send(tx) => tx.reply(token, kind, body),
         };
         self.advance_device();
+    }
+    /// After a failed request, drain only cleanup on the originating connection.
+    /// Disconnect drops Sites instead; never carry the close to another Host.
+    pub fn take_device_close(&mut self) -> Option<Command> {
+        if self.device.is_some()
+            && self
+                .queue
+                .front()
+                .is_some_and(|(k, _)| k == "sites.device.close")
+        {
+            self.next_command()
+        } else {
+            None
+        }
     }
     fn advance_device(&mut self) {
         let Some(t) = self.device.as_mut() else {
@@ -254,6 +288,7 @@ impl Sites {
             t.pending = Some(token);
             self.push(&k, body);
         } else if let Some(result) = outcome {
+            let retired = t.retired;
             self.reset_dialog();
             self.notice = match result {
                 Ok(()) if upload => "Uploaded from this PC.",
@@ -261,7 +296,10 @@ impl Sites {
                 Err(e) => e,
             }
             .into();
-            if upload {
+            if retired {
+                self.notice
+                    .push_str(" Remote changed. Reopen it before continuing.");
+            } else if upload && result.is_ok() {
                 self.refresh();
             }
         }

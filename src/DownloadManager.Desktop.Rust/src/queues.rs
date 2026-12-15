@@ -9,7 +9,7 @@ use mdshared_ui::{
     theme::{DARK, LIGHT, Palette},
 };
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use uuid::Uuid;
 
 mod form;
@@ -18,6 +18,7 @@ mod tests;
 mod view;
 
 type Command = (String, Value);
+const MEMBERSHIP_CHANGED: &str = "Queue membership changed. Reopen to reorder.";
 const DAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
@@ -44,6 +45,7 @@ pub struct Queues {
     parent: Page,
     tab: Tab,
     discard: bool,
+    discard_for_exit: bool,
     local_windows: bool,
     caps: Vec<String>,
     saved: Value,
@@ -53,8 +55,11 @@ pub struct Queues {
     destination: Option<usize>,
     schedule: Option<usize>,
     editor: Value,
+    original_editor: Value,
     file: usize,
     moves: VecDeque<Value>,
+    // Each permutation also freezes membership. Hidden outgoing jobs stay
+    // in it until the Host acknowledges their move.
     orders: BTreeMap<i64, Vec<String>>,
     pending: Option<Command>,
     continuing: bool,
@@ -94,6 +99,28 @@ impl Queues {
     pub fn visible(&self) -> bool {
         self.page != Page::Closed
     }
+    pub(crate) fn defer_window_close(&mut self) -> bool {
+        if !self.visible() {
+            return false;
+        }
+        // Never retarget a dialog-only discard or interrupt a chained Apply.
+        if self.discard || self.pending.is_some() || self.continuing {
+            return true;
+        }
+        if !self.dirty() {
+            return false;
+        }
+        self.action("queue.cancel");
+        self.discard_for_exit = self.discard;
+        true
+    }
+    pub(crate) fn confirm_window_discard(&mut self) -> bool {
+        if !self.discard_for_exit || !self.discard || self.pending.is_some() || self.continuing {
+            return false;
+        }
+        self.action("queue.discard");
+        true
+    }
     pub fn caret(&self) -> Option<Rect> {
         self.anchor
     }
@@ -130,7 +157,10 @@ impl Queues {
         list(&self.draft["schedules"])
     }
     fn dirty(&self) -> bool {
-        self.saved != self.draft || !self.moves.is_empty() || !self.orders.is_empty()
+        self.saved != self.draft
+            || !self.moves.is_empty()
+            || !self.orders.is_empty()
+            || (self.page == Page::Edit && self.editor != self.original_editor)
     }
     fn reset_view(&mut self) {
         self.fields.clear();
@@ -234,10 +264,34 @@ impl Queues {
         });
         files
     }
+    fn membership_changed(&self, q: &Value) -> bool {
+        let Some(order) = self.orders.get(&number(&q["id"])) else {
+            return false;
+        };
+        let mut expected: HashSet<_> = order.iter().map(String::as_str).collect();
+        expected.len() != order.len()
+            || self
+                .jobs
+                .iter()
+                .filter(|j| member(j, q))
+                .any(|j| !expected.remove(text(&j["id"])))
+            || !expected.is_empty()
+    }
+    fn failure(&mut self, error: &str) {
+        self.notice = if self.applied > 0 {
+            format!("{} saved before failure. {error}", self.applied)
+        } else {
+            error.to_owned()
+        };
+    }
     fn stage(&mut self, id: &str) {
         let Some(source) = identity(self.q()) else {
             return;
         };
+        if self.membership_changed(self.q()) {
+            self.failure(MEMBERSHIP_CHANGED);
+            return;
+        }
         let files = self.files();
         let Some(job) = files.get(self.file) else {
             return;
@@ -264,6 +318,14 @@ impl Queues {
                 return;
             }
             ids.swap(self.file, next);
+            ids.extend(
+                self.jobs
+                    .iter()
+                    .filter(|j| {
+                        member(j, self.q()) && self.moves.iter().any(|m| m["jobId"] == j["id"])
+                    })
+                    .map(|j| text(&j["id"]).to_owned()),
+            );
             self.orders.insert(source, ids);
             self.file = next;
         } else if self.has("queueConditionalMove") {
@@ -279,9 +341,6 @@ impl Queues {
                 body["expectedDestinationQueueGeneration"] = dest["generation"].clone();
             }
             self.moves.push_back(body);
-            if let Some(order) = self.orders.get_mut(&source) {
-                order.retain(|j| j != &job_id);
-            }
             self.file = self.file.min(ids.len().saturating_sub(2));
         }
     }
@@ -319,23 +378,11 @@ impl Queues {
         if let Some((&id, order)) = self.orders.first_key_value() {
             let source = self.queues().iter().find(|q| q["id"] == id)?;
             identity(source)?;
-            let members = self.ordered_members(source, None);
-            let current: std::collections::HashSet<_> =
-                members.iter().map(|j| text(&j["id"])).collect();
-            let mut ids: Vec<_> = order
-                .iter()
-                .filter(|id| current.contains(id.as_str()))
-                .cloned()
-                .collect();
-            let staged: std::collections::HashSet<_> = order.iter().map(String::as_str).collect();
-            // Incoming moves are committed first. Include them at the end of
-            // the destination order; Host rejects any further membership drift.
-            for j in members {
-                if !staged.contains(text(&j["id"])) {
-                    ids.push(text(&j["id"]).to_owned());
-                }
+            if self.membership_changed(source) {
+                self.failure(MEMBERSHIP_CHANGED);
+                return None;
             }
-            return self.send("queue.action",json!({"action":"reorderfiles","queueId":id,"expectedQueueGeneration":source["generation"],"jobOrder":ids}));
+            return self.send("queue.action",json!({"action":"reorderfiles","queueId":id,"expectedQueueGeneration":source["generation"],"jobOrder":order}));
         }
         None
     }
@@ -353,19 +400,21 @@ impl Queues {
         if !self.visible() || self.pending.is_some() {
             return None;
         }
-        if self.discard {
-            if id == "discard" {
-                *self = Self::default();
-            } else if id == "cancel" {
+        if self.discard && id != "discard" {
+            if id == "cancel" {
                 self.discard = false;
+                self.discard_for_exit = false;
             }
             return None;
         }
-        if id == "cancel" {
-            if self.page == Page::Scheduler && self.dirty() {
+        if id == "cancel" || self.discard {
+            if !self.discard && self.dirty() {
                 self.discard = true;
                 self.reset_view();
             } else if matches!(self.page, Page::Edit | Page::Delete | Page::Files) {
+                self.discard = false;
+                self.discard_for_exit = false;
+                self.continuing = false;
                 self.page = self.parent;
                 self.moves.clear();
                 self.orders.clear();
@@ -433,6 +482,7 @@ impl Queues {
                         } else {
                             self.q().clone()
                         };
+                        self.original_editor = self.editor.clone();
                         self.page = Page::Edit;
                         self.reset_view();
                     }
@@ -510,9 +560,10 @@ impl Queues {
         None
     }
     pub fn reply(&mut self, kind: &str, body: &Value) {
-        // The standalone Files dialog is explicitly a snapshot. Scheduler
-        // follows membership while keeping the selected download by GUID.
-        if self.page == Page::Scheduler && matches!(kind, "job.event" | "jobs.snapshot") {
+        // Follow membership while keeping the selected download by GUID.
+        if matches!(self.page, Page::Scheduler | Page::Files)
+            && matches!(kind, "job.event" | "jobs.snapshot")
+        {
             let selected = self.files().get(self.file).map(|j| j["id"].clone());
             if kind == "jobs.snapshot" {
                 if let Some(jobs) = body["jobs"].as_array() {
@@ -554,11 +605,7 @@ impl Queues {
             let error = body["error"]
                 .as_str()
                 .unwrap_or("Save failed. Reopen to refresh.");
-            self.notice = if self.applied > 0 {
-                format!("{} saved before failure. {error}", self.applied)
-            } else {
-                error.to_owned()
-            };
+            self.failure(error);
             return;
         }
         if moved {
@@ -568,17 +615,25 @@ impl Queues {
                 || (request["detach"] != true
                     && (job["queueId"] != request["queueId"] || job["isQueued"] != true))
             {
-                self.notice = "Move result unclear. Reopen to refresh.".into();
+                self.failure("Move result unclear. Reopen to refresh.");
                 return;
             }
             if let Some(j) = self.jobs.iter_mut().find(|j| j["id"] == job["id"]) {
                 *j = job.clone();
             }
+            if let Some(order) = self.orders.get_mut(&number(&request["expectedQueueId"])) {
+                order.retain(|id| id != text(&request["jobId"]));
+            }
+            if let Some(dest) = request["queueId"].as_i64()
+                && let Some(order) = self.orders.get_mut(&dest)
+            {
+                order.push(text(&request["jobId"]).to_owned());
+            }
             self.moves.pop_front();
         } else {
             let settings = &body["settings"];
             if !settings["queues"].is_array() {
-                self.notice = "Missing settings. Reopen to refresh.".into();
+                self.failure("Missing settings. Reopen to refresh.");
                 return;
             }
             let mut selected = self.q()["id"].clone();
@@ -613,10 +668,14 @@ impl Queues {
                         })
                 })
             {
-                self.notice = "Queue replaced. Close and reopen.".into();
+                self.applied += 1;
+                self.failure("Queue replaced. Close and reopen.");
                 return;
             }
             self.load(settings.clone(), &selected);
+            if self.page == Page::Edit {
+                self.original_editor = self.editor.clone();
+            }
         }
         self.continuing = self.dirty();
         if self.continuing {

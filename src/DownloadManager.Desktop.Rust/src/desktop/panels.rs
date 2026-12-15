@@ -81,7 +81,7 @@ impl Desktop {
         ) {
             self.server_notice.reply(kind, body);
         }
-        if self.info.visible() {
+        if self.info.visible() || kind == "settings.changed" {
             self.info.reply(kind, body);
         }
         if kind.starts_with("update.")
@@ -272,6 +272,10 @@ impl Desktop {
                 request
             }
             "update" if self.online => self.updates.open(&self.hello),
+            "update-progress" if self.online && !self.managed.remote() => {
+                self.updates.open_progress(&self.hello);
+                None
+            }
             _ if id.starts_with("update.") => self.updates.action(id),
             _ if id.starts_with("info.") => self.info.action(id),
             "archive.selected" if self.online && self.supports("archives") => self

@@ -17,6 +17,7 @@ use std::{
 use uuid::Uuid;
 
 mod choices;
+mod inputs;
 mod review;
 use choices::Choices;
 use review::{Panel, Review, Route, Save};
@@ -83,26 +84,19 @@ impl Row {
         if self.problem.is_none() {
             return None;
         }
-        let path = self
-            .url
-            .trim_matches('"')
-            .split(['?', '#'])
-            .next()?
-            .to_ascii_lowercase();
-        if path.contains("://") {
-            return None;
-        }
-        if path == "magnet:" {
-            Some(("Magnet", "add.torrent"))
-        } else if path.ends_with(".torrent") {
-            Some(("Torrent", "add.torrent"))
-        } else if [".dlc", ".ccf", ".rsdf"]
-            .iter()
-            .any(|ext| path.ends_with(ext))
-        {
-            Some(("Container", "add.container"))
-        } else {
-            None
+        match crate::intake::route(&self.url)? {
+            "torrent-add"
+                if self
+                    .url
+                    .trim_matches('"')
+                    .get(..8)
+                    .is_some_and(|s| s.eq_ignore_ascii_case("magnet:?")) =>
+            {
+                Some(("Magnet", "add.torrent"))
+            }
+            "torrent-add" => Some(("Torrent", "add.torrent")),
+            "container-import" => Some(("Container", "add.container")),
+            _ => None,
         }
     }
 }
@@ -411,6 +405,12 @@ fn embedded_credentials(line: &str) -> bool {
 }
 
 // A conservative input guard. The Host still applies its own URL and network policies.
+pub(crate) fn clipboard_url(url: &str) -> bool {
+    url.len() <= 8192
+        && !url.contains(char::is_whitespace)
+        && address(url).is_ok()
+        && !embedded_credentials(url)
+}
 fn address(url: &str) -> Result<(&str, &str), &'static str> {
     const BAD: &str = "Enter an HTTP or HTTPS link";
     let (scheme, tail) = url.split_once("://").ok_or(BAD)?;
@@ -638,11 +638,14 @@ impl Add {
                     if i == DEST {
                         self.choices.space_due = None;
                         self.choices.measured = None;
-                        if self.managed.is_none() && self.value(DEST).is_some() {
+                        if self.managed.is_none() && self.destination().is_some() {
                             let due = Instant::now() + Duration::from_millis(400);
                             self.choices.space_due = Some(due);
                             cx.wake_at(due);
                         }
+                    }
+                    if i == NAME {
+                        self.refresh_category_folder();
                     }
                     if matches!(i, USER | PASSWORD) {
                         self.invalidate();
@@ -653,6 +656,9 @@ impl Add {
                     return true;
                 }
             }
+        }
+        if self.review_state.panel == Panel::Files && self.files_event(cx, event) {
+            return true;
         }
         if let Event::Press { x, y, .. } = event
             && let Some((target, _)) = self
@@ -729,6 +735,34 @@ impl Add {
     pub fn input_text(&self) -> String {
         self.links.text().to_owned()
     }
+    /// Header shortcuts open a blank sheet. Row buttons pass just the reviewed input.
+    pub fn handoff(&self, id: &str) -> Option<(&'static str, &str)> {
+        if self.busy() {
+            return None;
+        }
+        let (action, index) = match id.rsplit_once('.') {
+            Some((action, n)) if action.starts_with("add.") => {
+                (action, Some(n.parse::<usize>().ok()?))
+            }
+            _ => (id, None),
+        };
+        let sheet = match action {
+            "add.torrent" => "torrent-add",
+            "add.container" => "container-import",
+            _ => return None,
+        };
+        let Some(index) = index else {
+            return Some((sheet, ""));
+        };
+        let row = self.rows.get(index)?;
+        if row.accepted
+            || row.route()?.1 != action
+            || (self.managed.is_some() && embedded_credentials(&row.url))
+        {
+            return None;
+        }
+        Some((sheet, row.url.trim_matches('"')))
+    }
     pub fn existing_id(&self) -> Option<&str> {
         if !self.single() {
             return None;
@@ -761,10 +795,8 @@ impl Add {
         self.managed.is_none()
             && self.single()
             && !(self.provider_configured && self.rows[0].via == Route::Plain)
-            && self.rows[0]
-                .url
-                .get(..8)
-                .is_some_and(|s| s.eq_ignore_ascii_case("https://"))
+            && self.links.text().trim() == self.rows[0].url
+            && inputs::origin(&self.rows[0].url).is_some()
     }
     /// On input edits, and before registering another request, remove the
     /// previous Add-owned file.metadata ID from the shell's pending maps.
@@ -795,6 +827,9 @@ impl Add {
     fn invalidate(&mut self) {
         self.retired_probe |= self.probe.take().is_some();
         self.choices.needed = None;
+        if self.choices.metadata_name.take().is_some() {
+            self.refresh_category_folder();
+        }
         self.revision += 1;
         self.preview.clear();
         self.notice.clear();
@@ -812,17 +847,30 @@ impl Add {
         }
     }
     fn changed(&mut self) {
+        // The editor already holds the new text. Only the old reviewed row
+        // identifies the origin for which the credentials were entered.
+        let previous = if self.auth && self.single() {
+            inputs::origin(&self.rows[0].url)
+        } else {
+            None
+        };
         self.reset_review();
         self.invalidate();
-        self.forget_auth();
+        self.rebuild_rows();
+        if previous.is_none() || !self.can_auth() || previous != inputs::origin(&self.rows[0].url) {
+            self.forget_auth();
+        }
+        self.refresh_category_folder();
+    }
+    fn rebuild_rows(&mut self) {
         const BLOCKED: &str = "Credentials removed — enter a public URL";
-        if self.managed.is_some() && self.links.text().lines().any(embedded_credentials) {
+        if self.managed.is_some() && self.links.text().lines().any(inputs::sensitive) {
             let safe = self
                 .links
                 .text()
                 .split('\n')
                 .map(|line| {
-                    if embedded_credentials(line) {
+                    if inputs::sensitive(line) {
                         BLOCKED
                     } else {
                         line
@@ -838,12 +886,14 @@ impl Add {
         self.rows.clear();
         let mut seen = HashSet::new();
         let mut bytes = 0;
-        for (index, line) in self.links.text().lines().enumerate() {
-            let line = line.trim();
-            if line.is_empty() {
-                continue;
-            }
-            let urls = match expand(line, LIMIT - self.rows.len()) {
+        for (index, line) in self
+            .links
+            .text()
+            .lines()
+            .enumerate()
+            .flat_map(|(index, line)| inputs::extract(line).map(move |input| (index, input)))
+        {
+            let urls = match inputs::expand_input(line, LIMIT - self.rows.len()) {
                 Ok(urls) => urls,
                 Err(reason) => {
                     self.rows.clear();
@@ -874,8 +924,10 @@ impl Add {
                     } else {
                         address(&url)
                     };
+                let no_path = checked.is_ok() && inputs::no_path(&url);
                 let (label, problem) = match checked {
-                    Ok((host, "")) => (format!("{host} · No file path"), None),
+                    Ok((host, "")) if no_path => (format!("{host} · No file path"), None),
+                    Ok((host, "")) => (host.to_owned(), None),
                     Ok((_, file)) => (file.to_owned(), None),
                     Err(reason) => (format!("Line {}: {reason}", index + 1), Some(reason)),
                 };
@@ -887,8 +939,8 @@ impl Add {
                     label,
                     problem,
                     duplicate,
-                    selected: problem.is_none() && !(duplicate && self.skip),
-                    excluded: false,
+                    selected: !no_path && problem.is_none() && !(duplicate && self.skip),
+                    excluded: no_path,
                     allow_duplicate: false,
                     accepted: false,
                     range: (offset == 0 && count > 1).then(|| {
@@ -899,6 +951,11 @@ impl Add {
                     }),
                 });
             }
+        }
+        if self.single() && self.rows[0].url == self.links.text().trim() {
+            let row = &mut self.rows[0];
+            row.excluded = false;
+            row.selected = !(row.duplicate && self.skip);
         }
         // A URL may contain a signed query even without recognizable credentials.
         // Only a local Host may see a draft before the user chooses an action.
@@ -926,8 +983,15 @@ impl Add {
     }
     fn destination(&self) -> Option<&str> {
         self.value(DEST).or_else(|| {
-            (self.single_folder && !self.default_folder.is_empty())
-                .then_some(self.default_folder.as_str())
+            if !self.single_folder && self.choices.category_folder.is_some() {
+                self.choices.category_folder.as_deref()
+            } else if self.single_folder || self.rows.len() == 1 || self.category != 0 {
+                // Null lets the Host select a remembered folder instead of
+                // the default shown and measured in this review.
+                (!self.default_folder.is_empty()).then_some(self.default_folder.as_str())
+            } else {
+                None
+            }
         })
     }
     fn credentials_valid(&self) -> bool {
@@ -1211,7 +1275,10 @@ impl Add {
                     self.auth = true;
                 }
             }
-            "add.category" => self.category = (self.category + 1) % self.categories.len(),
+            "add.category" => {
+                self.category = (self.category + 1) % self.categories.len();
+                self.refresh_category_folder();
+            }
             "add.folders" => {
                 if self.single_folder || self.value(DEST).is_some() {
                     self.fields[DEST].field.clear();
@@ -1220,7 +1287,7 @@ impl Add {
                     self.single_folder = true;
                 }
                 self.choices.measured = None;
-                if self.single_folder {
+                if self.single_folder || self.destination().is_some() {
                     return self.measure_space();
                 }
             }
@@ -1277,7 +1344,9 @@ impl Add {
                 if !self.valid_file_choices() {
                     return None;
                 }
-                if self.single_folder && self.destination().is_none() {
+                if (self.single_folder || POLICIES[self.policy] == "overwrite")
+                    && self.destination().is_none()
+                {
                     self.notice = "Choose a destination folder.".into();
                     return None;
                 }
@@ -1357,6 +1426,9 @@ impl Add {
     pub fn reply(&mut self, kind: &str, payload: &Value) {
         self.handle_reply(kind, payload);
         self.refresh_routes();
+        if matches!(kind, "remote.classify" | "remote.classifyResult") {
+            self.refresh_category_folder();
+        }
     }
     fn handle_reply(&mut self, kind: &str, payload: &Value) {
         match kind {
@@ -1414,6 +1486,8 @@ impl Add {
                 || [
                     "queues",
                     "customCategories",
+                    "categoryFolders",
+                    "useCategoryFolders",
                     "favoriteFolders",
                     "recentUrls",
                     "recentDestinationDirectories",
@@ -1492,6 +1566,7 @@ impl Add {
                 .position(|c| c.0 == selected)
                 .unwrap_or(0);
         }
+        self.refresh_category_folder();
     }
     fn request_reply(&mut self, kind: &str, payload: &Value) {
         match kind {
@@ -1501,6 +1576,17 @@ impl Add {
                     return;
                 }
                 self.refused = payload["addRefused"] == true;
+                self.choices.metadata_name = payload["fileName"]
+                    .as_str()
+                    .filter(|s| {
+                        !s.trim().is_empty()
+                            && !self.refused
+                            && payload["ok"] == true
+                            && self.managed.is_none()
+                            && self.rows[0].via == Route::Plain
+                    })
+                    .map(str::to_owned);
+                self.refresh_category_folder();
                 self.choices.needed = if !self.refused && payload["ok"] == true {
                     payload["totalBytes"].as_u64()
                 } else {
@@ -2002,18 +2088,16 @@ pub fn draw(
                     &format!("add.expand.{i}"),
                 );
             } else if let Some((kind, action)) = item.route() {
-                if route_row(action) == Some(i) {
-                    ui.button(
-                        Rect::new(end - 80., cy - 12. * s, 80., 24. * s),
-                        action,
-                        if kind == "Container" {
-                            "Import…"
-                        } else {
-                            "Torrents…"
-                        },
-                        false,
-                    );
-                }
+                ui.button(
+                    Rect::new(end - 80., cy - 12. * s, 80., 24. * s),
+                    &format!("{action}.{i}"),
+                    if kind == "Container" {
+                        "Import…"
+                    } else {
+                        "Torrents…"
+                    },
+                    false,
+                );
             } else if item.problem.is_none() {
                 ui.chip(
                     Rect::new(end - 80., cy - 11., 80., 22.),
@@ -2085,7 +2169,7 @@ pub fn draw(
             } else if let Some((kind, action)) = item.route() {
                 ui.button(
                     Rect::new(x + 12., top + 28. * s, 190., 30. * s),
-                    action,
+                    &format!("{action}.0"),
                     if kind == "Container" {
                         "Import link container…"
                     } else {
@@ -2211,11 +2295,14 @@ pub fn draw(
     }
     ui.label(section(158., 20.), "Destination folder");
     state.draw_space(&mut ui, section(157., 21.));
-    let folder = if state.default_folder.is_empty() {
-        "Host download folder".to_owned()
-    } else {
-        state.default_folder.clone()
-    };
+    let folder = state
+        .destination()
+        .unwrap_or(if state.rows.len() > 1 {
+            "Automatic by category or Host folder"
+        } else {
+            "Host download folder"
+        })
+        .to_owned();
     ui.editor(
         state,
         DEST,
@@ -2620,6 +2707,121 @@ mod tests {
     }
 
     #[test]
+    fn mixed_handoffs_use_only_the_clicked_row_after_extraction_and_expansion() {
+        let mut add = Add::default();
+        let magnet = "magnet:?xt=urn:btih:abc&dn=[test]&tr=https://tracker.test/a";
+        add.set_links(&format!(
+            "Get <https://files.test/f[01-02]>, then ({magnet}).\n\"C:\\data\\two files.dlc\"\nD:\\one.torrent\nhttps://x.test/b.torrent"
+        ));
+        assert_eq!(add.review(), [(0, 2), (2, 1), (3, 1), (4, 1), (5, 1)]);
+        assert_eq!(add.rows[1].url, "https://files.test/f02");
+        assert_eq!(add.handoff("add.torrent.2"), Some(("torrent-add", magnet)));
+        assert_eq!(
+            add.handoff("add.container.3"),
+            Some(("container-import", r"C:\data\two files.dlc"))
+        );
+        assert_eq!(
+            add.handoff("add.torrent.4"),
+            Some(("torrent-add", r"D:\one.torrent"))
+        );
+        assert_eq!(add.handoff("add.container"), Some(("container-import", "")));
+        for id in [
+            "add.torrent.3",
+            "add.torrent.5",
+            "add.container.9",
+            "add.torrent.bad",
+        ] {
+            assert!(add.handoff(id).is_none());
+        }
+        add.set_managed("Server");
+        add.set_links("See https://public.test/a or https://user:secret@files.test/b\nmagnet:?xt=abc&token=secret");
+        assert!(!add.input_text().contains("secret"));
+        assert!(add.handoff("add.torrent.1").is_none());
+        assert!(add.action("add.next").is_none());
+    }
+
+    #[test]
+    fn bare_hosts_in_batches_require_opt_in_even_after_refresh() {
+        let mut add = Add::default();
+        add.set_links(
+            "https://a.test https://b.test/#fragment https://c.test/?id=1 https://d.test/dir/",
+        );
+        add.update_jobs(&[]);
+        assert_eq!(
+            add.rows.iter().map(|r| r.selected).collect::<Vec<_>>(),
+            [false, false, true, true]
+        );
+        add.action("add.row.1");
+        add.update_jobs(&[]);
+        assert_eq!(
+            add.action("add.start").unwrap().1["url"],
+            "https://b.test/#fragment"
+        );
+    }
+
+    #[test]
+    fn basic_auth_is_retained_only_for_a_single_validated_https_origin() {
+        for input in [
+            "https://files.test:8443/b",
+            "https://files.test:bad/b",
+            "http://files.test/b",
+            "https://files.test@other.test/b",
+            "https://files.test/b\nhttps://files.test/c",
+            "https://files.test/[1-999999]",
+            "https://files.test]/broken",
+            "https://files.test/b extra",
+        ] {
+            let mut add = Add::default();
+            add.set_links("https://FILES.test:443/a");
+            add.action("add.auth");
+            add.fields[USER].field.field_mut().set_text("user");
+            add.fields[PASSWORD].field.field_mut().set_text("pass");
+            add.set_links("https://files.test/b");
+            assert!(add.credentials_valid());
+            assert!(add.action("add.next").is_none());
+            assert!(add.action("add.check").unwrap().1["headers"]["Authorization"].is_string());
+            add.set_links(input);
+            assert!(
+                !add.auth
+                    && add.fields[USER].field.is_empty()
+                    && add.fields[PASSWORD].field.is_empty()
+            );
+            assert!(add.take_retired_probe());
+        }
+    }
+
+    #[test]
+    fn category_space_follows_metadata_and_manual_destination_wins() {
+        let mut add = Add::default();
+        add.update_settings(&json!({
+            "categoryFolders":{"Compressed":"/zip","books":"/fallback"},
+            "customCategories":[{"id":"books","name":"Books","extensions":["pdf"],"destinationDirectory":"/books"}]
+        }));
+        add.set_links("https://files.test/book.zip");
+        assert_eq!(add.destination(), Some("/zip"));
+        assert_eq!(add.action("add.next").unwrap().0, "file.metadata");
+        assert_eq!(add.action("add.next").unwrap().1["paths"][0], "/zip");
+        add.reply(
+            "file.metadataResult",
+            &json!({"ok":true,"fileName":"book.PDF"}),
+        );
+        assert_eq!(add.destination(), Some("/books"));
+        add.reply(
+            "folders.spaceResult",
+            &json!({"ok":true,"folders":[{"path":"/zip","freeBytes":1}]}),
+        );
+        assert!(add.choices.measured.is_none());
+        assert_eq!(add.action("add.next").unwrap().1["paths"][0], "/books");
+        add.action("add.browse");
+        add.reply("host.folderPicked", &json!({"ok":true,"path":"/manual"}));
+        add.action("add.category");
+        assert_eq!(
+            add.action("add.start").unwrap().1["destinationDirectory"],
+            "/manual"
+        );
+    }
+
+    #[test]
     fn mixed_review_keeps_original_input_and_expands_without_resetting_picks() {
         let mut state = Add::default();
         let text = "https://example.org/a\nmagnet:?xt=urn:btih:abc&dn=sample\nhttps://example.org/[01-06].zip";
@@ -2654,12 +2856,27 @@ mod tests {
             &json!({"settings":{"defaultDownloadDirectory":r"C:\Downloads"}}),
         );
         state.set_links("https://example.org/file");
-        assert!(state.destination().is_none());
+        assert_eq!(state.destination(), Some(r"C:\Downloads"));
         state.action("add.folders");
         state.action("add.mode");
         let (_, request) = state.action("add.start").unwrap();
         assert_eq!(request["destinationDirectory"], r"C:\Downloads");
         assert_eq!(request["startMode"], "later");
+    }
+
+    #[test]
+    fn overwrite_never_delegates_the_reviewed_folder_to_host_memory() {
+        let mut state = Add::default();
+        state.update_settings(&json!({"defaultDownloadDirectory":r"C:\Shown",
+            "lastDestinationDirectory":r"D:\Previous","useCategoryFolders":false}));
+        state.set_links("https://example.org/a.bin\nhttps://example.org/b.bin");
+        state.policy = 1;
+        assert!(state.action("add.start").is_none());
+        assert!(state.notice.contains("destination"));
+        state.set_links("https://example.org/a.bin");
+        let (_, request) = state.action("add.start").unwrap();
+        assert_eq!(request["conflictPolicy"], "overwrite");
+        assert_eq!(request["destinationDirectory"], r"C:\Shown");
     }
 
     #[test]

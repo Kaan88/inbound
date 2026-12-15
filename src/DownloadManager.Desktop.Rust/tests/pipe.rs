@@ -145,7 +145,7 @@ async fn coalesces_100_events_per_second_without_losing_either_jobs_latest_progr
             let id = if n % 2 == 1 { A } else { B };
             let event = message(
                 "job.event",
-                json!({"eventType": "updated", "job": job(id, n)}),
+                json!({"eventType": "progress", "job": job(id, n)}),
             );
             write(&mut s.main, &event).await;
             sent.push(event);

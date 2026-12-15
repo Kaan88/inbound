@@ -4,7 +4,7 @@ use std::collections::HashSet;
 
 // Preorder, with a subtree ending at `end` (exclusive). Selection is by file
 // id within this one item. A collapsed folder keeps its children's choices.
-pub(super) struct Node {
+pub(crate) struct Node {
     pub name: String,
     pub depth: usize,
     pub size: u64,
@@ -16,7 +16,7 @@ pub(super) struct Node {
     pub note: String,
 }
 #[derive(Default)]
-pub(super) struct Tree {
+pub(crate) struct Tree {
     pub nodes: Vec<Node>,
     pub selectable: usize,
     pub scroll: f32,
@@ -204,6 +204,13 @@ impl Provider {
             };
             &mut row.tree
         };
+        tree.input(r, event, ctrl)
+    }
+}
+
+impl Tree {
+    pub(crate) fn input(&mut self, r: Rect, event: &Event, ctrl: bool) -> bool {
+        let tree = self;
         match *event {
             Event::Press {
                 x,

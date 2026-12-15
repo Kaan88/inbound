@@ -3,6 +3,93 @@ use mdshared_text::Bitmap;
 use mdshared_ui::gfx::Gfx;
 
 #[test]
+fn release_dialog_uses_local_notes_and_reflows_as_feature_filters_change() {
+    let catalog: Value = serde_json::from_str(CHANGELOG).unwrap();
+    for scale in [1_f32, 1.5] {
+        let mut bitmap = Bitmap::new((800. * scale) as u32, (1000. * scale) as u32);
+        let mut gfx = Gfx::new();
+        let mut p = Painter::new(&mut bitmap, &mut gfx, scale);
+        let mut ui = Info::default();
+        ui.ready(false, &json!({"capabilities":["torrents"]}), &Value::Null);
+        ui.open("whats-new", &Value::Null, &[]);
+        assert!(ui.preview_release("0.9.3", catalog.clone()));
+        ui.reply("changelog.result", &json!({"versions":[]}));
+        let mut draw = |ui: &mut Info| {
+            let mut hits = std::collections::HashMap::new();
+            let bounds = Rect::new(0., 0., 800., 1000.);
+            ui.draw(&mut p, bounds, true, &mut |r, id| {
+                hits.insert(id.to_owned(), r);
+            });
+            let body = hits["info.body"];
+            let card = hits["info.elsewhere"];
+            let link = hits["info.releases"];
+            assert_eq!(body.w, 540.);
+            assert_eq!(body.y + body.h / 2., 500.);
+            assert_eq!(card.w, 502.);
+            assert_eq!(card.h, 32.);
+            assert_eq!(link.bottom() + 72., body.bottom());
+            (body.h, link.y - card.bottom())
+        };
+        let (base, gap) = draw(&mut ui);
+        assert_eq!(gap, 12.);
+        ui.reply("settings.changed", &json!({"torrentsEnabled":true}));
+        let torrents = draw(&mut ui).0;
+        assert!(torrents > base);
+        ui.reply(
+            "accounts.snapshot",
+            &json!({"accounts":[{"provider":"TorBox","hasKey":true}]}),
+        );
+        let enabled = draw(&mut ui).0;
+        assert!(enabled > torrents);
+        ui.action("info.elsewhere");
+        let (expanded, gap) = draw(&mut ui);
+        assert!(expanded > enabled && gap > 12.);
+        ui.close();
+        assert!(ui.news.preview.is_none());
+    }
+}
+
+#[test]
+fn extension_status_retry_is_local_only_and_pairing_keeps_store_links() {
+    let mut bitmap = Bitmap::new(800, 900);
+    let mut gfx = Gfx::new();
+    let mut p = Painter::new(&mut bitmap, &mut gfx, 1.);
+    let mut ui = Info::default();
+    let mut draw = |ui: &mut Info| {
+        let mut hits = Vec::new();
+        ui.draw(
+            &mut p,
+            Rect::new(0., 0., 800., 900.),
+            false,
+            &mut |_, id| hits.push(id.to_owned()),
+        );
+        hits
+    };
+    ui.open("browser-ext", &Value::Null, &[]);
+    ui.reply("host.statusResult", &json!({}));
+    assert!(draw(&mut ui).iter().any(|id| id == "info.refresh"));
+    let seen = json!({"chrome":"2026-12-03"});
+    ui.reply("host.statusResult", &json!({"extensionsSeen":seen}));
+    assert!(!draw(&mut ui).iter().any(|id| id == "info.refresh"));
+    ui.set_managed(true);
+    assert_eq!(
+        ui.open("browser-ext", &json!({"hostKind":"windows"}), &[]),
+        None
+    );
+    ui.reply("host.statusResult", &json!({"extensionsSeen":seen}));
+    ui.reply("extensions.seen", &json!({"seen":seen}));
+    assert!(ui.status.is_null());
+    assert_eq!(ui.action("info.refresh"), None);
+    let hits = draw(&mut ui);
+    assert!(!hits.iter().any(|id| id == "info.refresh"));
+    assert!(
+        STORES
+            .iter()
+            .all(|store| hits.iter().any(|id| id == store.0))
+    );
+}
+
+#[test]
 fn statistics_retries_and_keeps_close_fixed_while_scrolling() {
     for scale in [1_f32, 1.5] {
         let mut bitmap = Bitmap::new((800. * scale) as u32, (900. * scale) as u32);

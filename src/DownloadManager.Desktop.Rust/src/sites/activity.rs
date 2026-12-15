@@ -273,7 +273,7 @@ impl Sites {
             return true;
         };
         let f = if row == "file" {
-            let Some(f) = arg.parse::<usize>().ok().and_then(|i| self.files.get(i)) else {
+            let Some(f) = self.shown_file(arg) else {
                 return true;
             };
             Some(f.clone())

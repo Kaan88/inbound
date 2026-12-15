@@ -62,6 +62,8 @@ const MENU: &[Command] = &[
     ("archive.selected", "Extract selected", ""),
     ("exit", "Exit Inbound on this PC", ""),
 ];
+const PALETTE_ROW: f32 = 34.;
+const PALETTE_ROWS: f32 = 12.;
 const PALETTE: &[Command] = &[
     ("add", "Add URL, Links, Magnet or Torrent…", "Ctrl+N"),
     ("container-import", "Import Link Container…", "Menu"),
@@ -93,14 +95,59 @@ enum Kind {
     CancelPackage,
     CancelJob,
     CancelTorrent,
+    DiscardOptions,
 }
 
 impl Kind {
+    fn command_list(self) -> bool {
+        matches!(self, Self::Jobs | Self::Palette | Self::Menu)
+    }
+
     fn confirmation(self) -> bool {
         matches!(
             self,
-            Self::Delete | Self::CancelPackage | Self::CancelJob | Self::CancelTorrent
+            Self::Delete
+                | Self::CancelPackage
+                | Self::CancelJob
+                | Self::CancelTorrent
+                | Self::DiscardOptions
         )
+    }
+}
+
+// Use the same live gates as dispatch. Add requires only a connection;
+// Properties requires one focused job, and archive.file requires archive support.
+fn disabled_reason(id: &str, enabled: &dyn Fn(&str) -> bool) -> &'static str {
+    match id {
+        "browser.repair" => "Repair requires a detected problem and no repair in progress.",
+        "exit" => "Wait for pending changes or browser repair to finish.",
+        _ if !enabled("add") => "Connect to a Host to use this command.",
+        "stop-all" => "No downloads can be paused.",
+        "delete-completed" => "There are no completed downloads.",
+        "resume" => "Select a download that can resume.",
+        "stop" => "Select a download that can be paused.",
+        "open" => "Select one completed download whose file was kept.",
+        "torrent.openJob" => "Select one completed local .torrent file ready to open.",
+        "inspector.retry" => "Select one failed download.",
+        "inspector.refreshUrl" => "Select one non-torrent download without a remote source.",
+        "catalog.show" if enabled("torbox") => "Select files from a single TorBox item.",
+        "catalog.show" | "torbox" | "torbox-hosters" | "container-import" => {
+            "This Host does not support remote providers."
+        }
+        "moveRename" if enabled("properties") => "This Host does not support guarded moves.",
+        "moveRename" | "redownload" | "inspector.folder" | "properties" => {
+            "Select and focus a single download."
+        }
+        "archive.selected" if enabled("archive.file") => "Select a download to extract.",
+        "archive.file" | "archive.selected" => "This Host does not support archive extraction.",
+        "update" => "This Host does not support update checks.",
+        "remotes" => "This Host does not support Remote Files.",
+        "clean-orphans" if enabled("export-list") => "This Host does not support guarded cleanup.",
+        "clean-orphans" | "export-list" | "import-list" | "browser.diagnostics" => {
+            "Connect to the local Windows Host."
+        }
+        "limit:10" => "Requires current, writable Host settings and no pending limit change.",
+        _ => "Select at least one download.",
     }
 }
 
@@ -159,6 +206,7 @@ impl LimitSpec {
 #[derive(Default)]
 pub struct Overlay {
     kind: Kind,
+    options_switch: Option<(String, Option<Value>)>,
     rows: Vec<Row>,
     query: TextField,
     editor: FieldInput,
@@ -280,15 +328,27 @@ impl Overlay {
         self.limit_spec
             .is_some_and(|spec| settings[spec.key].as_u64() != self.limit_original)
     }
+    pub(crate) fn discard_options(&mut self, action: &str, target: Option<Value>) {
+        self.close();
+        self.kind = Kind::DiscardOptions;
+        self.focus = 2;
+        self.options_switch = Some((action.to_owned(), target));
+    }
+    pub(crate) fn confirming_options(&self) -> bool {
+        self.kind == Kind::DiscardOptions
+    }
+    pub(crate) fn take_options_switch(&mut self) -> Option<(String, Option<Value>)> {
+        let pending = self.options_switch.take()?;
+        self.close();
+        Some(pending)
+    }
     pub fn focused(&self) -> &str {
         match self.kind {
-            Kind::Delete | Kind::CancelPackage | Kind::CancelJob | Kind::CancelTorrent => {
-                match self.focus {
-                    0 if self.kind == Kind::Delete => "confirm.toggleFiles",
-                    1 => self.primary(),
-                    _ => "cancel",
-                }
-            }
+            kind if kind.confirmation() => match self.focus {
+                0 if self.kind == Kind::Delete => "confirm.toggleFiles",
+                1 => self.primary(),
+                _ => "cancel",
+            },
             Kind::Palette if !self.keyboard => "palette.query",
             _ => self.rows.get(self.focus).map_or("", |r| r.id.as_str()),
         }
@@ -360,6 +420,9 @@ impl Overlay {
 
     /// Give the query and its context menu first refusal before command navigation.
     pub fn input<M: 'static>(&mut self, cx: &mut Cx<'_, M>, event: &Event) -> bool {
+        if matches!(event, Event::PointerLeave) && self.pointer.take().is_some() {
+            cx.request_redraw_all();
+        }
         let Some(area) = self.field_area else {
             return false;
         };
@@ -424,11 +487,14 @@ impl Overlay {
 
     fn first(&mut self) {
         self.limit_error = false;
-        self.focus = self
-            .shown()
-            .into_iter()
+        let shown = self.shown();
+        self.focus = shown
+            .iter()
+            .copied()
             .find(|&i| self.rows[i].active)
+            .or_else(|| shown.first().copied().filter(|_| self.kind.command_list()))
             .unwrap_or(usize::MAX);
+        self.pointer = None;
         self.scroll = 0.;
         self.reveal = true;
     }
@@ -438,17 +504,25 @@ impl Overlay {
             self.kind,
             Kind::Menu | Kind::Palette | Kind::Limit | Kind::LimitEdit | Kind::Jobs
         ) {
+            let mut changed = false;
             for row in &mut self.rows {
-                row.active = row.id == "cancel" || enabled(&row.id);
+                let active = row.id == "cancel" || enabled(&row.id);
+                changed |= row.active != active;
+                row.active = active;
             }
-            if !self.rows.get(self.focus).is_some_and(|r| r.active) {
+            if changed
+                && !(self.keyboard && self.kind.command_list())
+                && !self.rows.get(self.focus).is_some_and(|r| r.active)
+            {
                 self.first();
             }
         }
     }
 
     fn primary(&self) -> &'static str {
-        if self.kind == Kind::CancelPackage {
+        if self.kind == Kind::DiscardOptions {
+            "confirm.discardOptions"
+        } else if self.kind == Kind::CancelPackage {
             "confirm.cancelPackage"
         } else if matches!(self.kind, Kind::CancelJob | Kind::CancelTorrent) {
             "confirm.cancelJob"
@@ -536,7 +610,8 @@ impl Overlay {
         let choices: Vec<_> = match self.kind {
             Kind::Delete if self.completed_only => vec![1, 2],
             Kind::Delete => vec![0, 1, 2],
-            Kind::CancelPackage | Kind::CancelJob | Kind::CancelTorrent => vec![1, 2],
+            kind if kind.confirmation() => vec![1, 2],
+            kind if kind.command_list() => self.shown(),
             _ => self
                 .shown()
                 .into_iter()
@@ -568,6 +643,7 @@ impl Overlay {
             _ => (pos + 1) % n,
         };
         self.keyboard = true;
+        self.pointer = None;
         self.focus = choices[next];
         self.reveal = true;
         None
@@ -620,7 +696,7 @@ impl Overlay {
                 0.
             };
             let h = if palette {
-                34.
+                PALETTE_ROW
             } else if columns && !reset {
                 25.
             } else {
@@ -664,7 +740,12 @@ impl Overlay {
         } else {
             workspace.bottom()
         };
-        let h = (height + header + 2. * pad).min((bottom - bounds.y - top - 10.).max(0.));
+        let viewport = if palette {
+            height.min(PALETTE_ROWS * PALETTE_ROW)
+        } else {
+            height
+        };
+        let h = (viewport + header + 2. * pad).min((bottom - bounds.y - top - 10.).max(0.));
         let card = if self.kind == Kind::Jobs {
             Rect::new(
                 self.anchor
@@ -719,7 +800,7 @@ impl Overlay {
             let text = FieldHit {
                 area: Rect::new(frame.x + 16., frame.y, (frame.w - 32.).max(0.), frame.h),
                 face: Ui,
-                size: 14.,
+                size: if palette { 14.5 } else { 14. },
                 scale: p.scale,
             };
             self.field_area = Some(FieldArea::new(frame, text));
@@ -771,6 +852,7 @@ impl Overlay {
             self.reveal = false;
         }
         self.scroll = self.scroll.min((height - view.h).max(0.));
+        let mut hint = None;
         let clip_rows = p.clip(view);
         for (i, y, rh, gap) in rows {
             let row = &self.rows[i];
@@ -786,15 +868,20 @@ impl Overlay {
             let target = Rect::new(r.x, start, r.w, end - start);
             if row.active {
                 hit(target, &row.id);
-                if self.hot(target)
-                    || (self.focus == i
-                        && (palette || self.keyboard || self.kind == Kind::LimitEdit))
-                {
-                    if palette {
-                        p.fill(r, c.on);
-                    } else {
-                        p.rbox(r, 5., c.hover);
-                    }
+            }
+            let selected =
+                self.focus == i && (palette || self.keyboard || self.kind == Kind::LimitEdit);
+            let hovered = self.hot(target);
+            if (row.active || self.kind.command_list()) && (hovered || selected) {
+                if palette && selected {
+                    p.frame(r, 6., c.on, c.line);
+                } else if palette {
+                    p.fill(r, c.on);
+                } else {
+                    p.rbox(r, 5., c.hover);
+                }
+                if !row.active && (hovered || self.pointer.is_none()) {
+                    hint = Some((target, disabled_reason(&row.id, enabled)));
                 }
             }
             let fade = |color| {
@@ -824,11 +911,24 @@ impl Overlay {
                 }
                 left += 18.;
             }
+            // Chromium rounds the badge and label baselines in opposite
+            // directions at half-pixel scale factors.
+            let baseline = if palette {
+                (p.scale.fract() * 2.).min(1.) / p.scale
+            } else {
+                0.
+            };
             if !row.hint.is_empty() {
                 let kw = p.measure(Ui, 10.5, &row.hint) + 14.;
                 let key = Rect::new(right - kw, r.cy() - 9., kw, 18.);
                 p.frame(key, 4., fade(c.card), fade(c.line));
-                p.text_center(Ui, 10.5, key, &row.hint, fade(c.muted));
+                p.text_center(
+                    Ui,
+                    10.5,
+                    Rect::new(key.x, key.y - baseline, key.w, key.h),
+                    &row.hint,
+                    fade(c.muted),
+                );
                 right -= kw + 4.;
             }
             // Native 12.5 px glyphs have less edge coverage than the browser's.
@@ -842,7 +942,7 @@ impl Overlay {
                 Ui,
                 if palette { 13. } else { 12.5 },
                 left,
-                r.cy(),
+                r.cy() + baseline,
                 &row.label,
                 label_ink,
                 (right - left).max(0.),
@@ -850,6 +950,26 @@ impl Overlay {
         }
         p.restore(clip_rows);
         p.restore(inside);
+        if let Some((target, reason)) = hint {
+            let width = (p.measure(Ui, 12., reason) + 20.).min(bounds.w);
+            let x = target.x.min(bounds.right() - width);
+            let y = if target.bottom() + 32. <= bottom {
+                target.bottom() + 3.
+            } else {
+                target.y - 31.
+            };
+            let tip = Rect::new(x, y, width, 28.);
+            p.frame(tip, 5., c.bar, c.edge);
+            p.text(
+                Ui,
+                12.,
+                x + 10.,
+                tip.cy(),
+                reason,
+                c.text,
+                (width - 20.).max(0.),
+            );
+        }
         p.restore(clip);
         if palette || self.kind == Kind::LimitEdit {
             let theme = if dark { DARK } else { LIGHT };
@@ -874,6 +994,7 @@ impl Overlay {
         if package {
             // Preserve the reference break across font backends; wrap further on narrow windows.
             for mut remaining in match self.kind {
+                Kind::DiscardOptions => ["You’ll lose your unsaved changes in Options.", ""],
                 Kind::CancelJob => ["Cancel this transfer and delete its partial file?", ""],
                 Kind::CancelTorrent => ["Cancel this torrent and delete its partial files?", ""],
                 _ => [
@@ -909,7 +1030,9 @@ impl Overlay {
         popup(p, b, r, self.kind, c, hit);
         let left = r.x + 19.;
         let right = r.right() - 19.;
-        let title = if single {
+        let title = if self.kind == Kind::DiscardOptions {
+            "Discard changes?"
+        } else if single {
             "Cancel download?"
         } else if package {
             "Cancel package?"
@@ -949,7 +1072,9 @@ impl Overlay {
         p.fill(Rect::new(footer.x, footer.y, footer.w, 12.), c.bar);
         p.fill(Rect::new(footer.x, footer.y, footer.w, 1.), c.line);
         // Reference button widths include Arial metrics, padding and both borders.
-        let (action, safe, dw, cw) = if single {
+        let (action, safe, dw, cw) = if self.kind == Kind::DiscardOptions {
+            ("Discard", "Keep", 84., 68.)
+        } else if single {
             ("Cancel download", "Keep it", 136., 77.)
         } else if package {
             ("Cancel package", "Keep downloading", 120.5, 128.875)
@@ -1100,9 +1225,7 @@ fn popup(
     }
     let (radius, shade) = match kind {
         Kind::Palette => (10., Shade::new(0., 18., 48., 0.6)),
-        Kind::Delete | Kind::CancelPackage | Kind::CancelJob | Kind::CancelTorrent => {
-            (10., Shade::new(0., 20., 54., 0.6))
-        }
+        kind if kind.confirmation() => (10., Shade::new(0., 20., 54., 0.6)),
         _ => (8., Shade::new(0., 12., 32., 0.5)),
     };
     p.soft_shadow(r, radius, &[shade], 1.);
@@ -1168,6 +1291,20 @@ mod tests {
         }))
     }
     #[test]
+    fn options_discard_defaults_to_keep_and_closing_retires_the_target() {
+        let mut o = Overlay::default();
+        o.discard_options("local", None);
+        assert_eq!(key(&mut o, Enter).as_deref(), Some("cancel"));
+        key(&mut o, Left);
+        assert_eq!(
+            key(&mut o, Space).as_deref(),
+            Some("confirm.discardOptions")
+        );
+        assert_eq!(key(&mut o, Escape).as_deref(), Some("cancel"));
+        o.close();
+        assert!(o.take_options_switch().is_none());
+    }
+    #[test]
     fn package_cancel_only_accepts_the_explicit_primary_action() {
         let mut o = Overlay::default();
         o.open("delete");
@@ -1227,7 +1364,19 @@ mod tests {
         assert_eq!(key(&mut o, Enter).as_deref(), Some("options"));
     }
     #[test]
-    fn arrows_skip_locked_columns_and_disabled_commands() {
+    fn palette_wraps_to_extra_commands_and_preserves_disabled_focus_on_redraw() {
+        let mut o = Overlay::default();
+        o.open("palette");
+        o.capabilities(&|id| id == "add");
+        key(&mut o, Up);
+        assert_eq!(o.focused(), "delete-completed");
+        o.capabilities(&|id| id == "add");
+        assert_eq!(key(&mut o, Enter), None);
+        key(&mut o, Down);
+        assert_eq!(key(&mut o, Enter).as_deref(), Some("add"));
+    }
+    #[test]
+    fn arrows_skip_locked_columns_but_allow_inspecting_disabled_commands() {
         let mut o = Overlay::default();
         o.open("columns");
         key(&mut o, Down);
@@ -1237,6 +1386,10 @@ mod tests {
         o.open("menu");
         o.capabilities(&|id| matches!(id, "add" | "palette"));
         key(&mut o, Down);
+        key(&mut o, Down);
+        o.capabilities(&|id| matches!(id, "add" | "palette"));
+        assert_eq!(o.focused(), "container-import");
+        assert_eq!(key(&mut o, Enter), None);
         key(&mut o, Down);
         assert_eq!(key(&mut o, Enter).as_deref(), Some("palette"));
         o.close();

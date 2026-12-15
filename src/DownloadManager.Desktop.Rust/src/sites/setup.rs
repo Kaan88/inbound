@@ -411,8 +411,12 @@ mod tests {
     fn room_requires_confirmed_idle_target_and_successful_close() {
         for busy in [true, false] {
             let mut s = form();
+            s.hello["capabilities"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!("sitesReviewGuard"));
             s.sites = (0..8)
-                .map(|i| json!({"unsaved":true,"id":i.to_string()}))
+                .map(|i| json!({"unsaved":true,"id":i.to_string(),"revision":format!("{i:032x}")}))
                 .collect();
             s.single(Dialog::Address, "address", "Address", "sftp://example.test");
             assert_eq!(s.action("sites.submit").unwrap().0, "sites.transfer.list");
@@ -432,7 +436,10 @@ mod tests {
             } else {
                 assert_eq!(
                     s.next_command(),
-                    Some(("sites.close".into(), json!({"id":"2"})))
+                    Some((
+                        "sites.close".into(),
+                        json!({"id":"2","expectedRevision":format!("{:032x}",2)})
+                    ))
                 );
                 s.reply("sites.result", &json!({"ok":true}));
                 assert_eq!(s.next_command().unwrap().0, "sites.openOnce");

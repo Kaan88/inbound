@@ -322,7 +322,7 @@ impl Provider {
             actions.extend([
                 ("copy", "Copy name", true),
                 ("refresh", "Refresh list", true),
-                ("delete", "Delete from TorBox…", true),
+                ("delete", "Delete from TorBox…", self.can_delete()),
                 ("cancel", "Cancel", true),
             ]);
             let h = actions.len() as f32 * 29. + 10.;
@@ -610,6 +610,16 @@ impl Provider {
                 c.muted,
             );
         }
+        if free && w.can_continue() && (!self.notice.is_empty() || w.current(&self.jobs).is_none())
+        {
+            c.button(
+                rect(r.right() - 327., y, 88., 30.),
+                "continue",
+                "Continue",
+                true,
+                false,
+            );
+        }
         c.button(
             rect(r.right() - 88., y, 88., 30.),
             "cancel",
@@ -750,7 +760,9 @@ impl Provider {
         c.p.restore(clip);
         c.label(
             rect(r.x, footer + 13., r.w - 68., 30.),
-            if self.pending == "remote.hosters" {
+            if self.pending == "remote.account.get" {
+                "Checking account…"
+            } else if self.pending == "remote.hosters" {
                 "Reading the host list…"
             } else {
                 &self.host_note
@@ -826,11 +838,14 @@ impl Provider {
             rect(right - 116., controls_y, 116., 26.),
             "hosters",
             &host_label,
-            free,
+            free && self.capable("hosterList"),
             false,
         );
         let mut left = x;
         for (i, tab) in TABS.iter().enumerate() {
+            if !self.available(i) {
+                continue;
+            }
             let page = &self.pages[i];
             let label = if page.loaded {
                 format!(
@@ -887,6 +902,7 @@ impl Provider {
         c.p.fill(rect(b.x, tabs_y + 31., b.w, 1.), c.line);
         let y = tabs_y + 42.;
         let note = match self.pending {
+            "remote.account.get" => "Checking account…",
             "remote.item.get" => "Asking TorBox…",
             "remote.deleteRemote" => "Deleting from TorBox…",
             "remote.add" | "remote.select" => "Sending your choice…",
@@ -911,6 +927,9 @@ impl Provider {
         c.p.restore(clip);
         let widths = self.table.widths(r.w);
         self.header = Some(rect(r.x, r.y, r.w, 29.));
+        if self.header_focus.is_some_and(|i| widths[i] == 0.) {
+            self.header_focus = widths.iter().position(|&w| w > 0.);
+        }
         let mut x = r.x + 1.;
         for (i, name) in HEADINGS.iter().enumerate() {
             if widths[i] == 0. {
@@ -939,6 +958,14 @@ impl Provider {
                 );
             }
             let sort = rect(x, header.y, header.w - tool - 4., header.h);
+            if free && !self.modal() && self.header_focus == Some(i) {
+                c.p.frame(
+                    rect(x + 1., sort.y + 1., sort.w - 2., sort.h - 2.),
+                    4.,
+                    c.sel,
+                    c.accent,
+                );
+            }
             let label = format!("{name}{arrow}");
             let clip = c.p.clip(sort);
             if matches!(i, 3 | 4) {
@@ -1337,7 +1364,7 @@ impl Provider {
             rect(r.right() - 142., y + 34., 142., 26.),
             "delete",
             "Delete from TorBox…",
-            free,
+            free && self.can_delete(),
             true,
         );
         self.tree_rect = Some(tree.inset(9.));

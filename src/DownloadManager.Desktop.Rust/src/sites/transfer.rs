@@ -1,4 +1,82 @@
 use super::*;
+use mdshared_ui::{
+    host::Button,
+    splitter::{Axis::Vertical, GRIP, Hold, Splitter},
+};
+
+const FILE_PAGE: usize = 500;
+
+impl Sites {
+    pub(super) fn layout_transfers(&mut self, bounds: Rect, gap: f32) -> f32 {
+        if !self.expanded {
+            self.transfer_split = None;
+            return 28.;
+        }
+        // Centre the toolkit grip inside the existing five-pixel top strip.
+        let offset = GRIP / 2.;
+        let area = Rect::new(bounds.x, bounds.y + offset, bounds.w, bounds.h - gap);
+        let default = (bounds.h * 0.42).clamp(135., 300.);
+        let wanted = self.transfer_height.filter(|h| h.is_finite() && *h > 0.);
+        let mut split = Splitter::new(Hold::B(wanted.unwrap_or(default)))
+            .min((area.h - default).clamp(0., 160.), 135.);
+        if let Some((_, previous)) = self.transfer_split
+            && previous.dragging()
+            && !self.modal()
+        {
+            split = previous;
+        }
+        self.transfer_split = Some((area, split));
+        if wanted.is_none() {
+            default
+        } else {
+            split.rects(area, Vertical).2.h
+        }
+    }
+
+    pub(crate) fn transfer_event(&mut self, event: &Event) -> bool {
+        use Button::Left;
+        if !self.visible || !self.expanded || self.modal() {
+            self.transfer_split = None;
+            return false;
+        }
+        let Some((area, split)) = &mut self.transfer_split else {
+            return false;
+        };
+        match *event {
+            Event::Press {
+                button: Left, x, y, ..
+            } if self.pending.is_none() => split.press(*area, Vertical, x, y),
+            Event::PointerMove { x, y } if split.dragging() => {
+                self.pointer = (x, y);
+                if split.drag(*area, Vertical, x, y) {
+                    self.transfer_height = Some(split.rects(*area, Vertical).2.h);
+                }
+                true
+            }
+            Event::Release { button: Left, .. } => split.release(),
+            Event::Focus(false) | Event::Scale(_) | Event::PressLost { button: Left } => {
+                split.release();
+                false
+            }
+            _ => false,
+        }
+    }
+
+    // sites.transfer.get returns the complete batch. Keep original file indices
+    // for per-file commands, but expose only the pages the user requested.
+    pub(super) fn shown_files(&self) -> &[Value] {
+        &self.files[..self.file_limit.max(FILE_PAGE).min(self.files.len())]
+    }
+
+    pub(super) fn shown_file(&self, index: &str) -> Option<&Value> {
+        self.shown_files().get(index.parse::<usize>().ok()?)
+    }
+
+    pub(super) fn transfer_grip_hot(&self) -> bool {
+        self.transfer_split
+            .is_some_and(|(area, split)| split.hit(area, Vertical, self.pointer.0, self.pointer.1))
+    }
+}
 
 pub(super) struct Conflict {
     pub request: Value,
@@ -9,6 +87,23 @@ pub(super) struct Conflict {
     pub destination: String,
     pub incomplete: bool,
     choices: std::collections::HashMap<String, &'static str>,
+}
+
+impl Conflict {
+    // With no visible match the dialog already sets a single batch policy.
+    pub(super) fn unlisted(&self) -> usize {
+        if self.incomplete && !self.pairs.is_empty() {
+            rows(&self.request, "names")
+                .len()
+                .saturating_sub(self.pairs.len())
+        } else {
+            0
+        }
+    }
+
+    pub(super) fn remaining(&self) -> usize {
+        self.pairs.len().saturating_sub(self.index + 1) + self.unlisted()
+    }
 }
 
 // Match the first destination spelling, but keep choices keyed by the exact
@@ -446,7 +541,7 @@ impl Sites {
             "skip" => c.choice = "skip",
             "replace" => c.choice = "replace",
             "keepBoth" => c.choice = "keepBoth",
-            "all" if c.index + 1 < c.pairs.len() => c.all = !c.all,
+            "all" if c.remaining() > 0 => c.all = !c.all,
             "continue" if self.page == self.last_page => {
                 if !c.pairs.is_empty() {
                     let end = if c.all { c.pairs.len() } else { c.index + 1 };
@@ -461,7 +556,7 @@ impl Sites {
                         return;
                     }
                 }
-                let default = if c.pairs.is_empty() || (c.incomplete && c.all) {
+                let default = if c.pairs.is_empty() || (c.unlisted() > 0 && c.all) {
                     c.choice
                 } else {
                     "skip"
@@ -575,7 +670,7 @@ impl Sites {
             {
                 return;
             }
-            let Some(f) = arg.parse::<usize>().ok().and_then(|i| self.files.get(i)) else {
+            let Some(f) = self.shown_file(arg) else {
                 return;
             };
             if file_action(f).is_some_and(|(k, _)| k == op) {
@@ -593,7 +688,11 @@ impl Sites {
         else {
             return;
         };
-        if op == "get" {
+        if op == "more" {
+            if self.expanded && self.detail == arg && self.shown_files().len() < self.files.len() {
+                self.file_limit = self.shown_files().len().saturating_add(FILE_PAGE);
+            }
+        } else if op == "get" {
             if self.detail == arg {
                 self.detail.clear();
                 self.files.clear()
@@ -641,6 +740,9 @@ impl Sites {
         }
         if k == "sites.transfer.get" {
             if body["transfer"]["id"] == req["id"] {
+                if req["id"] != self.detail {
+                    self.file_limit = FILE_PAGE;
+                }
                 self.detail = text(req, "id").into();
                 self.files = rows(body, "items").to_vec()
             }
@@ -660,6 +762,62 @@ impl Sites {
 #[cfg(test)]
 mod managed_tests {
     use super::*;
+
+    #[test]
+    fn transfer_height_tracks_drag_but_not_window_clamping() {
+        let mut s = Sites {
+            visible: true,
+            expanded: true,
+            ..Sites::default()
+        };
+        let bounds = Rect::new(10., 50., 900., 800.);
+        assert_eq!(s.layout_transfers(bounds, 26.), 300.);
+        assert!(s.transfer_event(&Event::Press {
+            button: Button::Left,
+            x: 100.,
+            y: 526.,
+            clicks: 1,
+        }));
+        assert!(s.transfer_event(&Event::PointerMove { x: 100., y: 426. }));
+        assert_eq!(s.layout_transfers(bounds, 26.), 400.);
+        s.transfer_event(&Event::Focus(false));
+        assert!(!s.transfer_event(&Event::PointerMove { x: 100., y: 200. }));
+        let small = Rect::new(0., 0., 900., 400.);
+        assert_eq!(s.layout_transfers(small, 0.), 240.);
+        assert_eq!(s.transfer_height, Some(400.));
+        s.expanded = false;
+        assert_eq!(s.layout_transfers(bounds, 0.), 28.);
+        s.expanded = true;
+        assert_eq!(s.layout_transfers(bounds, 0.), 400.);
+        s.transfer_height = None;
+        assert_eq!(s.layout_transfers(small, 0.), 168.);
+    }
+
+    #[test]
+    fn transfer_pages_keep_indices_across_refresh_and_reset_on_reopen() {
+        let mut s = Sites {
+            transfers: vec![json!({"id":"a"}), json!({"id":"b"})],
+            expanded: true,
+            ..Sites::default()
+        };
+        let req = json!({"id":"a"});
+        let items: Vec<_> = (0..1001).map(|i| json!({"path":i})).collect();
+        let body = json!({"ok":true,"transfer":req,"items":items});
+        s.transfer_reply("sites.transfer.get", &req, &body);
+        s.batch_action("batch:more:b");
+        assert_eq!(s.shown_files().len(), 500);
+        assert!(s.shown_file("500").is_none());
+        s.batch_action("batch:more:a");
+        s.transfer_reply("sites.transfer.get", &req, &body);
+        assert_eq!(s.shown_files().len(), 1000);
+        assert_eq!(s.shown_file("999").unwrap()["path"], 999);
+        s.batch_action("batch:more:a");
+        assert_eq!(s.shown_files().len(), 1001);
+        assert!(s.queue.is_empty());
+        s.batch_action("batch:get:a");
+        s.transfer_reply("sites.transfer.get", &req, &body);
+        assert_eq!(s.shown_files().len(), 500);
+    }
 
     fn upload(incomplete: bool) -> Sites {
         let mut s = managed();
@@ -702,6 +860,69 @@ mod managed_tests {
             assert_eq!(batch["conflict"], "replace");
             assert_eq!(batch["names"][0]["name"], "Ä.txt");
             assert_eq!(rows(&batch, "names").len(), if incomplete { 3 } else { 2 });
+            assert!(s.queue.is_empty());
+        }
+    }
+
+    #[test]
+    fn single_visible_download_requires_consent_for_unlisted_items() {
+        for toggles in 0..=2 {
+            let mut s = upload(true);
+            s.remote.items.truncate(1);
+            std::mem::swap(&mut s.local, &mut s.remote);
+            s.prepare_transfer("download");
+            let c = s.conflict.as_ref().unwrap();
+            assert_eq!((c.pairs.len(), c.remaining(), c.unlisted()), (1, 2, 2));
+            assert_eq!(c.choice, "skip");
+            assert!(!c.all);
+            s.last_page = 0;
+            s.transfer_action("replace");
+            for _ in 0..toggles {
+                s.transfer_action("all");
+            }
+            s.transfer_action("continue");
+            if toggles != 1 {
+                let (_, skip) = s.queue.pop_front().unwrap();
+                assert_eq!(skip["conflict"], "skip");
+                assert_eq!(skip["names"], json!(&s.remote.selection()[1..]));
+            }
+            let (_, batch) = s.queue.pop_front().unwrap();
+            assert_eq!(batch["conflict"], "replace");
+            let count = if toggles == 1 { 3 } else { 1 };
+            assert_eq!(batch["names"], json!(&s.remote.selection()[..count]));
+            assert!(s.queue.is_empty());
+        }
+    }
+
+    #[test]
+    fn last_visible_upload_preserves_prior_choices_and_excludes_known_nonmatches() {
+        for incomplete in [false, true] {
+            let mut s = upload(incomplete);
+            s.prepare_transfer("upload");
+            s.last_page = 0;
+            s.transfer_action("keepBoth");
+            s.transfer_action("continue");
+            assert_eq!(
+                s.conflict.as_ref().unwrap().remaining(),
+                usize::from(incomplete)
+            );
+            s.last_page = 0;
+            s.transfer_action("replace");
+            s.transfer_action("all");
+            assert_eq!(s.conflict.as_ref().unwrap().all, incomplete);
+            s.transfer_action("continue");
+            if !incomplete {
+                let (_, skip) = s.queue.pop_front().unwrap();
+                assert_eq!(skip["conflict"], "skip");
+                assert_eq!(skip["names"][0]["name"], "unknown");
+            }
+            let (_, replace) = s.queue.pop_front().unwrap();
+            assert_eq!(replace["conflict"], "replace");
+            let end = if incomplete { 3 } else { 2 };
+            assert_eq!(replace["names"], json!(&s.local.selection()[1..end]));
+            let (_, keep) = s.queue.pop_front().unwrap();
+            assert_eq!(keep["conflict"], "keepBoth");
+            assert_eq!(keep["names"], json!(&s.local.selection()[..1]));
             assert!(s.queue.is_empty());
         }
     }

@@ -40,6 +40,14 @@ fn date(v: &Value, k: &str) -> String {
         .collect::<String>()
         .replace('T', " ")
 }
+fn delete_title(s: &Sites, request: &Value) -> String {
+    let items = rows(request, "items");
+    let target = match items {
+        [item] => name(item).to_owned(),
+        _ => format!("{} items", items.len()),
+    };
+    format!("Delete {target} on {}?", name(&s.site))
+}
 fn review_date(v: &Value) -> String {
     let stamp = text(v, "modified");
     let months = [
@@ -100,7 +108,7 @@ impl Sites {
         let clip = p.clip(bounds);
         p.fill(
             bounds,
-            if dark && self.id().is_empty() {
+            if dark && (self.id().is_empty() || self.home.reviewing) {
                 [24; 3]
             } else {
                 pal.page
@@ -125,14 +133,10 @@ impl Sites {
         };
         let gap = if message.is_empty() { 0. } else { 26. };
         u.label(r(b.x, b.bottom() - gap, b.w, gap), message, pal.muted);
-        let h = if self.expanded {
-            (b.h * 0.42).clamp(135., 300.)
-        } else {
-            28.
-        };
+        let h = self.layout_transfers(b, gap);
         let area = r(b.x, b.y, b.w, b.h - h - gap);
         let c = u.p.clip(area);
-        if self.id().is_empty() {
+        if self.id().is_empty() || self.home.reviewing {
             u.home(self, area.inset(14.))
         } else {
             u.browser(self, r(area.x + 10., area.y, area.w - 20., area.h - 10.))
@@ -142,6 +146,7 @@ impl Sites {
         u.p.restore(clip);
         if !self.modal() {
             self.navigation_menu(u.p, &pal, workspace);
+            self.home_menu(u.p, &pal, workspace);
         }
         if self.modal() {
             u.active = self.pending.is_none();
@@ -202,6 +207,32 @@ impl Ui<'_, '_> {
             e.bounds = Rect::default()
         }
         s.last_page = 0;
+        if let Some(request) = s.pending_count() {
+            self.active = true; // Cancel remains available while counting.
+            let w = b.w.min(520.);
+            let title = delete_title(s, request);
+            let panel = self.review_panel(b, w, b.h.min(192.), &title);
+            self.p.text(
+                Face::Ui,
+                13.,
+                panel.x + 19.,
+                panel.y + 80.5,
+                "Counting files and folders…",
+                pal.text,
+                w - 38.,
+            );
+            self.p.text(
+                Face::Ui,
+                12.,
+                panel.x + 19.,
+                panel.y + 110.,
+                &endpoint(&s.site),
+                pal.muted,
+                w - 38.,
+            );
+            self.review_footer(s, panel, "disabled", "Delete on server");
+            return;
+        }
         if s.dialog == Dialog::SignIn {
             return self.oauth_dialog(s, b);
         }
@@ -687,7 +718,7 @@ impl Ui<'_, '_> {
         let pal = self.pal;
         let y = panel.bottom() - 43.;
         let cancel = r(panel.right() - 84., y, 65., 30.);
-        let destructive = action == "confirm" && label == "Delete on server";
+        let destructive = label == "Delete on server";
         let w = if destructive {
             123.
         } else if label == "Trust" {
@@ -779,12 +810,7 @@ impl Ui<'_, '_> {
         }
     }
     fn delete_review(&mut self, s: &mut Sites, b: Rect, c: &Confirmation) {
-        let items = rows(&c.cmd.1, "items");
-        let target = match items {
-            [item] => name(item).to_owned(),
-            _ => format!("{} items", items.len()),
-        };
-        let title = format!("Delete {target} on {}?", name(&s.site));
+        let title = delete_title(s, &c.cmd.1);
         let w = b.w.min(520.);
         let summary = c
             .lines
@@ -985,8 +1011,12 @@ impl Ui<'_, '_> {
             context.push(format!(
                 "Only part of {dst} is listed, so others may be there too."
             ));
-            if c.index + 1 < c.pairs.len() {
-                context.push("Applying to the remaining items also covers unlisted names.".into());
+            let unlisted = c.unlisted();
+            if unlisted > 0 {
+                context.push(format!(
+                    "Selected items missing from the destination listing: {unlisted}. \
+                     For these items, conflicts are skipped unless you apply this choice to the rest."
+                ));
             }
         }
         let subtitle = route.len() == 1 && context.len() > 1;
@@ -1139,7 +1169,7 @@ impl Ui<'_, '_> {
                 true,
             );
         }
-        let others = c.pairs.len().saturating_sub(c.index + 1);
+        let others = c.remaining();
         let wait_w = if others > 0 {
             (w - 38.) * 0.44
         } else {
@@ -1198,9 +1228,6 @@ impl Ui<'_, '_> {
         self.p.restore(clip);
         self.hit(b, id)
     }
-    fn card(&mut self, b: Rect) {
-        self.p.frame(b, 7., self.pal.pane, self.pal.line)
-    }
     fn toolbar(&mut self, b: Rect, buttons: &[(&str, &str, bool)]) {
         let w = (b.w + 5.) / buttons.len() as f32;
         for (i, (id, label, on)) in buttons.iter().enumerate() {
@@ -1254,6 +1281,7 @@ impl Ui<'_, '_> {
     }
     fn home(&mut self, s: &mut Sites, b: Rect) {
         let pal = self.pal;
+        s.home.rows.clear();
         let ready = has(&s.hello, "sites") && s.enabled() && s.status["rclone"] != "missing";
         if !ready {
             let title = self
@@ -1294,20 +1322,56 @@ impl Ui<'_, '_> {
         }
         let y = b.y;
         let address = r(b.x, y, b.w - 178., 30.);
-        self.p.frame(address, 5., pal.field, pal.line);
-        self.label(
-            address.inset(6.),
-            "Open an address once…  sftp://user@host/path or https://…",
-            pal.faint,
+        let focused = self.active && s.home.focused;
+        let editor = s
+            .home
+            .address
+            .get_or_insert_with(|| Editor::new("address", "Address", ""));
+        if !focused && editor.field.text().is_empty() {
+            editor.bounds = address;
+            self.p.frame(address, 6., pal.field, pal.line);
+            self.p.text(
+                Face::Ui,
+                12.5,
+                address.x + 10.,
+                address.cy(),
+                "Open an address once…  sftp://user@host/path or https://…",
+                pal.faint,
+                (address.w - 20.).max(0.),
+            );
+        } else {
+            s.caret = self.editor(editor, address, focused);
+        }
+        let open = if editor.field.text().trim().is_empty() {
+            ""
+        } else {
+            "homeOpen"
+        };
+        let card = if pal.dark { [41; 3] } else { pal.pane };
+        let open_button = r(b.right() - 170., y, 56., 30.);
+        self.p.frame(open_button, 6., card, pal.line);
+        self.p.text_center(
+            Face::Ui,
+            12.5,
+            open_button,
+            "Open",
+            if open.is_empty() || !self.active {
+                pal.muted
+            } else {
+                pal.text
+            },
         );
-        self.hit(address, "address");
-        self.btn(r(b.right() - 170., y, 56., 30.), "address", "Open", false);
-        self.btn(
-            r(b.right() - 106., y, 106., 30.),
-            "add",
-            "Add a remote",
-            true,
-        );
+        self.hit(open_button, open);
+        let add = r(b.right() - 106., y, 106., 30.);
+        if self.active {
+            let accent = if pal.dark { [74, 163, 240] } else { pal.accent };
+            self.p.rbox(add, 6., accent);
+            self.p
+                .text_center(Face::Semibold, 12.5, add, "Add a remote", pal.on_accent);
+            self.hit(add, "add");
+        } else {
+            self.btn(add, "add", "Add a remote", true);
+        }
         let n = page_size(b.h - 104., 34.);
         let list = r(
             b.x,
@@ -1315,7 +1379,14 @@ impl Ui<'_, '_> {
             b.w,
             62. + 34. * s.sites.len().clamp(1, n) as f32,
         );
-        self.card(list);
+        self.p.frame(list, 7., card, pal.line);
+        let header = if pal.dark { [32; 3] } else { pal.page };
+        let clip = self.p.clip(r(list.x, list.y, list.w, 29.));
+        self.p
+            .rbox(r(list.x + 1., list.y + 1., list.w - 2., 34.), 6., header);
+        self.p.restore(clip);
+        self.p
+            .fill(r(list.x + 1., list.y + 29., list.w - 2., 1.), pal.line);
         s.regions[0] = list;
         let scale = (list.w / 900.).min(1.);
         let widths = [
@@ -1328,7 +1399,7 @@ impl Ui<'_, '_> {
         ];
         let cell = |i: usize, y: f32| {
             r(
-                list.x + 7. + widths[i],
+                list.x + 6. + widths[i],
                 y,
                 widths[i + 1] - widths[i] - 12.,
                 if y == list.y { 30. } else { 34. },
@@ -1345,22 +1416,54 @@ impl Ui<'_, '_> {
         .iter()
         .enumerate()
         {
-            self.label(cell(i, list.y), key, pal.muted)
+            let b = cell(i, list.y);
+            self.p.text(
+                Face::Semibold,
+                12.,
+                b.x + 3.,
+                b.cy(),
+                key,
+                pal.muted,
+                (b.w - 5.).max(0.),
+            );
         }
         s.home_scroll = s.home_scroll.min(s.sites.len().saturating_sub(n));
+        if self.active
+            && let Some(site) = s.sites.get(s.home_scroll)
+        {
+            s.home.initial_selection(site);
+        }
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs_f64();
         for (i, v) in s.sites.iter().skip(s.home_scroll).take(n).enumerate() {
             let y = list.y + 29. + i as f32 * 34.;
             let row = r(list.x + 1., y, list.w - 2., 34.);
-            if self.active && row.contains(self.pointer.0, self.pointer.1) {
-                self.p.fill(row, pal.selection);
+            let body = r(row.x, y + 1., row.w, 33.);
+            let selected = s.home.selected(v);
+            let hovered = self.active && row.contains(self.pointer.0, self.pointer.1);
+            let mut fill = card;
+            if selected {
+                fill = if pal.dark {
+                    [51, 58, 72]
+                } else {
+                    pal.selection
+                };
+                self.p.fill(body, fill);
+            } else if hovered {
+                fill = if pal.dark { [50; 3] } else { pal.selection };
+                self.p.fill(body, fill);
             }
-            self.p.fill(r(list.x + 1., y, list.w - 2., 1.), pal.line);
+            let rule = if pal.dark { [47; 3] } else { pal.line };
+            self.p.fill(r(row.x, row.bottom(), row.w, 1.), rule);
             let ink = match text(v, "reach") {
+                "ok" if pal.dark => [93, 200, 121],
                 "ok" => [44, 168, 109],
                 "trouble" => pal.warn,
                 _ => pal.faint,
             };
-            self.p.rbox(r(list.x + 11., y + 13., 7., 7.), 3.5, ink);
+            self.p.rbox(r(list.x + 10., y + 14., 7., 7.), 3.5, ink);
             self.p.text(
                 Face::Semibold,
                 12.5,
@@ -1370,18 +1473,30 @@ impl Ui<'_, '_> {
                 pal.text,
                 widths[1] - 30.,
             );
-            self.badge(cell(1, y), &kind_label(v));
+            let kind = kind_label(v);
+            let kind_cell = cell(1, y);
+            let chip = r(
+                kind_cell.x + 3.,
+                body.cy() - 10.5,
+                (self.p.measure(Face::Ui, 11., &kind) + 18.).min(kind_cell.w),
+                21.,
+            );
+            self.p.frame(chip, 10., fill, pal.line);
+            let clip = self.p.clip(chip);
+            self.p.text_center(Face::Ui, 11., chip, &kind, pal.muted);
+            self.p.restore(clip);
             let folder = cell(2, y);
             self.p.text(
                 Face::Mono,
-                11.5,
+                12.,
                 folder.x + 3.,
                 folder.cy(),
                 text(v, "localFolder"),
                 pal.muted,
                 folder.w,
             );
-            self.label(cell(3, y), &date(v, "lastUsedAt"), pal.muted);
+            let used = home::last_used(v, now).unwrap_or_else(|| date(v, "lastUsedAt"));
+            self.label(cell(3, y), &used, pal.muted);
             let count = s
                 .transfers
                 .iter()
@@ -1394,14 +1509,23 @@ impl Ui<'_, '_> {
                     "{count} transfer{} running",
                     if count == 1 { "" } else { "s" }
                 )
-            } else if s.transfers.iter().any(|t| {
-                t["siteId"] == v["id"] && t["state"] == "paused" && t["waitsForSchedule"] == true
-            }) {
-                "Waiting for schedule".into()
-            } else if v["unsaved"] == true {
-                "Unsaved".into()
             } else {
-                String::new()
+                let waiting = s
+                    .transfers
+                    .iter()
+                    .filter(|t| {
+                        t["siteId"] == v["id"]
+                            && t["state"] == "paused"
+                            && t["waitsForSchedule"] == true
+                    })
+                    .count();
+                if waiting > 0 {
+                    format!("{waiting} waiting")
+                } else if v["unsaved"] == true {
+                    "Unsaved".into()
+                } else {
+                    String::new()
+                }
             };
             self.label(
                 cell(4, y),
@@ -1412,10 +1536,7 @@ impl Ui<'_, '_> {
                     pal.muted
                 },
             );
-            self.hit(
-                r(list.x, y, list.w, 34.),
-                &format!("open:{}", text(v, "id")),
-            );
+            s.home.rows.push((row, v.clone()));
         }
         if s.sites.is_empty() {
             self.label(
@@ -1495,6 +1616,9 @@ impl Ui<'_, '_> {
         }
         if !unsaved {
             tools.push(("test", "Test", false));
+            if s.can_forget_certificate() {
+                tools.push(("forgetCertificate", "Forget certificate…", false));
+            }
         }
         if remote_copy && ready && n > 0 {
             tools.push(("copy", "Copy to…", false));
@@ -1693,6 +1817,23 @@ impl Ui<'_, '_> {
                 self.label(r(select.right() - 19., select.y, 18., 26.), "⌄", pal.text);
                 self.hit(select, "second");
             }
+            if second && s.can_copy_left_path() {
+                let x = l.x + 6.;
+                self.btn(
+                    r(x, l.bottom() - 30., 80., 24.),
+                    "leftCopyPath",
+                    "Copy path",
+                    false,
+                );
+                if s.can_preview_side(true) {
+                    self.btn(
+                        r(x + 84., l.bottom() - 30., 69., 24.),
+                        "leftPreview",
+                        "Preview",
+                        false,
+                    );
+                }
+            }
             if local_star.is_some() && s.can_delete_local() {
                 let y = l.bottom() - 30.;
                 let width = (l.w - 88.).min(194.);
@@ -1767,6 +1908,7 @@ impl Ui<'_, '_> {
             &comparison.remote,
         );
         s.draw_drop_rows(&comparison.remote);
+        s.draw_gesture_rows(&comparison);
         self.navigation(s, rr);
         if wide {
             tools.push(("remove", if unsaved { "Close" } else { "Forget…" }, false));
@@ -2188,6 +2330,9 @@ impl Ui<'_, '_> {
         let top = b.y + if s.expanded { 5. } else { 0. };
         self.p.fill(b, if pal.dark { [24; 3] } else { pal.pane });
         self.p.fill(r(b.x, b.y, b.w, top - b.y), pal.pane);
+        if self.active && s.transfer_grip_hot() {
+            self.p.fill(r(b.x, b.y + 2., b.w, 2.), pal.accent);
+        }
         self.p.fill(r(b.x, top, b.w, 28.), pal.page);
         for y in [top, top + 27.] {
             self.p.fill(r(b.x, y, b.w, 1.), pal.line);
@@ -2295,9 +2440,11 @@ impl Ui<'_, '_> {
         let list = r(b.x, b.y + start, b.w, b.h - start);
         s.regions[3] = list;
         let n = page_size(list.h, step);
+        let shown = s.shown_files().len();
+        let hidden = s.files.len() - shown;
         let count = batches.items.len()
             + if batches.items.iter().any(|t| text(t, "id") == s.detail) {
-                s.files.len()
+                shown + usize::from(hidden > 0)
             } else {
                 0
             };
@@ -2346,7 +2493,7 @@ impl Ui<'_, '_> {
             }
             i += 1;
             if detail {
-                for (j, f) in s.files.iter().enumerate() {
+                for (j, f) in s.shown_files().iter().enumerate() {
                     if (s.transfer_scroll..s.transfer_scroll + n).contains(&i) {
                         let y = list.y + (i - s.transfer_scroll) as f32 * step;
                         let mut actions = s.activity_actions(t, Some(f));
@@ -2382,6 +2529,19 @@ impl Ui<'_, '_> {
                         }
                     }
                     i += 1
+                }
+                if hidden > 0 {
+                    if (s.transfer_scroll..s.transfer_scroll + n).contains(&i) {
+                        let y = list.y + (i - s.transfer_scroll) as f32 * step;
+                        let noun = if hidden == 1 { "file" } else { "files" };
+                        self.btn(
+                            r(b.x + 30., y + 3., (b.w - 41.).min(240.), 25.),
+                            &format!("batch:more:{id}"),
+                            &format!("Show more ({hidden} more {noun})"),
+                            false,
+                        );
+                    }
+                    i += 1;
                 }
             }
         }

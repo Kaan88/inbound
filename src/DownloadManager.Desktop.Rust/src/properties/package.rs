@@ -111,7 +111,17 @@ impl Package {
 }
 
 impl Properties {
-    pub fn open_package(&mut self, group: &Value, jobs: &[Value], _settings: &Value) {
+    pub fn open_package(&mut self, group: &Value, jobs: &[Value], settings: &Value) {
+        self.open_package_for(group, jobs, settings, &Value::Null);
+    }
+
+    pub fn open_package_for(
+        &mut self,
+        group: &Value,
+        jobs: &[Value],
+        settings: &Value,
+        hello: &Value,
+    ) {
         if self.visible() {
             return;
         }
@@ -120,12 +130,8 @@ impl Properties {
         };
         *self = Self {
             page: Page::Package,
-            focus: if package.target().is_some() {
-                "properties.folder"
-            } else {
-                super::CANCEL
-            }
-            .into(),
+            focus: super::CANCEL.into(),
+            scope: super::Scope::new(hello, settings),
             package: Some(package),
             ..Self::default()
         };

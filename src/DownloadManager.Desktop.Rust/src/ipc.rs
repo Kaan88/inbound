@@ -35,6 +35,7 @@ pub enum Update {
     Events(Vec<Value>),
     Reply(Value),
     Offline,
+    PairingEnded,
 }
 
 pub fn local_pipe() -> io::Result<String> {
@@ -136,7 +137,15 @@ impl Client {
                         if let Some(path) = path.as_ref() {
                             let _ = session(path, &shared, &notify).await;
                         } else {
-                            let _ = bridge::session(&target, &shared, &notify).await;
+                            if let Err(e) = bridge::session(&target, &shared, &notify).await
+                                && e.get_ref()
+                                    .and_then(|inner| inner.downcast_ref::<PairingEnded>())
+                                    .is_some()
+                            {
+                                notify(Update::PairingEnded);
+                                wake.notified().await;
+                                continue;
+                            }
                         }
                         if shared.lock().unwrap().take().is_some() {
                             delay = 1;
@@ -298,6 +307,44 @@ async fn drive(
     drive_with_deadline(stream, &mut rx, notify, Duration::from_secs(60)).await
 }
 
+#[derive(Debug)]
+struct PairingEnded;
+impl std::fmt::Display for PairingEnded {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Pairing ended")
+    }
+}
+impl std::error::Error for PairingEnded {}
+
+fn request_timeout(msg: &Value, limit: Duration) -> Duration {
+    match msg["type"].as_str() {
+        Some("host.pickFolder") => Duration::from_secs(600),
+        // JDownloader can take five minutes to acknowledge the handoff.
+        Some("remote.container.sendToJd") => Duration::from_secs(330),
+        Some("desktop.file") if msg["payload"]["command"] == "remote.container.sendToJd" => {
+            Duration::from_secs(330)
+        }
+        _ => limit,
+    }
+}
+
+#[test]
+fn handoff_deadline_covers_the_host_wait_on_both_transports() {
+    let ordinary = Duration::from_secs(60);
+    for kind in ["remote.container.sendToJd", "remote.container.preview"] {
+        let local = request(kind, json!({}));
+        let managed = request("desktop.file", json!({"command":kind}));
+        for msg in [local, managed] {
+            let wait = request_timeout(&msg, ordinary);
+            if kind.ends_with("sendToJd") {
+                assert!(wait > Duration::from_secs(300));
+            } else {
+                assert_eq!(wait, ordinary);
+            }
+        }
+    }
+}
+
 async fn drive_with_deadline(
     stream: impl AsyncRead + AsyncWrite + Unpin,
     rx: &mut mpsc::Receiver<Value>,
@@ -313,11 +360,7 @@ async fn drive_with_deadline(
     let writer = async {
         while let Some(msg) = rx.recv().await {
             let id = msg["id"].as_str().ok_or_else(invalid)?.to_owned();
-            let wait = if msg["type"] == "host.pickFolder" {
-                Duration::from_secs(600)
-            } else {
-                limit
-            };
+            let wait = request_timeout(&msg, limit);
             deadlines
                 .borrow_mut()
                 .insert(id, tokio::time::Instant::now() + wait);
@@ -363,6 +406,10 @@ async fn drive_with_deadline(
             if let Some(id) = msg["replyTo"].as_str() {
                 if deadlines.borrow_mut().remove(id).is_some() {
                     changed.notify_one();
+                    if !batch.is_empty() {
+                        notify(Update::Events(std::mem::take(&mut batch)));
+                        pending.clear();
+                    }
                     notify(Update::Reply(msg));
                 }
                 continue;
@@ -373,6 +420,7 @@ async fn drive_with_deadline(
                     .reset(tokio::time::Instant::now() + Duration::from_millis(100));
             }
             if msg["type"] == "job.event"
+                && msg["payload"]["eventType"] == "progress"
                 && let Some(id) = msg["payload"]["job"]["id"].as_str()
             {
                 if let Some(index) = pending.insert(id.to_owned(), batch.len()) {
@@ -391,6 +439,50 @@ async fn drive_with_deadline(
         }
     };
     tokio::select! {result=writer=>result,result=reader=>result,result=expiry=>result}
+}
+
+#[tokio::test]
+async fn lifecycle_edges_survive_progress_coalescing_before_reply() {
+    let (stream, mut peer) = tokio::io::duplex(8192);
+    let (tx, mut rx) = mpsc::channel(1);
+    tx.send(request("job.add", json!({}))).await.unwrap();
+    let (updates, mut received) = mpsc::unbounded_channel();
+    let run = async {
+        let _ = drive_with_deadline(
+            stream,
+            &mut rx,
+            &|u| updates.send(u).unwrap(),
+            Duration::from_secs(2),
+        )
+        .await;
+    };
+    let check = async {
+        let id = read(&mut peer).await.unwrap()["id"].clone();
+        for event in ["added", "progress", "progress", "completed", "updated"] {
+            write(
+                &mut peer,
+                &request("job.event", json!({"eventType":event,"job":{"id":"j"}})),
+            )
+            .await
+            .unwrap();
+        }
+        write(
+            &mut peer,
+            &json!({"v":1,"type":"job.addResult","replyTo":id}),
+        )
+        .await
+        .unwrap();
+        let mut events = vec![];
+        while let Some(Update::Events(batch)) = received.recv().await {
+            events.extend(batch.into_iter().map(|v| v["payload"]["eventType"].clone()));
+        }
+        assert_eq!(events, ["added", "progress", "completed", "updated"]);
+    };
+    timeout(Duration::from_secs(3), async {
+        tokio::select! {_ = run => panic!("pipe stopped"), _ = check => ()}
+    })
+    .await
+    .unwrap();
 }
 
 #[tokio::test]

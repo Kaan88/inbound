@@ -75,6 +75,7 @@ fn local_workspace() -> Desktop {
     caps.extend([
         json!("folderPicker"),
         json!("sitesDeleteFiles"),
+        json!("sitesReviewGuard"),
         json!("sitesRemoteCopy"),
     ]);
     let mut ui = Desktop::default();
@@ -95,7 +96,7 @@ pub(super) fn panes(truncated: bool) -> Desktop {
         "ok":true,"path":HOME,"offset":0,"total":4,"listing":"ubuntu",
         "items":[
             {"name":"AdGuardHome","isFolder":true},
-            {"name":BACKUP,"size":SIZE,"modified":"2026-12-12T02:14:00Z","here":"olderHere"},
+            {"name":BACKUP,"isFolder":false,"size":SIZE,"modified":"2026-12-12T02:14:00Z","here":"olderHere"},
             {"name":"wireguard.conf","size":1229,"modified":"2026-12-05T02:11:00Z","here":"same"},
             {"name":"notes.txt","size":4096,"here":"notHere"}
         ]

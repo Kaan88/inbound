@@ -1448,6 +1448,51 @@ mod tests {
         );
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn linked_details_survive_source_removal_and_keep_inline_password_separate() {
+        use mdshared_text::Bitmap;
+        use mdshared_ui::gfx::Gfx;
+        let mut gfx = Gfx::new();
+        let mut bitmap = Bitmap::new(1600, 800);
+        let mut p = Painter::new(&mut bitmap, &mut gfx, 1.);
+        let bounds = Rect::new(0., 0., 1600., 800.);
+        let mut a = Archive::default();
+        let mut list = crate::list::List::default();
+        list.show_extraction = true;
+        let mut protected = locked();
+        protected["jobIds"] = json!(["job1"]);
+        let removed = json!({"id":"b","state":"completed","archivesDeleted":true,
+            "jobIds":["job2"],"destination":"C:\\output","name":"done.zip"});
+        a.update(&[protected.clone(), removed.clone()]);
+        let jobs = [
+            json!({"id":"job1","state":"completed","archive":protected}),
+            json!({"id":"job2","state":"completed","archive":removed,
+                "fileRemovedAfterExtraction":true}),
+        ];
+        let mut hits = Vec::new();
+        let rest = a.standalone(&mut p, bounds, true, &jobs, "", &mut |_, _| {
+            panic!("linked records should only appear in the job list")
+        });
+        crate::list::draw(&mut p, rest, &mut list, &jobs, true, &mut |r, id| {
+            hits.push((r, id.to_owned()))
+        });
+        let target = |key: &str| hits.iter().find(|(_, id)| id == key).unwrap();
+        let mut passwords = hits.iter().filter(|(_, id)| id == "password:job1");
+        let status = passwords.next().unwrap();
+        let lock = passwords.next().unwrap();
+        assert!(status.0.right() < lock.0.x && lock.0.right() <= target("archive.details:a").0.x);
+        a.action(&target("archive.details:b").1);
+        assert!(a.view == View::Details && a.target == "b");
+        let mut actions = Vec::new();
+        a.draw(&mut p, bounds, true, &mut |_, id| {
+            actions.push(id.to_owned())
+        });
+        assert!(actions.iter().any(|id| id == "archive.output"));
+        assert!(actions.iter().any(|id| id == "archive.remove"));
+        assert!(!actions.iter().any(|id| id == "archive.retry"));
+    }
+
     #[test]
     fn archived_selection_cannot_bypass_confirmation_or_duplicate_job_ids() {
         let mut a = Archive::default();

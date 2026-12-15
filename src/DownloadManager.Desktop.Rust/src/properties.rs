@@ -1,4 +1,4 @@
-//! Local Host download dialogs. The shell correlates replies and drains take_action
+//! Download dialogs. The shell correlates replies and drains take_action
 //! after keyboard events. A changed job.refreshUrl belongs on the slow connection.
 use mdshared_ui::{
     controls::field::{self, FramedField},
@@ -12,7 +12,9 @@ use mdshared_ui::{
 };
 use serde_json::{Value, json};
 mod package;
+mod scope;
 use package::Package;
+use scope::Scope;
 
 type Request = (String, Value);
 const PROGRAMS: [&str; 3] = [
@@ -59,6 +61,7 @@ pub struct Properties {
     // Frozen when opened: confirmation and the Host guard must describe the same file.
     job: Value,
     package: Option<Package>,
+    scope: Scope,
     settings: Value,
     form: Form,
     description: TextArea,
@@ -87,6 +90,7 @@ impl Default for Properties {
             page: Page::Closed,
             job: Value::Null,
             package: None,
+            scope: Scope::default(),
             settings: Value::Null,
             form: Form::default(),
             description: TextArea::new().tab_key(TabKey::MoveFocus),
@@ -261,6 +265,16 @@ impl Properties {
     }
 
     pub fn open(&mut self, id: &str, job: &Value, settings: &Value) -> Option<Request> {
+        self.open_for(id, job, settings, &Value::Null)
+    }
+
+    pub fn open_for(
+        &mut self,
+        id: &str,
+        job: &Value,
+        settings: &Value,
+        hello: &Value,
+    ) -> Option<Request> {
         let page = match id {
             "properties" => Page::Edit,
             "completion" if job["state"] == "completed" => Page::Complete,
@@ -273,6 +287,7 @@ impl Properties {
         *self = Self {
             page,
             job: job.clone(),
+            scope: Scope::new(hello, settings),
             settings: settings.clone(),
             ..Self::default()
         };
@@ -338,7 +353,9 @@ impl Properties {
     }
 
     fn can_open(&self) -> bool {
-        self.job["state"] == "completed" && self.job["fileRemovedAfterExtraction"] != true
+        !self.scope.managed
+            && self.job["state"] == "completed"
+            && self.job["fileRemovedAfterExtraction"] != true
     }
     fn editable(&self) -> bool {
         self.page == Page::Edit && self.job["state"] != "completed"
@@ -351,28 +368,42 @@ impl Properties {
             body["categoryId"] = json!(f.categories[f.category].0);
         }
         if self.editable() {
-            let path = match f.program {
-                0 => Value::Null,
-                1 => json!(""),
-                _ => {
-                    let value = self.field.text().trim();
-                    let path = std::path::Path::new(value);
-                    if !path.is_absolute()
-                        || !path
-                            .extension()
-                            .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
-                        || !path.is_file()
-                    {
-                        return Err("Choose an absolute path to an existing .exe file.");
-                    }
-                    json!(value)
-                }
+            let original = &self.job["completionOptions"];
+            let mut options = if original.is_object() {
+                original.clone()
+            } else {
+                json!({})
             };
-            if f.system != 0 && self.settings["allowSystemCompletionActions"] != true {
-                return Err("Allow computer actions in the Scheduler before choosing one.");
+            if self.scope.program {
+                options["programPath"] = match f.program {
+                    0 => Value::Null,
+                    1 => json!(""),
+                    _ => {
+                        let value = self.field.text().trim();
+                        self.scope.validate(value)?;
+                        json!(value)
+                    }
+                };
             }
-            body["completionOptions"] = json!({"programPath":path,"openFile":f.open_file,
-                "systemAction":ACTIONS[f.system].0,"forceSystemAction":f.system>=2 && f.force});
+            if self.scope.actions {
+                if f.system != 0 && self.settings["allowSystemCompletionActions"] != true {
+                    return Err("Allow computer actions in the Scheduler before choosing one.");
+                }
+                options["openFile"] = json!(f.open_file);
+                options["systemAction"] = json!(ACTIONS[f.system].0);
+                options["forceSystemAction"] = json!(f.system >= 2 && f.force);
+            }
+            // A sparse DTO can omit null/false/default fields. Do not turn
+            // those defaults into a completion write on a metadata-only edit.
+            let changed = options["programPath"] != original["programPath"]
+                || (options["openFile"] == true) != (original["openFile"] == true)
+                || (options["forceSystemAction"] == true)
+                    != (original["forceSystemAction"] == true)
+                || options["systemAction"].as_str().unwrap_or("none")
+                    != original["systemAction"].as_str().unwrap_or("none");
+            if !self.scope.managed || changed {
+                body["completionOptions"] = options;
+            }
         }
         Ok(body)
     }
@@ -430,7 +461,7 @@ impl Properties {
         let target = json!({"jobId":job["id"]});
         self.notice.clear();
         match (self.page, id) {
-            (Page::Package, "properties.folder") => {
+            (Page::Package, "properties.folder") if !self.scope.managed => {
                 let id = self.package.as_ref()?.target()?;
                 return self.send("job.reveal", json!({"jobId":id}));
             }
@@ -439,17 +470,23 @@ impl Properties {
                 Err(error) => self.notice = error.into(),
             },
             (Page::Edit, "properties.category") => self.menu = Some("properties.category"),
-            (Page::Edit, "properties.program") if self.editable() => {
+            (Page::Edit, "properties.program") if self.editable() && self.scope.program => {
                 self.menu = Some("properties.program")
             }
-            (Page::Edit, "properties.system") if self.editable() => {
+            (Page::Edit, "properties.system") if self.editable() && self.scope.actions => {
                 self.menu = Some("properties.system")
             }
-            (Page::Edit, "properties.force") if self.editable() && self.form.system >= 2 => {
+            (Page::Edit, "properties.force")
+                if self.editable() && self.scope.actions && self.form.system >= 2 =>
+            {
                 self.form.force ^= true
             }
-            (Page::Edit, "properties.openFile") if self.editable() => self.form.open_file ^= true,
-            (Page::Edit, "properties.browse") if self.editable() && self.form.program == 2 => {
+            (Page::Edit, "properties.openFile") if self.editable() && self.scope.actions => {
+                self.form.open_file ^= true
+            }
+            (Page::Edit, "properties.browse")
+                if self.editable() && !self.scope.managed && self.form.program == 2 =>
+            {
                 let files = platform::pick_files(None, "Executable", &["exe"]);
                 if let [file] = files.as_slice() {
                     self.field.field_mut().set_text(&file.to_string_lossy());
@@ -509,7 +546,7 @@ impl Properties {
                     self.notice = "Could not open the application chooser.".into();
                 }
             }
-            (Page::Complete, "properties.hide") => {
+            (Page::Complete, "properties.hide") if !self.scope.managed => {
                 let Some(rev) = self.settings["revision"].as_i64() else {
                     self.notice = "Refresh settings first.".into();
                     return None;
@@ -521,12 +558,12 @@ impl Properties {
                     json!({"settings":settings,"expectedRevision":rev}),
                 );
             }
-            (Page::Complete, "properties.delete") => {
+            (Page::Complete, "properties.delete") if !self.scope.managed => {
                 self.page = Page::Delete;
                 self.focus = CANCEL.into();
                 self.scroll = 0.;
             }
-            (Page::Delete, "properties.confirm") => {
+            (Page::Delete, "properties.confirm") if !self.scope.managed => {
                 let body = json!({
                     "jobId": job["id"], "jobIds": [job["id"]], "deleteFile": true,
                     "expectedJobs": [{
@@ -1083,35 +1120,52 @@ impl Properties {
         );
         let card = row(172., 255.);
         ui.p.frame(card, 7., ui.c.bar, ui.c.line);
-        let enabled = self.editable();
+        let program = self.editable() && self.scope.program;
+        let enabled = self.editable() && self.scope.actions;
         let inner = |top, h| Rect::new(card.x + 12., card.y + top, card.w - 24., h);
-        ui.label(inner(11., 19.), "When this download completes");
+        ui.label(
+            inner(11., 19.),
+            if self.scope.program {
+                "When this download completes"
+            } else {
+                "This server doesn’t allow changes to completion programs."
+            },
+        );
         ui.select(
             inner(32., 30.),
-            if enabled { "properties.program" } else { "" },
+            if program { "properties.program" } else { "" },
             PROGRAMS[self.form.program],
         );
         let path = inner(71., 30.);
-        let run = enabled && self.form.program == 2;
-        self.input(
-            ui,
-            Rect {
-                w: path.w - 80.,
-                ..path
-            },
-            "Select an executable",
-            run,
-        );
-        ui.button(
-            Rect {
-                x: path.right() - 72.,
-                w: 72.,
-                ..path
-            },
-            if run { "properties.browse" } else { "" },
-            "Browse…",
-            false,
-        );
+        let run = program && self.form.program == 2;
+        if self.scope.managed {
+            self.input(
+                ui,
+                path,
+                &format!("Full path of the program on {}", self.scope.name),
+                run,
+            );
+        } else {
+            self.input(
+                ui,
+                Rect {
+                    w: path.w - 80.,
+                    ..path
+                },
+                "Select an executable",
+                run,
+            );
+            ui.button(
+                Rect {
+                    x: path.right() - 72.,
+                    w: 72.,
+                    ..path
+                },
+                if run { "properties.browse" } else { "" },
+                "Browse…",
+                false,
+            );
+        }
         ui.check(
             inner(108., 22.),
             if enabled { "properties.openFile" } else { "" },
@@ -1126,7 +1180,9 @@ impl Properties {
         );
         ui.label(
             inner(195., 19.),
-            if self.settings["allowSystemCompletionActions"] == true {
+            if !self.scope.actions {
+                "This server doesn’t allow changes to file opening or computer actions."
+            } else if self.settings["allowSystemCompletionActions"] == true {
                 "A computer action runs only when no other downloads are unfinished."
             } else {
                 "Allow computer actions in the Scheduler to use this option."
@@ -1257,7 +1313,9 @@ impl Properties {
         }
         if let Some(p) = package {
             ui.label(row(178., 23.), &p.summary());
-            if p.target().is_some() {
+            if self.scope.managed {
+                ui.label(row(213., 31.), &format!("Package on {}", self.scope.name));
+            } else if p.target().is_some() {
                 ui.button(
                     Rect::new(r.x, r.y + 213., 110., 31.),
                     "properties.folder",
@@ -1277,7 +1335,12 @@ impl Properties {
             actions += 19. + ui.kv(row(actions, 20.), label, value, copy_action(label));
         }
         actions += 12.;
-        if self.can_open() {
+        if self.scope.managed {
+            ui.label(
+                row(actions, 31.),
+                &format!("Download completed on {}", self.scope.name),
+            );
+        } else if self.can_open() {
             let mut left = r.x;
             for (i, (id, s, width)) in [
                 ("properties.open", "▶ Open", 110.),
@@ -1527,7 +1590,7 @@ impl Properties {
             Page::Edit => ui.button(button(1.), "properties.save", "Save", true),
             Page::Refresh => ui.button(button(1.), "properties.refresh", "Refresh", true),
             Page::Delete => ui.button(button(1.), "properties.confirm", "Delete", true),
-            Page::Complete => {
+            Page::Complete if !self.scope.managed => {
                 ui.check(
                     Rect::new(x, button(0.).y, r.w - first - last - 16., 30.),
                     "properties.hide",

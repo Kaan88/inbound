@@ -147,6 +147,137 @@ fn cancel_retires_late_read_before_close_and_drains_a_late_open() {
 }
 
 #[test]
+fn account_change_retires_read_and_drains_exactly_one_close() {
+    for disabled in [false, true] {
+        let folder = Folder::new();
+        let mut s = folder.review(false);
+        begin_read(&mut s);
+        let mut other = s.site.clone();
+        if !disabled {
+            other["authorizationRevision"] = json!(2);
+        }
+        let change = json!({"sites":[other],"status":{"enabled":!disabled}});
+        s.reply("sites.changed", &change);
+        assert!(s.id().is_empty());
+        assert!(!s.current_read("read-1")); // Dispatcher drops its late reply.
+        assert_eq!(fs::read_dir(&folder.0).unwrap().count(), 0);
+        assert_eq!(
+            s.next_command().unwrap(),
+            ("sites.device.close".into(), json!({"streamId":STREAM}))
+        );
+        s.reply("sites.changed", &change);
+        assert!(s.next_command().is_none());
+        s.reply("sites.result", &json!({"ok":true}));
+        assert!(s.pending.is_none() && s.device.is_none() && !s.modal());
+        assert!(s.next_command().is_none());
+        assert!(s.notice.contains("Remote changed"));
+    }
+}
+
+#[test]
+fn removed_account_drains_late_open_without_transferring_bytes() {
+    for upload in [false, true] {
+        let folder = Folder::new();
+        let mut s = folder.review(upload);
+        s.action("sites.confirm").unwrap();
+        s.reply("sites.changed", &json!({"sites":[]}));
+        assert!(s.next_command().is_none());
+        opened(&mut s, if upload { "put.bin" } else { "get.bin" });
+        assert_eq!(
+            s.next_command().unwrap(),
+            ("sites.device.close".into(), json!({"streamId":STREAM}))
+        );
+        s.reply("error", &Value::Null);
+        assert!(s.pending.is_none() && !s.modal() && s.next_command().is_none());
+    }
+}
+
+#[test]
+fn changed_account_never_refreshes_or_replays_final_upload() {
+    for success in [true, false] {
+        let folder = Folder::new();
+        let mut s = folder.review(true);
+        s.action("sites.confirm").unwrap();
+        opened(&mut s, "put.bin");
+        assert_eq!(s.next_command().unwrap().1["last"], true);
+        s.reply("sites.changed", &json!({"sites":[]}));
+        if success {
+            s.reply("sites.device.chunk", &json!({"ok":true,"done":true}));
+            assert!(s.notice.starts_with("Uploaded from this PC."));
+        } else {
+            s.reply("error", &Value::Null);
+            assert_eq!(s.take_device_close().unwrap().0, "sites.device.close");
+            s.reply("error", &Value::Null);
+            assert!(s.notice.starts_with("Upload outcome unknown."));
+        }
+        assert!(s.pending.is_none() && !s.modal() && s.next_command().is_none());
+    }
+}
+
+#[test]
+fn failed_open_has_no_stream_to_close_or_replay() {
+    for upload in [false, true] {
+        let folder = Folder::new();
+        let mut s = folder.review(upload);
+        s.action("sites.confirm").unwrap();
+        s.reply("error", &json!({"streamId":STREAM}));
+        assert!(s.take_device_close().is_none());
+        assert!(!s.modal() && s.next_command().is_none());
+        assert_eq!(
+            fs::read_dir(&folder.0).unwrap().count(),
+            usize::from(upload)
+        );
+    }
+}
+
+#[test]
+fn failed_read_removes_part_and_failed_close_is_terminal() {
+    let folder = Folder::new();
+    let mut s = folder.review(false);
+    begin_read(&mut s);
+    s.reply("error", &Value::Null);
+    assert!(!s.current_read("read-1"));
+    assert_eq!(fs::read_dir(&folder.0).unwrap().count(), 0);
+    assert_eq!(
+        s.take_device_close().unwrap(),
+        ("sites.device.close".into(), json!({"streamId":STREAM}))
+    );
+    assert!(s.take_device_close().is_none());
+    s.reply("error", &Value::Null);
+    assert!(s.notice.contains("did not confirm closing"));
+    assert!(!s.modal() && s.next_command().is_none());
+}
+
+#[test]
+fn lost_final_write_closes_once_without_resolving_publication() {
+    for failure in ["error", "host.actionResult", "protocol.error"] {
+        for closed in [true, false] {
+            let folder = Folder::new();
+            let mut s = folder.review(true);
+            assert_eq!(
+                s.action("sites.confirm").unwrap().0,
+                "sites.device.createOpen"
+            );
+            opened(&mut s, "put.bin");
+            assert!(s.take_device_close().is_none());
+            assert_eq!(s.next_command().unwrap().1["last"], true);
+            assert!(s.action("sites.cancel").is_none());
+            s.reply(failure, &json!({"ok":false}));
+            assert_eq!(
+                s.take_device_close().unwrap(),
+                ("sites.device.close".into(), json!({"streamId":STREAM}))
+            );
+            assert!(s.action("sites.cancel").is_none());
+            assert!(s.take_device_close().is_none());
+            let kind = if closed { "sites.result" } else { "error" };
+            s.reply(kind, &json!({"ok":closed}));
+            assert!(s.notice.starts_with("Upload outcome unknown."));
+            assert!(!s.modal() && s.next_command().is_none());
+        }
+    }
+}
+
+#[test]
 fn rejected_or_stale_reviews_never_start_a_transfer() {
     for upload in [false, true] {
         for change in ["cancel", "listing", "endpoint"] {

@@ -13,7 +13,7 @@ use std::{
 struct Fixture(Child);
 
 impl Fixture {
-    fn start() -> (Self, String) {
+    fn start() -> (Self, String, String, String) {
         let dir =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/DesktopParity/HostFixture");
         let build = Command::new("dotnet")
@@ -39,7 +39,11 @@ impl Fixture {
             name.starts_with("DownloadManager-"),
             "fixture did not start"
         );
-        (fixture, format!(r"\\.\pipe\{}", name.trim()))
+        let mut parts = name.split_whitespace();
+        let pipe = format!(r"\\.\pipe\{}", parts.next().unwrap());
+        let origin = parts.next().unwrap().to_owned();
+        assert!(origin.starts_with("http://127.0.0.1:"));
+        (fixture, pipe, origin, parts.next().unwrap().to_owned())
     }
 }
 
@@ -70,7 +74,7 @@ fn check_snapshot(snapshot: &Value, id: &str) {
 
 #[test]
 fn both_pipes_round_trip_and_reconnect_to_runtime() {
-    let (mut fixture, path) = Fixture::start();
+    let (mut fixture, path, origin, hash) = Fixture::start();
     let (tx, rx) = mpsc::channel();
     let client = Client::connect(path, move |update| {
         let _ = tx.send(update);
@@ -140,6 +144,7 @@ fn both_pipes_round_trip_and_reconnect_to_runtime() {
     loop {
         match next() {
             Update::Offline => offline = true,
+            Update::PairingEnded => panic!("unexpected remote pairing result on local pipe"),
             Update::Retire(ack) => {
                 offline = true;
                 ack.send(()).unwrap();
@@ -156,5 +161,67 @@ fn both_pipes_round_trip_and_reconnect_to_runtime() {
             Update::Reply(msg) => panic!("unexpected replay: {msg}"),
             Update::Scoped(..) | Update::Management(..) => panic!("unexpected server switch"),
         }
+    }
+
+    // The live engine must publish the exact bytes before a reviewed removal.
+    let add = client
+        .send(
+            "job.add",
+            json!({"url":format!("{origin}/file/verified.bin?size=262144&seed=12"),
+        "expectedSha256":hash,"quietWindows":true}),
+            true,
+        )
+        .unwrap();
+    let mut accepted = None;
+    let mut completed = None;
+    while accepted.is_none() || completed.is_none() {
+        match next() {
+            Update::Reply(msg) if msg["replyTo"] == add => {
+                assert_eq!(msg["payload"]["accepted"], true, "{msg}");
+                accepted = Some(msg["payload"]["job"]["id"].clone());
+            }
+            Update::Events(events) => {
+                for msg in events {
+                    let payload = &msg["payload"];
+                    assert_ne!(payload["eventType"], "failed", "{payload}");
+                    if payload["eventType"] == "completed" {
+                        completed = Some(payload["job"].clone());
+                    }
+                }
+            }
+            _ => panic!("unexpected update during loopback transfer"),
+        }
+    }
+    let job = completed.unwrap();
+    assert_eq!(job["id"], accepted.unwrap());
+    assert_eq!(job["fileName"], "verified.bin");
+    let path = Path::new(job["finalFilePath"].as_str().unwrap());
+    let bytes = std::fs::read(path).unwrap();
+    assert_eq!(bytes.len(), 262144);
+    use sha2::{Digest, Sha256};
+    assert_eq!(format!("{:X}", Sha256::digest(&bytes)), hash);
+    for valid in [false, true] {
+        let name = if valid { "verified.bin" } else { "stale.bin" };
+        let id = client
+            .send(
+                "job.remove",
+                json!({"jobIds":[job["id"]],"deleteFile":true,
+            "expectedJobs":[{"jobId":job["id"],"fileName":name,"finalFilePath":path}]}),
+                false,
+            )
+            .unwrap();
+        loop {
+            match next() {
+                Update::Events(_) => continue,
+                Update::Reply(msg) => {
+                    assert_eq!(msg["replyTo"], id);
+                    assert_eq!(msg["type"], "job.actionResult");
+                    assert_eq!(msg["payload"]["ok"], valid, "{msg}");
+                    break;
+                }
+                _ => panic!("disconnected during guarded removal"),
+            }
+        }
+        assert_eq!(path.try_exists().unwrap(), !valid);
     }
 }

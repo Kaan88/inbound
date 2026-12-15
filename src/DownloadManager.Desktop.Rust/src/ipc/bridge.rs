@@ -45,11 +45,23 @@ pub(crate) fn manage(kind: String, body: Value, done: impl FnOnce(String, Value)
 }
 
 async fn lane(target: &Value, events: bool) -> io::Result<(Child, ChildStdout, ChildStdin, Value)> {
-    let (child, mut reader, mut writer) = spawn()?;
+    let (mut child, mut reader, mut writer) = spawn()?;
     let mut body = target.clone();
     body["events"] = json!(events);
     write(&mut writer, &request("server.connect", body)).await?;
-    let hello = read(&mut reader).await?;
+    let hello = match read(&mut reader).await {
+        Ok(hello) => hello,
+        Err(e) => {
+            drop(writer);
+            if child.wait().await?.code() == Some(2) {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    PairingEnded,
+                ));
+            }
+            return Err(e);
+        }
+    };
     if hello["type"] != "server.hello" || !hello["payload"].is_object() {
         return Err(invalid());
     }

@@ -202,7 +202,7 @@ fn name(key: &str) -> String {
         "window.max" => "Maximize or restore",
         "window.close" => "Close window",
         "list" => return format!("Scroll {arg}"),
-        "inspector.popout" => "Open Inspector in a new window",
+        "inspector.popout" => "Expand or restore Inspector",
         "inspector.folder" => "Open folder",
         "inspector.magnet" => "Copy magnet link",
         "inspector.recheck" => "Force recheck",

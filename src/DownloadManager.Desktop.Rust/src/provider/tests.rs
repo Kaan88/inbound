@@ -1,5 +1,139 @@
 use super::*;
 
+fn allow_catalog(p: &mut Provider) -> (String, Value) {
+    assert_eq!(p.pending, "remote.account.get");
+    p.reply(
+        "remote.account.result",
+        &json!({"ok":true,"accounts":[{
+            "provider":"torbox","hasKey":true,"plan":"Pro","itemKinds":KINDS,
+            "capabilities":["catalog","hosterList"]
+        }]}),
+    );
+    p.action("provider.next").unwrap()
+}
+
+#[test]
+fn catalog_and_standalone_hosters_require_advertised_features() {
+    let mut p = Provider::default();
+    let account = json!({"ok":true,"accounts":[{"provider":"torbox","hasKey":true,
+        "itemKinds":["unknown","usenet"],"capabilities":["Catalog"]}]});
+    assert_eq!(
+        p.open("torbox", &Value::Null, &[]).unwrap().0,
+        "remote.account.get"
+    );
+    p.reply("remote.account.result", &account);
+    assert_eq!(p.action("provider.next").unwrap().1["kind"], "usenet");
+    p.reply("remote.item.result", &json!({"ok":true,"items":[]}));
+    assert!(p.action("provider.tab:0").is_none());
+    assert_eq!(p.tab, 2);
+    assert!(p.action("provider.hosters").is_none());
+    assert!(p.open("torbox-hosters", &Value::Null, &[]).is_none());
+    assert!(!p.showing_hosters());
+    for id in ["provider:item:webdl:i", "torbox-hosters"] {
+        p.close();
+        assert_eq!(
+            p.open(id, &Value::Null, &[]).unwrap().0,
+            "remote.account.get"
+        );
+        p.reply("remote.account.result", &account);
+        assert!(p.action("provider.next").is_none());
+        assert!(!p.notice.is_empty());
+    }
+    assert_eq!(p.action("provider.reload").unwrap().0, "remote.account.get");
+    assert_eq!(allow_catalog(&mut p).0, "remote.hosters");
+    for capabilities in [json!([]), json!(["hosterList"])] {
+        p.open("torbox", &Value::Null, &[]);
+        let mut restricted = account.clone();
+        restricted["accounts"][0]["capabilities"] = capabilities;
+        p.reply("remote.account.result", &restricted);
+        assert!(p.action("provider.next").is_none());
+        assert!(p.action("provider.tab:2").is_none());
+    }
+}
+
+#[test]
+fn mixed_retry_and_check_only_send_eligible_rows_in_order() {
+    let jobs = ["failed","waiting","blocked","intended"].map(|state|
+        json!({"provider":"torbox","id":state,"state":state,"heldForApproval":state=="intended"}));
+    for (action, kind, second) in [
+        ("retry", "remote.retry", "failed"),
+        ("check", "remote.checkNow", "waiting"),
+    ] {
+        let mut p = Provider::default();
+        p.open(
+            "provider:waiting:menu:intended,blocked,failed,waiting",
+            &Value::Null,
+            &jobs,
+        );
+        assert_eq!(
+            p.action(&format!("provider.{action}")),
+            Some((kind.into(), json!({"jobId":"blocked"})))
+        );
+        p.reply("remote.actionResult", &json!({"ok":true}));
+        assert_eq!(p.action("provider.next").unwrap().1["jobId"], second);
+        p.reply("remote.actionResult", &json!({"ok":true}));
+        assert!(!p.visible());
+    }
+}
+
+#[test]
+fn failed_choice_waits_for_explicit_continue() {
+    let jobs =
+        ["a", "b"].map(|id| json!({"provider":"torbox","id":id,"state":"awaitingSelection"}));
+    let mut p = Provider::default();
+    p.open("provider:waiting:choose:a,b", &Value::Null, &jobs);
+    p.reply(
+        "remote.filesResult",
+        &json!({"ok":true,"files":item("a")["files"]}),
+    );
+    assert!(p.action("provider.continue").is_none());
+    assert_eq!(p.action("provider.download").unwrap().1["jobId"], "a");
+    p.reply(
+        "remote.actionResult",
+        &json!({"ok":false,"error":"Unavailable"}),
+    );
+    assert!(p.action("provider.next").is_none());
+    assert_eq!(
+        p.action("provider.continue"),
+        Some(("remote.files".into(), json!({"jobId":"b"})))
+    );
+    assert!(p.notice.is_empty());
+}
+
+#[test]
+fn approval_and_new_add_watch_only_open_a_single_ready_choice_once() {
+    let mut p = Provider::default();
+    let held = json!({"provider":"torbox","id":"a","state":"intended","approvalNeeded":true});
+    let early =
+        json!({"provider":"torbox","id":"a","state":"waiting","selectionMode":"askWhenReady"});
+    let ready = json!({"provider":"torbox","id":"a","state":"awaitingSelection"});
+    let other = json!({"provider":"torbox","id":"b","state":"awaitingSelection"});
+    p.open("provider:waiting:approve:a", &Value::Null, &[held]);
+    p.reply("remote.actionResult", &json!({"ok":true,"job":early}));
+    assert!(!p.visible());
+    assert!(
+        p.take_file_choice(&[early, other.clone()], true, false)
+            .is_none()
+    );
+    let jobs = [ready.clone(), other];
+    assert_eq!(
+        p.take_file_choice(&jobs, true, false).as_deref(),
+        Some("provider:waiting:choose:a")
+    );
+    assert!(p.take_file_choice(&jobs, true, false).is_none());
+    p.arm_file_choice(&jobs);
+    assert!(p.take_file_choice(&jobs, true, false).is_none());
+    assert_eq!(
+        p.take_file_choice(&jobs[1..], true, false).as_deref(),
+        Some("provider:waiting:choose:b")
+    );
+    for (foreground, popup) in [(false, false), (true, true)] {
+        p.arm_file_choice(std::slice::from_ref(&ready));
+        assert!(p.take_file_choice(&jobs, foreground, popup).is_none());
+        assert!(p.take_file_choice(&jobs, true, false).is_none());
+    }
+}
+
 #[test]
 fn waiting_retry_is_explicit_and_password_is_consumed() {
     let mut p = Provider::default();
@@ -44,7 +178,9 @@ fn waiting_retry_is_explicit_and_password_is_consumed() {
 #[test]
 fn destructive_prompts_cannot_be_interchanged_or_retargeted() {
     let mut p = Provider::default();
-    let jobs = [json!({"provider":"torbox","id":"q","state":"waiting","stage":"queued"})];
+    let jobs =
+        [json!({"provider":"torbox","id":"q","kind":"webdl","state":"waiting","stage":"queued"})];
+    let hello = json!({"capabilities":["remote","remoteRemovalGuard"]});
     p.open("provider:waiting:remove:q", &Value::Null, &jobs);
     assert!(p.action("provider.confirm-dequeue").is_none());
     assert!(p.action("provider.next").is_none());
@@ -52,29 +188,105 @@ fn destructive_prompts_cannot_be_interchanged_or_retargeted() {
         p.action("provider.confirm-remove"),
         Some(("remote.remove".into(), json!({"jobId":"q"})))
     );
-    p.open("provider:waiting:dequeue:q", &Value::Null, &jobs);
+    p.open("provider:waiting:dequeue:q", &hello, &jobs);
     assert!(p.action("provider.confirm").is_none());
     p.action("provider.cancel");
     assert!(p.action("provider.confirm-dequeue").is_none());
-    p.open("provider:waiting:dequeue:q", &Value::Null, &jobs);
+    p.open("provider:waiting:dequeue:q", &hello, &jobs);
     assert_eq!(
         p.action("provider.confirm-dequeue"),
         Some((
             "remote.deleteRemote".into(),
-            json!({"jobId":"q","confirmed":true})
+            json!({"jobId":"q","confirmed":true,"expectedItemKind":"webdl","expectedItemId":"","dequeueOnly":true})
         ))
     );
-    p.open("provider:waiting:dequeue:q", &Value::Null, &jobs);
+    p.open("provider:waiting:dequeue:q", &hello, &jobs);
     let mut started = jobs[0].clone();
     started["itemId"] = "active".into();
     p.reply("remote.changed", &json!({"job":started}));
     assert!(p.action("provider.confirm-dequeue").is_none());
-    p.open("provider:waiting:erase:q", &Value::Null, &[started]);
+    p.open("provider:waiting:erase:q", &hello, &[started]);
     assert!(p.action("provider.confirm-dequeue").is_none());
     assert_eq!(
-        p.action("provider.confirm-erase").unwrap().0,
-        "remote.deleteRemote"
+        p.action("provider.confirm-erase").unwrap(),
+        (
+            "remote.deleteRemote".into(),
+            json!({"jobId":"q","confirmed":true,"expectedItemKind":"webdl","expectedItemId":"active","dequeueOnly":false})
+        )
     );
+}
+
+#[test]
+fn legacy_host_cannot_delete_linked_items_or_dequeue() {
+    let mut p = Provider::default();
+    let hello = json!({"capabilities":["remote"]});
+    let jobs = [
+        json!({"provider":"torbox","kind":"torrents","id":"q","state":"waiting","stage":"queued"}),
+        json!({"provider":"torbox","kind":"torrents","id":"a","state":"waiting","itemId":"first"}),
+    ];
+    for (mode, id) in [("dequeue", "q"), ("erase", "a")] {
+        p.open(&format!("provider:waiting:{mode}:{id}"), &hello, &jobs);
+        assert!(!p.waiting.as_ref().unwrap().offers(mode));
+        assert!(p.action(&format!("provider.confirm-{mode}")).is_none());
+    }
+    p.open("torbox", &hello, &jobs);
+    allow_catalog(&mut p);
+    p.reply(
+        "remote.item.result",
+        &json!({"ok":true,"items":[item("first")]}),
+    );
+    p.action("provider.delete");
+    assert!(!p.modal());
+    assert!(p.action("provider.confirm").is_none());
+}
+
+#[test]
+fn waiting_refresh_preserves_edits_through_failure_and_limits_selected_to_explicit_ids() {
+    let mut p = Provider::default();
+    let jobs =
+        [json!({"provider":"torbox","id":"a","state":"awaitingSelection","selectedFileIds":["2"]})];
+    p.open("provider:waiting:choose:a", &Value::Null, &jobs);
+    let files = item("first")["files"].clone();
+    p.reply("remote.filesResult", &json!({"ok":true,"files":files}));
+    p.action("provider.none");
+    p.action("provider.tick:2");
+    assert_eq!(p.waiting.as_ref().unwrap().tree.chosen(), ["1"]);
+    p.action("provider.reload");
+    p.reply(
+        "remote.filesResult",
+        &json!({"ok":false,"error":"Unavailable"}),
+    );
+    p.action("provider.reload");
+    p.reply(
+        "remote.filesResult",
+        &json!({"ok":true,"files":[
+            {"fileId":"new","relativePath":"a","selectable":true},files[0],files[1]
+        ]}),
+    );
+    assert_eq!(p.waiting.as_ref().unwrap().tree.chosen(), ["1"]);
+    p.action("provider.reload");
+    p.reply("remote.filesResult", &json!({"ok":true,"files":[files[0]]}));
+    assert_eq!(
+        p.action("provider.selected").unwrap().1,
+        json!({"jobId":"a","all":false,"fileIds":["1"]})
+    );
+    p.reply(
+        "remote.actionResult",
+        &json!({"ok":false,"error":"Try again"}),
+    );
+    p.action("provider.none");
+    p.action("provider.reload");
+    p.reply("remote.filesResult", &json!({"ok":true,"files":files}));
+    assert!(p.action("provider.selected").is_none());
+    assert_eq!(p.action("provider.download").unwrap().1["all"], true);
+}
+
+#[test]
+fn selected_catalog_files_never_include_future_files() {
+    let mut p = catalog(&[]);
+    let (_, body) = p.action("provider.selected").unwrap();
+    assert_eq!(body["selection"], "chosen");
+    assert_eq!(body["fileIds"], json!(["1", "2"]));
 }
 
 #[test]
@@ -133,6 +345,7 @@ fn added_returns_to_exact_item_and_resolves_local_members() {
         None
     );
     p.open(&added.back(), &Value::Null, &[]);
+    allow_catalog(&mut p);
     p.reply(
         "remote.item.result",
         &json!({"ok":true,"items":[item("first"),item("second")]}),
@@ -204,7 +417,8 @@ fn deep_link_uses_remote_id_then_exact_kind_and_item() {
         json!({"id":"other","provider":"torbox","kind":"torrents","itemId":"wanted"}),
         json!({"id":"target","provider":"torbox","kind":"webdl","itemId":"wanted","state":"waiting"}),
     ];
-    let (command, request) = p.open("provider:target", &json!({}), &jobs).unwrap();
+    p.open("provider:target", &json!({}), &jobs);
+    let (command, request) = allow_catalog(&mut p);
     assert_eq!(command, "remote.item.get");
     assert_eq!(request["kind"], "webdl");
     p.reply(
@@ -224,9 +438,8 @@ fn deep_link_uses_remote_id_then_exact_kind_and_item() {
 fn deep_link_missing_item_never_substitutes_first_row() {
     let mut p = Provider::default();
     let job = json!({"id":"j","provider":"torbox","kind":"usenet","itemId":"wanted"});
-    let (_, request) = p
-        .open("provider:j", &json!({}), std::slice::from_ref(&job))
-        .unwrap();
+    p.open("provider:j", &json!({}), std::slice::from_ref(&job));
+    let (_, request) = allow_catalog(&mut p);
     assert_eq!(request["kind"], "usenet");
     p.reply(
         "remote.item.result",
@@ -250,6 +463,7 @@ fn deep_link_missing_job_and_pending_submission() {
     assert!(p.visible() && !p.notice.is_empty() && p.row().is_none());
     let mut job = json!({"id":"j","provider":"torbox","kind":"torrents","state":"submitting"});
     p.open("provider:j", &json!({}), std::slice::from_ref(&job));
+    allow_catalog(&mut p);
     p.reply(
         "remote.item.result",
         &json!({"ok":true,"items":[item("other"),item("later")]}),
@@ -268,6 +482,7 @@ fn targeted_lookup_beyond_first_page_preserves_catalog_offset() {
     let mut p = Provider::default();
     let job = json!({"id":"j","provider":"torbox","kind":"torrents","itemId":"late"});
     p.open("provider:j", &json!({}), &[job]);
+    allow_catalog(&mut p);
     p.reply(
         "remote.item.result",
         &json!({"ok":true,"hasMore":true,"items":[item("first")]}),
@@ -337,11 +552,7 @@ fn local_progress_only_follows_package_membership() {
 #[test]
 fn followups_use_account_and_host_folder_contract() {
     let mut p = catalog(&[]);
-    assert_eq!(p.action("provider.next").unwrap().0, "remote.account.get");
-    p.reply(
-        "remote.account.result",
-        &json!({"ok":true,"accounts":[{"provider":"torbox","hasKey":true,"plan":"Pro"}]}),
-    );
+    assert_eq!(p.account["plan"], "Pro");
     assert_eq!(
         p.action("provider.next"),
         Some(("folders.space".into(), json!({"paths":["/files"]})))
@@ -408,7 +619,8 @@ fn item(id: &str) -> Value {
 }
 fn catalog(jobs: &[Value]) -> Provider {
     let mut p = Provider::default();
-    let (k,v)=p.open("torbox",&json!({"hostKind":"linux","settings":{"defaultDownloadDirectory":"/files","defaultQueueId":4}}),jobs).unwrap();
+    p.open("torbox",&json!({"hostKind":"linux","capabilities":["remote","remoteRemovalGuard"],"settings":{"defaultDownloadDirectory":"/files","defaultQueueId":4}}),jobs);
+    let (k, v) = allow_catalog(&mut p);
     assert_eq!(k, "remote.item.get");
     assert_eq!(v["includeFiles"], true);
     p.reply(
@@ -450,7 +662,7 @@ fn existing_job_selection_and_confirmation() {
         p.action("provider.selected"),
         Some((
             "remote.select".into(),
-            json!({"jobId":"j","all":true,"fileIds":null})
+            json!({"jobId":"j","all":false,"fileIds":["1","2"]})
         ))
     );
     p.reply(
@@ -467,7 +679,7 @@ fn existing_job_selection_and_confirmation() {
         p.action("provider.confirm"),
         Some((
             "remote.deleteRemote".into(),
-            json!({"jobId":"j","confirmed":true})
+            json!({"jobId":"j","confirmed":true,"expectedItemKind":"torrents","expectedItemId":"first","dequeueOnly":false})
         ))
     );
     p.reply("remote.actionResult", &json!({"ok":true}));
@@ -490,6 +702,7 @@ fn page_offsets_count_duplicates_and_refresh_keeps_empty_choice() {
     assert_eq!(p.current().rows.len(), 3);
     assert_eq!(p.current().offset, 4);
     p.action("provider.refresh");
+    assert_eq!(allow_catalog(&mut p).1["fresh"], true);
     p.reply(
         "remote.item.result",
         &json!({"ok":true,"items":[item("third"),item("first")]}),

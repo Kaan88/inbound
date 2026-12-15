@@ -477,7 +477,7 @@ impl Sites {
         {
             self.recycle.list_focus = false;
         }
-        if self.navigation_event(cx, event) || self.preview_key(event) {
+        if self.home_event(cx, event) || self.pane_event(cx, event) || self.preview_key(event) {
             if matches!(event, Event::Key(_) | Event::Text(_)) {
                 self.recycle.list_focus = false;
             }
@@ -601,6 +601,7 @@ impl Sites {
     }
     pub fn timer<M: 'static>(&mut self, cx: &mut Cx<'_, M>, name: &str) {
         self.navigation_timer(cx, name);
+        self.home_timer(cx, name);
         for e in &mut self.fields {
             if e.bounds.w > 0. {
                 e.field.on_timer(cx, &mut e.input, e.bounds, name);

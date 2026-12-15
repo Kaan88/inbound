@@ -703,6 +703,19 @@ fn http_tabs_follow_connection_and_limit_updates() {
     ui.command("inspector.tab:1");
     canvas.capture(&mut ui, "main-http--connections-8");
     let connections = canvas.inspector_body();
+    let docked = canvas.bitmap.pixels.clone();
+    ui.command("inspector.popout");
+    canvas.draw(&mut ui);
+    assert!(
+        docked != canvas.bitmap.pixels,
+        "expanded connection view did not open"
+    );
+    ui.command("inspector.popout");
+    canvas.draw(&mut ui);
+    assert!(
+        docked == canvas.bitmap.pixels,
+        "restoring the dock lost connection state"
+    );
     ui.broadcast("job.connectionsResult", json!([]));
     ui.broadcast("job.segmentsResult", json!([]));
     canvas.draw(&mut ui);
@@ -1123,7 +1136,7 @@ fn information_dialogs_and_host_refreshes() {
     ui.command("info.close");
     canvas.draw(&mut ui);
     ui.command("whats-new");
-    ui.broadcast("changelog.result", changelog());
+    assert!(ui.preview_release("0.9.3", changelog()));
     canvas.capture_dialog(&mut ui, "whats-new");
     let collapsed = canvas.dialog_content();
     ui.command("info.elsewhere");

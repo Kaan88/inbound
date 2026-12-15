@@ -27,9 +27,76 @@ enum Step {
     Restarting,
 }
 
+/// Latest Host observation, independent of our request/reply state.
+#[derive(Default)]
+struct Progress {
+    stage: String,
+    version: String,
+    received: u64,
+    total: u64,
+    error: String,
+}
+
+impl Progress {
+    fn from_host(v: &Value) -> Self {
+        Self {
+            stage: text(v, "stage").to_ascii_lowercase(),
+            version: display(text(v, "version")),
+            received: v["receivedBytes"].as_u64().unwrap_or_default(),
+            total: v["totalBytes"].as_u64().unwrap_or_default(),
+            error: text(v, "error").into(),
+        }
+    }
+
+    fn message(&self) -> (&'static str, String, &str) {
+        let name = if self.version.is_empty() {
+            "Inbound".into()
+        } else {
+            format!("Inbound {}", self.version)
+        };
+        match self.stage.as_str() {
+            "checking" => (
+                "Checking for updates",
+                "Contacting the update service…".into(),
+                "",
+            ),
+            "downloading" => ("Downloading the update", format!("Downloading {name}…"), ""),
+            "verifying" => (
+                "Verifying the update",
+                format!("Checking the signature and file hash for {name}…"),
+                "",
+            ),
+            "staging" => (
+                "Preparing the update",
+                format!("Extracting the update package for {name}…"),
+                "",
+            ),
+            "installing" => (
+                "Installing the update",
+                format!("Installing {name}…"),
+                "Inbound will restart to finish installation.",
+            ),
+            "failed" => (
+                "Update failed",
+                format!("{name} couldn't be updated."),
+                &self.error,
+            ),
+            "postponed" => (
+                "Update postponed",
+                format!("The update for {name} can be tried again later."),
+                &self.error,
+            ),
+            "uptodate" => ("You're up to date", "No update is available.".into(), ""),
+            _ => ("Update progress", "Waiting for update status…".into(), ""),
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Updates {
     shown: bool,
+    observing: bool,
+    host_progress: Progress,
     step: Step,
     installed: String,
     latest: String,
@@ -100,6 +167,15 @@ fn running(job: &Value) -> bool {
     )
 }
 
+fn animation_phase(start: Option<Instant>, reduced: bool) -> f32 {
+    if reduced {
+        // Fixed arc and centered indeterminate segment.
+        0.25
+    } else {
+        start.map_or(0., |start| start.elapsed().as_secs_f32().fract())
+    }
+}
+
 impl Updates {
     pub fn visible(&self) -> bool {
         self.shown
@@ -107,10 +183,13 @@ impl Updates {
     pub fn badge(&self) -> &str {
         &self.badge
     }
+    pub(crate) fn has_newer(&self) -> bool {
+        !self.installed.is_empty() && version(&self.latest) > version(&self.installed)
+    }
 
     fn refresh_badge(&mut self) {
         self.badge = self.installed.clone();
-        if !self.installed.is_empty() && version(&self.latest) > version(&self.installed) {
+        if self.has_newer() {
             self.badge
                 .push_str(&format!(" → {}", display(&self.latest)));
         } else if !self.installed.is_empty() && version(&self.latest).is_some() {
@@ -147,8 +226,9 @@ impl Updates {
         ("update.check".into(), json!({}))
     }
 
-    pub fn open(&mut self, hello: &Value) -> Option<Request> {
+    fn show(&mut self, hello: &Value) -> bool {
         self.shown = true;
+        self.observing = false;
         if hello["hostKind"] != "windows"
             || !hello["capabilities"]
                 .as_array()
@@ -156,10 +236,27 @@ impl Updates {
         {
             self.enter(Step::Unavailable);
             self.detail = "Check for updates from this PC's Windows Host.".into();
-            return None;
+            return false;
         }
         self.installed = display(text(hello, "hostVersion"));
         self.refresh_badge();
+        true
+    }
+
+    /// `--page update-progress` attaches even before the first progress push.
+    /// Keep any in-flight manual operation separate, including its reply guards.
+    pub fn open_progress(&mut self, hello: &Value) {
+        if self.show(hello) {
+            self.observing = true;
+            self.scroll = 0.;
+            self.animation = Some(Instant::now());
+        }
+    }
+
+    pub fn open(&mut self, hello: &Value) -> Option<Request> {
+        if !self.show(hello) {
+            return None;
+        }
         if matches!(
             self.step,
             Step::Checking | Step::Downloading | Step::Installing | Step::Restarting
@@ -171,7 +268,10 @@ impl Updates {
 
     /// Teardown without IPC. Route user Escape and the title close through action.
     pub fn close(&mut self) {
-        if self.step != Step::Installing {
+        if self.observing {
+            self.observing = false;
+            self.shown = false;
+        } else if self.step != Step::Installing {
             self.shown = false;
             if !matches!(self.step, Step::Downloading | Step::Checking) {
                 self.enter(Step::Idle);
@@ -184,19 +284,23 @@ impl Updates {
     }
 
     fn installable(&self) -> bool {
-        self.step == Step::Ready || self.step == Step::InstallFailed && self.retry
+        !self.observing
+            && (self.step == Step::Ready || self.step == Step::InstallFailed && self.retry)
     }
 
     pub fn action(&mut self, id: &str) -> Option<Request> {
-        if !self.shown || self.step == Step::Installing {
+        if !self.shown || !self.observing && self.step == Step::Installing {
             return None;
         }
         match id {
             "update.close" | "update.cancel" | "update.later" => {
-                let defer = matches!(self.step, Step::Available | Step::Ready);
+                let defer = !self.observing && matches!(self.step, Step::Available | Step::Ready);
                 self.close();
                 return defer.then(|| ("update.defer".into(), json!({"version":self.version})));
             }
+            "update.up" => self.scroll = (self.scroll - 64.).max(0.),
+            "update.down" => self.scroll += 64.,
+            _ if self.observing => return None,
             "update.check" if self.step == Step::CheckFailed && self.retry => {
                 return Some(self.check());
             }
@@ -239,8 +343,6 @@ impl Updates {
                     }
                 }
             }
-            "update.up" => self.scroll = (self.scroll - 64.).max(0.),
-            "update.down" => self.scroll += 64.,
             _ => {}
         }
         None
@@ -353,6 +455,8 @@ impl Updates {
                 }
             }
             "disconnected" => {
+                self.host_progress = Progress::default();
+                self.observing = false;
                 self.badge.clear();
                 self.providers.clear();
                 if self.shown {
@@ -435,6 +539,8 @@ impl Updates {
     }
 
     fn progress(&mut self, v: &Value) {
+        // A snapshot with no progress also supersedes any earlier observation.
+        self.host_progress = Progress::from_host(v);
         if self.step != Step::Downloading
             || v["version"].is_string() && version(text(v, "version")) != version(&self.version)
         {
@@ -560,6 +666,9 @@ fn wrap(p: &mut Painter<'_>, label: &str, size: f32, width: f32) -> Vec<String> 
 
 impl Updates {
     fn message(&self) -> (&'static str, String, &str) {
+        if self.observing {
+            return self.host_progress.message();
+        }
         let name = format!("Inbound {}", display(&self.version));
         match self.step {
             Step::Checking => (
@@ -678,12 +787,23 @@ impl Updates {
         let mut boxes = vec![];
         let mut y = 16.;
         let (title, msg, hint) = self.message();
-        let spin = matches!(self.step, Step::Checking | Step::Installing);
-        let failed = matches!(
-            self.step,
-            Step::CheckFailed | Step::DownloadFailed | Step::InstallFailed
-        );
-        let result = failed || self.step == Step::Current;
+        let stage = self.host_progress.stage.as_str();
+        let locked = !self.observing && self.step == Step::Installing;
+        let spin = !self.observing && matches!(self.step, Step::Checking | Step::Installing);
+        let failed = if self.observing {
+            stage == "failed"
+        } else {
+            matches!(
+                self.step,
+                Step::CheckFailed | Step::DownloadFailed | Step::InstallFailed
+            )
+        };
+        let result = failed
+            || if self.observing {
+                stage == "uptodate"
+            } else {
+                self.step == Step::Current
+            };
         let x = if spin {
             40.
         } else if result {
@@ -721,15 +841,30 @@ impl Updates {
             });
         }
         y += height + 12.;
-        let progress = matches!(self.step, Step::Downloading | Step::Restarting).then_some(y + 2.);
+        let (show_bar, download, received, total) = if self.observing {
+            (
+                !matches!(stage, "failed" | "postponed" | "uptodate"),
+                stage == "downloading",
+                self.host_progress.received,
+                self.host_progress.total,
+            )
+        } else {
+            (
+                matches!(self.step, Step::Downloading | Step::Restarting),
+                self.step == Step::Downloading && !self.verifying,
+                self.received,
+                self.total,
+            )
+        };
+        let progress = show_bar.then_some(y + 2.);
         if progress.is_some() {
             y += 22.;
-            if self.step == Step::Downloading && !self.verifying {
-                let label = format!(
-                    "{} of {}",
-                    bytes(self.received.min(self.total)),
-                    bytes(self.total)
-                );
+            if download {
+                let label = if total == 0 {
+                    bytes(received)
+                } else {
+                    format!("{} of {}", bytes(received.min(total)), bytes(total))
+                };
                 rows.push(Line {
                     x: 0.,
                     y: y + 8.,
@@ -791,7 +926,7 @@ impl Updates {
             y += 12.;
         }
         let mut link = None;
-        if self.has_notes_link() {
+        if !self.observing && self.has_notes_link() {
             let (here, also) = self.notes();
             if !here.is_empty() {
                 let start = y;
@@ -863,11 +998,7 @@ impl Updates {
             }
         }
         let body_height = y + 4.;
-        let footer_height = if self.step == Step::Installing {
-            0.
-        } else {
-            56.
-        };
+        let footer_height = if locked { 0. } else { 56. };
         let h = (56. + body_height + footer_height).min(bounds.h * 0.92);
         let r = Rect::new(
             bounds.x + (bounds.w - w) / 2.,
@@ -886,7 +1017,7 @@ impl Updates {
         p.frame(r, 10., popup, edge);
         p.text(Semibold, 16., left, r.y + 28., title, ink, inner - 36.);
         p.fill(Rect::new(r.x + 1., r.y + 55., w - 2., 1.), line);
-        if self.step != Step::Installing {
+        if !locked {
             let close = Rect::new(right - 30., r.y + 15., 30., 26.);
             p.text_center(Ui, 14., close, "×", ink);
             hit(close, "update.close");
@@ -900,9 +1031,7 @@ impl Updates {
                 p.rbox(area, 6., bg);
             }
         }
-        let phase = self
-            .animation
-            .map_or(0., |start| start.elapsed().as_secs_f32().fract());
+        let phase = animation_phase(self.animation, mdshared_ui::platform::motion_reduced());
         if spin {
             let angle = (phase - 0.375) * std::f32::consts::TAU;
             p.ring(left + 14., origin + 30., 12.5, 3., line, 1.);
@@ -920,12 +1049,11 @@ impl Updates {
         if let Some(top) = progress {
             let track = Rect::new(left, origin + top, inner, 8.);
             p.rbox(track, 3., line);
-            let (offset, fraction) =
-                if self.verifying || self.step == Step::Restarting || self.total == 0 {
-                    (0.7 * (1. - (phase * 2. - 1.).abs()), 0.3)
-                } else {
-                    (0., (self.received as f32 / self.total as f32).min(1.))
-                };
+            let (offset, fraction) = if !download || total == 0 {
+                (0.7 * (1. - (phase * 2. - 1.).abs()), 0.3)
+            } else {
+                (0., (received as f32 / total as f32).min(1.))
+            };
             p.rbox(
                 Rect::new(left + inner * offset, track.y, inner * fraction, 8.),
                 3.,
@@ -979,7 +1107,7 @@ impl Updates {
                 }
             }
         }
-        if self.step == Step::Installing {
+        if locked {
             return;
         }
         let footer = Rect::new(r.x + 1., view.bottom(), w - 2., 55.);
@@ -1014,6 +1142,10 @@ impl Updates {
             );
             hit(area, id);
         };
+        if self.observing {
+            button("Close", "update.close", false, true);
+            return;
+        }
         match self.step {
             Step::Checking | Step::Downloading => button("Cancel", "update.cancel", false, true),
             Step::Available => {
@@ -1099,6 +1231,103 @@ mod tests {
         );
         assert_eq!(u.step, Step::Ready);
         u
+    }
+
+    #[test]
+    fn reduced_motion_freezes_both_indicators_regardless_of_start_time() {
+        let now = Instant::now();
+        let earlier = now - std::time::Duration::from_millis(500);
+        assert_eq!(animation_phase(Some(now), true), 0.25);
+        assert_eq!(animation_phase(Some(earlier), true), 0.25);
+    }
+
+    #[test]
+    fn progress_attaches_to_snapshot_and_follows_host_without_requests() {
+        let mut u = Updates::default();
+        u.reply(
+            "jobs.snapshot",
+            &json!({"updateProgress":{
+                "stage":"downloading","version":"v0.9.4","receivedBytes":512,"totalBytes":1024
+            }}),
+        );
+        assert!(!u.visible());
+        u.open_progress(&hello());
+        assert!(u.visible());
+        assert_eq!(u.message().1, "Downloading Inbound 0.9.4…");
+        assert_eq!(
+            (u.host_progress.received, u.host_progress.total),
+            (512, 1024)
+        );
+        for (stage, title) in [
+            ("checking", "Checking for updates"),
+            ("verifying", "Verifying the update"),
+            ("staging", "Preparing the update"),
+            ("installing", "Installing the update"),
+            ("postponed", "Update postponed"),
+            ("failed", "Update failed"),
+            ("upToDate", "You're up to date"),
+        ] {
+            u.reply(
+                "update.progress",
+                &json!({"stage":stage,"error":"Host detail"}),
+            );
+            assert_eq!(u.message().0, title);
+            if matches!(stage, "failed" | "postponed") {
+                assert_eq!(u.message().2, "Host detail");
+            }
+            assert_eq!(u.step, Step::Idle);
+            for action in [
+                "update.check",
+                "update.download",
+                "update.install",
+                "update.installAnyway",
+            ] {
+                assert!(u.action(action).is_none());
+            }
+        }
+        assert!(u.action("update.close").is_none());
+        assert!(!u.visible());
+    }
+
+    #[test]
+    fn hidden_progress_is_replaced_by_snapshot_and_cleared_on_disconnect() {
+        let mut u = Updates::default();
+        u.reply("update.progress", &json!({"stage":"installing"}));
+        assert!(!u.visible());
+        u.open_progress(&hello());
+        assert_eq!(u.message().0, "Installing the update");
+        u.reply("jobs.snapshot", &json!({}));
+        assert_eq!(u.message().1, "Waiting for update status…");
+        u.reply("update.progress", &json!({"stage":"staging"}));
+        u.reply("disconnected", &Value::Null);
+        u.open_progress(&hello());
+        assert_eq!(u.message().1, "Waiting for update status…");
+        u.close();
+        assert_eq!(u.open(&hello()).unwrap().0, "update.check");
+    }
+
+    #[test]
+    fn observer_cannot_use_manual_download_authority_or_defer() {
+        let mut u = offer();
+        u.action("update.download");
+        u.close();
+        u.open_progress(&hello());
+        u.reply(
+            "update.progress",
+            &json!({"stage":"installing","version":"0.9.4"}),
+        );
+        assert_eq!(u.step, Step::Downloading);
+        u.reply(
+            "update.downloadResult",
+            &json!({"ok":true,"size":1048576,"sha256":"ab".repeat(32)}),
+        );
+        assert_eq!(u.step, Step::Ready);
+        assert!(!u.installable());
+        assert_eq!(u.message().0, "Installing the update");
+        assert!(u.action("update.install").is_none());
+        assert!(u.action("update.later").is_none());
+        assert!(!u.visible());
+        assert!(u.action("update.install").is_none());
     }
 
     #[test]

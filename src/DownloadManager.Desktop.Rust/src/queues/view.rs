@@ -301,7 +301,7 @@ impl Queues {
         let content = if self.discard {
             ui.label(
                 area_row(area, 6.),
-                "Changes made here aren’t saved yet. Apply saves them.",
+                "Discard unsaved changes? Cancel to keep editing.",
                 false,
             );
             44.
@@ -674,7 +674,7 @@ impl Queues {
             ui.label(area_row(a, 0.), "Downloads in this queue", true);
             ui.paragraph(area_row(a,34.),"All downloads in this queue, also finished and failed ones. Set the order of waiting downloads with the same priority, or move a download to another queue. Running downloads go on. Apply saves the changes.",false)+11.
         } else {
-            ui.paragraph(a,"Choose the order of waiting downloads within the same priority. Transfers already running continue. Status is shown as of opening this window.",false)+12.
+            ui.paragraph(a,"Choose the order of waiting downloads within the same priority. Transfers already running continue. If downloads join or leave, reopen to reorder.",false)+12.
         };
         let header = if scheduler { 0. } else { 28. };
         let card = Rect::new(a.x, top, a.w, 3. + header + files.len().max(1) as f32 * h);

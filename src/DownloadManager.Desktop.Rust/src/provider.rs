@@ -2,12 +2,13 @@
 mod local;
 #[cfg(test)]
 mod tests;
-mod tree;
+pub(crate) mod tree;
 mod view;
 mod waiting;
 use mdshared_ui::{
     gfx::Rect,
     host::{Cx, Event},
+    keys::{KeyName, Mods},
     textfield::{FieldArea, FieldInput, FieldOutcome, TextField},
 };
 use serde_json::{Value, json};
@@ -104,6 +105,25 @@ fn list<'a>(v: &'a Value, k: &str) -> &'a [Value] {
 }
 fn torbox(v: &Value) -> bool {
     text(v, "provider").eq_ignore_ascii_case("torbox")
+}
+fn valid_delete(job: &Value, dequeue: bool) -> bool {
+    !text(job, "id").is_empty()
+        && KINDS.contains(&text(job, "kind"))
+        && if dequeue {
+            job["itemId"].is_null() || job["itemId"] == ""
+        } else {
+            !text(job, "itemId").trim().is_empty()
+        }
+}
+fn guarded_delete(job: &Value, dequeue: bool) -> Option<Value> {
+    let id = text(job, "id");
+    let kind = text(job, "kind");
+    let item = text(job, "itemId");
+    if !valid_delete(job, dequeue) {
+        return None;
+    }
+    Some(json!({"jobId":id,"confirmed":true,"expectedItemId":item,
+        "expectedItemKind":kind,"dequeueOnly":dequeue}))
 }
 fn failed(item: &Value) -> bool {
     item["stage"] == "failed" || !text(item, "error").trim().is_empty()
@@ -218,6 +238,7 @@ pub struct Provider {
     pub table: crate::list::ProviderLayout,
     columns: bool,
     header: Option<Rect>,
+    header_focus: Option<usize>,
     grips: Vec<(Rect, usize)>,
     resizing: Option<(usize, f32, f32)>,
     tree_rect: Option<Rect>,
@@ -246,9 +267,12 @@ pub struct Provider {
     server: bool,
     linux: bool,
     account: Value,
-    need_account: bool,
+    after_account: bool,
+    fresh: bool,
+    watch: waiting::Watch,
     need_space: bool,
     unsupported: bool,
+    removal_guard: bool,
 }
 impl Provider {
     pub fn visible(&self) -> bool {
@@ -303,6 +327,9 @@ impl Provider {
             .collect();
         self.unsupported = hello["capabilities"].is_array()
             && !list(hello, "capabilities").iter().any(|c| c == "remote");
+        self.removal_guard = list(hello, "capabilities")
+            .iter()
+            .any(|c| c == "remoteRemovalGuard");
         if self.unsupported {
             self.notice = "This Host does not offer TorBox.".into();
             self.host_note = self.notice.clone();
@@ -313,7 +340,7 @@ impl Provider {
             return self.open_waiting(spec);
         }
         if self.hosters {
-            return self.request("remote.hosters", json!({}));
+            return self.read_account(false);
         }
         if let Some((kind, item)) = target
             .and_then(|s| s.strip_prefix("item:"))
@@ -335,8 +362,67 @@ impl Provider {
             self.tab = tab;
             self.pages[tab].target = Some(id.to_owned());
         }
-        self.need_account = true;
-        self.load(false, false)
+        self.read_account(false)
+    }
+    fn read_account(&mut self, fresh: bool) -> Request {
+        self.after_account = false;
+        self.fresh = fresh;
+        self.request(
+            "remote.account.get",
+            json!({"provider":"torbox","refresh":false}),
+        )
+    }
+    fn capable(&self, capability: &str) -> bool {
+        self.account["hasKey"] == true
+            && self.account["keyUnreadable"] != true
+            && list(&self.account, "capabilities").iter().any(|c| {
+                c.as_str()
+                    .is_some_and(|s| s.eq_ignore_ascii_case(capability))
+            })
+    }
+    fn available(&self, tab: usize) -> bool {
+        self.capable("catalog")
+            && list(&self.account, "itemKinds")
+                .iter()
+                .any(|k| k == KINDS[tab])
+    }
+    fn apply_account(&mut self, body: &Value) {
+        self.account = list(body, "accounts")
+            .iter()
+            .find(|a| torbox(a))
+            .cloned()
+            .unwrap_or_default();
+        for i in 0..KINDS.len() {
+            if !self.available(i) {
+                let target = self.pages[i].target.take();
+                self.pages[i] = Page {
+                    target,
+                    ..Default::default()
+                };
+            }
+        }
+        let problem = if self.account["hasKey"] != true || self.account["keyUnreadable"] == true {
+            "No usable TorBox API key. Add one in Options → TorBox account."
+        } else if self.hosters {
+            if self.capable("hosterList") {
+                self.after_account = true;
+                return;
+            }
+            "This account does not offer a host list."
+        } else if self.available(self.tab) {
+            self.after_account = true;
+            return;
+        } else if self.current().target.is_some() {
+            "This category is unavailable for this account. Choose another category."
+        } else if let Some(tab) = (0..KINDS.len()).find(|&i| self.available(i)) {
+            self.tab = tab;
+            self.after_account = true;
+            return;
+        } else {
+            "This account does not offer a supported catalog."
+        };
+        self.notice = problem.into();
+        self.host_note = problem.into();
     }
     fn settings(&mut self, s: &Value) {
         self.local.groups(&s["downloadGroups"]);
@@ -365,6 +451,9 @@ impl Provider {
         Some((kind.to_owned(), body))
     }
     fn load(&mut self, more: bool, fresh: bool) -> Request {
+        if !self.available(self.tab) {
+            return None;
+        }
         self.notice.clear();
         self.looking_up = false;
         self.pages[self.tab].lookup = false;
@@ -494,13 +583,21 @@ impl Provider {
         }
         self.need_space = true;
     }
+    fn can_delete(&self) -> bool {
+        self.row().is_some_and(|row| {
+            self.job(&row.item)
+                .is_none_or(|job| self.removal_guard && valid_delete(job, false))
+        })
+    }
     fn delete_target(&self) -> Option<Value> {
         let row = self.row()?;
-        Some(if let Some(job) = self.job(&row.item) {
-            json!({"jobId":job["id"],"confirmed":true})
-        } else {
-            json!({"provider":"torbox","kind":KINDS[self.tab],"itemId":row.id(),"confirmed":true})
-        })
+        if let Some(job) = self.job(&row.item) {
+            if !self.removal_guard {
+                return None;
+            }
+            return guarded_delete(job, false);
+        }
+        Some(json!({"provider":"torbox","kind":KINDS[self.tab],"itemId":row.id(),"confirmed":true}))
     }
     fn download(&mut self, all: bool) -> Request {
         let row = self.row()?;
@@ -511,7 +608,6 @@ impl Provider {
         if !all && chosen.is_empty() {
             return None;
         }
-        let all = all || chosen.len() == row.tree.selectable;
         let ids = (!all).then_some(chosen);
         let count = if all {
             row.tree.selectable
@@ -619,7 +715,16 @@ impl Provider {
             return None;
         }
         if id == "next" {
-            if !self.pending.is_empty() || self.hosters || self.menu.is_some() {
+            if !self.pending.is_empty() || self.menu.is_some() {
+                return None;
+            }
+            if std::mem::take(&mut self.after_account) {
+                if self.hosters && self.capable("hosterList") {
+                    return self.request("remote.hosters", json!({}));
+                }
+                return self.load(false, self.fresh);
+            }
+            if self.hosters || !self.available(self.tab) {
                 return None;
             }
             // A full first page may not contain the requested item. Fetch it
@@ -634,13 +739,6 @@ impl Provider {
                     json!({"provider":"torbox","kind":KINDS[self.tab],"itemId":id}),
                 );
             }
-            if self.need_account {
-                self.need_account = false;
-                return self.request(
-                    "remote.account.get",
-                    json!({"provider":"torbox","refresh":false}),
-                );
-            }
             if self.need_space
                 && self
                     .space
@@ -652,6 +750,7 @@ impl Provider {
             return None;
         }
         self.focus = None;
+        self.header_focus = None;
         self.menu = None;
         if self.hosters {
             match cmd {
@@ -661,6 +760,9 @@ impl Provider {
                     self.hosts_scroll = 0.
                 }
                 "reload" if self.pending.is_empty() => {
+                    if !self.capable("hosterList") {
+                        return self.read_account(false);
+                    }
                     return self.request("remote.hosters", json!({}));
                 }
                 _ => {}
@@ -692,17 +794,14 @@ impl Provider {
             }
             "query" => self.focus = Some(QUERY),
             "destination" if self.locked().is_none() => self.focus = Some(DEST),
-            "hosters" => {
+            "hosters" if self.capable("hosterList") => {
                 self.hosters = true;
                 return self.request("remote.hosters", json!({}));
             }
-            "refresh" => {
-                self.need_account = true;
-                return self.load(false, true);
-            }
+            "refresh" => return self.read_account(true),
             "more" if self.current().more => return self.load(true, false),
             "tab" => {
-                self.tab = index().filter(|i| *i < 3)?;
+                self.tab = index().filter(|i| *i < KINDS.len() && self.available(*i))?;
                 self.notice.clear();
                 self.reconcile();
                 if !self.current().loaded {
@@ -717,6 +816,7 @@ impl Provider {
             "columns" => self.columns = true,
             "sort" => {
                 let col = index().filter(|i| self.table.visible(*i))?;
+                self.header_focus = Some(col);
                 self.table.sort = Some((col, self.table.sort == Some((col, false))));
                 self.pages[self.tab].scroll = 0.
             }
@@ -893,6 +993,9 @@ impl Provider {
             return;
         }
         if body["ok"] != true {
+            if kind == "remote.account.get" {
+                self.apply_account(&Value::Null);
+            }
             self.adding = None;
             self.looking_up = false;
             if body["cancelled"] == true {
@@ -902,7 +1005,7 @@ impl Provider {
                 .as_str()
                 .or(body["message"].as_str())
                 .unwrap_or("No confirmation from the Host. Check the list before trying again.");
-            if kind == "remote.hosters" {
+            if self.hosters {
                 self.host_note = err.into()
             } else {
                 self.notice = err.into()
@@ -911,18 +1014,7 @@ impl Provider {
         }
         match kind {
             "remote.item.get" => self.apply_page(body),
-            "remote.account.get" => {
-                self.account = list(body, "accounts")
-                    .iter()
-                    .find(|a| torbox(a))
-                    .cloned()
-                    .unwrap_or_default();
-                if self.account["hasKey"] != true || self.account["keyUnreadable"] == true {
-                    self.pages = Default::default();
-                    self.notice =
-                        "No usable TorBox API key. Add one in Options → TorBox account.".into()
-                }
-            }
+            "remote.account.get" => self.apply_account(body),
             "remote.hosters" => {
                 self.hosts = list(body, "hosters").to_vec();
                 self.host_note = format!("{}  {}", text(body, "problem"), text(body, "fetchedAt"));
@@ -1001,9 +1093,73 @@ impl Provider {
         };
         *offset = (*offset + dy).max(0.);
     }
+    fn header_key(&mut self, key: KeyName, mods: Mods, repeat: bool) -> bool {
+        use KeyName::*;
+        let Some(header) = self.header else {
+            return false;
+        };
+        if self.modal() || self.unsupported || !self.pending.is_empty() {
+            return false;
+        }
+        if mods.ctrl || mods.alt {
+            return key == Delete && self.header_focus.is_some();
+        }
+        // The responsive layout can omit additional columns at narrow widths.
+        let widths = self.table.widths(header.w);
+        let mut visible = (0..widths.len()).filter(|&i| widths[i] > 0.);
+        let Some(col) = self.header_focus else {
+            if !matches!(key, Tab | F(6)) {
+                return false;
+            }
+            self.header_focus = if mods.shift {
+                visible.next_back()
+            } else {
+                visible.next()
+            };
+            self.focus = None;
+            return true;
+        };
+        match key {
+            Escape | F(6) | Down => self.header_focus = None,
+            Left | Right if mods.shift => {
+                self.table
+                    .resize(col, header.w, if key == Left { -10. } else { 10. });
+            }
+            Home if mods.shift => self.table.reset_column(col),
+            F(10) if mods.shift => self.columns = true,
+            Home => self.header_focus = visible.next(),
+            End => self.header_focus = visible.next_back(),
+            Tab | Left | Right => {
+                let back = key == Left || (key == Tab && mods.shift);
+                let next = if back {
+                    visible.rfind(|&i| i < col)
+                } else {
+                    visible.find(|&i| i > col)
+                };
+                if next.is_some() || key == Tab {
+                    self.header_focus = next;
+                }
+            }
+            Enter | Space if !repeat => {
+                self.action(&format!("provider.sort:{col}"));
+            }
+            Delete | Enter | Space => {}
+            _ => return false,
+        }
+        true
+    }
     fn header_input(&mut self, event: &Event) -> bool {
         use mdshared_ui::host::Button;
+        if matches!(event, Event::Press { .. }) && !self.modal() {
+            self.header_focus = None;
+        }
         match *event {
+            Event::Key(ref k) => {
+                return k
+                    .name
+                    .clone()
+                    .is_some_and(|key| self.header_key(key, k.mods, k.repeat));
+            }
             Event::Press {
                 x,
                 y,
@@ -1021,6 +1177,8 @@ impl Provider {
                 if button == Button::Left
                     && let Some(&(_, col)) = self.grips.iter().find(|(r, _)| r.contains(x, y))
                 {
+                    self.focus = None;
+                    self.header_focus = Some(col);
                     if clicks == 2 {
                         self.table.reset_column(col)
                     } else if let Some(header) = self.header {
@@ -1132,5 +1290,73 @@ impl Provider {
             }
         }
         false
+    }
+}
+
+#[cfg(test)]
+mod header_tests {
+    use super::*;
+    use KeyName::*;
+
+    fn page(width: f32) -> Provider {
+        Provider {
+            page: true,
+            header: Some(Rect::new(0., 0., width, 29.)),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn resize_reset_and_sort_keep_selected_item_and_file_choices() {
+        let mut p = page(900.);
+        p.apply_page(&json!({"items":[
+            {"provider":"torbox","kind":"torrents","itemId":"a","size":20},
+            {"provider":"torbox","kind":"torrents","itemId":"b","size":10,
+             "files":[{"fileId":"1","relativePath":"a.zip","selectable":true}]}
+        ]}));
+        p.action("provider.row:1");
+        p.action("provider.all");
+        assert_eq!(p.row().unwrap().tree.chosen(), ["1"]);
+        p.table.toggle(1);
+        let plain = Mods::default();
+        let shift = Mods {
+            shift: true,
+            ..plain
+        };
+        assert!(p.header_key(Tab, plain, false));
+        assert!(p.header_key(Right, plain, false));
+        assert_eq!(p.header_focus, Some(2));
+        assert!(p.header_key(Tab, plain, false));
+        let original = p.table.layout();
+        assert!(p.header_key(Right, shift, false));
+        assert_eq!(p.table.widths(900.)[3], 84.);
+        assert!(p.header_key(Left, shift, true));
+        assert_eq!(p.table.widths(900.)[3], 74.);
+        assert!(p.header_key(Home, shift, false));
+        assert_eq!(p.table.layout(), original);
+        assert!(p.header_key(Enter, plain, false));
+        assert!(p.header_key(Enter, plain, true));
+        assert_eq!(p.visible_rows(), [1, 0]);
+        assert!(p.header_key(Delete, shift, false));
+        assert!(p.confirm.is_none() && p.pending.is_empty());
+        assert_eq!(p.row().unwrap().id(), "b");
+        assert_eq!(p.row().unwrap().tree.chosen(), ["1"]);
+    }
+
+    #[test]
+    fn reverse_tab_skips_collapsed_headers_and_modal_owns_keys() {
+        let mut p = page(300.);
+        let shift = Mods {
+            shift: true,
+            ..Default::default()
+        };
+        assert!(p.header_key(Tab, shift, false));
+        assert_eq!(p.header_focus, Some(2));
+        assert!(p.header_key(F(10), shift, false));
+        assert!(p.columns);
+        assert!(!p.header_key(Right, shift, false));
+        p.action("provider.cancel");
+        assert!(p.header_key(Escape, Mods::default(), false));
+        assert!(p.header_focus.is_none() && p.visible());
     }
 }

@@ -21,6 +21,8 @@ mod device_read;
 mod device_write;
 mod drops;
 mod form;
+mod gestures;
+mod home;
 mod local_navigation;
 mod mutation;
 mod recycle;
@@ -145,6 +147,10 @@ fn name(v: &Value) -> &str {
 fn folder(v: &Value) -> bool {
     v["isFolder"] == true
 }
+fn valid_revision(site: &Value) -> bool {
+    let revision = text(site, "revision");
+    revision.len() == 32 && revision.bytes().all(|b| b.is_ascii_hexdigit())
+}
 fn complete_count(request: &Value, result: &Value) -> bool {
     let items = rows(request, "items");
     let folders = items.iter().filter(|v| folder(v)).count() as u64;
@@ -182,6 +188,7 @@ fn endpoint(v: &Value) -> String {
 fn identity(v: &Value) -> Value {
     json!([
         v["id"],
+        v["revision"],
         v["kind"],
         v["host"],
         v["port"],
@@ -322,6 +329,8 @@ struct Editor {
 }
 #[derive(Default)]
 pub struct Sites {
+    home: home::Home,
+    gestures: gestures::Gestures,
     device: Option<device::Transfer>,
     recycle: recycle::Recycle,
     activity: activity::Activity,
@@ -344,11 +353,15 @@ pub struct Sites {
     local_rx: Option<mpsc::Receiver<Result<Pane, String>>>,
     transfers: Vec<Value>,
     expanded: bool,
+    pub(crate) transfer_height: Option<f32>,
+    transfer_split: Option<(Rect, mdshared_ui::splitter::Splitter)>,
     detail: String,
     files: Vec<Value>,
+    file_limit: usize,
     transfer_scroll: usize,
     home_scroll: usize,
     pending: Option<Command>,
+    count_id: Option<String>,
     queue: VecDeque<Command>,
     notice: String,
     dialog: Dialog,
@@ -378,7 +391,7 @@ impl Sites {
     }
     pub(crate) fn rail_key(&self) -> Option<String> {
         self.visible.then(|| {
-            if self.id().is_empty() {
+            if self.id().is_empty() || self.home.reviewing {
                 "sites-home".into()
             } else {
                 format!("remote:{}", self.id())
@@ -455,6 +468,10 @@ impl Sites {
         has(&self.hello, "sites") && self.status["enabled"] != false
     }
     fn reset_dialog(&mut self) {
+        if self.pending_count().is_some() {
+            self.pending = None;
+        }
+        self.count_id = None;
         self.device = None;
         self.cancel_recycle_review();
         self.oauth = Default::default();
@@ -490,10 +507,19 @@ impl Sites {
         self.page = 0;
         self.last_page = usize::MAX;
     }
-    fn push(&mut self, k: &str, b: Value) {
+    fn push(&mut self, k: &str, mut b: Value) {
+        // Setup has just checked the entire reviewed identity (including revision)
+        // against the idle address. Freeze it now, never at queue drain time.
+        if k == "sites.close"
+            && self.dialog == Dialog::Address
+            && let Some(site) = self.sites.iter().find(|s| s["id"] == b["id"])
+        {
+            b["expectedRevision"] = site["revision"].clone();
+        }
         self.queue.push_back((k.into(), b))
     }
     pub fn next_command(&mut self) -> Option<Command> {
+        self.finish_home_review();
         if self.pending.is_some() || !has(&self.hello, "sites") {
             return None;
         }
@@ -504,10 +530,16 @@ impl Sites {
         if !self.enabled()
             && !matches!(
                 k.as_str(),
-                "sites.get" | "sites.setEnabled" | "sites.rclone.install"
+                "sites.get" | "sites.setEnabled" | "sites.rclone.install" | "sites.device.close"
             )
         {
             self.queue.clear();
+            return None;
+        }
+        if !self.review_current(&k, &b) {
+            self.queue.clear();
+            self.reset_dialog();
+            self.notice = "Refresh the remote or update the Host before trying again.".into();
             return None;
         }
         // Never retain the secret-bearing wire payload as correlation state.
@@ -521,6 +553,16 @@ impl Sites {
             _ => b.clone(),
         };
         self.pending = Some((k.clone(), safe));
+        if k == "sites.count" {
+            // A counting review has no executable confirmation.
+            self.dialog = Dialog::Info;
+            self.page = 0;
+            self.last_page = 0;
+        }
+        // The original SSH fingerprint and site binding are local correlation data.
+        if k == "sites.probe" {
+            return Some((k, json!({"host":b["host"],"port":b["port"]})));
+        }
         // Keep the pane in correlation state only. Both panes can browse the same id.
         let wire = match k.as_str() {
             "left.list" => "sites.list".into(),
@@ -534,6 +576,7 @@ impl Sites {
         self.cancel_local_follow();
         *self = Self {
             local_nav: std::mem::take(&mut self.local_nav),
+            transfer_height: self.transfer_height,
             ..Default::default()
         };
         self.visible = matches!(id, "sites-home" | "sites-add") || id.starts_with("remote:");
@@ -576,6 +619,8 @@ impl Sites {
             self.notice = "Remote no longer available. Refresh the list.".into();
             return;
         };
+        self.home = Default::default();
+        self.gestures = Default::default();
         self.reset_dialog();
         self.reset_navigation();
         self.site = site;
@@ -624,26 +669,32 @@ impl Sites {
             .find(|v| v["id"] == self.id())
             .cloned()
             .unwrap_or_default();
-        if self.oauth_revision_changed(&current) {
+        // OAuth's pane reset clears the queue. A device stream must instead
+        // drain on the original connection, even when only the account changed.
+        if self.device.is_none() && self.oauth_revision_changed(&current) {
             return;
         }
         if identity(&current) != identity(&self.site) {
-            // Invalidate the pending request without permitting a second in-flight action.
-            if let Some((k, _)) = &mut self.pending
-                && !matches!(
-                    k.as_str(),
-                    "sites.save"
-                        | "sites.trust"
-                        | "sites.trustSftpEndpoint"
-                        | "sites.keep"
-                        | "sites.close"
-                        | "sites.remove"
-                )
-            {
-                *k = "obsolete".into();
+            if !self.retire_device() {
+                // Invalidate the pending request without permitting a second in-flight action.
+                if let Some((k, _)) = &mut self.pending
+                    && !matches!(
+                        k.as_str(),
+                        "sites.count" // reset_dialog retires this read by request ID
+                            | "sites.save"
+                            | "sites.openOnce"
+                            | "sites.trust"
+                            | "sites.trustSftpEndpoint"
+                            | "sites.keep"
+                            | "sites.close"
+                            | "sites.remove"
+                    )
+                {
+                    *k = "obsolete".into();
+                }
+                self.queue.clear();
+                self.reset_dialog();
             }
-            self.queue.clear();
-            self.reset_dialog();
             self.second = Default::default();
             self.remote = Pane::default();
             self.local = Pane::default();
@@ -658,6 +709,12 @@ impl Sites {
     fn reply_inner(&mut self, kind: &str, body: &Value) {
         match kind {
             "sites.changed" => {
+                // A list requested before this push cannot replace its newer rows.
+                if let Some((k, request)) = &mut self.pending
+                    && k == "sites.list"
+                {
+                    request["superseded"] = json!(true);
+                }
                 if self.opening.as_ref().is_some_and(|selected| {
                     body["status"]["enabled"] == false
                         || !rows(body, "sites")
@@ -665,7 +722,9 @@ impl Sites {
                             .any(|v| identity(v) == identity(selected))
                 }) {
                     self.opening = None;
-                    self.pending = Some(("obsolete".into(), Value::Null));
+                    if let Some((k, _)) = &mut self.pending {
+                        *k = "obsolete".into();
+                    }
                     self.notice = "Remote list changed. Reopen the remote to continue.".into();
                 }
                 if body["status"].is_object() {
@@ -675,8 +734,10 @@ impl Sites {
                 self.oauth_changed();
                 if !self.enabled() {
                     self.second = Default::default();
-                    self.reset_dialog();
-                    self.queue.clear();
+                    if !self.retire_device() {
+                        self.reset_dialog();
+                        self.queue.clear();
+                    }
                     self.site = Value::Null;
                     self.local_rx = None;
                     self.cancel_local_follow();
@@ -691,9 +752,15 @@ impl Sites {
             }
             _ => {}
         }
+        if kind == "sites.countResult" && self.pending_count().is_none() {
+            return;
+        }
         let Some((k, req)) = self.pending.take() else {
             return;
         };
+        if k == "sites.count" {
+            self.reset_dialog();
+        }
         if k.starts_with("sites.device.") {
             self.device_reply(kind, body);
             return;
@@ -712,6 +779,18 @@ impl Sites {
         }
         // OAuth owns its connection test until the sign-in dialog closes.
         if self.oauth_reply(&k, kind, body) {
+            return;
+        }
+        // A late close must not make setup remove a replacement with the same id.
+        if k == "sites.close"
+            && self.dialog == Dialog::Address
+            && self
+                .sites
+                .iter()
+                .any(|site| site["id"] == req["id"] && site["revision"] != req["expectedRevision"])
+        {
+            self.reset_dialog();
+            self.notice = "The address changed. Review it before opening another.".into();
             return;
         }
         if self.setup_reply(&k, kind, &req, body) {
@@ -742,12 +821,7 @@ impl Sites {
                 match text(body, "problem") {
                     "listingChanged" if num(&req, "offset") > 0 => self.refresh(),
                     "hostKeyNotAccepted" | "hostKeyChanged" if self.site["kind"] == "sftp" => {
-                        self.changed_key = body["problem"] == "hostKeyChanged"
-                            || !rows(&self.site, "hostKeys").is_empty();
-                        self.push(
-                            "sites.probe",
-                            json!({"host":self.site["host"],"port":self.site["port"]}),
-                        )
+                        self.ssh_failure(body)
                     }
                     "certificateNotTrusted" => {
                         self.push("sites.certificate", json!({"id":self.id()}))
@@ -779,9 +853,18 @@ impl Sites {
                 }
             }
             "sites.list" => {
-                self.update_list(body);
+                if kind != "sites.listResult" || !body["sites"].is_array() {
+                    self.opening = None;
+                    self.notice = "Could not verify the remote list. Refresh and try again.".into();
+                    return;
+                }
+                if req["superseded"] != true {
+                    self.update_list(body);
+                }
                 if let Some(previous) = self.opening.take() {
-                    if kind == "sites.listResult"
+                    if rows(body, "sites")
+                        .iter()
+                        .any(|v| identity(v) == identity(&previous))
                         && self
                             .sites
                             .iter()
@@ -834,7 +917,7 @@ impl Sites {
                     && req["host"] == self.site["host"]
                     && req["port"] == self.site["port"] =>
             {
-                self.review_keys(rows(body, "keys"), false)
+                self.review_probe(&req, rows(body, "keys"))
             }
             "sites.certificate"
                 if kind == "sites.certificateResult"
@@ -849,27 +932,30 @@ impl Sites {
             "sites.testDraft" if body["ok"] == true => {
                 self.notice = format!("It works. Listed {} items.", num(body, "itemCount"))
             }
+            "sites.trust" if req["forgetCertificates"] == true => {
+                self.forgot_certificate(kind, &req, body)
+            }
             "sites.save"
             | "sites.keep"
             | "sites.openOnce"
             | "sites.trust"
             | "sites.trustSftpEndpoint"
-                if body["ok"] == true =>
+                if kind == "sites.result" && body["ok"] == true =>
             {
                 self.reset_dialog();
                 let site = &body["site"];
-                let id = text(site, "id");
-                if !id.is_empty() {
-                    self.sites.retain(|v| v["id"] != id);
-                    self.sites.push(site.clone());
-                    self.select(id)
-                } else {
-                    self.site = Value::Null;
-                    self.push("sites.list", json!({}))
-                }
+                // A mutation reply can trail sites.changed. It is only a candidate
+                // for opening; the authoritative list supplies the actual row.
+                self.site = Value::Null;
+                self.opening = (!text(site, "id").is_empty()
+                    && (req["id"].is_null() || req["id"] == site["id"])
+                    && (!has(&self.hello, "sitesReviewGuard") || valid_revision(site)))
+                .then(|| site.clone());
+                self.push("sites.list", json!({}));
             }
             "sites.star" | "sites.remember" | "sites.sync.schedule"
-                if body["site"]["id"] == self.id() =>
+                if body["site"]["id"] == self.id()
+                    && identity(&body["site"]) == identity(&self.site) =>
             {
                 self.site = body["site"].clone()
             }
@@ -878,10 +964,9 @@ impl Sites {
                 self.push("sites.list", json!({}))
             }
             "sites.count"
-                if complete_count(&req, body)
-                    && req["id"] == self.id()
-                    && req["path"] == self.remote.path
-                    && req["listing"] == self.remote.listing =>
+                if kind == "sites.countResult"
+                    && complete_count(&req, body)
+                    && self.review_current("sites.count", &req) =>
             {
                 let mut lines = vec![
                     endpoint(&self.site),
@@ -958,11 +1043,12 @@ impl Sites {
         }
         if id == "cancel" {
             if self.modal() {
-                if self.pending.is_some() {
+                if self.pending.is_some() && self.pending_count().is_none() {
                     self.pending = Some(("obsolete".into(), Value::Null));
                     self.queue.clear()
                 }
                 self.cancel_dialog();
+                self.finish_home_review();
             } else if self.expanded {
                 self.expanded = false
             } else if self.pending.is_none() {
@@ -1004,6 +1090,7 @@ impl Sites {
             return None;
         }
         match id {
+            "homeOpen" => self.home_open(),
             "home" => {
                 self.site = Value::Null;
                 self.cancel_local_follow();
@@ -1046,7 +1133,8 @@ impl Sites {
         let path = self.remote.path.clone();
         match id{
             "refresh"=>self.refresh(),
-            "remove"=>self.ask("Forget this remote?",vec![endpoint(&self.site),"Saved credentials will be removed. Remote files stay in place.".into()],"Forget",if self.site["unsaved"]==true{"sites.close"}else{"sites.remove"},json!({"id":site})),
+            "forgetCertificate" if self.can_forget_certificate()=>self.ask_forget_certificate(),
+            "remove"=>self.ask("Forget this remote?",vec![endpoint(&self.site),"This cancels transfers to and from this remote and removes its credentials. Remote files stay in place.".into()],"Forget",if self.site["unsaved"]==true{"sites.close"}else{"sites.remove"},json!({"id":site,"expectedRevision":self.site["revision"]})),
             "keep" if self.site["unsaved"]==true=>{let n=name(&self.site).to_owned();self.single(Dialog::Keep,"name","Remote name",&n)}
             "signIn" if has(&self.site,"signIn")=>self.oauth_prompt(),
             "local" if self.local_allowed()=>self.push("host.pickFolder",json!({"initialPath":self.local.path})),
@@ -1070,11 +1158,14 @@ impl Sites {
                 }
             }
             "delete"=>{
-                let items=self.remote.selection();if items.is_empty(){return}
+                let items=self.remote.selection();
+                if items.is_empty() || items.len()!=self.remote.picked.len(){
+                    self.notice="Refresh and select the items again.".into();return
+                }
                 if !items.iter().any(folder)&&(!has(&self.hello,"sitesDeleteFiles")||self.remote.listing.is_empty()){
                     self.notice="Refresh or update the Host for verified file deletion.".into();return
                 }
-                self.push("sites.count",json!({"id":site,"path":path,"items":items,"listing":self.remote.listing}))
+                self.push("sites.count",json!({"id":site,"expectedRevision":self.site["revision"],"path":path,"items":items,"listing":self.remote.listing}))
             }
             "linkedSync"=>self.open_linked_sync(),
             "preview"=>self.start_preview(),

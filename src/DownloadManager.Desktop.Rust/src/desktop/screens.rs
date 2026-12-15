@@ -18,12 +18,12 @@ type Request = Option<(String, Value)>;
 pub(super) struct Screens {
     tools: crate::job_tools::JobTools,
     maintenance: crate::maintenance::Maintenance,
-    options: crate::options::Options,
-    local_options: Option<Client>,
+    pub(super) options: crate::options::Options,
+    pub(super) local_options: Option<Client>,
     local_pending: Option<String>,
-    queues: crate::queues::Queues,
+    pub(super) queues: crate::queues::Queues,
     properties: crate::properties::Properties,
-    intake: crate::intake::Intake,
+    pub(super) intake: crate::intake::Intake,
     pub(super) provider: crate::provider::Provider,
     pub(super) sites: crate::sites::Sites,
     // A late result belongs to the instance that issued it, even if another
@@ -36,23 +36,30 @@ pub(super) struct Screens {
 }
 
 impl Screens {
-    pub(super) fn open_package(&mut self, group: &Value, jobs: &[Value], settings: &Value) -> bool {
+    pub(super) fn open_package(
+        &mut self,
+        group: &Value,
+        jobs: &[Value],
+        settings: &Value,
+        hello: &Value,
+    ) -> bool {
         if self.page().is_some() {
             return false;
         }
         self.generation += 1;
-        self.properties.open_package(group, jobs, settings);
+        self.properties
+            .open_package_for(group, jobs, settings, hello);
         true
     }
     pub(super) fn covers_inspector(&self) -> bool {
         self.page().is_some()
     }
-    pub(super) fn open_finish(&mut self, job: &Value, settings: &Value) -> bool {
+    pub(super) fn open_finish(&mut self, job: &Value, settings: &Value, hello: &Value) -> bool {
         if self.page().is_some() {
             return false;
         }
         self.generation += 1;
-        self.properties.open("completion", job, settings);
+        self.properties.open_for("completion", job, settings, hello);
         true
     }
     pub(super) fn in_intake(&self) -> bool {
@@ -257,6 +264,7 @@ impl Desktop {
                 let _ = ack.send(());
             }
             Update::Ready { hello, snapshot } if snapshot["settings"].is_object() => {
+                self.cache_completion_preferences(&snapshot["settings"]);
                 self.screens
                     .options
                     .attach_local(&hello, &snapshot["settings"]);
@@ -270,6 +278,7 @@ impl Desktop {
                         &event["payload"],
                     );
                     if event["type"] == "settings.changed" && event["payload"].is_object() {
+                        self.cache_completion_preferences(&event["payload"]);
                         self.screens
                             .options
                             .attach_local(&Value::Null, &event["payload"]);
@@ -409,6 +418,12 @@ impl Desktop {
             if page == Sites && kind == "sites.device.read" {
                 self.screens.sites.track_read(&id);
             }
+            if page == Sites && kind == "sites.count" {
+                self.screens.sites.track_count(&id);
+            }
+            if page == Intake {
+                self.screens.intake.track_request(&id);
+            }
             if file {
                 self.pending.insert(id.clone(), (kind.clone(), None));
             }
@@ -426,6 +441,14 @@ impl Desktop {
                 if page == Provider { &kind } else { "error" },
                 &json!({"ok":false,"error":"Request not sent. Check the connection."}),
             );
+            if self.online
+                && page == Sites
+                && kind.starts_with("sites.device.")
+                && kind != "sites.device.close"
+            {
+                let close = self.screens.sites.take_device_close();
+                self.issue(Sites, close);
+            }
         }
     }
     pub(super) fn screen_response(&mut self, msg: &Value, command: &str) -> bool {
@@ -437,11 +460,20 @@ impl Desktop {
         if self.screens.generation != generation || self.screens.page() != Some(page) {
             return true;
         }
+        if page == Intake && !self.screens.intake.current_request(id) {
+            return true;
+        }
         let body = &msg["payload"];
         let mut kind = msg["type"].as_str().unwrap_or("error");
+        if page == Intake {
+            self.watch_added(command, kind, body);
+        }
         // Cancellation retires the slow read and closes on the other lane.
         // Its late chunk must never consume the close or another transfer.
         if page == Sites && command == "sites.device.read" && !self.screens.sites.current_read(id) {
+            return true;
+        }
+        if page == Sites && command == "sites.count" && !self.screens.sites.current_count(id) {
             return true;
         }
         if page == Sites && command == "sites.here" {
@@ -500,6 +532,11 @@ impl Desktop {
             }
             self.screens.deliver(page, kind, body);
         }
+        if page == Sites && kind == "error" && command.starts_with("sites.device.") {
+            let close = self.screens.sites.take_device_close();
+            self.issue(Sites, close);
+            return true;
+        }
         if page == Provider
             && let Some(added) = self.screens.provider.take_added()
         {
@@ -516,6 +553,10 @@ impl Desktop {
         true
     }
     pub(super) fn screen_event(&mut self, kind: &str, body: &Value) {
+        if kind == "sites.transfer.changed" && self.screens.page() != Some(Sites) {
+            self.screens.sites.reply(kind, body);
+            return;
+        }
         if !self.managed.remote() {
             self.screens.options.local_status_push(kind, body);
         }
@@ -621,7 +662,7 @@ impl Desktop {
             self.filter("waitTB");
             if let Some(index) = self.list.provider.iter().position(|j| j["id"] == id) {
                 self.list.scroll_y = index as f32 * 31.;
-                self.list.hover = Some(format!("provider:{id}"));
+                self.select_shell_row(&format!("provider:{id}"), Mods::default());
             } else {
                 self.notice =
                     "Waiting for the updated provider list. Try Show again after it refreshes."
@@ -629,7 +670,7 @@ impl Desktop {
             }
         }
     }
-    fn resume_intake(&mut self) {
+    pub(super) fn resume_intake(&mut self) {
         if self.screens.intake.visible() && !self.managed.remote() {
             self.screens
                 .intake
@@ -719,7 +760,7 @@ impl Desktop {
             }
             return true;
         }
-        if !self.online {
+        if !self.online && !(id == "options" && self.managed.remote()) {
             return false;
         }
         if id.starts_with("added.") {
@@ -785,6 +826,9 @@ impl Desktop {
                     self.managed.remote() || self.hello["hostKind"] == "server",
                 );
                 self.screens.options.set_extension_status(&self.host_status);
+                if !self.online {
+                    self.screens.options.server_online(false);
+                }
                 (Options, None)
             }
             "scheduler" | "queues" => (
@@ -803,10 +847,11 @@ impl Desktop {
                 };
                 (
                     Properties,
-                    self.screens.properties.open(
+                    self.screens.properties.open_for(
                         id.trim_start_matches("inspector."),
                         job,
                         &self.settings,
+                        &self.hello,
                     ),
                 )
             }
@@ -816,9 +861,12 @@ impl Desktop {
                 };
                 (
                     Properties,
-                    self.screens
-                        .properties
-                        .open("refreshUrl", job, &self.settings),
+                    self.screens.properties.open_for(
+                        "refreshUrl",
+                        job,
+                        &self.settings,
+                        &self.hello,
+                    ),
                 )
             }
             _ if matches!(id, "torbox" | "torbox-hosters") || id.starts_with("provider:") => {
@@ -910,8 +958,27 @@ impl Desktop {
         let Some(page) = self.screens.page() else {
             return false;
         };
-        if self.add.is_some() && page != Intake {
+        if self.add.is_some() && !self.screens.intake.visible() {
             return false;
+        }
+        if page == Options
+            && let Event::Key(k) = event
+            && k.mods.ctrl
+            && !k.mods.alt
+            && !k.repeat
+            && let Some(KeyName::Char(ch)) = k.name
+        {
+            let command = match (ch, k.mods.shift) {
+                ('0', false) => "local".into(),
+                ('1'..='9', false) => format!("server.number:{ch}"),
+                ('o', true) => "server".into(),
+                _ => String::new(),
+            };
+            if !command.is_empty() {
+                self.server_action(&command);
+                cx.request_redraw_all();
+                return true;
+            }
         }
         if let Event::FilesDropped(drop) = event {
             if page == Sites {
@@ -939,9 +1006,19 @@ impl Desktop {
             Queue => (self.screens.queues.event(cx, event), "queue.cancel"),
             Intake => (self.screens.intake.event(cx, event), "intake.cancel"),
             Provider => (self.screens.provider.input(cx, event), "provider.cancel"),
-            Sites => (self.screens.sites.event(cx, event), "sites.cancel"),
+            Sites => (
+                self.screens.sites.transfer_event(event) || self.screens.sites.event(cx, event),
+                "sites.cancel",
+            ),
         };
         if handled {
+            if page == Options
+                && let Some(action) = self.screens.options.take_action()
+            {
+                self.command(&action);
+                cx.request_redraw_all();
+                return true;
+            }
             let req = self.screens.next(page);
             self.issue(page, req);
         } else {

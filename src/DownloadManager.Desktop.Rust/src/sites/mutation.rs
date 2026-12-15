@@ -19,6 +19,83 @@ fn name_problem(value: &str) -> Option<&'static str> {
 }
 
 impl Sites {
+    fn reviewed_types_match(&self, items: &[Value]) -> bool {
+        // Check the frozen selection, not the possibly changed grid focus.
+        let mut reviewed = std::collections::HashMap::with_capacity(items.len());
+        for item in items {
+            let Some(is_folder) = item["isFolder"].as_bool() else {
+                return false;
+            };
+            if !leaf(name(item)) || reviewed.insert(name(item), is_folder).is_some() {
+                return false;
+            }
+        }
+        for entry in &self.remote.items {
+            if let Some(is_folder) = reviewed.remove(name(entry))
+                && entry["isFolder"] != is_folder
+            {
+                return false;
+            }
+        }
+        reviewed.is_empty()
+    }
+
+    pub(super) fn review_supported(&self, site: &Value) -> bool {
+        has(&self.hello, "sitesReviewGuard") && !text(site, "id").is_empty() && valid_revision(site)
+    }
+
+    pub(super) fn review_current(&self, kind: &str, req: &Value) -> bool {
+        let matches = |site: &Value| {
+            self.review_supported(site)
+                && req["id"] == site["id"]
+                && req["expectedRevision"] == site["revision"]
+        };
+        match kind {
+            "sites.remove" => matches(&self.site) && self.site["unsaved"] != true,
+            "sites.close" if self.dialog == Dialog::Address => self
+                .sites
+                .iter()
+                .any(|site| site["unsaved"] == true && matches(site)),
+            "sites.close" => matches(&self.site) && self.site["unsaved"] == true,
+            "sites.trust" if req["forgetCertificates"] == true => {
+                matches(&self.site) && self.can_forget_certificate()
+            }
+            "sites.trust" | "sites.trustSftpEndpoint" => matches(&self.site),
+            "sites.preview" => self.preview_request_current(req),
+            "sites.count" | "sites.delete" | "sites.deleteFiles" => {
+                let items = rows(req, "items");
+                let recursive = items.iter().any(folder);
+                matches(&self.site)
+                    && self.remote.ready
+                    && req["path"] == self.remote.path
+                    && !self.remote.listing.trim().is_empty()
+                    && req["listing"] == self.remote.listing
+                    && !items.is_empty()
+                    && (recursive || has(&self.hello, "sitesDeleteFiles"))
+                    && (kind == "sites.count" || recursive == (kind == "sites.delete"))
+                    && self.reviewed_types_match(items)
+            }
+            _ => true,
+        }
+    }
+
+    pub(super) fn pending_count(&self) -> Option<&Value> {
+        let (kind, request) = self.pending.as_ref()?;
+        (kind == "sites.count").then_some(request)
+    }
+
+    // A reopened review can have an identical selection and listing. Only the
+    // desktop's wire request ID distinguishes its reply from a cancelled read.
+    pub(crate) fn track_count(&mut self, id: &str) {
+        if self.pending_count().is_some() {
+            self.count_id = Some(id.to_owned());
+        }
+    }
+
+    pub(crate) fn current_count(&self, id: &str) -> bool {
+        self.count_id.as_deref() == Some(id) && self.pending_count().is_some()
+    }
+
     pub(super) fn mutation_problem(&self) -> Option<&'static str> {
         match self.dialog {
             Dialog::Mkdir => name_problem(self.value("name")),
@@ -82,6 +159,75 @@ impl Sites {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn selected_file() -> Sites {
+        let mut s = Sites {
+            visible: true,
+            hello: json!({"capabilities":["sites","sitesDeleteFiles","sitesReviewGuard"]}),
+            site: json!({"id":"nas","revision":"11111111111111111111111111111111","name":"NAS","host":"nas.example","kind":"sftp"}),
+            ..Sites::default()
+        };
+        s.remote.ready = true;
+        s.remote.path = "/docs".into();
+        s.remote.listing = "revision".into();
+        s.remote
+            .items
+            .push(json!({"name":"report","isFolder":false}));
+        s.remote.picked.insert(0);
+        s
+    }
+
+    #[test]
+    fn counting_only_exposes_cancel_and_reopening_requires_a_new_reply_id() {
+        use mdshared_text::Bitmap;
+        use mdshared_ui::gfx::Gfx;
+
+        let mut s = selected_file();
+        let first = s.action("sites.delete").unwrap();
+        assert_eq!(first.0, "sites.count");
+        s.track_count("first");
+        assert!(s.modal() && s.confirm.is_none() && s.current_count("first"));
+        let mut gfx = Gfx::new();
+        let mut bitmap = Bitmap::new(900, 600);
+        let mut p = Painter::new(&mut bitmap, &mut gfx, 1.0);
+        let mut hits = Vec::new();
+        s.draw(&mut p, Rect::new(0., 0., 900., 600.), true, &mut |_, id| {
+            hits.push(id.to_owned())
+        });
+        assert_eq!(hits, ["sites.cancel", "sites.cancel"]); // title × and footer
+        assert!(s.action("sites.confirm").is_none());
+        assert!(s.action(&hits[1]).is_none());
+        assert!(!s.modal() && s.pending.is_none() && !s.current_count("first"));
+
+        assert_eq!(s.action("sites.delete").unwrap(), first);
+        s.track_count("second");
+        assert!(!s.current_count("first"));
+        assert!(s.current_count("second"));
+        s.reply(
+            "sites.countResult",
+            &json!({"ok":true,"files":1,"folders":0,"missing":0,"bytes":12}),
+        );
+        assert!(!s.current_count("second"));
+        assert!(s.action("sites.confirm").is_none()); // fresh review not drawn yet
+        assert_eq!(s.confirm.as_ref().unwrap().cmd.0, "sites.deleteFiles");
+    }
+
+    #[test]
+    fn failed_or_unexpected_count_never_offers_a_delete_fallback() {
+        let mut s = selected_file();
+        for kind in ["error", "sites.browseResult", "sites.countResult"] {
+            s.action("sites.delete").unwrap();
+            s.track_count("request");
+            let ok = kind != "sites.countResult";
+            s.reply(
+                kind,
+                &json!({"ok":ok,"files":1,"folders":0,"missing":0,"bytes":12}),
+            );
+            assert!(!s.modal() && !s.current_count("request"));
+            assert!(s.action("sites.confirm").is_none());
+            assert!(s.pending.is_none() && s.queue.is_empty());
+        }
+    }
 
     #[test]
     fn host_name_fixtures_and_utf16_boundary() {

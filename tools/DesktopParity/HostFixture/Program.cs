@@ -4,6 +4,8 @@ using DownloadManager.Host;
 using DownloadManager.Persistence;
 using DownloadManager.Runtime;
 using DownloadManager.Runtime.Ipc;
+using TestServer;
+using System.Security.Cryptography;
 
 // Only the pipe transport and Runtime run here. No Host entry point or desktop startup.
 var root = Directory.CreateTempSubdirectory("inbound-contract-");
@@ -17,8 +19,12 @@ try
     var downloads = root.CreateSubdirectory("downloads");
     var settings = new JsonSettingsStore(paths);
     await settings.SaveAsync(new AppSettings { DefaultDownloadDirectory = downloads.FullName });
-    var engine = new NoTransfers();
-    var service = new DownloadManagerService(paths, new JsonJobStore(paths), new JsonCheckpointStore(paths),
+    await using var http = await TestServerHost.StartAsync();
+    var checkpoints = new JsonCheckpointStore(paths);
+    using var handler = new LoopbackOnly(new Uri(http.BaseAddress));
+    using var engine = new HttpDownloadEngine(new EngineOptions { AllowLocalNetwork = true },
+        handler: handler, checkpoints: checkpoints);
+    var service = new DownloadManagerService(paths, new JsonJobStore(paths), checkpoints,
         settings, engine, enableSchedulerTimer: false);
     await service.InitializeAsync();
     var log = new FileLogger(root.CreateSubdirectory("logs").FullName);
@@ -33,7 +39,8 @@ try
             server.Start();
             try
             {
-                Console.WriteLine(PipeNames.HostPipe());
+                var hash = Convert.ToHexString(SHA256.HashData(TestContent.Generate(12, 262144)));
+                Console.WriteLine($"{PipeNames.HostPipe()} {http.BaseAddress} {hash}");
                 if (await Console.In.ReadLineAsync() != "restart") break;
             }
             finally
@@ -47,8 +54,8 @@ try
         dispatcher.Stop();
         await service.ShutdownAsync();
     }
-    if (engine.Attempted || downloads.EnumerateFileSystemInfos().Any())
-        throw new InvalidOperationException("A deferred job tried to transfer data.");
+    if (!handler.Attempted || downloads.EnumerateFiles("*", SearchOption.AllDirectories).Any())
+        throw new InvalidOperationException("Expected one completed and removed loopback transfer.");
 }
 finally
 {
@@ -64,15 +71,14 @@ sealed class TestPlatform : IHostPlatform
         => throw new NotSupportedException();
 }
 
-sealed class NoTransfers : IDownloadEngine
+sealed class LoopbackOnly(Uri origin) : DelegatingHandler(new SocketsHttpHandler { UseProxy = false, AllowAutoRedirect = false })
 {
     public volatile bool Attempted;
-    public void UpdateProxy(ProxySettings settings) { }
-    public void UpdateSiteLogins(IReadOnlyList<SiteLoginCredential> logins) { }
-    public Task<DownloadResult> ExecuteAsync(DownloadJob job, DownloadCheckpoint? checkpoint,
-        IProgress<TransferProgress>? progress, CancellationToken cancellationToken)
+    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
+        if (request.RequestUri != new Uri(origin, "/file/verified.bin?size=262144&seed=12"))
+            throw new InvalidOperationException("Only the fixture's exact loopback payload is allowed.");
         Attempted = true;
-        throw new InvalidOperationException("Transfers disabled in the pipe fixture.");
+        return base.SendAsync(request, cancellationToken);
     }
 }

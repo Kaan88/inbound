@@ -5,6 +5,8 @@ use mdshared_ui::gfx::{
     Painter, Rect, Rgb, Wrap,
 };
 use serde_json::{Value, json};
+mod news;
+use news::News;
 
 const NOTICES: &str = include_str!("../../../THIRD-PARTY-NOTICES.md");
 const CHANGELOG: &str = include_str!("../../DownloadManager.Contracts/Changelog/changelog.json");
@@ -51,9 +53,6 @@ impl Page {
     fn link(self, id: &str) -> Option<&'static str> {
         match self {
             Self::Extensions => STORES.iter().find(|s| s.0 == id).map(|s| s.3),
-            Self::News if id == "info.releases" => {
-                Some("https://github.com/Kaan88/inbound/releases")
-            }
             _ => None,
         }
     }
@@ -66,10 +65,8 @@ pub struct Info {
     max_scroll: f32,
     stats: Value,
     status: Value,
-    news: Value,
+    news: News,
     expanded: bool,
-    torrents: bool,
-    providers: Vec<String>,
     error: &'static str,
 }
 
@@ -79,7 +76,15 @@ impl Info {
         self.page != Page::Closed
     }
     pub fn close(&mut self) {
-        *self = Self::default();
+        self.page = Page::Closed;
+        self.offset = 0.;
+        self.max_scroll = 0.;
+        self.stats = Value::Null;
+        self.status = Value::Null;
+        self.expanded = false;
+        self.error = "";
+        self.news.after = None;
+        self.news.preview = None;
     }
     pub fn scroll(&mut self, dy: f32) {
         self.offset = (self.offset - dy).clamp(0., self.max_scroll);
@@ -95,14 +100,8 @@ impl Info {
         };
         self.close();
         self.page = page;
-        if page == Page::News {
-            // The desktop release is local, even when viewing a different Host.
-            if let Ok(data) = serde_json::from_str::<Value>(CHANGELOG) {
-                self.load_news(&data);
-            }
-            if hello["hostKind"] == "server" {
-                return None;
-            }
+        if hello["managed"] == true || hello["hostKind"] == "server" {
+            self.set_managed(true);
         }
         self.action("info.refresh")
     }
@@ -113,8 +112,7 @@ impl Info {
             "info.refresh" => {
                 let request = match self.page {
                     Page::Statistics => "statistics.get",
-                    Page::Extensions => "host.status",
-                    Page::News => "changelog.get",
+                    Page::Extensions if !self.news.managed => "host.status",
                     _ => return None,
                 };
                 return Some((request.into(), json!({})));
@@ -129,8 +127,13 @@ impl Info {
             }
             "info.elsewhere" if self.page == Page::News => self.expanded = !self.expanded,
             _ => {
-                if let Some(url) = self.page.link(id) {
-                    self.error = if mdshared_ui::platform::open_url(url) {
+                let link = if self.page == Page::News && id == "info.releases" {
+                    Some(self.news.current().url())
+                } else {
+                    self.page.link(id).map(str::to_owned)
+                };
+                if let Some(url) = link {
+                    self.error = if mdshared_ui::platform::open_url(&url) {
                         ""
                     } else {
                         "Could not open the browser."
@@ -141,15 +144,8 @@ impl Info {
         None
     }
 
-    fn load_news(&mut self, body: &Value) {
-        if let Some(entry) = items(&body["versions"])
-            .iter()
-            .find(|v| v["version"] == version() && v["sections"].is_array())
-        {
-            self.news = entry.clone();
-        }
-    }
     pub fn reply(&mut self, kind: &str, body: &Value) {
+        self.news.reply(kind, body);
         match (self.page, kind) {
             (Page::Statistics, "statistics.result" | "statistics.get") => {
                 if body["capturedAt"].is_string() {
@@ -159,26 +155,19 @@ impl Info {
                     self.error = "Could not refresh statistics.";
                 }
             }
+            (Page::Extensions, _) if self.news.managed => {}
             (Page::Extensions, "host.statusResult" | "host.status") => {
-                self.status = body.clone();
+                self.status = if body.is_object() {
+                    body.clone()
+                } else {
+                    Value::Null
+                };
             }
             (Page::Extensions, "extensions.seen") if body["seen"].is_object() => {
                 self.status["extensionsSeen"] = body["seen"].clone();
             }
-            (Page::News, "changelog.result" | "changelog.get") => self.load_news(body),
-            (Page::News, "settings.changed" | "settings.result" | "jobs.snapshot") => {
-                let settings = body.get("settings").unwrap_or(body);
-                self.torrents = settings["torrentsEnabled"] == true;
-            }
-            (Page::News, "remote.account.result") => {
-                self.providers = items(&body["accounts"])
-                    .iter()
-                    .filter(|a| a["hasKey"] == true && a["keyUnreadable"] != true)
-                    .filter_map(|a| a["provider"].as_str().map(str::to_ascii_lowercase))
-                    .collect();
-            }
             (Page::Statistics, "error") => self.error = "Could not refresh statistics.",
-            (Page::Extensions, "error") => self.error = "Browser connection status is unavailable.",
+            (Page::Extensions, "error") => self.status = Value::Null,
             _ => {}
         }
     }
@@ -219,7 +208,7 @@ impl Info {
                 "Statistics — Inbound Download Manager".to_owned()
             }
             Page::Extensions => {
-                layout.extensions(&self.status);
+                layout.extensions(&self.status, self.news.managed);
                 "Get the browser extension".into()
             }
             Page::About => {
@@ -238,7 +227,7 @@ impl Info {
             }
             Page::News => {
                 layout.news(self);
-                format!("What's new in Inbound {}", version())
+                format!("What's new in Inbound {}", self.news.current())
             }
             Page::Closed => unreachable!(),
         };
@@ -259,9 +248,11 @@ impl Info {
         p.frame(r, 10., c.popup, c.edge);
         let mid = r.y + header / 2.;
         p.text(Semibold, 16., r.x + inset, mid, &title, c.text, w - 68.);
-        let close = Rect::new(r.right() - inset - 30., mid - 15., 30., 30.);
+        let close_h = if help || stats { 26. } else { 30. };
+        let close = Rect::new(r.right() - inset - 30., mid - close_h / 2., 30., close_h);
         let cross = if help || stats { "✕" } else { "×" };
-        p.text_center(Ui, 16., close, cross, c.text);
+        let cross_size = if help || stats { 12. } else { 16. };
+        p.text_center(Ui, cross_size, close, cross, c.text);
         hit(close, "info.close");
         let view = Rect::new(r.x + inset, r.y + header, w - 2. * inset, h - header - 56.);
         p.fill(Rect::new(r.x + 1., view.y - 1., w - 2., 1.), c.line);
@@ -334,7 +325,7 @@ impl Info {
         let button = Rect::new(r.right() - inset - button_w, footer.y + 13., button_w, 30.);
         p.frame(
             button,
-            if stats { 6. } else { 5. },
+            if help || stats { 6. } else { 5. },
             if stats { c.card } else { c.accent },
             if stats { c.line } else { c.accent },
         );
@@ -383,10 +374,7 @@ fn connection(status: &Value, name: &str) -> (String, bool) {
         && (state == "native host not registered"
             || state.contains(&format!("can't reach Inbound in {name}")))
     {
-        return (
-            "Can't reach Inbound · use Repair in the status bar".into(),
-            false,
-        );
+        return ("Can't reach Inbound".into(), false);
     }
     if let Some(day) = seen[name.to_ascii_lowercase()].as_str() {
         return (format!("Connected · last {}", date(day)), true);
@@ -406,7 +394,9 @@ fn place<'a>(item: &'a Value, info: &Info) -> Option<&'a str> {
     let mut has_place = false;
     for tag in items(&item["tags"]).iter().filter_map(Value::as_str) {
         match tag {
-            "torrents" if info.torrents => continue,
+            "torrents" if info.news.managed || (info.news.offered && info.news.torrents) => {
+                continue;
+            }
             "torrents" => return None,
             "all" | "desktop" => here = true,
             "windows" if cfg!(windows) => here = true,
@@ -416,8 +406,10 @@ fn place<'a>(item: &'a Value, info: &Info) -> Option<&'a str> {
             "webui" | "server" | "docker" | "extension" | "windows" => {
                 elsewhere.get_or_insert(tag);
             }
-            provider if info.providers.iter().any(|p| p == provider) => continue,
-            _ => return None,
+            provider if news::provider_id(provider) && !info.news.providers.contains(provider) => {
+                return None;
+            }
+            _ => continue,
         }
         has_place = true;
     }
@@ -586,8 +578,14 @@ impl Layout<'_, '_> {
         );
         self.link("Third-party notices", "info.notices");
     }
-    fn extensions(&mut self, status: &Value) {
+    fn extensions(&mut self, status: &Value, managed: bool) {
         self.paragraph("The extension sends downloads you start in your browser to Inbound. Get it for each browser you use.",self.c.muted);
+        if managed {
+            self.paragraph("To send downloads to this server, pair the extension with it from the extension's Options.", self.c.muted);
+        } else if !status["extensionsSeen"].is_object() {
+            self.paragraph("Browser connection status is unavailable.", self.c.muted);
+            self.link("Try again", "info.refresh");
+        }
         for (id, name, store, _) in STORES {
             let (label, connected) = connection(status, name);
             let chip = self.p.measure(Ui, 11., &label) + 18.;
@@ -631,6 +629,15 @@ impl Layout<'_, '_> {
             self.y += h + 12.;
         }
         if status["extensionsSeen"].is_object() {
+            if ["Chrome", "Edge"]
+                .iter()
+                .any(|name| connection(status, name).0 == "Can't reach Inbound")
+            {
+                self.paragraph(
+                    "Choose Repair browser integration… in the menu to reconnect the extension.",
+                    self.c.muted,
+                );
+            }
             self.paragraph(
                 "The Chrome Web Store copy works in Edge too; Edge then shows here as connected.",
                 self.c.muted,
@@ -795,45 +802,72 @@ impl Layout<'_, '_> {
         self.y += 17.;
     }
     fn news(&mut self, info: &Info) {
-        if let Some(d) = info.news["date"].as_str() {
-            self.small(&format!("Released {}", date(d)), self.c.muted, 16., 12.);
-        }
-        let mut other = vec![];
-        let mut shown = false;
-        for section in items(&info.news["sections"]) {
-            let mut first = true;
-            for item in items(&section["items"]) {
-                let Some(text) = item["text"].as_str() else {
-                    continue;
-                };
-                match place(item, info) {
-                    Some("") => {
-                        if first {
-                            self.text(
-                                Rect::new(0., self.y, self.w, 17.),
-                                Semibold,
-                                13.,
-                                self.c.text,
-                                section["title"].as_str().unwrap_or("Changes"),
-                            );
-                            self.y += 29.;
-                            first = false;
-                        }
-                        shown = true;
-                        self.small(&format!("• {text}"), self.c.text, 16., 12.);
-                    }
-                    Some(tag) => other.push((tag, text)),
-                    None => {}
-                }
-            }
-        }
-        if !shown {
+        let current = info.news.current();
+        let entries: Vec<_> = info.news.entries().collect();
+        let count = entries
+            .iter()
+            .filter(|(_, entry)| info.has_desktop(entry))
+            .count();
+        if count == 0 {
             self.small(
-                "No desktop changes to show for this version.",
+                &format!("There are no notes about this app for version {current}."),
                 self.c.muted,
                 16.,
                 12.,
             );
+            return;
+        }
+        let day = entries
+            .iter()
+            .find(|(v, _)| *v == current)
+            .and_then(|(_, entry)| entry["date"].as_str())
+            .map(date);
+        if let Some((after, known)) = info.news.after {
+            let guess = if known { "" } else { " or earlier" };
+            let suffix = day.map_or_else(String::new, |d| format!(" · {d}"));
+            self.small(
+                &format!("Updated from {after}{guess}{suffix}"),
+                self.c.muted,
+                16.,
+                12.,
+            );
+        } else if let Some(day) = day {
+            self.small(&format!("Released {day}"), self.c.muted, 16., 12.);
+        }
+        let mut other = vec![];
+        for (v, entry) in entries {
+            if count > 1 && info.has_desktop(entry) {
+                let suffix = entry["date"]
+                    .as_str()
+                    .map_or_else(String::new, |d| format!(" · {}", date(d)));
+                self.heading(&format!("{v}{suffix}"));
+            }
+            for section in items(&entry["sections"]) {
+                let mut first = true;
+                for item in items(&section["items"]) {
+                    let Some(text) = item["text"].as_str() else {
+                        continue;
+                    };
+                    match place(item, info) {
+                        Some("") => {
+                            if first {
+                                self.text(
+                                    Rect::new(0., self.y, self.w, 17.),
+                                    Semibold,
+                                    13.,
+                                    self.c.text,
+                                    section["title"].as_str().unwrap_or("Changes"),
+                                );
+                                self.y += 29.;
+                                first = false;
+                            }
+                            self.small(&format!("• {text}"), self.c.text, 16., 12.);
+                        }
+                        Some(tag) => other.push((tag, text)),
+                        None => {}
+                    }
+                }
+            }
         }
         if !other.is_empty() {
             let r = Rect::new(0., self.y, self.w, 32.);
@@ -843,20 +877,23 @@ impl Layout<'_, '_> {
                 let name = match tag {
                     "extension" => "the browser extension",
                     "webui" => "the web UI",
-                    "docker" => "Docker",
-                    "server" => "the server",
-                    _ => "Windows",
+                    "docker" | "server" => "the server",
+                    _ => "the Windows app",
                 };
                 if !places.contains(&name) {
                     places.push(name);
                 }
             }
+            let names = match places.split_last() {
+                Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+                _ => places.join(""),
+            };
             let label = format!(
                 "{} Also {} change{} in {}",
                 if info.expanded { "⌄" } else { "›" },
                 other.len(),
                 if other.len() == 1 { "" } else { "s" },
-                places.join(" and ")
+                names
             );
             self.text(
                 Rect::new(11., self.y, self.w - 22., 32.),
@@ -868,8 +905,14 @@ impl Layout<'_, '_> {
             self.parts.push((r, Part::Hit("info.elsewhere")));
             self.y += 44.;
             if info.expanded {
-                for (_, text) in other {
-                    self.small(&format!("• {text}"), self.c.text, 16., 12.);
+                for (tag, text) in other {
+                    let name = match tag {
+                        "extension" => "Extension",
+                        "webui" => "Web UI",
+                        "windows" => "Windows",
+                        _ => "Server",
+                    };
+                    self.small(&format!("{name} · {text}"), self.c.text, 16., 12.);
                 }
             }
         }
@@ -927,15 +970,13 @@ mod tests {
     #[test]
     fn installed_notes_ignore_other_releases_and_gate_provider_and_torrent_lines() {
         let mut ui = Info::default();
-        assert_eq!(
-            ui.open("whats-new", &Value::Null, &[]).unwrap().0,
-            "changelog.get"
-        );
+        ui.ready(false, &json!({"capabilities":["torrents"]}), &Value::Null);
+        assert_eq!(ui.open("whats-new", &Value::Null, &[]), None);
         ui.reply(
             "changelog.result",
             &json!({"versions":[{"version":"99.99.99","sections":[]}]}),
         );
-        assert_eq!(ui.news["version"], version());
+        assert!(ui.news.entries().all(|(v, _)| *v == ui.news.current()));
         let gated = json!({"tags":["extension","torbox","torrents"]});
         assert_eq!(place(&gated, &ui), None);
         ui.reply("settings.changed", &json!({"torrentsEnabled":true}));

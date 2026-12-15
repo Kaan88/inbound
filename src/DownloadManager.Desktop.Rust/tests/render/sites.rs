@@ -8,18 +8,18 @@ const SIZE: i64 = 19_756_849_562;
 
 fn remotes() -> Value {
     json!({"sites":[
-        {"id":"oracle","name":"oracle","kind":"sftp","host":"oracle.example.invalid",
+        {"id":"oracle","revision":"11111111111111111111111111111111","name":"oracle","kind":"sftp","host":"oracle.example.invalid",
          "port":22,"user":"ubuntu","encrypted":true,"reach":"ok","lastFolder":"/backups",
          "localFolder":"/fixture/downloads","lastUsedAt":"2026-12-15T14:23:00Z",
          "capabilities":["newFolder","emptyFolders","hostKey"]},
-        {"id":"minipc","name":"minipc","kind":"sftp","host":"minipc.example.invalid",
+        {"id":"minipc","revision":"22222222222222222222222222222222","name":"minipc","kind":"sftp","host":"minipc.example.invalid",
          "port":22,"encrypted":true,"reach":"ok","localFolder":"/fixture/pictures",
          "lastUsedAt":"2026-12-02T17:18:00Z"},
-        {"id":"notes","name":"notes","kind":"webdav","url":"https://notes.example.invalid/dav",
+        {"id":"notes","revision":"33333333333333333333333333333333","name":"notes","kind":"webdav","url":"https://notes.example.invalid/dav",
          "host":"notes.example.invalid","port":443,"lastFolder":"/docs",
          "encrypted":true,"reach":"ok","localFolder":"/fixture/documents",
          "lastUsedAt":"2026-12-02T15:24:00Z"},
-        {"id":"drive","name":"drive","kind":"drive","encrypted":true,"reach":"trouble",
+        {"id":"drive","revision":"44444444444444444444444444444444","name":"drive","kind":"drive","encrypted":true,"reach":"trouble",
          "capabilities":["signIn"],"lastUsedAt":"2026-12-07T15:24:00Z"}
     ]})
 }
@@ -34,7 +34,13 @@ fn workspace() -> Desktop {
     };
     // A paired Host exposes folders.browse. Never invoke the Windows picker or read_dir.
     hello["hostKind"] = json!("server");
-    hello["capabilities"] = json!(["sites", "folders", "sitesDeleteFiles", "sitesRemoteCopy"]);
+    hello["capabilities"] = json!([
+        "sites",
+        "folders",
+        "sitesDeleteFiles",
+        "sitesRemoteCopy",
+        "sitesReviewGuard"
+    ]);
     let mut ui = Desktop::default();
     ui.dark = true;
     ui.apply(Update::Ready { hello, snapshot });

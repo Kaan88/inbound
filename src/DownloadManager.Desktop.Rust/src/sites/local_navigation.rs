@@ -129,6 +129,10 @@ impl Sites {
     /// Restore once before opening a site. `downloads` is the local Host's
     /// defaultDownloadDirectory, not a value from a managed connection.
     pub(crate) fn restore_local_navigation(&mut self, ui: &Value, downloads: &str) {
+        self.transfer_height = ui["transferHeight"]
+            .as_f64()
+            .filter(|v| (1.0..=16384.).contains(v))
+            .map(|h| h as f32);
         let mut stars = Vec::<Value>::new();
         for path in rows(ui, "localStarredFolders")
             .iter()
@@ -151,6 +155,7 @@ impl Sites {
     }
 
     pub(crate) fn save_local_navigation(&self, ui: &mut Value) {
+        ui["transferHeight"] = json!(self.transfer_height);
         ui["sitesTwoPanes"] = json!(self.local_nav.two);
         ui["sitesLinked"] = json!(!self.local_nav.unlinked);
         ui["localStarredFolders"] = Value::Array(self.local_nav.stars.clone());

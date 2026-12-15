@@ -8,8 +8,48 @@ pub struct Live {
     job: String,
     draft: HashMap<u64, &'static str>,
     numbers: HashMap<(String, u64), usize>,
+    pub(super) file_order: Order,
     pub(super) peer_order: Order,
     pub(super) tracker_order: Order,
+}
+
+// TorrentControlRules.CanRecheck / CanAnnounce. Checking is a separate
+// flag from the job's verifying state, and paused jobs can have disk data.
+pub(crate) fn control_reason(
+    job: &Value,
+    command: &str,
+    controls: Option<bool>,
+) -> Option<&'static str> {
+    match controls {
+        None => return Some("Torrent controls haven't been confirmed by the Host."),
+        Some(false) => {
+            return Some("This server doesn't have that yet. Update Inbound there to use it.");
+        }
+        Some(true) => {}
+    }
+    let t = &job["torrent"];
+    let state = string(&job["state"]);
+    if !t.is_object() {
+        return Some("Select a torrent.");
+    }
+    match command {
+        "announce" => {
+            let active = matches!(state, "connecting" | "downloading" | "verifying")
+                || (state == "completed" && (t["seeding"] == true || t["repairing"] == true));
+            (!active).then_some("The torrent isn't running, so it can't ask for peers now.")
+        }
+        "recheck" if state == "cancelled" => Some("A cancelled torrent can't be checked."),
+        "recheck" if t["hasMetadata"] != true => {
+            Some("The file list is not in yet, so there is nothing to check.")
+        }
+        "recheck" if t["checking"] == true => Some("The torrent is already being checked."),
+        "recheck" if state == "completed" => {
+            (t["repairing"] == true).then_some("The torrent is being repaired.")
+        }
+        "recheck" => (num(&job["receivedBytes"]) <= 0.)
+            .then_some("Nothing of this torrent is on disk, so there is nothing to check."),
+        _ => Some("Unknown torrent control."),
+    }
 }
 
 pub(super) fn choosing(j: &Value) -> bool {
@@ -74,7 +114,7 @@ pub(super) fn added(j: &Value, details: &Value) -> Option<String> {
     ))
 }
 
-pub(super) fn priority(f: &Value) -> &'static str {
+pub(crate) fn priority(f: &Value) -> &'static str {
     match (f["wanted"] == true, string(&f["priority"])) {
         (false, _) => "skip",
         (_, "low") => "low",
@@ -179,7 +219,10 @@ impl Order {
     }
 
     fn click(&mut self, key: &str) {
-        let first = !matches!(key, "Has" | "Down" | "Seeds");
+        let first = !matches!(
+            key,
+            "Has" | "Down" | "Seeds" | "Size" | "Progress" | "Priority" | "Done"
+        );
         match self.direction(key) {
             None => {
                 self.key = key.into();
@@ -238,11 +281,85 @@ impl Live {
 
     pub(super) fn sort(&mut self, tab: usize, key: &str) -> bool {
         match (tab, key) {
+            (1, "Name" | "Size" | "Progress" | "Priority" | "Done") => self.file_order.click(key),
             (2, "Peer" | "Client" | "Flags" | "Has" | "Down") => self.peer_order.click(key),
             (3, "Tracker" | "Status" | "Seeds") => self.tracker_order.click(key),
             _ => return false,
         }
         true
+    }
+
+    pub(super) fn progress(&self, file: &Value) -> Option<f64> {
+        if self.choice(file) == "skip" {
+            return None;
+        }
+        let done = file["done"].as_f64()?;
+        let size = file["size"].as_f64()?;
+        Some(if size <= 0. {
+            1.
+        } else {
+            (done / size).clamp(0., 1.)
+        })
+    }
+
+    // Return positions in the filtered slice only. Host indices stay on the
+    // original rows and are the identities for both pointer hold and edits.
+    pub(super) fn files(&mut self, rows: &[&Value], held: bool) -> Vec<usize> {
+        let mut indices: Vec<_> = (0..rows.len()).collect();
+        let sort = &self.file_order;
+        if sort.key.is_empty() {
+            return indices;
+        }
+        let rank = |f| match self.choice(f) {
+            "high" => 3,
+            "normal" => 2,
+            "low" => 1,
+            _ => 0,
+        };
+        let paths: Vec<_> = if sort.key == "Name" {
+            rows.iter()
+                .map(|f| string(&f["path"]).to_lowercase())
+                .collect()
+        } else {
+            Vec::new()
+        };
+        indices.sort_by(|&i, &k| {
+            let (a, b) = (rows[i], rows[k]);
+            let order = match sort.key.as_str() {
+                "Name" => crate::list::natural(&paths[i], &paths[k]),
+                "Size" => a["size"].as_u64().cmp(&b["size"].as_u64()),
+                "Priority" => rank(a).cmp(&rank(b)),
+                "Progress" => {
+                    let (x, y) = (self.progress(a), self.progress(b));
+                    if x.is_none() != y.is_none() {
+                        return x.is_none().cmp(&y.is_none());
+                    }
+                    x.partial_cmp(&y).unwrap_or(Ordering::Equal)
+                }
+                "Done" => {
+                    let (x, y) = (a["done"].as_u64(), b["done"].as_u64());
+                    if x.is_none() != y.is_none() {
+                        return x.is_none().cmp(&y.is_none());
+                    }
+                    x.cmp(&y)
+                }
+                _ => Ordering::Equal,
+            };
+            sort.compare(order)
+        });
+        if matches!(sort.key.as_str(), "Progress" | "Priority" | "Done") {
+            let keys: Vec<_> = rows
+                .iter()
+                .map(|f| {
+                    (
+                        String::new(),
+                        f["index"].as_u64().unwrap_or_default() as usize,
+                    )
+                })
+                .collect();
+            self.file_order.hold(&mut indices, &keys, held);
+        }
+        indices
     }
 
     pub(super) fn peers(&mut self, rows: &[Value], held: bool) -> Vec<(usize, usize)> {
@@ -340,6 +457,76 @@ impl Live {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn controls_follow_job_state_and_host_probe() {
+        let mut j = json!({"state":"paused","receivedBytes":1,"torrent":{"hasMetadata":true}});
+        let allowed = |j: &Value, command| control_reason(j, command, Some(true)).is_none();
+        assert!(control_reason(&j, "recheck", None).is_some());
+        assert!(
+            control_reason(&j, "recheck", Some(false))
+                .unwrap()
+                .contains("Update")
+        );
+        assert!(allowed(&j, "recheck"));
+        assert!(!allowed(&j, "announce"));
+        j["torrent"]["hasMetadata"] = json!(false);
+        assert!(!allowed(&j, "recheck"));
+        j["torrent"]["hasMetadata"] = json!(true);
+        j["state"] = json!("cancelled");
+        assert!(!allowed(&j, "recheck"));
+        j["receivedBytes"] = json!(0);
+        for state in ["connecting", "downloading", "verifying"] {
+            j["state"] = json!(state);
+            assert!(allowed(&j, "announce"));
+            assert!(!allowed(&j, "recheck"));
+        }
+        j["state"] = json!("completed");
+        assert!(allowed(&j, "recheck"));
+        assert!(!allowed(&j, "announce"));
+        j["torrent"]["seeding"] = json!(true);
+        assert!(allowed(&j, "announce"));
+        assert!(allowed(&j, "recheck"));
+        j["torrent"]["checking"] = json!(true);
+        assert!(!allowed(&j, "recheck"));
+        j["torrent"] = json!({"hasMetadata":true,"repairing":true});
+        assert!(!allowed(&j, "recheck"));
+        assert!(allowed(&j, "announce"));
+        j["state"] = json!("paused");
+        assert!(!allowed(&j, "announce"));
+    }
+
+    #[test]
+    fn file_order_uses_visible_choices_keeps_unknowns_last_and_holds_by_host_index() {
+        let a = json!({"index":81,"path":"A10","size":100,"done":30,"wanted":true});
+        let b = json!({"index":9,"path":"a2","size":20,"done":15,"wanted":true,"priority":"low"});
+        let c = json!({"index":2,"path":"c","size":60,"done":40,"wanted":false});
+        let d = json!({"index":55,"path":"d","size":0,"wanted":true,"priority":"high"});
+        let rows = [&a, &b, &c, &d];
+        let mut live = Live::default();
+        for (key, expected) in [
+            ("Name", [1, 0, 2, 3]),
+            ("Size", [0, 2, 1, 3]),
+            ("Progress", [1, 0, 2, 3]),
+            ("Progress", [0, 1, 2, 3]),
+            ("Done", [2, 0, 1, 3]),
+            ("Done", [1, 0, 2, 3]),
+            ("Done", [0, 1, 2, 3]),
+            ("Priority", [3, 0, 1, 2]),
+        ] {
+            assert!(live.sort(1, key));
+            assert_eq!(live.files(&rows, true), expected, "{key}");
+        }
+        live.draft.insert(81, "skip");
+        let refreshed = [&b, &a, &d];
+        assert_eq!(live.files(&refreshed, true), [2, 1, 0]);
+        assert_eq!(live.files(&refreshed, false), [2, 0, 1]);
+        assert_eq!(live.progress(&a), None);
+        assert_eq!(
+            live.progress(&json!({"wanted":true,"size":0,"done":0})),
+            Some(1.)
+        );
+    }
 
     #[test]
     fn waiting_edits_survive_refresh_and_start_includes_hidden_choices() {

@@ -13,8 +13,57 @@ impl Sites {
         !text(&self.second.site, "id").is_empty()
     }
 
+    pub(super) fn remote_side(&self, left: bool) -> Option<(&Value, &Pane)> {
+        if self.id().is_empty() {
+            return None;
+        }
+        if !left {
+            return Some((&self.site, &self.remote));
+        }
+        let site = &self.second.site;
+        (self.two
+            && self.has_second()
+            && has(&self.hello, "sitesRemoteCopy")
+            && self
+                .sites
+                .iter()
+                .any(|v| v["id"] == site["id"] && identity(v) == identity(site)))
+        .then_some((site, &self.local))
+    }
+
+    fn left_paths(&self) -> Option<String> {
+        let (_, pane) = self.remote_side(true)?;
+        if !pane.ready
+            || !pane.path.starts_with('/')
+            || pane.path.contains(['\\', '\0', '\r', '\n'])
+            || pane.path.split('/').any(|part| matches!(part, "." | ".."))
+        {
+            return None;
+        }
+        if pane.picked.is_empty() {
+            return Some(pane.path.clone());
+        }
+        let mut paths = Vec::new();
+        for &i in &pane.picked {
+            let n = name(pane.items.get(i)?);
+            if !leaf(n) || n.contains(['\r', '\n']) {
+                return None;
+            }
+            paths.push(join(&pane.path, n));
+        }
+        Some(paths.join("\n"))
+    }
+
+    pub(super) fn can_copy_left_path(&self) -> bool {
+        !self.modal()
+            && self.pending.is_none()
+            && self.queue.is_empty()
+            && self.left_paths().is_some()
+    }
+
     fn restore_host(&mut self) {
         if self.has_second() {
+            self.focus_grid(false);
             self.local = std::mem::take(&mut self.second).host;
             self.two = self.local_allowed() || has(&self.hello, "folders");
         }
@@ -44,13 +93,16 @@ impl Sites {
             self.second.site = site.clone();
             return;
         }
+        let preview = self.left_preview();
         if let Some((k, _)) = &mut self.pending
-            && k.starts_with("left.")
+            && (k.starts_with("left.") || preview && k == "sites.preview")
         {
             *k = "obsolete".into();
         }
-        self.queue.retain(|(k, _)| !k.starts_with("left."));
-        if self.dialog == Dialog::SecondPath
+        self.queue
+            .retain(|(k, _)| !k.starts_with("left.") && !(preview && k == "sites.preview"));
+        if preview
+            || self.dialog == Dialog::SecondPath
             || self.conflict.as_ref().is_some_and(|c| {
                 c.request["siteId"] == self.second.site["id"]
                     || c.request["targetSiteId"] == self.second.site["id"]
@@ -166,6 +218,10 @@ impl Sites {
     }
 
     pub(super) fn second_action(&mut self, id: &str) -> bool {
+        if id.starts_with("pick:") || id.starts_with("lpick:") {
+            self.focus_grid(id.starts_with("lpick:"));
+            return false;
+        }
         if id == "second" && has(&self.hello, "sitesRemoteCopy") {
             self.reset_dialog();
             self.dialog = Dialog::Second;
@@ -174,9 +230,21 @@ impl Sites {
         if !self.has_second() {
             return false;
         }
-        let pane = &mut self.local;
+        let pane = &self.local;
         let path = pane.path.clone();
         match id {
+            "leftPreview" => self.start_preview_side(true),
+            "leftCopyPath" if self.can_copy_left_path() => {
+                let paths = self.left_paths().unwrap();
+                self.notice = if !mdshared_ui::platform::set_clipboard_text(&paths) {
+                    "Could not copy to the clipboard."
+                } else if paths.contains('\n') {
+                    "Paths copied."
+                } else {
+                    "Path copied."
+                }
+                .into();
+            }
             "one" => {
                 self.restore_host();
                 self.local_navigation_action("one");
@@ -222,14 +290,14 @@ mod tests {
     use super::*;
 
     fn opened(left: &str) -> Sites {
-        let right = json!({"id":"r","name":"Right","host":"right.example","lastFolder":"/right"});
+        let right = json!({"id":"r","revision":"11111111111111111111111111111111","name":"Right","host":"right.example","lastFolder":"/right"});
         let mut s = Sites {
             visible: true,
-            hello: json!({"capabilities":["sites","sitesRemoteCopy","folders"],"managed":true}),
+            hello: json!({"capabilities":["sites","sitesRemoteCopy","folders","sitesReviewGuard"],"managed":true}),
             site: right.clone(),
             sites: vec![
                 right,
-                json!({"id":"l","name":"Left","host":"left.example","lastFolder":"/left"}),
+                json!({"id":"l","revision":"22222222222222222222222222222222","name":"Left","host":"left.example","lastFolder":"/left"}),
             ],
             ..Default::default()
         };
@@ -252,6 +320,66 @@ mod tests {
         assert!(s.next_command().is_none());
         s.action("sites.lpick:1");
         s
+    }
+
+    #[test]
+    fn left_paths_use_only_the_left_listing_and_reject_ambiguous_lines() {
+        let mut s = opened("l");
+        assert_eq!(s.left_paths().as_deref(), Some("/left/left.txt"));
+        s.local.picked.insert(0);
+        assert_eq!(s.left_paths().as_deref(), Some("/left/sub\n/left/left.txt"));
+        s.local.items[1]["name"] = json!("a\nb");
+        assert!(s.left_paths().is_none());
+        s.local.picked.clear();
+        assert_eq!(s.left_paths().as_deref(), Some("/left"));
+        s.second.site["host"] = json!("swapped");
+        assert!(!s.can_copy_left_path());
+    }
+
+    #[test]
+    fn space_previews_the_focused_pane_without_falling_back_to_the_other_selection() {
+        let mut s = opened("l");
+        let space = Event::Key(mdshared_ui::host::KeyPress {
+            name: Some(KeyName::Space),
+            mods: Default::default(),
+            text: None,
+            repeat: false,
+        });
+        s.remote.items[0]["isFolder"] = json!(false);
+        assert!(!s.preview_key(&space));
+        s.local.items[1]["isFolder"] = json!(false);
+        assert!(s.preview_key(&space));
+        assert_eq!(s.next_command().unwrap().1["id"], "l");
+    }
+
+    #[test]
+    fn left_preview_is_bound_to_its_own_listing_and_authorization() {
+        for change in 0..4 {
+            let mut s = opened("l");
+            s.local.items[1]["isFolder"] = json!(false);
+            let (op, req) = s.action("sites.leftPreview").unwrap();
+            assert_eq!(op, "sites.preview");
+            assert_eq!(req["id"], "l");
+            assert_eq!(req["path"], "/left/left.txt");
+            match change {
+                0 => s.remote.picked.clear(),
+                1 => s.local.listing.clear(),
+                2 => s.local.items[1]["size"] = json!(12),
+                _ => {
+                    let mut sites = s.sites.clone();
+                    sites[1]["authorizationRevision"] = json!("new");
+                    s.reply("sites.changed", &json!({"sites":sites}));
+                    assert!(!s.modal());
+                }
+            }
+            s.reply(
+                "sites.previewResult",
+                &json!({"ok":true,"name":"left.txt","kind":"text",
+                "mimeType":"text/plain","size":3,"truncated":false,"data":"YWJj"}),
+            );
+            assert_eq!(s.left_preview(), change == 0);
+            assert!(s.next_command().is_none());
+        }
     }
 
     #[test]

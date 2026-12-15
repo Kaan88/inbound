@@ -11,7 +11,8 @@ mod edit;
 mod live;
 pub use edit::Edit;
 pub use live::Live;
-use live::{choosing, priority};
+use live::choosing;
+pub(crate) use live::{control_reason, priority};
 
 #[derive(Default)]
 pub struct Inspector {
@@ -20,6 +21,8 @@ pub struct Inspector {
     pub child_view: bool,
     /// Set when the Host offers torrents and settings enable them.
     pub can_start_seeding: bool,
+    /// Connection-scoped result of the empty-job torrent.options probe.
+    pub torrent_controls: Option<bool>,
     /// Hosted input state. Keep the default when constructing the inspector.
     pub edit: Edit,
     /// SettingsDto.showCompletionDialog, used when the job inherits the setting.
@@ -49,6 +52,28 @@ pub struct Inspector {
     pub samples: Vec<(f64, f64)>,
     pub scroll: f32,
     pub max_scroll: f32,
+    pub scroll_view: Rect,
+    pub expanded: bool,
+}
+
+impl Inspector {
+    pub(crate) fn scrollbar(&self) -> Option<(Rect, Rect)> {
+        let view = self.scroll_view;
+        mdshared_ui::scroll::scrollbar(view, view.h + self.max_scroll, view.h, self.scroll)
+    }
+
+    pub(crate) fn drag_scrollbar(&mut self, top: f32) {
+        if let Some((track, thumb)) = self.scrollbar() {
+            let view = self.scroll_view.h;
+            self.scroll = mdshared_ui::scroll::offset_for_thumb(
+                track,
+                thumb.h,
+                top,
+                view + self.max_scroll,
+                view,
+            );
+        }
+    }
 }
 
 fn list(v: &Value) -> &[Value] {
@@ -828,7 +853,12 @@ pub fn draw(
     );
     let pop = Rect::new(x + w - 29., y, 29., 26.);
     d.p.frame(pop, 6., d.card, d.line);
-    d.p.icon("M3 13L13 3M3 8v5h5M8 3h5v5", 12., pop.cx(), pop.cy(), d.ink);
+    let expand_icon = if state.expanded {
+        "M2 14L7 9M2 9h5v5M14 2L9 7M9 2v5h5"
+    } else {
+        "M3 13L13 3M3 8v5h5M8 3h5v5"
+    };
+    d.p.icon(expand_icon, 12., pop.cx(), pop.cy(), d.ink);
     d.target(pop, "inspector.popout");
     if package {
         let r = Rect::new(pop.x - 11. - chip, y, chip, 21.);
@@ -912,17 +942,10 @@ pub fn draw(
     };
     state.max_scroll = (end - r.y - r.h).max(0.);
     state.scroll = state.scroll.clamp(0., state.max_scroll);
-    if state.max_scroll > 0. && d.view.h > 0. {
-        let h = (d.view.h * d.view.h / (d.view.h + state.max_scroll))
-            .max(20.)
-            .min(d.view.h);
+    state.scroll_view = d.view;
+    if let Some((_, thumb)) = state.scrollbar() {
         d.p.rbox(
-            Rect::new(
-                bounds.right() - 6.,
-                top + (d.view.h - h) * state.scroll / state.max_scroll,
-                3.,
-                h,
-            ),
+            Rect::new(bounds.right() - 6., thumb.y, 3., thumb.h),
             1.5,
             d.muted,
         );
@@ -1208,8 +1231,17 @@ fn overview(
             r.y = d.prop(r, "Added", &added, Ui);
         }
         r.y = d.prop(r, "Save to", string(&j["destinationDirectory"]), Mono) + 6.;
+        let reason = control_reason(j, "recheck", s.torrent_controls);
         let mut actions = vec![
-            ("Force recheck", "inspector.recheck", 0),
+            (
+                "Force recheck",
+                if reason.is_none() {
+                    "inspector.recheck"
+                } else {
+                    ""
+                },
+                0,
+            ),
             ("Copy magnet link", "inspector.magnet", 0),
         ];
         if let Some(action) = live::torrent_action(j, s.can_start_seeding) {
@@ -1219,7 +1251,8 @@ fn overview(
         if j["canCancel"] == true {
             actions.push(("Cancel download", "inspector.cancel", 0));
         }
-        d.actions(r, &actions)
+        r.y = d.actions(r, &actions);
+        control_note(d, r, reason)
     } else {
         let seg = s.rows("segments");
         d.text(Rect::new(r.x, r.y, r.w, 16.), Ui, 12., "Segments", d.muted);
@@ -1263,7 +1296,7 @@ fn table(
     for &(name, weight) in headers {
         let w = r.w * weight;
         let header = Rect::new(x + 8., r.y, (w - 16.).max(0.), 28.);
-        if let Some(order) = sort {
+        if let Some(order) = sort.filter(|_| !name.is_empty()) {
             let cell = Rect::new(x, r.y, w, 28.);
             d.target(cell, &format!("inspector.sort:{name}"));
             if let Some(ascending) = order.direction(name) {
@@ -1278,7 +1311,7 @@ fn table(
         }
         if matches!(
             name,
-            "Speed" | "Size" | "Has" | "Down" | "Seeds" | "Downloaded"
+            "Speed" | "Size" | "Has" | "Down" | "Seeds" | "Downloaded" | "Progress" | "Done"
         ) {
             d.right(header, Semibold, name, d.muted);
         } else {
@@ -1597,6 +1630,12 @@ fn held(s: &Inspector, view: Rect, r: Rect, n: usize) -> bool {
     })
 }
 
+fn control_note(d: &mut Dock<'_, '_>, r: Rect, reason: Option<&str>) -> f32 {
+    let Some(reason) = reason else { return r.y };
+    let y = r.y + 6.;
+    y + d.p.paragraph(Ui, 12., r.x, y, r.w, reason, d.muted)
+}
+
 fn torrent_body(
     d: &mut Dock<'_, '_>,
     mut r: Rect,
@@ -1673,17 +1712,20 @@ fn torrent_body(
                 0,
             );
             r.y += 37.;
-            let unit = 1. / (r.w - 2.).max(200.);
+            let unit = 1. / (r.w - 2.).max(325.);
+            let order = live.files(&shown, held(s, d.view, r, shown.len()));
             r.y = table(
                 d,
                 r,
                 &[
                     ("", 26. * unit),
-                    ("Name", 1. - 166. * unit),
+                    ("Name", 1. - 300. * unit),
                     ("Size", 64. * unit),
+                    ("Progress", 70. * unit),
+                    ("Done", 64. * unit),
                     ("Priority", 76. * unit),
                 ],
-                None,
+                Some(&live.file_order),
                 shown.len(),
                 if files.is_empty() {
                     "No file details"
@@ -1691,7 +1733,7 @@ fn torrent_body(
                     "No matching files"
                 },
                 |d, i, _, c| {
-                    let file = shown[i];
+                    let file = shown[order[i]];
                     let id = &file["index"];
                     let priority = if waiting {
                         live.choice(file)
@@ -1711,24 +1753,34 @@ fn torrent_body(
                     );
                     d.text(c[1], Ui, 12., string(&file["path"]), d.ink);
                     d.right(c[2], Ui, &size(&file["size"]), d.muted);
+                    let progress = match (file["done"].as_u64(), file["size"].as_u64()) {
+                        _ if !wanted => "Skipped".into(),
+                        (Some(done), Some(size)) if done >= size => "Done".into(),
+                        (Some(done), Some(size)) => {
+                            format!("{}%", u128::from(done) * 100 / u128::from(size))
+                        }
+                        _ => "—".into(),
+                    };
+                    d.right(c[3], Ui, &progress, d.muted);
+                    d.right(c[4], Ui, &size(&file["done"]), d.muted);
                     d.text(
                         Rect {
-                            x: c[3].x + 8.,
-                            w: c[3].w - 8.,
-                            ..c[3]
+                            x: c[5].x + 8.,
+                            w: c[5].w - 8.,
+                            ..c[5]
                         },
                         Ui,
                         12.,
                         &label(priority),
                         d.ink,
                     );
-                    d.p.icon(glyph::DOWN, 14., c[3].right(), c[3].cy(), d.ink);
+                    d.p.icon(glyph::DOWN, 14., c[5].right(), c[5].cy(), d.ink);
                     d.target(
                         Rect {
-                            y: c[3].cy() - 11.,
-                            w: c[3].w + 8.,
+                            y: c[5].cy() - 11.,
+                            w: c[5].w + 8.,
                             h: 22.,
-                            ..c[3]
+                            ..c[5]
                         },
                         &action(&format!("priority:{id}")),
                     );
@@ -1818,13 +1870,19 @@ fn torrent_body(
                 &summary,
                 d.muted,
             );
+            let reason = control_reason(j, "announce", s.torrent_controls);
             d.button(
                 Rect::new(r.right() - 106., r.y, 106., 26.),
                 "Announce now",
-                "inspector.announce",
+                if reason.is_none() {
+                    "inspector.announce"
+                } else {
+                    ""
+                },
                 1,
             );
-            r.y += 37.;
+            r.y += 26.;
+            r.y = control_note(d, r, reason) + 11.;
             let unit = 1. / (r.w - 2.);
             let order = live.trackers(trackers, held(s, d.view, r, trackers.len()));
             table(
@@ -1988,13 +2046,33 @@ fn piece_map(d: &mut Dock<'_, '_>, mut r: Rect, s: &Inspector, j: &Value) -> f32
         );
         r.y += 31.;
     }
-    d.actions(
+    let check = control_reason(j, "recheck", s.torrent_controls);
+    let announce = control_reason(j, "announce", s.torrent_controls);
+    r.y = d.actions(
         r,
         &[
-            ("Force recheck", "inspector.recheck", 1),
-            ("Announce now", "inspector.announce", 0),
+            (
+                "Force recheck",
+                if check.is_none() {
+                    "inspector.recheck"
+                } else {
+                    ""
+                },
+                1,
+            ),
+            (
+                "Announce now",
+                if announce.is_none() {
+                    "inspector.announce"
+                } else {
+                    ""
+                },
+                0,
+            ),
         ],
-    )
+    );
+    r.y = control_note(d, r, check);
+    control_note(d, r, announce.filter(|_| announce != check))
 }
 
 fn members<'a>(s: &'a Inspector, group: &'a Value) -> Vec<&'a Value> {
@@ -2436,18 +2514,47 @@ mod tests {
         assert_eq!(files["inspector.filter"].y, 144.);
         assert!(files["inspector.wanted:42"].contains(34., 225.));
         assert!(files["inspector.priority:42"].contains(367., 225.));
+        for key in ["Name", "Size", "Progress", "Done", "Priority"] {
+            assert!(files.contains_key(&format!("inspector.sort:{key}")));
+        }
+        assert!(!files.contains_key("inspector.sort:"));
         let waiting =
             json!({"id":"t","state":"paused","torrent":{"awaitingFileChoice":true,"fileCount":1}});
         let choice = render(&mut state, &waiting);
         assert!(choice.contains_key("inspector.startFiles"));
         assert!(!choice.contains_key("inspector.wanted:42"));
         assert!(choice.contains_key("inspector.choice:wanted:42"));
+        state.files["files"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"index":7,"path":"second","wanted":true,"size":9,"done":8}));
+        state.activate("inspector.sort:Progress");
+        let sorted = render(&mut state, &waiting);
+        assert!(sorted["inspector.choice:wanted:7"].y < sorted["inspector.choice:wanted:42"].y);
+        state.activate("inspector.choice:priority:7");
         state.activate("inspector.choice:wanted:42");
+        assert_eq!(
+            state.start_files(&waiting).unwrap()["priorities"],
+            json!([{"index":7,"priority":"high"}])
+        );
+        state.activate("inspector.choice:wanted:7");
         assert!(!render(&mut state, &waiting).contains_key("inspector.startFiles"));
         state.activate("inspector.tab:2");
         assert!(render(&mut state, &job).contains_key("inspector.sort:Down"));
         state.activate("inspector.tab:3");
         assert!(render(&mut state, &job).contains_key("inspector.sort:Seeds"));
+        let active =
+            json!({"state":"downloading","receivedBytes":5,"torrent":{"hasMetadata":true}});
+        assert!(!render(&mut state, &active).contains_key("inspector.announce"));
+        state.torrent_controls = Some(true);
+        assert!(render(&mut state, &active).contains_key("inspector.announce"));
+        state.activate("inspector.tab:4");
+        let pieces = render(&mut state, &active);
+        assert!(pieces.contains_key("inspector.announce"));
+        assert!(pieces.contains_key("inspector.recheck"));
+        let paused = render(&mut state, &waiting);
+        assert!(!paused.contains_key("inspector.announce"));
+        assert!(!paused.contains_key("inspector.recheck"));
         state.activate("inspector.tab:5");
         let options = render(&mut state, &job);
         assert_eq!(options["inspector.apply"].y, 389.);
@@ -2626,5 +2733,25 @@ mod tests {
         let clipped = render(420., 450., true);
         assert_eq!(clipped["inspector.stop"].bottom(), 496.);
         assert!(!clipped.contains_key("inspector.delete"));
+        let (track, thumb) = state.scrollbar().expect("clipped actions need a scrollbar");
+        state.drag_scrollbar(track.bottom() - thumb.h);
+        assert!((state.scroll - state.max_scroll).abs() < 0.01);
+        let mut revealed = false;
+        draw(
+            &mut Painter::new(&mut bitmap, &mut gfx, 1.),
+            Rect::new(0., 46., 420., 450.),
+            &mut state,
+            &j,
+            true,
+            &mut |r, id| {
+                if id == "inspector.delete" {
+                    revealed = r.h >= 25.;
+                }
+            },
+        );
+        assert!(
+            revealed,
+            "scrolling to the end must expose the whole action"
+        );
     }
 }

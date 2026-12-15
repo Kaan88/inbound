@@ -38,10 +38,10 @@ fn modal_hits_are_isolated_and_long_confirmation_is_paged() {
     assert!(s.next_command().is_none());
 }
 fn hello() -> Value {
-    json!({"hostKind":"windows","capabilities":["sites","folderPicker","sitesRemoteCopy","sitesSafeSingleDownload","sitesDeleteFiles"]})
+    json!({"hostKind":"windows","capabilities":["sites","folderPicker","sitesRemoteCopy","sitesSafeSingleDownload","sitesDeleteFiles","sitesReviewGuard"]})
 }
 fn server() -> Value {
-    json!({"id":"a","name":"NAS","host":"nas.example","port":22,"kind":"sftp","capabilities":["hostKey","newFolder"],"lastFolder":"/pub"})
+    json!({"id":"a","revision":"11111111111111111111111111111111","name":"NAS","host":"nas.example","port":22,"kind":"sftp","capabilities":["hostKey","newFolder"],"lastFolder":"/pub"})
 }
 fn listing() -> Sites {
     let mut s = Sites::default();
@@ -139,8 +139,180 @@ fn count_then_confirm_uses_frozen_selection_and_listing() {
     assert_eq!(delete, count);
     assert_eq!(delete["items"][0]["name"], "b");
     assert_eq!(delete["listing"], "revision");
+    assert_eq!(delete["expectedRevision"], server()["revision"]);
     assert!(s.action("sites.confirm").is_none());
 }
+#[test]
+fn guarded_actions_require_capability_revision_and_remote_listing() {
+    for missing in ["capability", "revision", "listing", "type"] {
+        let mut s = listing();
+        s.remote.picked.insert(0);
+        match missing {
+            "capability" => s.hello["capabilities"] = json!(["sites", "sitesDeleteFiles"]),
+            "revision" => s.site["revision"] = json!("invalid"),
+            "listing" => s.remote.listing.clear(),
+            _ => s.remote.items[0]["isFolder"] = Value::Null,
+        }
+        assert!(s.action("sites.preview").is_none());
+        assert!(s.action("sites.delete").is_none());
+        assert!(!s.modal());
+        if matches!(missing, "capability" | "revision") {
+            s.site["kind"] = json!("webdav");
+            s.site["encrypted"] = json!(true);
+            s.site["trustedCertificates"] = json!([{"fingerprint":"old"}]);
+            assert!(!s.can_forget_certificate());
+            for unsaved in [true, false] {
+                s.site["unsaved"] = json!(unsaved);
+                s.action("sites.remove");
+                s.last_page = 0;
+                assert!(s.action("sites.confirm").is_none());
+            }
+        }
+    }
+}
+
+#[test]
+fn left_preview_uses_only_the_reviewed_panes_revision_and_listing() {
+    let mut s = listing();
+    s.two = true;
+    let left = json!({"id":"b","revision":"22222222222222222222222222222222"});
+    s.sites.push(left.clone());
+    s.second.site = left.clone();
+    s.local = Pane {
+        ready: true,
+        listing: "left-list".into(),
+        path: "/left".into(),
+        items: vec![json!({"name":"file","isFolder":false})],
+        picked: BTreeSet::from([0]),
+        ..Default::default()
+    };
+    let (kind, req) = s.action("sites.leftPreview").unwrap();
+    assert_eq!(kind, "sites.preview");
+    assert_eq!(req["id"], "b");
+    assert_eq!(req["expectedRevision"], left["revision"]);
+    assert_eq!(req["listing"], "left-list");
+    assert_eq!(req["path"], "/left/file");
+}
+
+#[test]
+fn removal_discloses_cancellation_and_freezes_revision() {
+    for unsaved in [true, false] {
+        for changed in [true, false] {
+            let mut s = listing();
+            s.site["unsaved"] = json!(unsaved);
+            s.action("sites.remove");
+            assert!(
+                s.confirm
+                    .as_ref()
+                    .unwrap()
+                    .lines
+                    .iter()
+                    .any(|line| line.contains("cancels transfers"))
+            );
+            s.last_page = 0;
+            if changed {
+                s.site["revision"] = json!("22222222222222222222222222222222");
+                assert!(s.action("sites.confirm").is_none());
+            } else {
+                let (kind, req) = s.action("sites.confirm").unwrap();
+                assert_eq!(
+                    kind,
+                    if unsaved {
+                        "sites.close"
+                    } else {
+                        "sites.remove"
+                    }
+                );
+                assert_eq!(
+                    req,
+                    json!({"id":"a","expectedRevision":server()["revision"]})
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn recursive_delete_rechecks_reviewed_type_revision_and_listing_at_dispatch() {
+    for changed in ["type", "revision", "listing", "none"] {
+        let mut s = listing();
+        s.remote.items[0]["isFolder"] = json!(true);
+        s.remote.picked.insert(0);
+        let (kind, count) = s.action("sites.delete").unwrap();
+        assert_eq!(kind, "sites.count");
+        assert_eq!(count["expectedRevision"], server()["revision"]);
+        assert_eq!(count["listing"], "revision");
+        assert_eq!(count["items"], json!([{"name":"a","isFolder":true}]));
+        s.reply(
+            "sites.countResult",
+            &json!({"ok":true,"missing":0,"files":2,"folders":1,"bytes":12}),
+        );
+        s.last_page = 0;
+        s.action("sites.contents");
+        match changed {
+            "type" => s.remote.items[0]["isFolder"] = json!(false),
+            "revision" => s.site["revision"] = json!("22222222222222222222222222222222"),
+            "listing" => s.remote.listing = "other".into(),
+            _ => {}
+        }
+        let delete = s.action("sites.confirm");
+        assert_eq!(
+            delete,
+            (changed == "none").then(|| ("sites.delete".into(), count))
+        );
+    }
+}
+
+#[test]
+fn mutation_replies_only_open_the_matching_fresh_row() {
+    for cmd in [
+        "sites.save",
+        "sites.keep",
+        "sites.trust",
+        "sites.trustSftpEndpoint",
+        "sites.openOnce",
+    ] {
+        for race in ["before", "during", "none"] {
+            let mut s = listing();
+            let mut newer = server();
+            newer["revision"] = json!("22222222222222222222222222222222");
+            let fresh = json!({"sites":[newer]});
+            s.push(
+                cmd,
+                json!({"id":"a","expectedRevision":server()["revision"]}),
+            );
+            assert_eq!(s.next_command().unwrap().0, cmd);
+            if race == "before" {
+                s.reply("sites.changed", &fresh);
+            }
+            s.reply("sites.result", &json!({"ok":true,"site":server()}));
+            if race == "before" {
+                assert_eq!(s.sites[0], newer);
+            }
+            assert_eq!(s.next_command().unwrap().0, "sites.list");
+            if race == "during" {
+                s.reply("sites.changed", &fresh);
+            }
+            let mut listed = server();
+            listed["lastFolder"] = json!("/fresh");
+            let list = if race == "before" {
+                fresh
+            } else {
+                json!({"sites":[listed]})
+            };
+            s.reply("sites.listResult", &list);
+            if race == "none" {
+                let (kind, req) = s.next_command().unwrap();
+                assert_eq!(kind, "sites.browse");
+                assert_eq!(req["path"], "/fresh");
+            } else {
+                assert_eq!(s.sites[0], newer);
+                assert!(s.id().is_empty() && s.next_command().is_none());
+            }
+        }
+    }
+}
+
 #[test]
 fn refuses_incomplete_counts_and_unverified_file_deletion() {
     let mut s = listing();
@@ -165,12 +337,7 @@ fn changed_endpoint_invalidates_count_and_trust() {
             s.action("sites.pick:1");
             s.action("sites.delete");
         } else {
-            s.action("sites.refresh");
-            s.reply(
-                "sites.browseResult",
-                &json!({"ok":false,"problem":"hostKeyChanged"}),
-            );
-            assert_eq!(s.next_command().unwrap().0, "sites.probe");
+            confirm_changed_key_warning(&mut s, &offered_keys());
         }
         let mut next = server();
         next["host"] = json!("different.example");
@@ -212,24 +379,57 @@ fn review_hits(s: &mut Sites, height: u32) -> Vec<(Rect, String)> {
     );
     hits
 }
-#[test]
-fn trust_is_endpoint_bound_and_never_sends_an_unshown_key() {
-    let mut s = listing();
+fn confirm_changed_key_warning(s: &mut Sites, keys: &Value) {
     s.action("sites.refresh");
     s.reply(
         "sites.browseResult",
-        &json!({"ok":false,"problem":"hostKeyChanged"}),
+        &json!({"ok":false,"problem":"hostKeyChanged",
+            "offeredFingerprint":keys[0]["fingerprint"],
+            "acceptedFingerprints":[keys[1]["fingerprint"]]}),
+    );
+    let warning = s.confirm.as_ref().unwrap();
+    assert!(warning.title.contains("changed"));
+    for i in 0..2 {
+        let fp = keys[i]["fingerprint"].as_str().unwrap();
+        assert!(warning.lines.iter().any(|line| line.contains(fp)));
+    }
+    assert!(s.next_command().is_none());
+    assert!(
+        s.action("sites.confirm").is_none(),
+        "warning not painted yet"
     );
     assert_eq!(
-        s.next_command().unwrap().1,
-        json!({"host":"nas.example","port":22})
+        review_hits(s, 600)
+            .iter()
+            .filter(|(_, id)| id == "sites.confirm")
+            .count(),
+        1
     );
+    let (kind, request) = s.action("sites.confirm").unwrap();
+    assert_eq!(kind, "sites.probe");
+    assert_eq!(request, json!({"host":"nas.example","port":22}));
+}
+#[test]
+fn trust_is_endpoint_bound_and_never_sends_an_unshown_key() {
     let keys = offered_keys();
+    let mut changed = listing();
+    confirm_changed_key_warning(&mut changed, &keys);
+    changed.reply("sites.probeResult", &json!({"ok":true,"keys":[keys[1]]}));
+    assert!(!changed.modal());
+    assert!(changed.notice.contains("did not show the same key"));
+    assert!(changed.next_command().is_none());
+    assert!(changed.action("sites.confirm").is_none());
+
+    let mut s = listing();
+    confirm_changed_key_warning(&mut s, &keys);
     s.reply("sites.probeResult", &json!({"ok":true,"keys":keys}));
     assert!(s.modal());
     assert!(s.notice.is_empty());
     assert!(!s.remote.ready && !s.remote.items.is_empty());
-    assert!(s.confirm.as_ref().unwrap().title.contains("changed"));
+    assert_eq!(
+        s.confirm.as_ref().unwrap().title,
+        "Replace the trusted key?"
+    );
     assert!(s.next_command().is_none());
     assert!(s.action("sites.confirm").is_none(), "not painted yet");
     let hits = review_hits(&mut s, 600);
@@ -254,7 +454,8 @@ fn trust_is_endpoint_bound_and_never_sends_an_unshown_key() {
     assert_eq!(k, "sites.trustSftpEndpoint");
     assert_eq!(
         b,
-        json!({"id":"a","expectedHost":"nas.example","expectedPort":22,"entries":[keys[1]["entry"]]})
+        json!({"id":"a","expectedHost":"nas.example","expectedPort":22,"entries":[keys[1]["entry"]],
+            "expectedRevision":server()["revision"]})
     );
 }
 #[test]
@@ -316,11 +517,29 @@ fn draft_key_review_only_retests_the_presented_endpoint() {
     }
 }
 #[test]
+fn saved_trust_requires_guarded_host_and_current_revision() {
+    for missing in ["capability", "revision"] {
+        let mut s = listing();
+        if missing == "capability" {
+            s.hello["capabilities"] = json!(["sites"]);
+        } else {
+            s.site["revision"] = Value::Null;
+        }
+        s.review_keys(offered_keys().as_array().unwrap(), false);
+        assert!(!s.modal() && s.next_command().is_none());
+        s.site["kind"] = json!("webdav");
+        s.site["encrypted"] = json!(true);
+        s.review_certificate(&json!({"certificate":{"fingerprint":vec!["AB";32].join(":")}}));
+        assert!(!s.modal() && s.next_command().is_none());
+    }
+}
+
+#[test]
 fn changed_endpoint_after_review_cannot_be_trusted() {
     for tls in [false, true] {
         let mut s = listing();
         if tls {
-            s.site = json!({"kind":"webdav","encrypted":true,"id":"a","url":"https://nas.example/dav","host":"nas.example","port":443});
+            s.site = json!({"kind":"webdav","encrypted":true,"id":"a","url":"https://nas.example/dav","host":"nas.example","port":443,"revision":server()["revision"]});
             s.review_certificate(&json!({"certificate":{"fingerprint":vec!["AB";32].join(":")}}));
         } else {
             s.review_keys(offered_keys().as_array().unwrap(), false);
@@ -338,7 +557,7 @@ fn changed_endpoint_after_review_cannot_be_trusted() {
 #[test]
 fn refuses_untrustable_tls_even_with_a_fingerprint() {
     let mut s = listing();
-    s.site = json!({"kind":"webdav","encrypted":true,"id":"a","url":"https://nas.example/dav","host":"nas.example","port":443});
+    s.site = json!({"kind":"webdav","encrypted":true,"id":"a","url":"https://nas.example/dav","host":"nas.example","port":443,"revision":server()["revision"]});
     let fp = vec!["AB"; 32].join(":");
     s.review_certificate(&json!({"certificate":{"fingerprint":fp,"cannotTrust":"Wrong name"}}));
     assert!(!s.modal());
@@ -352,7 +571,10 @@ fn refuses_untrustable_tls_even_with_a_fingerprint() {
     review_hits(&mut s, 600);
     let (op, body) = s.action("sites.confirm").unwrap();
     assert_eq!(op, "sites.trust");
-    assert_eq!(body, json!({"id":"a","certificateFingerprint":fp}));
+    assert_eq!(
+        body,
+        json!({"id":"a","certificateFingerprint":fp,"expectedRevision":server()["revision"]})
+    );
 }
 #[test]
 fn mixed_conflicts_never_apply_replace_to_unseen_files() {

@@ -2,7 +2,186 @@
 //! the last Host response, never with the editable copy rendered by the form.
 use super::{Command, Options, Value, json, text};
 
+const WEB_FIELDS: [&str; 3] = ["enabled", "port", "alsoReachableAs"];
+const MAX_WEB_NAMES: usize = 16;
+
+// Uri.CheckHostName also treats abbreviated, octal and hex IPv4 forms as
+// addresses. The final component fills the remaining bytes (e.g. 127.1).
+fn ipv4_name(name: &str) -> bool {
+    let mut parts = name.split('.').peekable();
+    let mut bytes = 4;
+    while let Some(part) = parts.next() {
+        let (digits, radix) = if let Some(hex) = part.strip_prefix("0x") {
+            (hex, 16)
+        } else if part.starts_with('0') {
+            (part, 8)
+        } else {
+            (part, 10)
+        };
+        let Ok(value) = u32::from_str_radix(digits, radix) else {
+            return false;
+        };
+        if parts.peek().is_none() {
+            return value.leading_zeros() >= (4 - bytes) * 8;
+        }
+        if bytes == 1 || value > 255 {
+            return false;
+        }
+        bytes -= 1;
+    }
+    false
+}
+
+fn valid_web_name(name: &str) -> bool {
+    name.encode_utf16().count() <= 253
+        && !ipv4_name(name)
+        && name.split(['.', '。', '．', '｡']).all(|label| {
+            (1..=63).contains(&label.encode_utf16().count())
+                && !label.starts_with(['-', '_'])
+                && label
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_') || c >= '\u{a0}')
+        })
+}
+
 impl Options {
+    pub(super) fn select_web(&mut self) {
+        let page = self
+            .pages()
+            .iter()
+            .position(|name| name.starts_with("Web UI"))
+            .unwrap();
+        if self.page != page {
+            self.select_page(page);
+        }
+    }
+
+    pub(super) fn unsaved_password(&self) -> bool {
+        !self.secret("$secret.password").is_empty() || !self.secret("$secret.again").is_empty()
+    }
+
+    pub(super) fn web_dirty(&self) -> bool {
+        let saved = &self.extra["statusBaseline"]["web"];
+        saved.is_object() && WEB_FIELDS.iter().any(|&k| saved[k] != self.extra["web"][k])
+    }
+
+    pub(super) fn web_problem(&self) -> Option<&'static str> {
+        if self.unsaved_password() {
+            return Some("Select Set password or empty both Web UI password boxes.");
+        }
+        if !self.web_dirty() {
+            return None;
+        }
+        if self.local_offline
+            || (self.managed && self.local.is_none())
+            || (!self.managed && self.server_offline)
+        {
+            return Some("This PC is disconnected. Reconnect before saving.");
+        }
+        if self.checked("$web.enabled") && !self.checked("$web.hasPassword") {
+            return Some("Set a password before enabling the Web UI.");
+        }
+        if let Some(names) = self.get("$web.alsoReachableAs").as_array() {
+            if names.len() > MAX_WEB_NAMES {
+                return Some("Use at most 16 Web UI names.");
+            }
+            for name in names {
+                let s = name.as_str().unwrap_or_default();
+                if !valid_web_name(s) {
+                    return Some(
+                        "Enter computer names such as nas.local, without an address, protocol or port.",
+                    );
+                }
+            }
+        }
+        None
+    }
+
+    pub(super) fn start_web_save(&mut self) -> Option<Command> {
+        self.select_web();
+        if let Some(problem) = self.web_problem() {
+            self.notice = problem.into();
+            self.web_save_failed();
+            return None;
+        }
+        self.notice.clear();
+        let command = self.preflight_status("webSave");
+        self.saving_web = command.is_some();
+        if !self.saving_web {
+            self.web_save_failed();
+        }
+        command
+    }
+
+    pub(super) fn web_save_failed(&mut self) {
+        self.saving_web = false;
+        if self.notice.is_empty() {
+            self.notice = "Could not verify changes. Review and try again.".into();
+        }
+        self.notice = format!("Web UI: {}", self.notice);
+        self.partial_notice();
+    }
+
+    pub(super) fn finish_web_save(&mut self, request: &str, body: &Value) {
+        if request != "webui.set"
+            || !self.firewall.web_verified
+            || self.web_dirty()
+            || body["state"] == "failed"
+            || body["error"].as_str().is_some_and(|e| !e.is_empty())
+        {
+            if body["state"] == "failed" && self.notice.is_empty() {
+                self.notice = "The listener failed to start. Check the port and try again.".into();
+            }
+            self.web_save_failed();
+            return;
+        }
+        self.saving_web = false;
+        if body["state"] == "starting" || self.extraction_failure.is_some() {
+            self.saved_targets.push("Web UI".into());
+            self.notice = if body["state"] == "starting" {
+                "Still starting. Check again to verify the listener.".into()
+            } else {
+                String::new()
+            };
+            self.partial_notice();
+        } else if self.close_after_save {
+            *self = Self::default();
+        } else {
+            self.saved_targets.clear();
+            self.notice = "Settings saved.".into();
+        }
+    }
+
+    pub(super) fn automatic_rclone(&self) -> bool {
+        let sites = &self.extra["statusBaseline"]["sites"];
+        self.status_page() == Some("sites.get")
+            && sites["enabled"] == true
+            && sites["rcloneInstalling"] != true
+            && sites["rcloneSource"] != "own"
+            && text(&sites["ownRclonePath"]).trim().is_empty()
+            && self.display("$sites.ownRclonePath").trim().is_empty()
+    }
+
+    pub(super) fn can_download_rclone(&self) -> bool {
+        let sites = &self.extra["statusBaseline"]["sites"];
+        self.automatic_rclone()
+            && (sites["rclone"] == "missing"
+                || (sites["rcloneSource"].is_null()
+                    && sites["rcloneVersion"].is_null()
+                    && sites["rcloneInstalled"].is_null()))
+    }
+
+    pub(super) fn can_check_rclone(&self) -> bool {
+        self.automatic_rclone() && !self.can_download_rclone()
+    }
+
+    pub(super) fn can_update_rclone(&self) -> bool {
+        let update = &self.extra["statusBaseline"]["sites"]["rcloneUpdate"];
+        self.can_check_rclone()
+            && matches!(update["state"].as_str(), Some("ready" | "needsAsk"))
+            && update["version"].as_str().is_some_and(|v| !v.is_empty())
+    }
+
     fn status_page(&self) -> Option<&'static str> {
         if !self.visible
             || (self.managed && (!self.local_page() || self.local.is_none() || self.local_offline))
@@ -28,6 +207,11 @@ impl Options {
         }
         if self.pending.starts_with("webui.") || self.pending.starts_with("sites.") {
             self.pending.clear();
+            self.followup = None;
+            if self.saving_web {
+                self.notice = "Connection changed. Check the settings and try again.".into();
+                self.web_save_failed();
+            }
         }
         self.editors.remove("$secret.password");
         self.editors.remove("$secret.again");
@@ -50,7 +234,7 @@ impl Options {
     pub(super) fn preflight_status(&mut self, op: &str) -> Option<Command> {
         let get = self.status_page()?;
         let section = match (get, op) {
-            ("webui.get", "webSave" | "webToggle") => {
+            ("webui.get", "webSave") => {
                 if self.invalid.contains_key("$web.port") {
                     self.notice = "Use a port between 1024 and 65535.".into();
                     return None;
@@ -84,7 +268,7 @@ impl Options {
     // Each click gets a new preflight; only the last reviewed click may write.
     fn review_conflicts(&mut self, section: &str, op: &str) -> bool {
         let fields: &[&str] = match op {
-            "webSave" | "webToggle" => &["port", "alsoReachableAs"],
+            "webSave" => &WEB_FIELDS,
             "sitesPath" => &["ownRclonePath"],
             "sitesTransfers" => &["maxTransfers"],
             _ => &[],
@@ -139,6 +323,9 @@ impl Options {
         ) {
             self.pending.clear();
             self.notice = "Connection changed. Check the settings and try again.".into();
+            if self.saving_web {
+                self.web_save_failed();
+            }
             return None;
         }
         Some((self.pending.clone(), body))
@@ -168,6 +355,9 @@ impl Options {
             }
             self.extra["statusRefresh"] = json!(self.status_page() == Some(get));
             self.notice = "Host status changed. Review the refreshed settings.".into();
+            if self.saving_web && self.pending.is_empty() {
+                self.web_save_failed();
+            }
             return;
         }
         let intent = self.extra["statusIntent"].take();
@@ -208,7 +398,7 @@ impl Options {
         let mut draft = incoming.clone();
         let mut conflicts = self.extra["statusConflicts"][section].clone();
         let fields: &[&str] = if web {
-            &["port", "alsoReachableAs"]
+            &WEB_FIELDS
         } else {
             &["ownRclonePath", "maxTransfers"]
         };
@@ -253,6 +443,10 @@ impl Options {
         self.extra["statusBaseline"][section] = incoming.clone();
         self.extra["statusConflicts"][section] = conflicts;
         self.extra[section] = draft;
+        if !web && (incoming["enabled"] != true || incoming["rclone"] == "running") {
+            self.rclone_deferred = false;
+            self.rclone_retry = false;
+        }
         let error = body["error"]
             .as_str()
             .or_else(|| incoming["error"].as_str())
@@ -299,17 +493,14 @@ impl Options {
         }
         let enabled = incoming["enabled"] == true;
         let (kind, payload) = match (request, op) {
-            ("webui.get", "webSave" | "webToggle") => {
+            ("webui.get", "webSave") => {
                 let draft = &self.extra["web"];
-                if op == "webToggle" && !enabled && incoming["hasPassword"] != true {
+                if draft["enabled"] == true && incoming["hasPassword"] != true {
                     self.notice = "Set a password before enabling the Web UI.".into();
                     return;
                 }
                 let mut patch = json!({});
-                if op == "webToggle" {
-                    patch["enabled"] = json!(!enabled);
-                }
-                for key in ["port", "alsoReachableAs"] {
+                for key in WEB_FIELDS {
                     if draft[key] != incoming[key] {
                         patch[key] = draft[key].clone();
                     }
@@ -317,6 +508,7 @@ impl Options {
                 if patch == json!({}) {
                     return;
                 }
+                self.notice.clear();
                 ("webui.set", patch)
             }
             ("sites.get", "sitesToggle") => (
@@ -354,6 +546,7 @@ impl Options {
 
 fn host_change(field: &str, value: &Value) -> String {
     let label = match field {
+        "enabled" => "Web UI switch",
         "port" => "port",
         "alsoReachableAs" => "names",
         "ownRclonePath" => "rclone path",
@@ -400,6 +593,336 @@ mod tests {
     }
 
     #[test]
+    fn staged_web_switch_and_fields_are_cancellable_and_only_ok_closes_after_ack() {
+        let mut o = open(11);
+        assert!(o.action("options.webToggle").is_none());
+        assert!(o.dirty() && !o.busy());
+        o.action("options.webToggle");
+        assert!(!o.dirty());
+        o.edit("$web.port", "9090");
+        o.force_cancel();
+        assert!(!o.visible() && o.take_request().is_none());
+
+        let mut o = open(11);
+        o.action("options.webToggle");
+        o.edit("$web.port", "9090");
+        o.edit("$web.alsoReachableAs", "desk, Desk; lab.local");
+        o.action("options.page:0");
+        assert_eq!(o.action("options.ok").unwrap().0, "webui.get");
+        o.reply("webui.status", &web());
+        let patch = json!({"enabled":false,"port":9090,"alsoReachableAs":["desk","lab.local"]});
+        assert_eq!(
+            o.take_request().unwrap(),
+            ("webui.set".into(), patch.clone())
+        );
+        assert!(o.visible() && o.busy());
+        o.reply("webui.status", &patch);
+        assert!(!o.visible());
+    }
+
+    #[test]
+    fn password_is_immediate_and_required_before_enabling_or_saving() {
+        let mut o = open(11);
+        let mut host = web();
+        host["enabled"] = json!(false);
+        host["hasPassword"] = json!(false);
+        o.local_status_push("webui.changed", &host);
+        o.action("options.webToggle");
+        assert!(!o.dirty() && !o.checked("$web.enabled"));
+        for key in ["$secret.password", "$secret.again"] {
+            o.editors
+                .insert(key.into(), Editor::new("test-only", true, false));
+        }
+        assert!(o.dirty() && o.action("options.ok").is_none() && o.visible());
+        o.edit("$web.port", "8181");
+        assert_eq!(o.action("options.password").unwrap().0, "webui.setPassword");
+        host["hasPassword"] = json!(true);
+        o.reply("webui.status", &host);
+        assert!(!o.unsaved_password() && o.web_dirty());
+        o.action("options.webToggle");
+        assert!(o.checked("$web.enabled") && !o.busy());
+        o.edit("$web.alsoReachableAs", "http://bad");
+        assert!(o.action("options.apply").is_none() && !o.busy());
+    }
+
+    #[test]
+    fn web_names_use_host_canonical_form_and_limit_before_save_and_ack() {
+        let mut o = open(11);
+        o.edit("$web.alsoReachableAs", "NAS., Nas..; .");
+        assert!(!o.dirty());
+        for invalid in [
+            "127.1",
+            "0x7f000001",
+            "10.0.0.1",
+            "host:8080",
+            "bad%name",
+            "-bad",
+            "bad..name",
+        ] {
+            o.edit("$web.alsoReachableAs", invalid);
+            assert!(o.web_problem().is_some(), "{invalid}");
+        }
+        let names = (0..16)
+            .map(|n| format!("PC{n}.Lan."))
+            .collect::<Vec<_>>()
+            .join(", ");
+        o.edit("$web.alsoReachableAs", &format!("{names}, extra"));
+        assert!(o.action("options.ok").is_none() && o.notice.contains("16"));
+        o.edit("$web.alsoReachableAs", &format!("{names}, pc0.LAN"));
+        assert_eq!(o.action("options.ok").unwrap().0, "webui.get");
+        o.reply("webui.status", &web());
+        let mut host = web();
+        let clean = (0..16).map(|n| format!("pc{n}.lan")).collect::<Vec<_>>();
+        assert_eq!(
+            o.take_request().unwrap().1,
+            json!({"alsoReachableAs":clean})
+        );
+        host["alsoReachableAs"] = json!(clean);
+        o.reply("webui.status", &host);
+        assert!(!o.visible() && !o.dirty());
+    }
+
+    #[test]
+    fn archive_action_failure_unlocks_read_and_continues_web_after_failed_write() {
+        let mut o = open(11);
+        let failure = json!({"ok":false,"error":"Could not save extraction"});
+        o.request("archive.settings.get", json!({}));
+        o.correlated(false, "archive.actionResult", &failure);
+        assert!(!o.busy() && o.archive_saved.is_null());
+        o.request("archive.settings.get", json!({}));
+        o.correlated(
+            false,
+            "archive.settings.result",
+            &json!({"ok":true,"settings":{"autoExtract":false}}),
+        );
+        o.action("options.toggle:$archive.autoExtract");
+        o.edit("$web.port", "9090");
+        assert_eq!(o.action("options.ok").unwrap().0, "archive.settings.set");
+        o.correlated(false, "archive.actionResult", &failure);
+        assert_eq!(o.take_request().unwrap().0, "webui.get");
+        o.correlated(false, "webui.status", &web());
+        assert_eq!(o.take_request().unwrap().1, json!({"port":9090}));
+        let mut host = web();
+        host["port"] = json!(9090);
+        o.correlated(false, "webui.status", &host);
+        assert!(o.visible() && o.dirty() && !o.busy() && !o.web_dirty());
+        assert!(
+            o.notice.contains("Could not save extraction") && o.notice.contains("Saved: Web UI")
+        );
+        assert_eq!(
+            o.action("options.apply").unwrap().1,
+            json!({"autoExtract":true})
+        );
+    }
+
+    #[test]
+    fn managed_extraction_failure_stops_both_pc_writes_and_retry_skips_saved_server_settings() {
+        let mut o = Options::default();
+        let server = json!({"revision":31,"useCategoryFolders":true});
+        let pc = json!({"revision":9,"launchAtStartup":false});
+        let h = json!({"hostKind":"server","serverName":"NAS","capabilities":["settings","settingsCompareAndSwap","archives"]});
+        o.open(&h, &server, true);
+        o.attach_local(&hello(), &pc);
+        o.action("options.toggle:useCategoryFolders");
+        o.action("options.page:4");
+        o.correlated(
+            false,
+            "archive.settings.result",
+            &json!({"ok":true,"settings":{"autoExtract":false}}),
+        );
+        o.action("options.toggle:$archive.autoExtract");
+        o.action("options.page:5");
+        o.correlated(true, "webui.status", &web());
+        o.edit("$web.port", "9090");
+        o.action("options.page:0");
+        o.action("options.toggle:launchAtStartup");
+        assert_eq!(o.action("options.ok").unwrap().0, "settings.get");
+        assert!(!o.command_is_local());
+        o.correlated(
+            false,
+            "settings.result",
+            &json!({"ok":true,"settings":server}),
+        );
+        assert_eq!(o.take_request().unwrap().0, "settings.update");
+        o.correlated(
+            false,
+            "settings.result",
+            &json!({"ok":true,"settings":{"revision":32,"useCategoryFolders":false}}),
+        );
+        assert_eq!(o.take_request().unwrap().0, "archive.settings.set");
+        assert!(!o.command_is_local());
+        o.correlated(
+            false,
+            "archive.actionResult",
+            &json!({"ok":false,"error":"Access denied"}),
+        );
+        assert!(o.take_request().is_none() && o.visible() && !o.busy());
+        assert!(
+            o.notice.contains("Saved: NAS")
+                && o.notice.contains("Access denied")
+                && o.notice.contains("This PC")
+        );
+        assert!(o.local.as_ref().unwrap().dirty() && o.web_dirty() && !o.model.dirty());
+        assert_eq!(o.action("options.ok").unwrap().0, "archive.settings.set");
+        assert!(!o.command_is_local());
+        let ack = json!({"ok":true,"settings":{"autoExtract":true}});
+        o.correlated(true, "archive.settings.result", &ack);
+        assert!(o.busy() && o.take_request().is_none());
+        o.correlated(false, "archive.settings.result", &ack);
+        assert_eq!(o.take_request().unwrap().0, "settings.get");
+        assert!(o.command_is_local());
+        o.correlated(true, "settings.result", &json!({"ok":true,"settings":pc}));
+        assert_eq!(o.take_request().unwrap().0, "settings.update");
+        o.correlated(
+            true,
+            "settings.result",
+            &json!({"ok":true,"settings":{"revision":10,"launchAtStartup":true}}),
+        );
+        assert_eq!(o.take_request().unwrap().0, "webui.get");
+        assert!(o.command_is_local());
+        o.correlated(true, "webui.status", &web());
+        assert_eq!(o.take_request().unwrap().1, json!({"port":9090}));
+        let mut host = web();
+        host["port"] = json!(9090);
+        o.correlated(true, "webui.status", &host);
+        assert!(!o.visible());
+    }
+
+    #[test]
+    fn managed_extraction_alone_gates_web_and_reports_success_if_local_save_fails() {
+        let mut o = Options::default();
+        let h = json!({"hostKind":"server","serverName":"NAS","capabilities":["archives"]});
+        o.open(&h, &json!({"revision":1}), true);
+        o.attach_local(&hello(), &json!({"revision":2}));
+        o.action("options.page:5");
+        o.correlated(true, "webui.status", &web());
+        o.edit("$web.port", "8181");
+        o.archive_saved = json!({"autoExtract":false});
+        o.extra["archive"] = json!({"autoExtract":true});
+        for failure in [
+            json!({"ok":false,"error":"denied"}),
+            json!({"settings":{"autoExtract":true}}),
+        ] {
+            assert_eq!(o.action("options.apply").unwrap().0, "archive.settings.set");
+            o.correlated(false, "archive.settings.result", &failure);
+            assert!(o.take_request().is_none() && !o.busy() && o.web_dirty());
+        }
+        assert_eq!(o.action("options.apply").unwrap().0, "archive.settings.set");
+        o.correlated(
+            false,
+            "archive.settings.result",
+            &json!({"ok":true,"settings":{"autoExtract":true}}),
+        );
+        assert_eq!(o.take_request().unwrap().0, "webui.get");
+        o.correlated(true, "error", &json!({"error":"offline"}));
+        assert!(o.visible() && o.web_dirty() && o.extra["archive"] == o.archive_saved);
+        assert!(o.notice.contains("Saved: NAS Extraction") && o.notice.contains("offline"));
+    }
+
+    #[test]
+    fn extraction_and_web_attempt_both_and_only_failed_drafts_remain() {
+        for (archive_ok, web_ok) in [(false, false), (true, false), (false, true), (true, true)] {
+            let mut o = open(11);
+            o.archive_saved = json!({"autoExtract":false});
+            o.extra["archive"] = json!({"autoExtract":true});
+            o.edit("$web.port", "8181");
+            assert_eq!(o.action("options.ok").unwrap().0, "archive.settings.set");
+            o.correlated(
+                false,
+                "archive.settings.result",
+                &json!({
+                    "ok":archive_ok,"error":"archive refused","settings":{"autoExtract":true}
+                }),
+            );
+            assert_eq!(o.take_request().unwrap().0, "webui.get");
+            o.correlated(false, "webui.status", &web());
+            assert_eq!(o.take_request().unwrap().1, json!({"port":8181}));
+            let mut host = web();
+            if web_ok {
+                host["port"] = json!(8181);
+            } else {
+                host["error"] = json!("web refused");
+            }
+            o.correlated(false, "webui.status", &host);
+            assert_eq!(o.visible(), !archive_ok || !web_ok);
+            assert_eq!(o.web_dirty(), !web_ok);
+            assert_eq!(o.extra["archive"] != o.archive_saved, !archive_ok);
+            assert_eq!(o.notice.contains("archive refused"), !archive_ok);
+            assert_eq!(o.notice.contains("web refused"), !web_ok);
+            assert!(!o.busy() && o.take_request().is_none());
+        }
+    }
+
+    #[test]
+    fn missing_rclone_is_opt_in_retryable_and_never_replaces_custom_path() {
+        let mut o = open(12);
+        let mut host = json!({"enabled":true,"rclone":"missing"});
+        o.local_status_push("sites.changed", &json!({"status":host}));
+        assert!(o.can_download_rclone() && o.take_request().is_none());
+        assert!(o.action("options.sitesLater").is_none() && o.rclone_deferred);
+        for _ in 0..2 {
+            assert_eq!(
+                o.action("options.sitesDownload").unwrap(),
+                ("sites.rclone.install".into(), json!({"version":null}))
+            );
+            o.reply("error", &json!({"error":"offline"}));
+            assert!(o.rclone_retry && o.can_download_rclone() && !o.rclone_deferred);
+        }
+        for (field, value) in [
+            ("enabled", json!(false)),
+            ("rcloneInstalling", json!(true)),
+            ("ownRclonePath", json!("C:/mine.exe")),
+        ] {
+            let old = host[field].clone();
+            host[field] = value;
+            o.local_status_push("sites.changed", &json!({"status":host}));
+            assert!(o.action("options.sitesDownload").is_none());
+            host[field] = old;
+        }
+    }
+
+    #[test]
+    fn only_correlated_key_success_validates_once_on_the_same_host() {
+        for managed in [false, true] {
+            let mut o = Options::default();
+            o.open(&hello(), &json!({"revision":1}), managed);
+            o.editors
+                .insert("$secret.api".into(), Editor::new("typed", true, false));
+            o.action("options.saveKey");
+            let ok = json!({"ok":true,"accounts":[{"provider":"torbox","hasKey":true}]});
+            o.reply("remote.account.result", &ok);
+            if managed {
+                o.correlated(true, "remote.account.result", &ok);
+            }
+            assert!(o.dirty() && o.take_request().is_none());
+            o.correlated(
+                false,
+                "remote.account.result",
+                &json!({"ok":false,"error":"not stored"}),
+            );
+            assert!(o.dirty() && !o.busy() && o.take_request().is_none());
+            o.action("options.saveKey");
+            o.correlated(false, "remote.account.result", &ok);
+            assert_eq!(o.command_is_local(), !managed);
+            assert_eq!(
+                o.take_request().unwrap(),
+                (
+                    "remote.account.validate".into(),
+                    json!({"provider":"torbox"})
+                )
+            );
+            assert!(o.take_request().is_none() && !o.dirty());
+            o.correlated(
+                false,
+                "remote.account.result",
+                &json!({"ok":false,"error":"network"}),
+            );
+            assert!(o.notice.contains("Key saved") && o.notice.contains("network"));
+            assert!(o.extra["account"]["hasKey"] == true && !o.busy());
+        }
+    }
+
+    #[test]
     fn web_conflicts_each_need_review_and_a_new_host_value_invalidates_consent() {
         let mut o = open(11);
         o.edit("$web.port", "9000");
@@ -412,25 +935,28 @@ mod tests {
         // The push has already advanced the baseline. Even an identical
         // successful GET cannot silently overwrite either changed field.
         for expected in ["9090", "other lab"] {
-            assert_eq!(o.action("options.webSave").unwrap().0, "webui.get");
+            assert_eq!(o.action("options.apply").unwrap().0, "webui.get");
             o.reply("webui.status", &host);
             assert!(o.take_request().is_none() && !o.busy());
             assert!(o.notice.contains(expected), "{}", o.notice);
         }
         host["port"] = json!(9091);
         o.local_status_push("webui.changed", &host);
-        o.action("options.webSave");
+        o.action("options.apply");
         o.reply("webui.status", &host);
         assert!(o.take_request().is_none() && o.notice.contains("9091"));
         // Matching the Host resolves just the names conflict. The new draft
-        // needs its own review and webToggle cannot consume webSave consent.
+        // needs its own review, as does a subsequent switch change.
         o.edit("$web.alsoReachableAs", "other, lab");
-        for op in ["options.webSave", "options.webToggle"] {
-            o.action(op);
+        for toggle in [false, true] {
+            if toggle {
+                assert!(o.action("options.webToggle").is_none());
+            }
+            o.action("options.apply");
             o.reply("webui.status", &host);
             assert!(o.take_request().is_none() && o.notice.contains("9091"));
         }
-        o.action("options.webToggle");
+        o.action("options.apply");
         o.reply("webui.status", &host);
         assert_eq!(
             o.take_request().unwrap().1,
@@ -483,7 +1009,7 @@ mod tests {
     fn matching_push_between_verification_and_dispatch_cancels_staged_write() {
         let mut o = open(11);
         o.edit("$web.port", "9000");
-        o.action("options.webSave");
+        o.action("options.apply");
         o.reply("webui.status", &web());
         let mut host = web();
         host["port"] = json!(8181);
@@ -491,7 +1017,7 @@ mod tests {
         assert_eq!(o.take_request().unwrap().0, "webui.get");
         o.reply("webui.status", &host);
         assert!(o.take_request().is_none());
-        o.action("options.webSave");
+        o.action("options.apply");
         o.reply("webui.status", &host);
         assert!(o.take_request().is_none() && o.notice.contains("8181"));
     }
@@ -505,7 +1031,7 @@ mod tests {
         o.local_status_push("webui.changed", &changed);
         assert_eq!(o.get("$web.port"), 9090);
         assert_eq!(o.get("$web.enabled"), false);
-        o.action("options.webSave");
+        o.action("options.apply");
         o.local_status_push("sites.changed", &json!({"status":sites()}));
         assert!(o.busy());
         o.reply("webui.status", &changed);
@@ -541,7 +1067,7 @@ mod tests {
         assert!(o.invalid.contains_key("$web.port"));
         assert_eq!(o.editors["$web.port"].field.text(), "bad");
         assert_eq!(o.get("$web.alsoReachableAs"), &json!(["mybox", "lab"]));
-        assert!(o.action("options.webSave").is_none());
+        assert!(o.action("options.apply").is_none());
     }
 
     #[test]
@@ -557,7 +1083,7 @@ mod tests {
         assert_eq!(o.get("$web.port"), 8081);
         assert!(!o.editors.contains_key("$web.port"));
         assert_eq!(o.get("$web.alsoReachableAs"), &json!(["draft"]));
-        o.action("options.webSave");
+        o.action("options.apply");
         fresh["alsoReachableAs"] = json!(["other"]);
         o.reply("webui.status", &fresh);
         assert!(o.take_request().is_none());
@@ -568,10 +1094,6 @@ mod tests {
     fn each_write_requires_an_unchanged_read_and_drains_once() {
         for (op, expected) in [
             ("webSave", json!({"port":8181,"alsoReachableAs":["draft"]})),
-            (
-                "webToggle",
-                json!({"enabled":false,"port":8181,"alsoReachableAs":["draft"]}),
-            ),
             (
                 "sitesToggle",
                 json!({"enabled":false,"expectedEnabled":true}),
@@ -600,7 +1122,11 @@ mod tests {
                 o.edit("$sites.maxTransfers", "7");
                 ("sites.get", "sites.status", "sites.setEnabled", sites())
             };
-            let id = format!("options.{op}");
+            let id = if is_web {
+                "options.apply".to_owned()
+            } else {
+                format!("options.{op}")
+            };
             assert_eq!(o.action(&id).unwrap().0, get);
             o.reply("sites.changed", &json!({"status":sites()}));
             assert!(o.take_request().is_none() && o.busy());
@@ -658,7 +1184,7 @@ mod tests {
         assert!(o.command_is_local());
         o.reply("webui.status", &web());
         o.edit("$web.port", "9000");
-        assert_eq!(o.action("options.webSave").unwrap().0, "webui.get");
+        assert_eq!(o.action("options.apply").unwrap().0, "webui.get");
         o.reply("webui.status", &web());
         o.disconnect_local();
         o.attach_local(&hello(), &settings);

@@ -784,7 +784,7 @@ impl SortKey {
     }
 }
 
-fn natural(mut a: &str, mut b: &str) -> Ordering {
+pub(crate) fn natural(mut a: &str, mut b: &str) -> Ordering {
     while !a.is_empty() && !b.is_empty() {
         let digit = |c: char| c.is_ascii_digit();
         let run = |s: &str| s.find(|c| !digit(c)).unwrap_or(s.len());
@@ -822,7 +822,11 @@ fn now() -> f64 {
         .as_secs_f64()
 }
 
-fn bytes(mut value: f64) -> String {
+fn bytes(value: f64) -> String {
+    format_bytes(value, false)
+}
+
+fn format_bytes(mut value: f64, rate: bool) -> String {
     value = value.trunc();
     if value < 1024. {
         return format!("{value} B");
@@ -830,7 +834,23 @@ fn bytes(mut value: f64) -> String {
     for unit in ["KB", "MB", "GB", "TB", "PB"] {
         value /= 1024.;
         if value < 1024. || unit == "PB" {
-            return format!("{value:.1} {unit}");
+            if rate {
+                return format!("{value:.1} {unit}");
+            }
+            let precision = if value >= 100. {
+                0
+            } else if value < 10. {
+                2
+            } else {
+                1
+            };
+            let size = format!("{value:.precision$}");
+            let size = if precision > 0 {
+                size.trim_end_matches('0').trim_end_matches('.')
+            } else {
+                &size
+            };
+            return format!("{size} {unit}");
         }
     }
     unreachable!()
@@ -855,7 +875,7 @@ fn duration(seconds: f64) -> String {
     } else if s >= 3600 {
         format!("{}h {}m", s / 3600, s / 60 % 60)
     } else if s >= 60 {
-        format!("{}m {}s", s / 60, s % 60)
+        format!("{}m {:02}s", s / 60, s % 60)
     } else {
         format!("{}s", s.max(1))
     }
@@ -1268,8 +1288,8 @@ impl Job<'_> {
         };
         match key {
             "size" | "uploaded" => bytes(n),
-            "rate" if self.seeding() => format!("{}/s up", bytes(n)),
-            "up" | "rate" => format!("{}/s", bytes(n)),
+            "rate" if self.seeding() => format!("{}/s up", format_bytes(n, true)),
+            "up" | "rate" => format!("{}/s", format_bytes(n, true)),
             "ratio" => format!("{n:.2}"),
             "eta" | "seedTime" => duration(n),
             _ => n.to_string(),
@@ -1349,7 +1369,10 @@ fn provider_cell(j: &Value, key: &str) -> String {
                     parts.push(format!("{:.0}%", f * 100.));
                 }
                 if num(j, "speedBytesPerSecond") > 0. {
-                    parts.push(format!("{}/s", bytes(num(j, "speedBytesPerSecond"))));
+                    parts.push(format!(
+                        "{}/s",
+                        format_bytes(num(j, "speedBytesPerSecond"), true)
+                    ));
                 }
                 if num(j, "etaSeconds") > 0. {
                     parts.push(format!("about {} left", duration(num(j, "etaSeconds"))));
@@ -1367,6 +1390,23 @@ fn provider_cell(j: &Value, key: &str) -> String {
 fn visible_rows(offset: f32, height: f32, count: usize) -> std::ops::Range<usize> {
     ((offset / ROW).floor() as usize).min(count)
         ..(((offset + height) / ROW).ceil() as usize).min(count)
+}
+
+// The grid aligns text by baseline. Painter centres a line box instead, rounding
+// its top and ascent separately. Snap the baseline once, including at fractional DPI.
+fn line_center(p: &mut Painter<'_>, face: Face, size: f32, baseline: f32) -> f32 {
+    let (height, ascent) = p.text_metrics(face, size);
+    ((baseline * p.scale).round() - (ascent * p.scale).round()) / p.scale + height / 2.
+}
+
+fn button_hit(view: Rect, button: Rect, hit: &mut dyn FnMut(Rect, &str), target: &str) {
+    let x = button.x.max(view.x);
+    let y = button.y.max(view.y);
+    let w = button.right().min(view.right()) - x;
+    let h = button.bottom().min(view.bottom()) - y;
+    if w > 0. && h > 0. {
+        hit(Rect::new(x, y, w, h), target);
+    }
 }
 
 pub fn draw(
@@ -1430,6 +1470,7 @@ pub fn draw(
         color(0x202020, 0xf3f3f3),
     );
     let hclip = p.clip(header);
+    let header_cy = line_center(p, Face::Semibold, 12., bounds.y + HEADER / 2. + 5.);
     let mut visible = vec![];
     let fill = list.filling_key();
     for col in columns {
@@ -1476,7 +1517,7 @@ pub fn draw(
             Face::Semibold,
             12.,
             r.x + 8. + dx,
-            r.cy(),
+            header_cy,
             col.header,
             if sorted { accent } else { muted },
             width,
@@ -1567,6 +1608,11 @@ pub fn draw(
             };
             if selected {
                 p.fill(background, color(0x333a48, 0xdce7f6));
+                if contrast.is_none() {
+                    for x in [r.x, r.right() - 1.] {
+                        p.fill(Rect::new(x, background.y, 1., background.h), line);
+                    }
+                }
             } else if list
                 .hover
                 .as_deref()
@@ -1574,18 +1620,28 @@ pub fn draw(
             {
                 p.fill_a(background, color(0xffffff, 0), 0.04);
             }
-            p.fill_a(
-                Rect::new(view.x, r.bottom(), view.w, 1.),
-                rgb(0x808080),
-                0.07,
-            );
+            let before_divider = is_side && !jobs.is_empty() && offset + ROW == prefix - 4.;
+            if !before_divider {
+                let rule = Rect::new(view.x, r.bottom(), view.w, 1.);
+                if contrast.is_some() {
+                    p.fill_a(rule, rgb(0x808080), 0.07);
+                } else {
+                    p.fill(rule, color(0x1f1f1f, 0xf6f6f6));
+                }
+            }
+            let size = if selected { 12.5 } else { 12. };
+            // The first local row abuts the provider divider without a top rule.
+            let after_divider = count > 0 && offset == prefix;
+            let baseline = r.cy() + if after_divider { 4.5 } else { 5.5 };
+            let text_cy = line_center(p, Face::Ui, size, baseline);
             let action = if is_side || is_package || file.is_some() {
                 None
             } else {
                 row.action()
             };
             for (col, cell) in &visible {
-                let mut cy = r.cy();
+                let mut cy = text_cy;
+                let mut button_cy = r.cy();
                 let mut left = cell.x + 8.;
                 let mut width = cell.w - 16.;
                 let key = col.key;
@@ -1593,6 +1649,7 @@ pub fn draw(
                     continue;
                 }
                 if key == "icon" {
+                    let cy = r.cy();
                     if is_side {
                         p.icon(
                             "M4 12H12A3 3 0 0 0 12 6A4.5 4.5 0 0 0 3.5 7A2.5 2.5 0 0 0 4 12Z",
@@ -1610,7 +1667,7 @@ pub fn draw(
                             color(0xd9aa72, 0x97602e),
                         );
                     } else if tor {
-                        p.icon("M2 5H14L11 2M14 11H2L5 14", 15., cell.cx(), cy, purple);
+                        p.icon("M2 5H14L11 2M14 11H2L5 14", 12., cell.cx(), cy, purple);
                     } else {
                         p.icon(
                             "M3 1.5H9L13 5.5V14.5H3ZM9 1.5V5.5H13M5.5 8H10.5M5.5 11H9",
@@ -1645,7 +1702,7 @@ pub fn draw(
                         } else {
                             "M6 3L11 8L6 13"
                         };
-                        p.icon(path, 12., left + 6., cy, muted);
+                        p.icon(path, 10., left + 8., r.cy(), muted);
                         let x = (left - 8.).max(view.x);
                         let w = (left + 16.).min(view.right()) - x;
                         if w > 0. {
@@ -1660,14 +1717,14 @@ pub fn draw(
                             );
                         }
                     }
-                    left += 16.;
-                    width -= 16.;
+                    left += 19.;
+                    width -= 19.;
                 }
                 if is_side && key == "name" {
-                    let name = p.elide(Face::Ui, 12., &label, width);
+                    let name = p.elide(Face::Ui, size, &label, width);
                     let spans = [Span::new(0..name.len(), RunStyle::default().italic())];
                     let block =
-                        BlockText::new(&name, BlockStyle::new(12., ink, accent)).spans(&spans);
+                        BlockText::new(&name, BlockStyle::new(size, ink, accent)).spans(&spans);
                     let layout = layouts.layout(
                         &mut *p.gfx,
                         offset as u64,
@@ -1701,7 +1758,7 @@ pub fn draw(
                         };
                         if f > 0. && (f < 1. || row.seeding()) {
                             let bar = Rect::new(
-                                left,
+                                left.round(),
                                 y + if action.is_some() { 24. } else { 22. },
                                 width,
                                 5.,
@@ -1714,15 +1771,14 @@ pub fn draw(
                             } else {
                                 accent
                             };
-                            p.rbox(
-                                Rect {
-                                    w: (width * f as f32).max(1.),
-                                    ..bar
-                                },
-                                2.5,
-                                fill,
-                            );
-                            cy -= 3.5;
+                            let progress = p.clip(Rect {
+                                w: (width * f as f32).round().max(1.),
+                                ..bar
+                            });
+                            p.rbox(bar, 2.5, fill);
+                            p.restore(progress);
+                            button_cy -= 3.5;
+                            cy = line_center(p, Face::Ui, size, button_cy + 5.);
                             if label == "Downloading" {
                                 label = format!(
                                     "Downloading {:.1}%",
@@ -1742,8 +1798,29 @@ pub fn draw(
                     "ext" if label == "Password needed" => color(0xe0a93e, 0x8a5a00),
                     _ => muted,
                 };
+                // Details belongs to the set, even when the source job can no
+                // longer be extracted. Keep the password shortcut job-scoped.
+                if key == "ext"
+                    && list.show_extraction
+                    && !is_side
+                    && !is_package
+                    && file.is_none()
+                    && let Some(set) = j["archive"]["id"].as_str().filter(|s| !s.is_empty())
+                {
+                    let title = if width >= 120. && !matches!(action, Some(("password", _))) {
+                        "Details…"
+                    } else {
+                        "…"
+                    };
+                    let w = p.measure(Face::Ui, 11., title) + 16.;
+                    let button = Rect::new(left + width - w, button_cy - 10., w, 20.);
+                    p.frame(button, 4., color(0x292929, 0xffffff), line);
+                    p.text_center(Face::Ui, 11., button, title, ink);
+                    button_hit(view, button, hit, &format!("archive.details:{set}"));
+                    width = (width - w - 6.).max(0.);
+                }
                 if let Some((action, title)) = action
-                    && (key == "status" || key == "ext" && action == "password")
+                    && (key == "status" || key == "ext" && action == "password" && width >= 33.)
                 {
                     let icon_only = key == "ext" || p.measure(Face::Ui, 11., title) + 22. > width;
                     let w = if icon_only {
@@ -1752,8 +1829,9 @@ pub fn draw(
                         p.measure(Face::Ui, 11., title) + 16.
                     };
                     width = (width - w - 6.).max(0.);
-                    let x = left + p.measure(Face::Ui, 12., &label).min(width) + 6.;
-                    let button = Rect::new(x, cy - 10., w, 20.);
+                    let x = left + p.measure(Face::Ui, size, &label).min(width) + 6.;
+                    cy = line_center(p, Face::Ui, size, button_cy + 4.5);
+                    let button = Rect::new(x, button_cy - 10., w, 20.);
                     p.frame(button, 4., color(0x292929, 0xffffff), line);
                     if icon_only {
                         p.icon(
@@ -1764,25 +1842,19 @@ pub fn draw(
                             },
                             13.,
                             button.cx(),
-                            cy,
+                            button_cy,
                             ink,
                         );
                     } else {
                         p.text_center(Face::Ui, 11., button, title, ink);
                     }
-                    let x = x.max(view.x);
-                    let y = button.y.max(view.y);
-                    let w = button.right().min(view.right()) - x;
-                    let h = button.bottom().min(view.bottom()) - y;
-                    if w > 0. && h > 0. {
-                        hit(Rect::new(x, y, w, h), &format!("{action}:{id}"));
-                    }
+                    button_hit(view, button, hit, &format!("{action}:{id}"));
                 }
                 if label.is_empty() {
                     continue;
                 }
                 if col.right || key == "q" {
-                    let gap = (width - p.measure(Face::Ui, 12., &label)).max(0.);
+                    let gap = (width - p.measure(Face::Ui, size, &label)).max(0.);
                     left += if col.right { gap } else { gap / 2. };
                 }
                 let c = if selected && let Some(theme) = contrast {
@@ -1790,7 +1862,7 @@ pub fn draw(
                 } else {
                     c
                 };
-                p.text(Face::Ui, 12., left, cy, &label, c, width);
+                p.text(Face::Ui, size, left, cy, &label, c, width);
             }
         }
         if let Some(rect) = list.marquee_rect() {

@@ -33,6 +33,46 @@ fn capture(
 }
 
 #[test]
+fn active_row_cannot_enter_edit_or_removal_and_other_rows_stay_editable() {
+    let mut ui = http_workspace(&main_jobs());
+    let mut canvas = Canvas::new(1.);
+    let mut dialog = servers(Some(NAS));
+    dialog.open("servers-list");
+    dialog.action(&format!("server.select:{NAS}"));
+    let hits = capture(&mut canvas, &mut ui, &mut dialog, "servers-active");
+    for id in ["server.edit", "server.remove"] {
+        assert!(!hits.iter().any(|hit| hit == id));
+        dialog.action(id);
+    }
+    assert!(dialog.action("server.confirm").is_none());
+    assert!(dialog.action("server.save").is_none());
+    dialog.action(&format!("server.select:{PI}"));
+    dialog.action("server.edit");
+    assert_eq!(dialog.action("server.save").unwrap().1["id"], PI);
+}
+
+#[test]
+fn remote_failure_actions_distinguish_retry_from_pairing() {
+    let mut canvas = Canvas::new(1.);
+    for (state, expected) in [
+        ("error", vec!["retry", "edit-server", "local"]),
+        ("rejected", vec!["pair-again", "local"]),
+        ("disconnected", vec!["retry"]),
+    ] {
+        let mut hits = Vec::new();
+        inbound_desktop::workspace::banner(
+            &mut Painter::new(&mut canvas.bitmap, &mut canvas.gfx, canvas.scale),
+            Rect::new(0., 46., 1600., 43.),
+            state,
+            "Home",
+            true,
+            &mut |_, id| hits.push(id.to_owned()),
+        );
+        assert_eq!(hits, expected);
+    }
+}
+
+#[test]
 fn server_selection_remove_and_pair_can_be_cancelled() {
     let mut ui = http_workspace(&main_jobs());
     let mut canvas = Canvas::new(1.);

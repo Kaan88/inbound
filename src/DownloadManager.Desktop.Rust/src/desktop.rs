@@ -4,6 +4,7 @@ mod graph;
 mod lifecycle;
 mod limit;
 mod managed;
+mod options_guard;
 mod panels;
 mod removal;
 mod screens;
@@ -58,6 +59,9 @@ pub struct Desktop {
     inspector: Inspector,
     inspector_write: Option<String>,
     hide_inspector: bool,
+    pairing_ended: bool,
+    reopen_options: bool,
+    choice_batch: Vec<Value>,
     active: String,
     query: search::Search,
     searching: bool,
@@ -446,11 +450,12 @@ impl Desktop {
         }
     }
     fn details(&mut self) {
-        self.telemetry = Default::default();
+        self.telemetry.reset_target();
         self.return_group = None;
         self.file_search = false;
         let archive_sets = self.inspector.archive_sets.take();
         self.inspector = Inspector {
+            torrent_controls: self.inspector.torrent_controls,
             archive_sets,
             ..Default::default()
         };
@@ -464,6 +469,12 @@ impl Desktop {
                 self.inspector.selected_file = id.to_owned();
             }
         }
+    }
+    fn cache_completion_preferences(&mut self, settings: &Value) {
+        self.lifecycle.completion_prefs = json!({
+            "notifyOnCompletion":settings["notifyOnCompletion"],
+            "showCompletionDialog":settings["showCompletionDialog"]
+        });
     }
     pub fn select(&mut self, id: &str) {
         self.activate(&format!("row:{id}"), Mods::default());
@@ -520,6 +531,11 @@ impl Desktop {
             self.details();
         }
     }
+    /// Set local release data for a manual preview, independently of the Host.
+    pub fn preview_release(&mut self, version: &str, catalog: Value) -> bool {
+        self.info.preview_release(version, catalog)
+    }
+
     pub fn broadcast(&mut self, kind: &str, mut body: Value) {
         if kind == "extensions.seen" && !self.managed.remote() && body["seen"].is_object() {
             if !self.host_status.is_object() {
@@ -634,6 +650,14 @@ impl Desktop {
         }
     }
     fn provider_accounts(&mut self, body: &Value, full: bool) {
+        self.info.reply(
+            if full {
+                "accounts.snapshot"
+            } else {
+                "remote.account.result"
+            },
+            body,
+        );
         let Some(accounts) = body["accounts"].as_array() else {
             return;
         };
@@ -650,7 +674,18 @@ impl Desktop {
         if full && self.provider_configured.is_some() {
             return;
         }
-        let configured = current.is_some_and(|a| a["hasKey"] == true);
+        let configured = current.is_some_and(|a| a["hasKey"] == true && a["keyUnreadable"] != true);
+        self.screens.intake.set_torrent_account(
+            configured
+                && current.is_some_and(|a| {
+                    a["capabilities"].as_array().is_some_and(|items| {
+                        items.iter().any(|k| {
+                            k.as_str()
+                                .is_some_and(|k| k.eq_ignore_ascii_case("torrents"))
+                        })
+                    })
+                }),
+        );
         self.provider_configured = Some(configured);
         if let Some(add) = &mut self.add {
             if full {
@@ -660,6 +695,32 @@ impl Desktop {
             }
             if add.take_retired_probe() {
                 self.retire_probe();
+            }
+        }
+    }
+    fn watch_added(&mut self, command: &str, reply: &str, body: &Value) {
+        if body["ok"] != true {
+            return;
+        }
+        let rows = match (command, reply) {
+            ("remote.add", "remote.addResult") => std::slice::from_ref(body),
+            ("remote.container.add", "remote.container.addResult")
+                if body["jobsLeftOut"] != true =>
+            {
+                body["outcomes"]
+                    .as_array()
+                    .map(Vec::as_slice)
+                    .unwrap_or_default()
+            }
+            _ => return,
+        };
+        for row in rows {
+            if row["ok"] == true
+                && row["existing"] != true
+                && row["job"]["id"].is_string()
+                && self.choice_batch.len() < 257
+            {
+                self.choice_batch.push(row["job"].clone());
             }
         }
     }
@@ -697,18 +758,8 @@ impl Desktop {
             }
             return;
         }
-        if matches!(id, "add.torrent" | "add.container")
-            && let Some(add) = &self.add
-        {
-            let text = add.input_text();
-            self.intake(
-                if id == "add.torrent" {
-                    "torrent-add"
-                } else {
-                    "container-import"
-                },
-                &text,
-            );
+        if let Some((sheet, input)) = self.add.as_ref().and_then(|add| add.handoff(id)) {
+            self.intake(sheet, &input.to_owned());
             return;
         }
         if id == "add.cancel" {
@@ -770,7 +821,16 @@ impl Desktop {
                 self.apply(Update::Offline);
                 let _ = ack.send(());
             }
+            Update::PairingEnded => {
+                self.apply(Update::Offline);
+                self.pairing_ended = self.managed.remote();
+            }
             Update::Offline => {
+                self.pairing_ended = false;
+                self.inspector.torrent_controls = None;
+                self.screens.provider.disarm_file_choice();
+                self.choice_batch.clear();
+                self.screens.intake.set_torrent_account(false);
                 self.remote_failed();
                 self.disconnect_folder();
                 if self.managed.remote() {
@@ -831,6 +891,7 @@ impl Desktop {
                 mut hello,
                 mut snapshot,
             } => {
+                self.pairing_ended = false;
                 self.managed.bind(&mut hello);
                 self.archive.configure(
                     self.managed.remote(),
@@ -868,7 +929,12 @@ impl Desktop {
                 self.history.clear();
                 self.chart = Default::default();
                 self.groups(&snapshot["settings"]["downloadGroups"]);
+                if !self.managed.remote() {
+                    self.cache_completion_preferences(&snapshot["settings"]);
+                }
                 self.settings = snapshot["settings"].take();
+                self.info
+                    .ready(self.managed.remote(), &self.hello, &self.settings);
                 self.unreachable.clear();
                 self.offline_version.clear();
                 self.disconnected = false;
@@ -895,6 +961,10 @@ impl Desktop {
                     }
                 }
                 self.details();
+                self.probe_torrent_controls();
+                if !self.managed.remote() && std::mem::take(&mut self.reopen_options) {
+                    self.command("options");
+                }
             }
             Update::Events(events) => {
                 for mut msg in events {
@@ -913,7 +983,13 @@ impl Desktop {
                                 continue;
                             };
                             let pos = self.jobs.iter().position(|j| j["id"] == id);
-                            if !self.managed.remote() && self.hello["hostKind"] == "windows" {
+                            if self.managed.remote() {
+                                self.observe_managed_completion(
+                                    payload["eventType"].as_str().unwrap_or_default(),
+                                    &job,
+                                    pos,
+                                );
+                            } else if self.hello["hostKind"] == "windows" {
                                 self.finishes.observe(
                                     payload["eventType"].as_str().unwrap_or_default(),
                                     &job,
@@ -941,6 +1017,9 @@ impl Desktop {
                             }
                         }
                         Some("settings.changed") => {
+                            if !self.managed.remote() {
+                                self.cache_completion_preferences(payload);
+                            }
                             if let Some(add) = &mut self.add {
                                 add.reply("settings.changed", payload);
                             }
@@ -955,6 +1034,13 @@ impl Desktop {
                             self.settings = payload.take();
                         }
                         Some("remote.changed") => {
+                            if payload["change"] == "account"
+                                && payload["account"]["provider"]
+                                    .as_str()
+                                    .is_none_or(|p| p.eq_ignore_ascii_case("torbox"))
+                            {
+                                self.screens.intake.account_replaced();
+                            }
                             if payload["account"].is_object() {
                                 let account = json!({"accounts":[payload["account"]]});
                                 self.provider_accounts(&account, false);
@@ -986,10 +1072,19 @@ impl Desktop {
                 else {
                     return;
                 };
+                if kind == "torrent.options"
+                    && job.as_deref() == Some(torrent::PROBE_JOB)
+                    && self.torrent_control_reply(&kind, job.as_deref(), &msg)
+                {
+                    return;
+                }
                 if msg["payload"]["ok"] == false
                     || matches!(msg["type"].as_str(), Some("error" | "protocol.error"))
                 {
                     self.announcements.error();
+                }
+                if self.torrent_control_reply(&kind, job.as_deref(), &msg) {
+                    return;
                 }
                 if kind == "torrent.files" {
                     let request = msg["replyTo"].as_str().unwrap();
@@ -1112,6 +1207,7 @@ impl Desktop {
                     .add_pending
                     .remove(msg["replyTo"].as_str().unwrap_or_default())
                 {
+                    self.watch_added(&kind, msg["type"].as_str().unwrap_or_default(), &body);
                     if let Some(add) = &mut self.add {
                         let expected = match kind.as_str() {
                             "job.add" => "job.addResult",
@@ -1229,6 +1325,9 @@ impl Desktop {
             }
             return;
         }
+        if self.options_guard_action(id) {
+            return;
+        }
         if self.graph && self.chart.action(id) {
             return;
         }
@@ -1317,6 +1416,12 @@ impl Desktop {
             );
             if let Some(link) = self.overlay.pasted_link() {
                 add.set_links(link);
+            } else if self.client.is_some()
+                && !self.managed.remote()
+                && let Some(text) = mdshared_ui::platform::clipboard_text()
+                && crate::add::clipboard_url(text.trim())
+            {
+                add.set_links(text.trim());
             }
             self.overlay.close();
             self.add = Some(add);
@@ -1520,6 +1625,10 @@ impl Desktop {
                     }
                 }
                 "rail.toggle" => self.compact = !self.compact,
+                "inspector.popout" => {
+                    self.inspector.expanded = !self.inspector.expanded;
+                    self.inspector.scroll = 0.;
+                }
                 "inspector" => {
                     self.hide_inspector = !self.hide_inspector;
                     self.details();
@@ -1741,6 +1850,7 @@ impl Desktop {
             ) || matches!(id, "about" | "browser-ext" | "whats-new")
                 || id == "browser.diagnostics" && local_tools
                 || id == "browser.repair" && repair
+                || id == "options" && self.managed.remote()
                 || id == "exit" && can_exit
                 || can_limit && (id == "limit" || id.starts_with("limit:"))
                 || job_commands.contains(&(id, true))
@@ -1791,6 +1901,7 @@ impl Desktop {
         let search_layout = std::cell::Cell::new(None);
         let search_focused = self.searching && self.shell_input();
         let shell = Shell {
+            release_notes: self.online && !self.managed.remote() && !self.updates.has_newer(),
             contrast: self.contrast,
             limit: &limit,
             update: if self.disconnected && !remote_error {
@@ -1847,7 +1958,9 @@ impl Desktop {
                     rest = self.chart.draw(p, rest, self.dark, hit);
                 }
                 if self.disconnected {
-                    let state = if self.unreachable.is_empty() {
+                    let state = if self.pairing_ended {
+                        "rejected"
+                    } else if self.unreachable.is_empty() {
                         "disconnected"
                     } else {
                         "error"
@@ -1908,8 +2021,16 @@ impl Desktop {
                     .as_ref()
                     .and_then(|id| self.jobs.iter().find(|j| j["id"] == *id))
             })
-            && let Some(pane) = shell::split_inspector(&mut area)
+            && let Some(mut pane) = shell::split_inspector(&mut area)
         {
+            // Single-window v1: give connection details room for all six
+            // columns without losing the list, selection or edit draft.
+            if self.inspector.expanded {
+                let extra = (area.w - 320.).clamp(0., 360.);
+                area.w -= extra;
+                pane.x -= extra;
+                pane.w += extra;
+            }
             self.pane = pane;
             self.inspector.global_completion = self.settings["showCompletionDialog"].as_bool();
             self.inspector.child_view =
@@ -2170,6 +2291,10 @@ impl host::App for Desktop {
         cx.request_redraw_all();
     }
     fn timer_fired(&mut self, cx: &mut Cx<'_, Update>, name: &str) {
+        if name == "desktop.news" {
+            cx.request_redraw_all();
+            return;
+        }
         if name == telemetry::TIMER {
             self.refresh_telemetry(cx);
             return;
@@ -2294,6 +2419,9 @@ impl host::App for Desktop {
         }
     }
     fn draw(&mut self, cx: &mut Cx<'_, Update>, p: &mut Painter<'_>, _: Rect) {
+        if self.finish_window_close(cx) {
+            return;
+        }
         self.dispatch_activation();
         let (w, h) = cx.size();
         if !self.rescaling && !cx.maximized() && w >= 700. && h >= 560. {
@@ -2318,6 +2446,21 @@ impl host::App for Desktop {
         let top = chrome::win_button_rect(w, 0).h;
         self.show_next_finish();
         self.finishes.schedule(cx);
+        if self.add.is_none() && !self.screens.intake.visible() && !self.choice_batch.is_empty() {
+            let batch = std::mem::take(&mut self.choice_batch);
+            if batch.len() <= 256 {
+                self.screens.provider.arm_file_choice(&batch);
+            }
+        }
+        let blocked = !self.shell_input() || self.screens.covers_inspector();
+        if let Some(route) =
+            self.screens
+                .provider
+                .take_file_choice(&self.provider, cx.focused(), blocked)
+        {
+            self.command(&route);
+        }
+        self.show_news(cx);
         self.draw(p, Rect::new(0., top, w, h - top));
         self.refresh_telemetry(cx);
         self.screens.schedule_local(cx);
@@ -2396,6 +2539,12 @@ impl host::App for Desktop {
         cx.frost(p, title);
     }
     fn event(&mut self, cx: &mut Cx<'_, Update>, event: Event) {
+        if matches!(
+            event,
+            Event::Key(_) | Event::Press { .. } | Event::Focus(false)
+        ) {
+            self.screens.provider.disarm_file_choice();
+        }
         if matches!(event, Event::Scale(_)) {
             self.rescaling = true;
             cx.timer_at(
@@ -2570,6 +2719,13 @@ impl host::App for Desktop {
                 let id = self.target(x, y);
                 let (px, py) = self.pointer;
                 self.pointer = (x, y);
+                if self.pressed.as_deref() == Some("inspector:thumb") {
+                    if self.shell_input() && self.pane.h > 0. {
+                        self.inspector.drag_scrollbar(y - self.press_origin.1);
+                        cx.request_redraw_all();
+                    }
+                    return;
+                }
                 if self.pane.contains(px, py) && !self.pane.contains(x, y) {
                     cx.request_redraw_all();
                 }
@@ -2658,6 +2814,23 @@ impl host::App for Desktop {
                 let id = self.target(x, y);
                 if self.shell_input() {
                     self.lifecycle.header.clear();
+                    if self.pane.contains(x, y)
+                        && let Some((track, thumb)) = self.inspector.scrollbar()
+                        && track.contains(x, y)
+                    {
+                        self.pressed = None;
+                        if thumb.contains(x, y) {
+                            self.press_origin.1 = y - thumb.y;
+                            self.pressed = Some("inspector:thumb".into());
+                        } else {
+                            let page = self.inspector.scroll_view.h;
+                            self.inspector.scroll = (self.inspector.scroll
+                                + if y < thumb.y { -page } else { page })
+                            .clamp(0., self.inspector.max_scroll);
+                        }
+                        cx.request_redraw_all();
+                        return;
+                    }
                     if clicks == 2 && focus::row(&id) && cx.mods() == Mods::default() {
                         self.pressed = None;
                         self.select_shell_row(&id, Mods::default());
@@ -2716,7 +2889,10 @@ impl host::App for Desktop {
                     match id.as_str() {
                         "window.close" => self.close_window(cx),
                         "window.max" => cx.toggle_maximize(),
-                        "window.min" => cx.minimize(),
+                        "window.min" => {
+                            self.hide_telemetry();
+                            cx.minimize();
+                        }
                         _ if focus::row(&id) && self.shell_input() => {
                             self.select_shell_row(&id, cx.mods())
                         }
@@ -2797,6 +2973,9 @@ impl host::App for Desktop {
                             && !key.mods.alt =>
                     {
                         self.activate("delete", key.mods)
+                    }
+                    Some(KeyName::Escape) if self.inspector.expanded => {
+                        self.inspector.expanded = false;
                     }
                     Some(KeyName::Escape) if self.shell_input() => {
                         self.searching = false;

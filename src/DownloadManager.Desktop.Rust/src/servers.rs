@@ -122,6 +122,7 @@ pub struct Servers {
     selected: Option<String>,
     page: Page,
     previous: Page,
+    require_password: bool,
     discard: bool,
     confirmed: bool,
     fields: [FramedField; 3],
@@ -195,6 +196,30 @@ impl Servers {
     fn selected(&self) -> Option<&Entry> {
         self.find(self.selected.as_deref())
     }
+    fn can_change(&self) -> bool {
+        self.selected().is_some() && self.selected != self.active
+    }
+
+    pub(crate) fn loading_repair(&mut self) {
+        self.show(Page::List);
+        self.pending = Some("server.list");
+    }
+
+    pub(crate) fn open_repair(&mut self, id: &str, require_password: bool) -> bool {
+        if self.page != Page::List
+            || self.pending.is_some()
+            || self.active.is_some()
+            || self.find(Some(id)).is_none()
+        {
+            return false;
+        }
+        self.selected = Some(id.to_owned());
+        self.previous = Page::Closed;
+        self.show(Page::Pair);
+        self.require_password = require_password;
+        self.focus = FIELDS[if require_password { 2 } else { 1 }].into();
+        true
+    }
     pub fn visible(&self) -> bool {
         self.page != Page::Closed
     }
@@ -224,6 +249,7 @@ impl Servers {
 
     fn show(&mut self, page: Page) {
         self.page = page;
+        self.require_password = false;
         self.choose_after = false;
         self.discard = false;
         self.offset = 0;
@@ -340,7 +366,10 @@ impl Servers {
                 .invalid("Enter a host or HTTP(S) address without a user name or password.");
         };
         let same = self.selected().is_some_and(|e| e.address == addr.base);
-        let keep = same && self.fields[2].is_empty();
+        let keep = same && !self.require_password && self.fields[2].is_empty();
+        if self.selected.is_some() && self.selected == self.active {
+            return self.invalid("Switch to This PC before editing the active server.");
+        }
         if self.selected.is_some() && self.selected().is_none() {
             return self.invalid("That server is no longer saved.");
         }
@@ -379,6 +408,12 @@ impl Servers {
     }
 
     pub fn action(&mut self, id: &str) -> Option<(String, Value)> {
+        if id == CANCEL && self.pending == Some("folders.browse") {
+            self.pending = None;
+            self.chosen = None;
+            self.show(Page::Closed);
+            return None;
+        }
         if self.pending.is_some() {
             return None;
         }
@@ -419,12 +454,12 @@ impl Servers {
             (Page::List, "server.select") if self.find(Some(arg)).is_some() => {
                 self.selected = Some(arg.into())
             }
-            (Page::List, "server.edit") if self.selected().is_some() => {
+            (Page::List, "server.edit") if self.can_change() => {
                 self.previous = Page::List;
                 self.show(Page::Pair);
             }
-            (Page::List, "server.remove") if self.selected().is_some() => self.show(Page::Remove),
-            (Page::Remove, "server.confirm") if self.selected().is_some() => {
+            (Page::List, "server.remove") if self.can_change() => self.show(Page::Remove),
+            (Page::Remove, "server.confirm") if self.can_change() => {
                 return self.send("server.remove", json!({"id":self.selected}));
             }
             (Page::Menu, "server.switch") | (Page::List, "server.show") => {
@@ -527,6 +562,7 @@ impl Servers {
             return;
         }
         match request {
+            "server.list" => {}
             "server.test" => {
                 self.message = match body["serverName"].as_str() {
                     Some(name) => format!("Connected to {name}."),

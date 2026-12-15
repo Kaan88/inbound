@@ -12,6 +12,7 @@ const LIMITS: Limits = Limits::new(8192, 8_000_000);
 const INVALID: &str = "Could not read this preview. Refresh and try again.";
 
 pub(in crate::sites) struct Preview {
+    left: bool,
     endpoint: Value,
     path: String,
     listing: String,
@@ -32,10 +33,12 @@ enum Content {
 }
 
 impl Sites {
-    fn preview_entry(&self) -> Option<&Value> {
-        let pane = &self.remote;
+    fn preview_entry(&self, left: bool) -> Option<(&Value, &Pane, &Value)> {
+        let (site, pane) = self.remote_side(left)?;
         if !self.visible
             || !self.enabled()
+            || !self.review_supported(site)
+            || pane.listing.trim().is_empty()
             || self.id().is_empty()
             || !pane.ready
             || pane.picked.len() != 1
@@ -46,26 +49,37 @@ impl Sites {
             return None;
         }
         let entry = pane.items.get(*pane.picked.first()?)?;
-        (entry["isFolder"] == false && leaf(name(entry))).then_some(entry)
+        (entry["isFolder"] == false && leaf(name(entry))).then_some((site, pane, entry))
     }
 
     pub(in crate::sites) fn can_preview(&self) -> bool {
+        self.can_preview_side(false)
+    }
+
+    pub(in crate::sites) fn can_preview_side(&self, left: bool) -> bool {
         !self.modal()
             && self.pending.is_none()
             && self.queue.is_empty()
-            && self.preview_entry().is_some()
+            && self.preview_entry(left).is_some()
     }
 
     pub(in crate::sites) fn start_preview(&mut self) {
-        if !self.can_preview() {
+        self.start_preview_side(false);
+    }
+
+    pub(in crate::sites) fn start_preview_side(&mut self, left: bool) {
+        if !self.can_preview_side(left) {
             return;
         }
-        let entry = self.preview_entry().unwrap();
-        let path = join(&self.remote.path, name(entry));
+        let (site, pane, entry) = self.preview_entry(left).unwrap();
+        let path = join(&pane.path, name(entry));
+        let req = json!({"id":site["id"],"path":path,"maxBytes":MAX_BYTES,
+            "expectedRevision":site["revision"],"listing":pane.listing});
         self.preview = Some(Preview {
-            endpoint: identity(&self.site),
-            path: path.clone(),
-            listing: self.remote.listing.clone(),
+            left,
+            endpoint: identity(site),
+            path,
+            listing: pane.listing.clone(),
             entry: entry.clone(),
             content: Content::Message("Loading preview…".into()),
         });
@@ -73,10 +87,11 @@ impl Sites {
         self.dialog = Dialog::Info;
         self.page = 0;
         self.last_page = 0;
-        self.push(
-            "sites.preview",
-            json!({"id":self.id(),"path":path,"maxBytes":MAX_BYTES}),
-        );
+        self.push("sites.preview", req);
+    }
+
+    pub(in crate::sites) fn left_preview(&self) -> bool {
+        self.preview.as_ref().is_some_and(|p| p.left)
     }
 
     pub(in crate::sites) fn preview_key(&mut self, event: &Event) -> bool {
@@ -96,9 +111,13 @@ impl Sites {
                 Some(KeyName::End) => self.page = self.last_page,
                 _ => return false, // Escape goes through sites.cancel, including in flight.
             }
-        } else if key.name == Some(KeyName::Space) && !key.repeat && self.can_preview() {
+        } else if key.name == Some(KeyName::Space) && !key.repeat {
+            let left = self.left_focused();
+            if !self.can_preview_side(left) {
+                return false;
+            }
             // screen_input drains next_command after a handled event.
-            self.start_preview();
+            self.start_preview_side(left);
         } else {
             return false;
         }
@@ -108,10 +127,25 @@ impl Sites {
     fn preview_current(&self) -> bool {
         self.dialog == Dialog::Info
             && self.preview.as_ref().is_some_and(|p| {
-                self.preview_entry() == Some(&p.entry)
-                    && self.remote.listing == p.listing
-                    && join(&self.remote.path, name(&p.entry)) == p.path
-                    && identity(&self.site) == p.endpoint
+                self.preview_entry(p.left)
+                    .is_some_and(|(site, pane, entry)| {
+                        entry == &p.entry
+                            && pane.listing == p.listing
+                            && join(&pane.path, name(entry)) == p.path
+                            && identity(site) == p.endpoint
+                    })
+            })
+    }
+
+    pub(in crate::sites) fn preview_request_current(&self, req: &Value) -> bool {
+        self.preview_current()
+            && self.preview.as_ref().is_some_and(|p| {
+                req["path"] == p.path
+                    && req["maxBytes"] == MAX_BYTES
+                    && req["listing"] == p.listing
+                    && self.remote_side(p.left).is_some_and(|(site, _)| {
+                        req["id"] == site["id"] && req["expectedRevision"] == site["revision"]
+                    })
             })
     }
 
@@ -119,11 +153,7 @@ impl Sites {
         if self.preview.is_none() {
             return;
         }
-        if !self.preview_current()
-            || req["id"] != self.id()
-            || req["path"] != self.preview.as_ref().unwrap().path
-            || req["maxBytes"] != MAX_BYTES
-        {
+        if !self.preview_request_current(req) {
             self.reset_dialog();
             self.notice = "Selection changed. Select the file again.".into();
             return;
@@ -395,8 +425,8 @@ mod tests {
     fn selected() -> Sites {
         Sites {
             visible: true,
-            hello: json!({"capabilities":["sites"]}),
-            site: json!({"id":"s","host":"original"}),
+            hello: json!({"capabilities":["sites","sitesReviewGuard"]}),
+            site: json!({"id":"s","host":"original","revision":"11111111111111111111111111111111"}),
             remote: Pane {
                 path: "/docs".into(),
                 ready: true,
@@ -433,7 +463,8 @@ mod tests {
         assert_eq!(op, "sites.preview");
         assert_eq!(
             req,
-            json!({"id":"s","path":"/docs/a.txt","maxBytes":2097152})
+            json!({"id":"s","path":"/docs/a.txt","maxBytes":2097152,
+                "listing":"revision","expectedRevision":"11111111111111111111111111111111"})
         );
         s.reply("sites.previewResult", &reply());
         assert!(

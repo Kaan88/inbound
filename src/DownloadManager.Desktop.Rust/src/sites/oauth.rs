@@ -252,6 +252,9 @@ impl Sites {
         };
         let mut expected = self.site.clone();
         expected["authorizationRevision"] = json!(revision);
+        if valid_revision(current) {
+            expected["revision"] = current["revision"].clone();
+        }
         if identity(&expected) != identity(current) {
             return false;
         }
@@ -274,6 +277,11 @@ impl Sites {
             return false;
         }
         let revision = hex_id(&site["authorizationRevision"]);
+        if (valid_revision(&self.site) && !valid_revision(site))
+            || (observed.is_some() && self.site["revision"] != site["revision"])
+        {
+            return false;
+        }
         if observed.is_some() && observed != revision
             || revision.is_none()
                 && (!site["authorizationRevision"].is_null()
@@ -286,6 +294,9 @@ impl Sites {
             std::iter::once(&mut self.site).chain(self.sites.iter_mut().filter(|v| v["id"] == id))
         {
             item["signedIn"] = json!(true);
+            if valid_revision(site) {
+                item["revision"] = site["revision"].clone();
+            }
             if let Some(revision) = revision {
                 item["authorizationRevision"] = json!(revision);
             }
@@ -985,11 +996,14 @@ mod tests {
         s.reply(
             "sites.signInResult",
             &json!({"ok":true,"site":{
-                "id":"a","signedIn":true,"authorizationRevision":REVISION
+                "id":"a","signedIn":true,"authorizationRevision":REVISION,
+                "revision":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
             }}),
         );
         assert_eq!(s.site["authorizationRevision"], REVISION);
         assert_eq!(s.sites[0]["authorizationRevision"], REVISION);
+        assert_eq!(s.site["revision"], "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        assert_eq!(s.sites[0]["revision"], s.site["revision"]);
         assert!(!s.local.ready && !s.remote.ready && !s.has_second());
         assert!(s.remote.items.is_empty() && s.local.picked.is_empty());
         assert!(s.confirm.is_none());
@@ -1017,11 +1031,13 @@ mod tests {
         let old = s.site.clone();
         let mut current = old.clone();
         current["authorizationRevision"] = json!(REVISION);
+        current["revision"] = json!("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
         current["signedIn"] = json!(true);
         current["signingIn"] = json!(true);
         s.reply("sites.changed", &json!({"sites":[current]}));
         s.reply("sites.listResult", &json!({"sites":[old]}));
         assert_eq!(s.site["authorizationRevision"], REVISION);
+        assert_eq!(s.site["revision"], current["revision"]);
         assert!(s.next_command().is_none());
         current["signingIn"] = json!(false);
         s.reply("sites.changed", &json!({"sites":[current]}));

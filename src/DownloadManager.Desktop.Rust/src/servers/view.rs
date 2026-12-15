@@ -370,7 +370,9 @@ impl Servers {
                 ),
                 Page::Remove => (format!("Remove {selected}?"), 520., 144. + status),
                 Page::Pair => (
-                    if self.selected.is_some() {
+                    if self.require_password {
+                        format!("Pair again with {selected}")
+                    } else if self.selected.is_some() {
                         format!("Edit {selected}")
                     } else {
                         "Add a server".into()
@@ -500,7 +502,11 @@ impl Servers {
                         Rect::new(left, body_end - 30., bw, 30.),
                         id,
                         label,
-                        i == 0 || self.selected().is_some(),
+                        match id {
+                            "server.add" => true,
+                            "server.show" => self.selected().is_some(),
+                            _ => self.can_change(),
+                        },
                     );
                     left += bw + 8.;
                 }
@@ -517,12 +523,7 @@ impl Servers {
                         w,
                     );
                 }
-                ui.button(
-                    primary,
-                    "server.confirm",
-                    "Remove",
-                    self.selected().is_some(),
-                );
+                ui.button(primary, "server.confirm", "Remove", self.can_change());
             }
             Page::Pair => {
                 self.editor(ui, Rect::new(x, y + 20., w, 30.), 0, "Name", "Home server");
@@ -533,7 +534,7 @@ impl Servers {
                     "Address",
                     "Host name, host:port or https://…",
                 );
-                let edit = self.selected.is_some();
+                let edit = self.selected.is_some() && !self.require_password;
                 self.editor(
                     ui,
                     Rect::new(x, y + 144., w, 30.),
@@ -732,6 +733,11 @@ impl Servers {
             return false;
         }
         if self.pending.is_some() {
+            if self.pending == Some("folders.browse")
+                && matches!(event, Event::Key(k) if k.name == Some(KeyName::Escape) && !k.repeat)
+            {
+                self.queued = Some(CANCEL.into());
+            }
             return matches!(
                 event,
                 Event::Key(_) | Event::Text(_) | Event::Wheel { .. } | Event::Press { .. }

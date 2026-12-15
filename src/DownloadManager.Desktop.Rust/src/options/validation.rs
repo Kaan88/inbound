@@ -124,6 +124,49 @@ mod tests {
     }
 
     #[test]
+    fn torrent_proxy_checks_both_pages_before_saving() {
+        let mut o = open(false);
+        o.action("options.toggle:torrentUseProxy");
+        for (proxy, reason) in [
+            (json!(null), "Set one there first"),
+            (json!({"mode":"none"}), "Set one there first"),
+            (json!({"mode":"system"}), "system proxy"),
+            (
+                json!({"mode":"manual","address":"SOCKS4://host:80"}),
+                "SOCKS4 ",
+            ),
+            (
+                json!({"mode":"manual","address":"socks4a://host:80"}),
+                "SOCKS4a",
+            ),
+            (json!({"mode":"manual","address":"host"}), "host and port"),
+        ] {
+            o.model.set("proxy", proxy);
+            assert!(o.action("options.apply").is_none());
+            assert!(o.notice.contains(reason), "{}", o.notice);
+            let page = if reason == "host and port" {
+                "Proxy"
+            } else {
+                "Torrents"
+            };
+            assert_eq!(o.pages()[o.page], page);
+        }
+        for address in [
+            "host:80",
+            "http://host:80",
+            "https://host:443",
+            "socks5://host:1080",
+        ] {
+            o.model
+                .set("proxy", json!({"mode":"manual","address":address}));
+            assert!(o.first_problem().is_none());
+        }
+        o.model.set("proxy", json!({"mode":"system"}));
+        o.action("options.toggle:torrentUseProxy");
+        assert_eq!(o.action("options.apply").unwrap().0, "settings.get");
+    }
+
+    #[test]
     fn validation_follows_navigation_order_across_contracts() {
         let mut o = open(false);
         o.edit("torrentListenPort", "bad");

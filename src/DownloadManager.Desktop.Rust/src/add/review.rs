@@ -88,7 +88,8 @@ pub(super) struct Review {
     // masking and avoids making plaintext copies on every page turn.
     passwords: HashMap<usize, (Editor, Editor)>,
     later: bool,
-    file_page: usize,
+    file_rect: Option<Rect>,
+    file_press: Option<String>,
 }
 
 impl Review {
@@ -433,6 +434,9 @@ impl Add {
             if !p["files"].is_null() && fresh.is_none() {
                 row.via = Route::Unsupported;
             } else {
+                if fresh.as_ref().is_some_and(|files| !files.available()) {
+                    row.via = Route::Unsupported;
+                }
                 row.files = fresh;
             }
         } else {
@@ -598,6 +602,7 @@ impl Add {
                     .iter()
                     .position(|c| c.0 == id)
                     .unwrap_or_default();
+                self.refresh_category_folder();
                 self.fields[CATEGORY] = Editor::new(CATEGORY);
                 self.fields[EXTENSIONS] = Editor::new(EXTENSIONS);
                 self.focus = 0;
@@ -776,8 +781,8 @@ impl Add {
                 "Start or Queue approves provider fetches, including uncached items. Folders ask for files.",
             );
         }
-        if row.via == Route::Torrent
-            && let Some(files) = &row.files
+        if let Some(files) = &row.files
+            && (row.via == Route::Torrent || (row.via == Route::Unsupported && !files.available()))
         {
             ui.button(
                 r(0., 79., w, 27.),

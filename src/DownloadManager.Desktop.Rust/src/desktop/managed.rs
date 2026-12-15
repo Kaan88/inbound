@@ -6,12 +6,18 @@ pub(super) struct Managed {
     pub(super) epoch: u64,
     pub(super) notify: Option<Arc<dyn Fn(Update) + Send + Sync>>,
     pub(super) ui: crate::servers::Servers,
-    entries: Vec<Value>,
+    pub(super) entries: Vec<Value>,
     list_checked: bool,
     selected: Option<Value>,
     pending: Option<String>,
+    repair: Option<Repair>,
     picker: Option<String>,
     browsing: Option<String>,
+}
+
+struct Repair {
+    id: String,
+    require_password: bool,
 }
 
 fn stamp(body: &mut Value, row: &Value) {
@@ -85,7 +91,9 @@ impl Desktop {
         Some(id)
     }
     pub(super) fn folder_reply(&mut self, msg: &Value) -> bool {
-        if self.managed.browsing.as_deref() != msg["replyTo"].as_str() {
+        if self.managed.browsing.is_none()
+            || self.managed.browsing.as_deref() != msg["replyTo"].as_str()
+        {
             return false;
         }
         self.managed.browsing = None;
@@ -104,6 +112,9 @@ impl Desktop {
         if !self.managed.ui.visible()
             && let Some(id) = self.managed.picker.take()
         {
+            if let Some(read) = self.managed.browsing.take() {
+                self.pending.remove(&read);
+            }
             let path = self.managed.ui.take_folder();
             self.apply(Update::Reply(json!({"type":"host.folderPicked","replyTo":id,"payload":{"ok":path.is_some(),"cancelled":path.is_none(),"path":path}})));
         }
@@ -142,10 +153,12 @@ impl Desktop {
         }
     }
     fn switch(&mut self, row: Option<Value>) {
+        self.hide_telemetry();
         self.save_view();
         self.lifecycle.header.clear();
         let mut managed = std::mem::take(&mut self.managed);
         managed.epoch += 1;
+        managed.repair = None;
         managed.selected = row;
         managed.ui = Default::default();
         managed.ui.load(
@@ -166,8 +179,31 @@ impl Desktop {
             managed,
             ..Self::default()
         };
+        self.info.set_managed(self.managed.remote());
         self.restore_view();
         self.connect_selected();
+    }
+    fn server_switch_blocked(&self) -> bool {
+        self.screens.covers_inspector() || self.server_switch_blocked_except_options()
+    }
+    pub(super) fn server_switch_blocked_except_options(&self) -> bool {
+        self.managed.pending.is_some()
+            || self.managed.ui.dirty()
+            || self.add.is_some()
+            || self.screens.intake.visible()
+            || self.archive.visible()
+            || self.archive.inline()
+            || self.info.visible()
+            || self.notice_modal()
+            || self.updates.visible()
+            || self.limit.is_some()
+            || self.inspector_write.is_some()
+            || self.inspector.edit_caret().is_some()
+            || !self.bulk_pending.is_empty()
+            || self.pending_write()
+            || !self.removal.is_empty()
+            || self.cancel_package.is_some()
+            || self.cancel_job.is_some()
     }
     pub(super) fn server_action(&mut self, id: &str) -> bool {
         if !self.managed.ui.visible() {
@@ -176,24 +212,17 @@ impl Desktop {
                 .and_then(|n| n.parse::<usize>().ok())
                 .filter(|n| (1..=9).contains(n));
             if number.is_none()
-                && !matches!(id, "server" | "servers-list" | "edit-server" | "local")
+                && !matches!(
+                    id,
+                    "server" | "servers-list" | "edit-server" | "pair-again" | "local"
+                )
             {
                 return false;
             }
-            if self.add.is_some()
-                || self.screens.covers_inspector()
-                || self.archive.visible()
-                || self.archive.inline()
-                || self.info.visible()
-                || self.notice_modal()
-                || self.updates.visible()
-                || self.limit.is_some()
-                || self.inspector_write.is_some()
-                || !self.bulk_pending.is_empty()
-                || self.pending_write()
-                || !self.removal.is_empty()
-                || self.cancel_package.is_some()
-            {
+            if self.defer_options_switch(id) {
+                return true;
+            }
+            if self.server_switch_blocked() {
                 self.notice = "Finish the current action before switching servers.".into();
                 return true;
             }
@@ -210,11 +239,29 @@ impl Desktop {
                 self.switch(None);
                 return true;
             }
-            self.managed.ui.open(if id == "server" {
-                "servers-switch"
+            if matches!(id, "edit-server" | "pair-again") {
+                let Some(target) = self
+                    .managed
+                    .current_id()
+                    .filter(|_| !self.online && self.disconnected)
+                else {
+                    return true;
+                };
+                let repair = Repair {
+                    id: target.to_owned(),
+                    require_password: id == "pair-again" || self.pairing_ended,
+                };
+                // Retire the remote reader before requesting a fresh pairing stamp.
+                self.switch(None);
+                self.managed.repair = Some(repair);
+                self.managed.ui.loading_repair();
             } else {
-                "servers-list"
-            });
+                self.managed.ui.open(if id == "server" {
+                    "servers-switch"
+                } else {
+                    "servers-list"
+                });
+            }
             self.manage("server.list".into(), json!({}));
             return true;
         }
@@ -222,6 +269,9 @@ impl Desktop {
             return true;
         }
         let Some((kind, mut body)) = self.managed.ui.action(id) else {
+            if !self.managed.ui.visible() {
+                self.managed.repair = None;
+            }
             self.finish_folder();
             return true;
         };
@@ -241,6 +291,8 @@ impl Desktop {
             .find(|s| s["id"] == body["id"])
             .cloned();
         if !body["id"].is_null() && row.is_none() {
+            self.managed.ui.reply("error", &Value::Null);
+        } else if kind == "server.switch" && self.server_switch_blocked() {
             self.managed.ui.reply("error", &Value::Null);
         } else if kind == "server.switch" {
             self.switch(row);
@@ -282,7 +334,9 @@ impl Desktop {
         }
         self.managed.pending = None;
         self.managed.list_checked = true;
-        if let Some(entries) = body["servers"].as_array() {
+        if body["ok"] == true
+            && let Some(entries) = body["servers"].as_array()
+        {
             self.managed.entries = entries.clone();
             self.managed.ui.load(
                 entries,
@@ -296,7 +350,124 @@ impl Desktop {
             self.notice = "Could not load saved servers. Check the installed Host version.".into();
         }
         self.managed.ui.reply(kind, body);
+        let Some(repair) = &self.managed.repair else {
+            return;
+        };
+        if kind == "server.list" {
+            if body["ok"] != true
+                || !body["servers"].is_array()
+                || !self
+                    .managed
+                    .ui
+                    .open_repair(&repair.id, repair.require_password)
+            {
+                self.managed.repair = None;
+                self.managed.ui.action("server.cancel");
+                self.notice = "Could not reload that server. Check Servers on This PC.".into();
+            }
+        } else if kind == "server.save" && body["ok"] == true {
+            // Only a matching successful save may switch, using its new address and stamp.
+            let row = body["servers"].as_array().and_then(|rows| {
+                rows.iter().find(|r| {
+                    r["id"] == repair.id
+                        && body["id"] == repair.id
+                        && r["address"].is_string()
+                        && r["pairing"].is_string()
+                })
+            });
+            self.managed.repair = None;
+            if let Some(row) = row
+                && !self.server_switch_blocked()
+            {
+                self.switch(Some(row.clone()));
+                if body["unpaired"] == false {
+                    self.notice =
+                        "Revoke the previous pairing under Sign-in and browsers on the old server."
+                            .into();
+                }
+            } else {
+                self.notice = "Saved. Select the server in Servers to reconnect.".into();
+            }
+        }
     }
+}
+
+#[test]
+fn offline_repair_tracks_identity_across_refresh_and_reconnects_only_after_save() {
+    let mut d = Desktop::default();
+    let id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let target = json!({"id":id,"name":"Home","address":"https://old.invalid/","pairing":"old"});
+    let other = json!({"id":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","name":"Home","address":"https://other.invalid/","pairing":"other"});
+    d.switch(Some(target.clone()));
+    d.apply(Update::Offline);
+    d.pending
+        .insert("write".into(), ("settings.update".into(), None));
+    assert!(d.server_action("edit-server"));
+    assert_eq!(d.managed.current_id(), Some(id));
+    d.pending.clear();
+    assert!(d.server_action("edit-server"));
+    assert!(!d.managed.remote());
+    d.managed.pending = Some("server.list".into());
+    d.management_reply("server.list", &json!({"ok":true,"servers":[other,target]}));
+    let (_, request) = d.managed.ui.action("server.save").unwrap();
+    assert_eq!(request["id"], id);
+    assert_eq!(request["address"], target["address"]);
+    d.managed.pending = Some("server.save".into());
+    d.management_reply("server.save", &json!({"ok":false}));
+    assert!(!d.managed.remote() && d.managed.ui.visible());
+    assert!(d.managed.ui.action("server.save").is_some());
+    d.managed.pending = Some("server.save".into());
+    let saved = json!({"id":id,"name":"Home","address":"https://fixed.invalid/","pairing":"new"});
+    d.management_reply(
+        "server.save",
+        &json!({"ok":true,"id":id,"servers":[other,saved]}),
+    );
+    assert_eq!(d.managed.selected, Some(saved));
+    assert!(!d.managed.ui.visible());
+}
+
+#[test]
+fn expired_pairing_cannot_silently_keep_credentials_or_retarget_a_missing_server() {
+    let id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let row = json!({"id":id,"name":"Home","address":"https://old.invalid/","pairing":"old"});
+    for present in [true, false] {
+        let mut d = Desktop::default();
+        d.switch(Some(row.clone()));
+        d.apply(Update::PairingEnded);
+        d.server_action("pair-again");
+        d.managed.pending = Some("server.list".into());
+        let entries = if present { vec![row.clone()] } else { vec![] };
+        d.management_reply("server.list", &json!({"ok":true,"servers":entries}));
+        assert_eq!(d.managed.ui.visible(), present);
+        assert!(d.managed.ui.action("server.save").is_none());
+        if present {
+            d.server_action("server.cancel");
+        }
+        assert!(d.managed.repair.is_none() && !d.managed.remote());
+    }
+}
+
+#[test]
+fn cancel_folder_browse_retires_both_requests_and_ignores_late_results() {
+    let mut d = Desktop::default();
+    let row = json!({"id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","address":"https://home.invalid/","capabilities":["folders"]});
+    d.managed.entries.push(row.clone());
+    d.switch(Some(row));
+    d.managed.ui.open("server-folder");
+    assert!(d.managed.ui.action("server.roots").is_some());
+    d.managed.picker = Some("picker".into());
+    d.managed.browsing = Some("read".into());
+    d.pending
+        .insert("picker".into(), ("host.pickFolder".into(), None));
+    d.pending
+        .insert("read".into(), ("folders.browse".into(), None));
+    d.server_action("server.cancel");
+    assert!(d.pending.is_empty());
+    assert!(d.managed.picker.is_none() && d.managed.browsing.is_none());
+    assert!(!d.managed.ui.visible());
+    d.managed.browsing = Some("next".into());
+    assert!(!d.folder_reply(&json!({"replyTo":"read","type":"folders.browseResult","payload":{"ok":true,"path":"/stale"}})));
+    assert_eq!(d.managed.browsing.as_deref(), Some("next"));
 }
 
 #[test]

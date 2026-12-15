@@ -61,6 +61,7 @@ pub struct Shell<'a> {
     pub connection: &'a str,
     pub tone: Tone,
     pub update: &'a str,
+    pub release_notes: bool,
     pub hovered: &'a str,
     /// Only supported actions receive hit targets. None is a read-only shell.
     pub enabled: Option<&'a dyn Fn(&str) -> bool>,
@@ -821,7 +822,14 @@ impl Chrome<'_, '_> {
         if !s.update.is_empty() && r.w >= 640. {
             let w = self.p.measure(Ui, 11.5, s.update).min(150.);
             end -= w;
-            let enabled = self.target(Rect::new(end, r.y, w, r.h), "update");
+            let enabled = self.target(
+                Rect::new(end, r.y, w, r.h),
+                if s.release_notes {
+                    "whats-new"
+                } else {
+                    "update"
+                },
+            );
             self.p.text(
                 Ui,
                 11.5,

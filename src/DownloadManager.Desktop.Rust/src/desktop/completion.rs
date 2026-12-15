@@ -1,5 +1,5 @@
 use super::*;
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
 const PACKAGE_QUIET: Duration = Duration::from_secs(10);
@@ -24,6 +24,9 @@ pub(super) struct Burst {
     packages: HashMap<String, PendingPackage>,
     // A delayed start launch can see the same snapshot as the finish launch.
     shown: VecDeque<(String, String)>,
+    // Scoped to the selected server (Desktop is reset on switch).
+    managed_seen: HashSet<String>,
+    managed_windows: VecDeque<Instant>,
 }
 
 // Match DownloadWindows.OpensWindows. Single CLI completions have their own
@@ -150,14 +153,19 @@ impl Burst {
                 let Some(gid) = group["id"].as_str() else {
                     continue;
                 };
-                let settled =
-                    group["jobIds"].as_array().unwrap().iter().all(|v| {
-                        v.as_str().and_then(|id| by_id.get(id).copied()) == Some("completed")
-                    });
+                let members = group["jobIds"].as_array().unwrap();
+                let managed = self.managed_seen.contains(&id);
+                let settled = members.iter().all(|v| {
+                    let state = v.as_str().and_then(|id| by_id.get(id).copied());
+                    state == Some("completed")
+                        || (managed && matches!(state, Some("failed" | "cancelled")))
+                });
                 if !settled {
                     continue;
                 }
-                key = format!("package:{gid}");
+                if !managed || members.len() > 1 {
+                    key = format!("package:{gid}");
+                }
             } else if by_id.get(id.as_str()) != Some(&"completed") {
                 continue;
             }
@@ -168,6 +176,86 @@ impl Burst {
     }
 }
 impl Desktop {
+    pub(super) fn observe_managed_completion(
+        &mut self,
+        event: &str,
+        job: &Value,
+        pos: Option<usize>,
+    ) {
+        let Some(id) = job["id"].as_str().filter(|id| !id.trim().is_empty()) else {
+            return;
+        };
+        if !self.managed.remote()
+            || !matches!(event, "completed" | "failed")
+            || job["state"] != event
+            || !pos.is_some_and(|i| {
+                self.jobs[i]["state"]
+                    .as_str()
+                    .is_some_and(|state| state != "completed" && state != event)
+            })
+        {
+            return;
+        }
+        // Only a package can finish on a failure. A lone failure can retry.
+        if event == "failed"
+            && !self.list.groups.iter().any(|g| {
+                g["jobIds"]
+                    .as_array()
+                    .is_some_and(|ids| ids.len() > 1 && ids.iter().any(|v| v == id))
+            })
+        {
+            return;
+        }
+        let burst = &mut self.finishes;
+        if burst.managed_seen.len() >= 20_000 || !burst.managed_seen.insert(id.to_owned()) {
+            return;
+        }
+        let prefs = &self.lifecycle.completion_prefs;
+        if event == "completed" && prefs["notifyOnCompletion"] == true {
+            self.notice = format!(
+                "Completed on {}: {}",
+                self.managed.name(),
+                job["fileName"].as_str().unwrap_or("Download")
+            );
+        }
+        if prefs["showCompletionDialog"] == true && job["quietWindows"] != true {
+            burst.ids.push(id.to_owned());
+        }
+    }
+
+    fn show_managed_finish(&mut self, now: Instant) {
+        let burst = &mut self.finishes;
+        let prefs = &self.lifecycle.completion_prefs;
+        burst
+            .managed_windows
+            .retain(|at| now.duration_since(*at) < Duration::from_secs(60));
+        if prefs["showCompletionDialog"] != true
+            || self.hello["managed"] != true
+            || burst.managed_windows.len() >= 3
+        {
+            burst.ready.clear();
+            return;
+        }
+        while let Some(key) = burst.ready.pop_front() {
+            if let Some(id) = key.strip_prefix("row:") {
+                if let Some(job) = self.jobs.iter().find(|j| {
+                    j["id"] == id && j["state"] == "completed" && j["quietWindows"] != true
+                }) {
+                    self.screens.open_finish(job, prefs, &self.hello);
+                }
+            } else if let Some(id) = key.strip_prefix("package:")
+                && let Some(group) = self.list.groups.iter().find(|g| g["id"] == id)
+            {
+                self.screens
+                    .open_package(group, &self.jobs, prefs, &self.hello);
+            }
+            if self.screens.covers_inspector() {
+                burst.managed_windows.push_back(now);
+                return;
+            }
+        }
+    }
+
     pub(super) fn retry_finishes(&mut self) {
         self.finishes.expire(Instant::now());
         if self.finish_blocked() {
@@ -227,9 +315,16 @@ impl Desktop {
         if self.finish_blocked() || expires <= Instant::now() {
             return true;
         }
-        let offers_torrents = !self.managed.remote()
-            && ((self.supports("torrents") && self.settings["torrentsEnabled"] == true)
-                || self.provider_configured == Some(true));
+        // A managed launch can reveal a row, but only a live transition
+        // observed on this PC can request a managed completion dialog.
+        if self.managed.remote() {
+            self.finishes.jobs.remove(id);
+            self.finishes.packages.remove(id);
+            return false;
+        }
+        let offers_torrents = (self.supports("torrents")
+            && self.settings["torrentsEnabled"] == true)
+            || self.provider_configured == Some(true);
         let offered = |job: &Value| offers_torrents && job["torrentFileReady"] == true;
         let (group, last) = if package {
             let previous = self.finishes.packages.remove(id);
@@ -356,8 +451,11 @@ impl Desktop {
             return true;
         }
         let opened = match group {
-            Some(group) => self.screens.open_package(group, &self.jobs, &self.settings),
-            None => self.screens.open_finish(last, &self.settings),
+            Some(group) => {
+                self.screens
+                    .open_package(group, &self.jobs, &self.settings, &self.hello)
+            }
+            None => self.screens.open_finish(last, &self.settings, &self.hello),
         };
         if opened && self.screens.covers_inspector() {
             if self.finishes.shown.len() >= 512 {
@@ -389,8 +487,11 @@ impl Desktop {
     }
 
     pub(super) fn show_next_finish(&mut self) {
-        if self.finish_blocked() {
+        if self.finishes.ready.is_empty() || self.finish_blocked() {
             return;
+        }
+        if self.managed.remote() {
+            return self.show_managed_finish(Instant::now());
         }
         while let Some(key) = self.finishes.ready.front() {
             if let Some(id) = key.strip_prefix("row:") {
@@ -399,7 +500,7 @@ impl Desktop {
                     .iter()
                     .find(|j| j["id"] == id && j["state"] == "completed")
                 {
-                    if !self.screens.open_finish(job, &self.settings) {
+                    if !self.screens.open_finish(job, &self.settings, &self.hello) {
                         return;
                     }
                     self.finishes.ready.pop_front();
@@ -419,6 +520,93 @@ impl Desktop {
         }
     }
 }
+
+#[cfg(test)]
+fn managed_fixture(prefs: Value) -> Desktop {
+    let mut ui = Desktop::default();
+    ui.lifecycle.completion_prefs = prefs;
+    ui.managed_seed_for_test();
+    assert!(ui.activate_host(Some("unavailable")));
+    ui.apply(Update::Ready {
+        hello: json!({"hostKind":"windows","capabilities":["shellOpen","folderPicker"]}),
+        snapshot: json!({"jobs":[{"id":"a","state":"downloading"}],
+            "settings":{"showCompletionDialog":false,"notifyOnCompletion":false}}),
+    });
+    ui
+}
+
+#[test]
+fn managed_completion_requires_a_transition_and_uses_only_this_pc_preferences() {
+    let mut ui = managed_fixture(json!({"showCompletionDialog":true,"notifyOnCompletion":true}));
+    let done = json!({"id":"a","state":"completed","fileName":"a.zip","source":"remote",
+        "showCompletionDialog":false,"addedFromAnotherDevice":true});
+    ui.observe_managed_completion("completed", &done, None);
+    assert!(ui.finishes.ids.is_empty());
+    let event = json!({"type":"job.event","payload":{"eventType":"completed","job":done}});
+    ui.apply(Update::Events(vec![event.clone()]));
+    assert_eq!(ui.notice, "Completed on Offline fixture: a.zip");
+    ui.notice.clear();
+    ui.apply(Update::Events(vec![event]));
+    assert!(ui.notice.is_empty());
+    assert_eq!(ui.finishes.ids, ["a"]);
+    ui.finishes.settle(&ui.jobs, &[]);
+    ui.show_next_finish();
+    assert!(ui.screens.covers_inspector());
+    for action in [
+        "properties.hide",
+        "properties.open",
+        "properties.folder",
+        "properties.cancel",
+    ] {
+        ui.screen_action(action);
+    }
+    assert!(!ui.screens.covers_inspector());
+    assert!(!ui.pending_write());
+    assert_eq!(ui.lifecycle.completion_prefs["showCompletionDialog"], true);
+}
+
+#[test]
+fn managed_quiet_and_disabled_dialogs_do_not_follow_server_overrides() {
+    for quiet in [false, true] {
+        let mut ui =
+            managed_fixture(json!({"showCompletionDialog":quiet,"notifyOnCompletion":false}));
+        ui.settings = json!({"notifyOnCompletion":true,"showCompletionDialog":true});
+        ui.notice.clear();
+        let done =
+            json!({"id":"a","state":"completed","quietWindows":quiet,"showCompletionDialog":true});
+        ui.observe_managed_completion("completed", &done, Some(0));
+        assert!(ui.notice.is_empty());
+        assert!(ui.finishes.ids.is_empty());
+        ui.jobs[0] = done;
+        assert!(!ui.activate_finish("a", false));
+    }
+}
+
+#[test]
+fn managed_burst_counts_a_settled_package_once_and_limits_dialogs_per_minute() {
+    let mut ui = managed_fixture(json!({"showCompletionDialog":true}));
+    ui.list.groups = vec![json!({"id":"p","jobIds":["a","b"]})];
+    ui.jobs.clear();
+    for id in ["a", "b", "c", "d", "e"] {
+        let index = ui.jobs.len();
+        ui.jobs.push(json!({"id":id,"state":"downloading"}));
+        let state = if id == "b" { "failed" } else { "completed" };
+        let job = json!({"id":id,"state":state});
+        ui.observe_managed_completion(state, &job, Some(index));
+        ui.jobs[index] = job;
+    }
+    ui.finishes.settle(&ui.jobs, &ui.list.groups);
+    assert_eq!(ui.finishes.ready, ["package:p", "row:c", "row:d", "row:e"]);
+    for _ in 0..3 {
+        ui.show_next_finish();
+        assert!(ui.screens.covers_inspector());
+        ui.screen_action("properties.cancel");
+    }
+    ui.show_next_finish();
+    assert!(!ui.screens.covers_inspector());
+    assert!(ui.finishes.ready.is_empty());
+}
+
 #[test]
 fn automatic_finish_obeys_host_policy_and_single_member_identity() {
     let mut ui = Desktop::default();

@@ -145,7 +145,7 @@ fn local_status(request: &str) -> (&'static str, Value) {
             json!({
                 "enabled":true,"rclone":"running","rcloneVersion":"1.69.1","rcloneInstalled":"1.69.1",
                 "rcloneSource":"downloaded","autoUpdateRclone":true,"maxTransfers":4,
-                "rcloneUpdate":{"version":"1.69.3","state":"available"}
+                "rcloneUpdate":{"version":"1.69.3","state":"ready"}
             }),
         ),
         _ => panic!("unexpected local request: {request}"),
@@ -265,11 +265,29 @@ fn managed_pages() {
         let mut painter = Painter::new(&mut canvas.bitmap, &mut canvas.gfx, canvas.scale);
         let bounds = Rect::new(0., 46., 1600., 926.);
         painter.fill_a(bounds, [0; 3], 0.54);
-        let mut active = false;
-        dialog.draw(&mut painter, bounds, true, &mut |_, id| {
-            active |= id == control
+        let mut active = None;
+        let mut all_local = None;
+        dialog.draw(&mut painter, bounds, true, &mut |rect, id| {
+            if id == control {
+                active = Some(rect);
+            }
+            if id == "options.allLocal" {
+                all_local = Some(rect);
+            }
         });
-        assert!(active, "{scene} missing enabled {control}");
+        let active = active.unwrap_or_else(|| panic!("{scene} missing enabled {control}"));
+        if page == 0 {
+            // Reference hit targets in logical pixels, independent of raster scale.
+            let button = all_local.expect("missing switch to This PC");
+            assert!(
+                button.contains(565., 277.) && button.contains(725., 264.),
+                "Switch: {button:?}, Startup: {active:?}"
+            );
+            assert!(
+                active.contains(570., 370.),
+                "Startup checkbox shifted: {active:?}"
+            );
+        }
         canvas.save(scene);
     }
 }
@@ -301,6 +319,8 @@ fn edits_survive_navigation_but_not_cancel() {
     ] {
         let mut ui = options_workspace(managed);
         let mut canvas = Canvas::new(1.);
+        canvas.draw(&mut ui);
+        let shell = form(&canvas);
         ui.command("options");
         canvas.draw(&mut ui);
         let saved = form(&canvas);
@@ -315,6 +335,12 @@ fn edits_survive_navigation_but_not_cancel() {
         canvas.draw(&mut ui);
         assert!(form(&canvas) == draft, "{toggle} draft lost");
         ui.command("options.cancel");
+        canvas.draw(&mut ui);
+        let prompt = form(&canvas);
+        assert!(prompt != draft && prompt != shell, "missing discard prompt");
+        ui.command("confirm.discardOptions");
+        canvas.draw(&mut ui);
+        assert!(form(&canvas) == shell, "discard did not close Options");
         ui.command("options");
         canvas.draw(&mut ui);
         assert!(form(&canvas) == saved, "{toggle} leaked through Cancel");

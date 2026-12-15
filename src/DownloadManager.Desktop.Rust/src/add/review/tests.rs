@@ -68,7 +68,7 @@ fn retry_with_unknown_or_changed_files_cannot_expand_a_confirmed_choice() {
                 ]}),
             );
             a.action("add.review.files.open");
-            a.action("add.review.files.1");
+            a.action("add.review.files.tick:2");
             a.action("add.review.files.done");
             a.action("add.review.retry").unwrap();
             a.reply(
@@ -362,6 +362,39 @@ fn settings_preserve_queue_generation_custom_category_and_chosen_folder() {
 }
 
 #[test]
+fn refreshed_infection_or_reused_id_requires_review_without_adding_new_files() {
+    let mut a = open("magnet:?xt=urn:btih:123");
+    a.action("add.review.check").unwrap();
+    a.reply(
+        "remote.classify",
+        &json!({"ok":true,"kind":"magnet","files":[
+            {"fileId":"1","relativePath":"root/a","size":2,"selectable":true},
+            {"fileId":"2","relativePath":"root/b","size":3,"selectable":true},
+            {"fileId":"3","relativePath":"root/c","size":4,"selectable":true}
+        ]}),
+    );
+    a.action("add.review.files.open");
+    a.action("add.review.files.done");
+    a.action("add.review.retry").unwrap();
+    a.reply(
+        "remote.classify",
+        &json!({"ok":true,"kind":"magnet","files":[
+            {"fileId":"4","relativePath":"root/new","size":5,"selectable":true},
+            {"fileId":"3","relativePath":"root/c","size":4,"selectable":true},
+            {"fileId":"2","relativePath":"root/b","size":3,"selectable":true,"infected":true},
+            {"fileId":"1","relativePath":"root/reused","size":2,"selectable":true}
+        ]}),
+    );
+    assert!(a.action("add.start").is_none());
+    assert!(a.review_state.panel == Panel::Files);
+    a.action("add.review.files.tick:1"); // Infected b, first in display order.
+    a.action("add.review.files.done");
+    let (_, body) = a.action("add.start").unwrap();
+    assert_eq!(body["selection"], "chosen");
+    assert_eq!(body["fileIds"], json!(["3"]));
+}
+
+#[test]
 fn known_unusable_files_never_fall_back_to_all() {
     let mut a = open("magnet:?xt=urn:btih:123");
     a.action("add.review.check").unwrap();
@@ -371,6 +404,11 @@ fn known_unusable_files_never_fall_back_to_all() {
             {"fileId":"1","size":5,"relativePath":"unsafe","selectable":false}
         ]}),
     );
+    a.action("add.review.files.open");
+    assert!(a.review_state.panel == Panel::Files);
+    a.action("add.review.files.later");
+    assert!(a.review_state.panel == Panel::Files);
+    a.action("add.review.files.back");
     assert!(a.action("add.start").is_none());
     assert_eq!(
         password_target("https://files.test/id/book%201.pdf?key=hidden"),
@@ -404,13 +442,13 @@ fn mixed_known_files_send_only_selected_magnet_ids_or_torrent_paths() {
             &json!({"ok":true,"kind":kind,"files":files}),
         );
     }
-    for index in [0, 1] {
+    for index in [1, 2] {
         assert!(a.action("add.start").is_none());
         assert!(a.review_state.panel == Panel::Files);
         a.action("add.review.files.toggle");
         a.action("add.review.files.done");
         assert!(a.review_state.panel == Panel::Files);
-        a.action(&format!("add.review.files.{index}"));
+        a.action(&format!("add.review.files.tick:{index}"));
         a.action("add.review.files.done");
     }
     let (kind, body) = a.action("add.start").unwrap();

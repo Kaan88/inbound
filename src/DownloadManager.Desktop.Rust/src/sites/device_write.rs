@@ -166,7 +166,11 @@ impl DeviceWrite {
                 let end = self.end();
                 let last = end == self.bytes.len();
                 let chunk = kind == "sites.device.chunk" && body["data"].is_null();
-                if last {
+                if last && kind != "sites.device.chunk" {
+                    // No final acknowledgement: the request may never have
+                    // reached the Host, or publication may already be complete.
+                    Step::Close(UNKNOWN)
+                } else if last {
                     // The Host closes the stream on the final write. A generic
                     // failure may mean that S3 accepted a PUT but lost its reply.
                     Step::Finished(if chunk && ok && body["done"] == true {
@@ -189,11 +193,13 @@ impl DeviceWrite {
                     Step::Close(INVALID)
                 }
             }
-            Step::Close(reason) => Step::Finished(Err(if kind == "sites.result" && ok {
-                reason
-            } else {
-                "Upload stopped. The Host did not confirm closing the stream."
-            })),
+            Step::Close(reason) => Step::Finished(Err(
+                if reason == UNKNOWN || (kind == "sites.result" && ok) {
+                    reason
+                } else {
+                    "Upload stopped. The Host did not confirm closing the stream."
+                },
+            )),
             _ => return false,
         };
         true
@@ -455,6 +461,26 @@ mod tests {
                 Some(Err(if cancel { CANCELLED } else { INVALID }))
             );
         }
+    }
+
+    #[test]
+    fn failed_nonfinal_write_retires_token_and_closes_once() {
+        let mut w = opened(CHUNK + 1);
+        let (token, _, body) = w.command().unwrap();
+        assert_eq!(body["last"], false);
+        assert!(w.reply(token, "error", &Value::Null));
+        let (close, kind, body) = w.command().unwrap();
+        assert_eq!(kind, "sites.device.close");
+        assert_eq!(body, json!({"streamId":STREAM}));
+        assert!(!w.reply(
+            token,
+            "sites.device.chunk",
+            &json!({"ok":true,"done":false})
+        ));
+        assert!(w.command().is_none());
+        assert!(w.reply(close, "sites.result", &json!({"ok":true})));
+        assert_eq!(w.outcome(), Some(Err(INVALID)));
+        assert!(w.command().is_none());
     }
 
     #[test]

@@ -5,6 +5,8 @@ pub(super) const TIMER: &str = "inspector.refresh";
 
 #[derive(Default)]
 pub(super) struct Telemetry {
+    renew: Option<Instant>,
+    refused: bool,
     shown: Option<Target>,
     deadline: Option<Instant>,
     // A target change may be observed by a reply before the next paint.
@@ -18,9 +20,35 @@ struct Target {
     live: &'static [&'static str],
     once: &'static [&'static str],
     running: bool,
+    watch: bool,
 }
 
 impl Telemetry {
+    // A watch belongs to the connection, not the selection or tab.
+    pub(super) fn reset_target(&mut self) {
+        self.shown = None;
+        self.deadline = None;
+        self.initial = false;
+        self.blocked.clear();
+    }
+
+    fn next_tick(&self) -> Option<Instant> {
+        self.deadline.into_iter().chain(self.renew).min()
+    }
+
+    fn watch_request(&mut self, now: Instant, supported: bool) -> Option<Value> {
+        let on = supported && !self.refused && self.shown.as_ref().is_some_and(|t| t.watch);
+        if on {
+            if self.renew.is_some_and(|at| now < at) {
+                return None;
+            }
+            self.renew = Some(now + Duration::from_secs(45));
+        } else {
+            self.renew.take()?;
+        }
+        Some(json!({"on":on,"leaseSeconds":60}))
+    }
+
     // Draws (including those caused by replies) must neither poll nor postpone a tick.
     fn due(&mut self, now: Instant) -> bool {
         if !self.initial && self.deadline.is_none_or(|at| now < at) {
@@ -59,6 +87,7 @@ impl Desktop {
                 live: &["speed.history"],
                 once: &[],
                 running: true,
+                watch: false,
             });
         }
         let id = self.list.focus.as_deref()?;
@@ -89,6 +118,7 @@ impl Desktop {
             live,
             once,
             running: running && !live.is_empty(),
+            watch: running && torrent.is_object(),
         })
     }
 
@@ -103,11 +133,9 @@ impl Desktop {
         if self.telemetry.shown == target {
             return;
         }
-        self.telemetry = Telemetry {
-            initial: target.is_some(),
-            shown: target,
-            ..Default::default()
-        };
+        self.telemetry.reset_target();
+        self.telemetry.initial = target.is_some();
+        self.telemetry.shown = target;
         let Some(shown) = &self.telemetry.shown else {
             return;
         };
@@ -177,13 +205,35 @@ impl Desktop {
         reads
     }
 
+    fn sync_watch(&mut self, now: Instant) {
+        let supported = self.supports("torrents");
+        if let Some(payload) = self.telemetry.watch_request(now, supported) {
+            self.send("torrent.watch", payload, false);
+        }
+    }
+
+    pub(super) fn hide_telemetry(&mut self) {
+        self.telemetry.reset_target();
+        if self.online && self.client.is_some() {
+            self.sync_watch(Instant::now());
+        } else {
+            self.telemetry = Telemetry::default();
+        }
+    }
+
     pub(super) fn refresh_telemetry(&mut self, cx: &mut Cx<'_, Update>) {
-        if self.client.is_none() || cx.hidden() || cx.window().is_minimized() == Some(true) {
+        if self.client.is_none() || !self.online {
             self.telemetry = Telemetry::default();
             return;
         }
-        let previous = self.telemetry.deadline;
-        let reads = self.telemetry_reads(Instant::now());
+        if cx.hidden() || cx.window().is_minimized() == Some(true) {
+            self.hide_telemetry();
+            return;
+        }
+        let previous = self.telemetry.next_tick();
+        let now = Instant::now();
+        let reads = self.telemetry_reads(now);
+        self.sync_watch(now);
         for kind in reads {
             let job = self.telemetry.shown.as_ref().unwrap().job.clone();
             if kind == "torrent.files" {
@@ -193,7 +243,7 @@ impl Desktop {
                 self.send(kind, json!({"jobId":job}), false);
             }
         }
-        if let Some(at) = self.telemetry.deadline
+        if let Some(at) = self.telemetry.next_tick()
             && previous != Some(at)
         {
             cx.timer_at(TIMER, at);
@@ -224,6 +274,19 @@ impl Desktop {
         msg: &mut Value,
     ) -> bool {
         let result = msg["type"].as_str().unwrap_or_default();
+        if kind == "torrent.watch" {
+            if result != "torrent.actionResult"
+                && msg["payload"]["message"].as_str().is_some_and(|s| {
+                    s.trim_start()
+                        .to_ascii_lowercase()
+                        .starts_with("unknown message type")
+                })
+            {
+                self.telemetry.refused = true;
+                self.telemetry.renew = None;
+            }
+            return true;
+        }
         let request = result.strip_suffix("Result").unwrap_or_default();
         if !Self::telemetry_kind(request) {
             return Self::telemetry_kind(kind) && !matches!(result, "error" | "protocol.error");
@@ -275,6 +338,50 @@ mod tests {
         };
         ui.list.focus = Some("a".into());
         ui
+    }
+
+    #[test]
+    fn watch_renews_across_tabs_and_releases_once_when_hidden_or_idle() {
+        let mut ui = ui(json!({"id":"a","state":"completed","torrent":{"seeding":true}}));
+        let now = Instant::now();
+        let renew = now + Duration::from_secs(45);
+        let on = Some(json!({"on":true,"leaseSeconds":60}));
+        let off = Some(json!({"on":false,"leaseSeconds":60}));
+        ui.telemetry_reads(now);
+        assert_eq!(ui.telemetry.watch_request(now, false), None);
+        assert_eq!(ui.telemetry.watch_request(now, true), on);
+        assert_eq!(ui.telemetry.next_tick(), Some(now + Duration::from_secs(1)));
+        ui.inspector.tab = 5;
+        assert_eq!(ui.telemetry_reads(now), ["torrent.options"]);
+        assert_eq!(ui.telemetry.next_tick(), Some(renew));
+        let early = renew - Duration::from_secs(1);
+        assert_eq!(ui.telemetry.watch_request(early, true), None);
+        assert_eq!(ui.telemetry.watch_request(renew, true), on);
+        ui.telemetry.reset_target();
+        assert_eq!(ui.telemetry.watch_request(renew, true), off);
+        assert_eq!(ui.telemetry.watch_request(renew, true), None);
+        assert_eq!(ui.telemetry.next_tick(), None);
+        ui.telemetry_reads(renew);
+        assert_eq!(ui.telemetry.watch_request(renew, true), on);
+        ui.jobs[0]["torrent"]["seeding"] = json!(false);
+        ui.telemetry_reads(renew);
+        assert_eq!(ui.telemetry.watch_request(renew, true), off);
+    }
+
+    #[test]
+    fn unknown_watch_is_suppressed_until_reconnect() {
+        let mut ui = ui(json!({"id":"a","state":"downloading","torrent":{}}));
+        let now = Instant::now();
+        ui.telemetry_reads(now);
+        assert!(ui.telemetry.watch_request(now, true).is_some());
+        let mut reply = json!({"type":"host.actionResult","payload":{"message":"Unknown message type: torrent.watch"}});
+        assert!(ui.telemetry_reply("torrent.watch", None, &mut reply));
+        ui.telemetry.reset_target();
+        ui.telemetry_reads(now);
+        assert!(ui.telemetry.watch_request(now, true).is_none());
+        ui.telemetry = Default::default();
+        ui.telemetry_reads(now);
+        assert!(ui.telemetry.watch_request(now, true).is_some());
     }
 
     #[test]

@@ -61,9 +61,14 @@ pub(super) struct Lifecycle {
     queue: VecDeque<Queued>,
     root: Option<std::path::PathBuf>,
     close_completely: Option<bool>,
+    pub(super) close_after_discard: bool,
     pub(super) exiting: bool,
     pub(super) exit_pending: bool,
     pub(super) header: String,
+    pub(super) completion_prefs: Value,
+    seen: Option<String>,
+    had_layout: bool,
+    news_timer: bool,
 }
 
 impl Desktop {
@@ -144,13 +149,34 @@ impl Desktop {
         }
         self.save_view();
     }
+    fn defer_window_close(&mut self) -> bool {
+        // Hiding preserves the mounted Scheduler and its pending requests.
+        self.defer_options_close()
+            || (self.lifecycle.close_completely != Some(false)
+                && self.screens.queues.defer_window_close())
+    }
     pub(super) fn close_window(&mut self, cx: &mut Cx<'_, Update>) {
+        self.lifecycle.close_after_discard = false;
+        if self.defer_window_close() {
+            cx.request_redraw_all();
+            return;
+        }
+        self.hide_telemetry();
         self.save_window(cx);
         if self.lifecycle.close_completely == Some(false) {
             cx.hide_window()
         } else {
             cx.exit()
         }
+    }
+    // Confirmations run without a window context. Consume the request once,
+    // before dispatching another activation, and recheck the current screen.
+    pub(super) fn finish_window_close(&mut self, cx: &mut Cx<'_, Update>) -> bool {
+        if !std::mem::take(&mut self.lifecycle.close_after_discard) {
+            return false;
+        }
+        self.close_window(cx);
+        true
     }
     fn view_path(&self) -> Option<std::path::PathBuf> {
         let id = self.managed.current_id().unwrap_or("local");
@@ -175,6 +201,10 @@ impl Desktop {
         else {
             return;
         };
+        if !self.managed.remote() {
+            self.lifecycle.had_layout = true;
+            self.lifecycle.seen = saved["seenVersion"].as_str().map(str::to_owned);
+        }
         self.browser.restore(saved["extensionHintDone"] == true);
         self.screens.sites.restore_local_navigation(&saved, "");
         self.screens
@@ -201,11 +231,34 @@ impl Desktop {
             let mut prefs = json!({"extensionHintDone":self.browser.done(),"table":self.list.layout(),"providerTable":self.screens.provider.table.layout(),"graph":self.graph,
                 "compact":self.compact,"folded":self.folded,"hideInspector":self.hide_inspector});
             self.screens.sites.save_local_navigation(&mut prefs);
+            if !self.managed.remote() {
+                prefs["seenVersion"] = json!(self.lifecycle.seen);
+            }
             let data = serde_json::to_vec(&prefs)?;
             save_bytes(&path, &data)
         };
         if write().is_err() {
             self.notice = "Could not save the list layout.".into();
+        }
+    }
+    pub(super) fn show_news(&mut self, cx: &mut Cx<'_, Update>) {
+        if self.managed.remote() || !self.online || self.lifecycle.root.is_none() {
+            return;
+        }
+        let can_show = cx.focused() && self.lifecycle.queue.is_empty() && !self.finish_blocked();
+        if let Some(marker) = self.info.startup(
+            self.lifecycle.seen.as_deref(),
+            self.lifecycle.had_layout || !self.jobs.is_empty(),
+            can_show,
+        ) {
+            self.lifecycle.seen = Some(marker);
+            self.save_view();
+        } else if self.info.awaiting_accounts() && !self.lifecycle.news_timer {
+            self.lifecycle.news_timer = true;
+            cx.timer_at(
+                "desktop.news",
+                Instant::now() + std::time::Duration::from_secs(3),
+            );
         }
     }
     pub(super) fn pending_write(&self) -> bool {
@@ -233,6 +286,7 @@ impl Desktop {
                     | "torrent.pieces"
                     | "torrent.options"
                     | "torrent.details"
+                    | "torrent.watch"
             )
         })
     }
@@ -245,6 +299,9 @@ impl Desktop {
         }
     }
     pub(super) fn dispatch_activation(&mut self) {
+        if self.lifecycle.close_after_discard {
+            return;
+        }
         let now = Instant::now();
         self.finishes.expire(now);
         self.lifecycle
@@ -252,6 +309,11 @@ impl Desktop {
             .retain(|item| !item.automatic() || now < item.expires);
         if !self.managed.remote() && self.online {
             self.lifecycle.close_completely = self.settings["closeWindowCompletely"].as_bool();
+        }
+        if self.updates.visible() && !self.managed.remote() {
+            self.lifecycle
+                .queue
+                .retain(|item| !matches!(item.intent, Intent::Updates | Intent::Progress));
         }
         while !self.lifecycle.queue.is_empty() || self.finishes.waiting() {
             if self.managed.ui.visible()
@@ -289,6 +351,9 @@ impl Desktop {
                 _ => requested_server(next),
             };
             if target != self.managed.current_id() {
+                if self.server_switch_blocked_except_options() {
+                    return;
+                }
                 let id = target.map(str::to_owned);
                 if !self.activate_host(id.as_deref()) {
                     self.lifecycle.queue.pop_front();
@@ -320,7 +385,8 @@ impl Desktop {
             let Queued { intent, expires } = self.lifecycle.queue.pop_front().unwrap();
             match intent {
                 Intent::Settings => self.command("options"),
-                Intent::Updates | Intent::Progress => self.command("update"),
+                Intent::Updates => self.command("update"),
+                Intent::Progress => self.command("update-progress"),
                 Intent::Torrents(mut inputs, local) => {
                     if inputs.len() > 100 {
                         self.lifecycle
@@ -472,6 +538,86 @@ fn only_pending_automatic_launch_opens_on_a_later_event_once() {
         assert!(!ui.screens.covers_inspector());
         assert!(!ui.finishes.waiting());
     }
+}
+
+#[test]
+fn scheduler_exit_only_follows_discard_of_the_window_prompt() {
+    let mut ui = scheduler_draft();
+    ui.lifecycle.close_completely = Some(false);
+    assert!(!ui.defer_window_close());
+    ui.lifecycle.close_completely = Some(true);
+    assert!(ui.defer_window_close());
+    assert!(ui.defer_window_close());
+    ui.command("queue.cancel");
+    ui.command("queue.discard");
+    assert!(ui.screens.queues.visible() && !ui.lifecycle.close_after_discard);
+    ui.command("queue.cancel");
+    assert!(ui.defer_window_close());
+    ui.command("queue.discard");
+    assert!(!ui.screens.queues.visible() && !ui.lifecycle.close_after_discard);
+
+    let mut ui = scheduler_draft();
+    assert!(ui.defer_window_close());
+    ui.command("queue.discard");
+    assert!(ui.lifecycle.close_after_discard && !ui.screens.queues.visible());
+    assert!(!ui.defer_window_close());
+}
+
+#[cfg(test)]
+fn scheduler_draft() -> Desktop {
+    let mut ui = Desktop::default();
+    ui.online = true;
+    ui.screens.queues.open(
+        "scheduler",
+        &json!({"capabilities":["settings","queueIdentity","settingsCompareAndSwap"]}),
+        &json!({"revision":1,"defaultQueueId":7,"schedules":[],"queues":[
+            {"id":7,"generation":"01010101-0000-4000-8000-000000000001","name":"Main","maxConcurrentDownloads":2}
+        ]}),
+        &[],
+    );
+    ui.command("queue.newSchedule");
+    ui
+}
+
+#[test]
+fn busy_scheduler_does_not_arm_exit_or_discard_on_failure() {
+    let mut ui = scheduler_draft();
+    assert_eq!(
+        ui.screens.queues.action("queue.save").unwrap().0,
+        "settings.update"
+    );
+    assert!(ui.defer_window_close());
+    ui.screens
+        .queues
+        .reply("settings.result", &json!({"ok":false,"error":"Conflict"}));
+    ui.command("queue.discard");
+    assert!(ui.screens.queues.visible() && !ui.lifecycle.close_after_discard);
+    assert!(ui.defer_window_close());
+    ui.command("queue.cancel");
+    assert!(ui.screens.queues.action("queue.save").is_some());
+}
+
+#[test]
+fn updater_activation_waits_for_a_safe_host_switch_and_survives_the_switch() {
+    let mut ui = Desktop::default();
+    ui.managed_seed_for_test();
+    assert!(ui.activate_host(Some("unavailable")));
+    ui.cancel_job = Some(json!({"id":"reviewed"}));
+    ui.lifecycle.queue.push_back(Intent::Progress.into());
+    ui.dispatch_activation();
+    assert!(ui.managed.remote());
+    assert_eq!(ui.cancel_job.as_ref().unwrap()["id"], "reviewed");
+    assert_eq!(ui.lifecycle.queue.len(), 1);
+    ui.cancel_job = None;
+    ui.dispatch_activation();
+    assert!(!ui.managed.remote());
+    assert_eq!(ui.lifecycle.queue.len(), 1);
+    ui.apply(Update::Ready {
+        hello: json!({"hostKind":"windows","capabilities":["updater"]}),
+        snapshot: json!({"jobs":[],"settings":{}}),
+    });
+    ui.dispatch_activation();
+    assert!(ui.lifecycle.queue.is_empty() && ui.updates.visible());
 }
 
 #[test]

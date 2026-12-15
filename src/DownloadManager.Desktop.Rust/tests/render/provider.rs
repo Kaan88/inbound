@@ -5,6 +5,10 @@ const STEEL: &str = "tears-of-steel-4k-blender-foundation";
 const UBUNTU: &str = "ubuntu-25.10-desktop-amd64.iso";
 
 fn client() -> Desktop {
+    client_with_settings(|_| {})
+}
+
+fn client_with_settings(configure: impl FnOnce(&mut Value)) -> Desktop {
     let jobs = main_jobs();
     let Update::Ready {
         mut hello,
@@ -16,6 +20,7 @@ fn client() -> Desktop {
     hello["capabilities"] = json!(["remote", "torrents", "archives", "programSettings"]);
     snapshot["settings"]["torrentsEnabled"] = json!(true);
     snapshot["settings"]["lastDestinationDirectory"] = json!(DEST);
+    configure(&mut snapshot["settings"]);
     let mut ui = Desktop::default();
     ui.dark = true;
     ui.apply(Update::Ready { hello, snapshot });
@@ -47,6 +52,18 @@ fn steel_files() -> Vec<Value> {
                 "selectable":true,"infected":false})
         })
         .collect()
+}
+
+// Both entry points check the account before requesting items or hosters.
+fn open_torbox(ui: &mut Desktop, command: &str) {
+    ui.command(command);
+    ui.broadcast(
+        "remote.account.result",
+        json!({"ok":true,"accounts":[{"provider":"torbox","providerName":"TorBox",
+            "hasKey":true,"keyUnreadable":false,"plan":"Pro","premium":true,
+            "capabilities":["account","catalog","torrents","webDownloads","usenet","cacheCheck","hosterList"],
+            "itemKinds":["torrents","webdl","usenet"]}]}),
+    );
 }
 
 fn catalog(ui: &mut Desktop) {
@@ -145,7 +162,6 @@ fn catalog(ui: &mut Desktop) {
             "provider":"torbox","providerName":"TorBox","name":item["name"],"itemId":item["itemId"],
             "kind":item["kind"],"state":state,"stage":"ready","status":status,"destination":DEST})
     };
-    ui.command("torbox");
     ui.broadcast(
         "remote.listResult",
         json!({"ok":true,"jobs":[
@@ -156,12 +172,8 @@ fn catalog(ui: &mut Desktop) {
     );
     let page =
         |items: &[Value]| json!({"ok":true,"items":items,"offset":0,"limit":50,"hasMore":false});
+    open_torbox(ui, "torbox");
     ui.broadcast("remote.item.result", page(&torrents));
-    ui.broadcast(
-        "remote.account.result",
-        json!({"ok":true,"accounts":[{"provider":"torbox","providerName":"TorBox","hasKey":true,
-            "plan":"Pro","premium":true,"itemKinds":["torrents","webdl","usenet"]}]}),
-    );
     ui.broadcast(
         "folders.spaceResult",
         json!({"ok":true,"folders":[{"path":DEST,"freeBytes":(117.1*GB) as u64,
@@ -280,7 +292,7 @@ fn hoster_filter_and_reload_preserve_catalog() {
     let mut canvas = Canvas::new(1.);
     canvas.draw(&mut ui);
     let shell = canvas.dialog_content();
-    ui.command("torbox-hosters");
+    open_torbox(&mut ui, "torbox-hosters");
     ui.broadcast("remote.hostersResult", hosters());
     canvas.draw(&mut ui);
     assert!(shell != canvas.dialog_content());
@@ -319,24 +331,29 @@ fn hoster_filter_and_reload_preserve_catalog() {
 
 #[test]
 fn container_packages_skip_unsupported_entries() {
-    let mut ui = client();
+    let mut ui = client_with_settings(|settings| {
+        settings["defaultDownloadDirectory"] = json!(r"C:\Users\me\Downloads");
+        settings["favoriteFolders"] = json!([{"name":"Downloads","path":r"C:\Users\me\Downloads"}]);
+    });
     let mut canvas = Canvas::new(1.);
     canvas.draw(&mut ui);
     ui.intake(
         "container-import",
         r"C:\Users\me\Downloads\documentation-mirrors.dlc",
     );
-    // Container previews use undetermined for unresolved links, not ordinaryLink.
+    // Host rejects direct ordinary links; use selectable unresolved entries.
+    // Fedora follows the mockup's TorBox hoster chip (magnet is a distinct kind).
+    // Keep the displayed 15:09 without expiring on the capture machine's date.
     ui.broadcast(
         "remote.container.previewResult",
         json!({"ok":true,"format":"dlc","previewId":"50000000-0000-4000-8000-000000000001",
-            "expiresAt":"2026-12-15T15:09:00Z","packages":[
+            "canCombinePackages":true,"canSendToJd":true,"expiresAt":"9999-12-31T15:09:00Z","packages":[
                 {"index":0,"name":"Linux install media","entryCount":3},
-                {"index":1,"name":"Open data","entryCount":2,"hasArchivePassword":true}
+                {"index":1,"name":"Open data","entryCount":2}
             ],"entries":[
                 {"entryId":1,"packageIndex":0,"displayName":"debian-13.2.0-amd64-netinst.iso",
                     "kind":"undetermined","size":(784.*MB) as u64,"canAdd":true},
-                {"entryId":2,"packageIndex":0,"displayName":"fedora-workstation-live-42","kind":"magnet","canAdd":true},
+                {"entryId":2,"packageIndex":0,"displayName":"fedora-workstation-live-42","kind":"hosterLink","canAdd":true},
                 {"entryId":3,"packageIndex":0,"displayName":"archive.org/download/ubuntu-iso-mirror","kind":"folderLink","canAdd":true},
                 {"entryId":4,"packageIndex":1,"displayName":"open-images-v7-validation.tar.gz",
                     "kind":"undetermined","size":(12.6*GB) as u64,"canAdd":true},
@@ -345,9 +362,17 @@ fn container_packages_skip_unsupported_entries() {
                     "reason":"This app can't use this."}
             ]}),
     );
+    ui.command("intake.favorite");
     ui.command("intake.all");
     canvas.capture_dialog(&mut ui, "container-import");
     let selected = canvas.dialog_content();
+    ui.command("intake.package");
+    canvas.draw(&mut ui);
+    assert!(
+        selected != canvas.dialog_content(),
+        "package checkbox did not toggle"
+    );
+    ui.command("intake.package");
     ui.command("intake.row.2.0");
     canvas.draw(&mut ui);
     assert!(
@@ -368,9 +393,17 @@ fn container_packages_skip_unsupported_entries() {
 #[test]
 fn mixed_torrent_routes_and_file_choices() {
     let mut ui = client();
+    ui.apply(Update::Events(vec![
+        json!({"type":"remote.changed","payload":{"change":"account","account":{
+            "provider":"torbox","providerName":"TorBox","hasKey":true,
+            "keyUnreadable":false,"capabilities":["torrents","cacheCheck"]
+        }}}),
+    ]));
     let jobs = main_jobs();
     ui.filter("tor");
     ui.select(jobs[0]["id"].as_str().unwrap());
+    // Selection has no live transport in this fixture; replay the history below.
+    ui.command("dismiss");
     history(&mut ui, &jobs[0]);
     ui.broadcast(
         "settings.changed",

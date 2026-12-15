@@ -80,6 +80,27 @@ fn removal_is_explicit_and_switch_never_contains_credentials() {
 }
 
 #[test]
+fn repair_requires_fresh_password_after_failure_and_preserves_dirty_guard() {
+    let mut s = Servers::default();
+    s.load(&[entry()], None);
+    s.open("servers-list");
+    assert!(s.open_repair(ID, true));
+    assert_eq!(s.focus, "server.password");
+    assert!(s.action("server.save").is_none());
+    s.fields[2].field_mut().set_text("one-use");
+    s.action(CANCEL);
+    assert!(s.discard && !s.open_repair(ID, false));
+    s.action(CANCEL);
+    let (_, save) = s.action("server.save").unwrap();
+    assert_eq!(save["id"], ID);
+    assert_eq!(save["password"], "one-use");
+    s.action(CANCEL);
+    assert!(s.visible() && s.pending == Some("server.save"));
+    s.reply("server.save", &json!({"ok":false}));
+    assert!(s.action("server.save").is_none());
+}
+
+#[test]
 fn chooser_uses_advertised_folders_and_only_returns_server_resolved_paths() {
     let mut s = Servers::default();
     s.load(&[entry()], Some(ID));
@@ -106,6 +127,8 @@ fn chooser_uses_advertised_folders_and_only_returns_server_resolved_paths() {
         s.action("server.create").unwrap().1,
         json!({"parent":"/root","name":"new"})
     );
+    s.action(CANCEL);
+    assert!(s.visible() && s.pending == Some("folders.create"));
     s.reply(
         "folders.browseResult",
         &json!({"ok":true,"path":"/root/new"}),

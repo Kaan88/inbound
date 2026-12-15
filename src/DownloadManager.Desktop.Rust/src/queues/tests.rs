@@ -160,7 +160,7 @@ fn managed_windows_cannot_enable_or_retarget_local_actions() {
 }
 
 #[test]
-fn apply_keeps_selected_schedule_and_merges_live_members_in_host_order() {
+fn apply_keeps_selected_schedule_but_rejects_membership_drift_after_settings_save() {
     let mut q = open("scheduler");
     q.action("queue.newSchedule");
     q.action("queue.newSchedule");
@@ -186,8 +186,124 @@ fn apply_keeps_selected_schedule_and_merges_live_members_in_host_order() {
         &json!({"ok":true,"settings":request["settings"]}),
     );
     assert_eq!(q.schedules()[q.schedule.unwrap()]["id"], selected);
-    let (_, order) = q.take_command().unwrap();
-    assert_eq!(order["jobOrder"], json!([FIRST, SECOND, B, A]));
+    assert!(q.take_command().is_none());
+    assert_eq!(
+        q.notice,
+        format!("1 saved before failure. {MEMBERSHIP_CHANGED}")
+    );
+    assert!(q.dirty());
+    assert!(q.action("queue.save").is_none());
+    assert_eq!(q.notice, MEMBERSHIP_CHANGED);
+}
+
+#[test]
+fn further_reordering_cannot_absorb_a_join_or_departure() {
+    for page in ["scheduler", "queues"] {
+        for event in [
+            json!({"job":{"id":A,"isQueued":true,"queueId":7,"priority":0}}),
+            json!({"eventType":"removed","job":{"id":THIRD}}),
+        ] {
+            let mut q = open(page);
+            q.action(if page == "scheduler" {
+                "queue.tab:files"
+            } else {
+                "queue.files:0"
+            });
+            q.action("queue.down");
+            q.reply("job.event", &event);
+            q.action("queue.up");
+            assert_eq!(q.orders[&7], [FIRST, SECOND, THIRD]);
+            assert!(q.action("queue.save").is_none());
+            assert_eq!(q.notice, MEMBERSHIP_CHANGED);
+            assert!(q.pending.is_none());
+        }
+    }
+}
+
+#[test]
+fn detach_staged_before_reorder_changes_membership_only_on_success() {
+    let mut q = open("queues");
+    q.action("queue.files:0");
+    q.action(&format!("queue.file:{THIRD}"));
+    q.action("queue.detach");
+    q.action(&format!("queue.file:{SECOND}"));
+    q.action("queue.down");
+    assert_eq!(q.orders[&7], [FIRST, SECOND, THIRD]);
+    assert_eq!(q.action("queue.save").unwrap().1["jobId"], THIRD);
+    q.reply("job.actionResult", &json!({"ok":false,"error":"Busy"}));
+    assert!(q.take_command().is_none());
+    assert_eq!(q.orders[&7], [FIRST, SECOND, THIRD]);
+    assert_eq!(q.action("queue.save").unwrap().1["jobId"], THIRD);
+    q.reply(
+        "job.actionResult",
+        &json!({"ok":true,"job":{"id":THIRD,"isQueued":false}}),
+    );
+    assert_eq!(
+        q.take_command().unwrap().1["jobOrder"],
+        json!([FIRST, SECOND])
+    );
+}
+
+#[test]
+fn only_acknowledged_incoming_moves_extend_the_destination_order() {
+    for drift in [false, true] {
+        let mut q = open("scheduler");
+        q.jobs[2]["queueId"] = json!(9);
+        q.action("queue.tab:files");
+        q.action("queue.down");
+        q.action("queue.select:1");
+        q.action("queue.move");
+        let (_, request) = q.action("queue.save").unwrap();
+        assert_eq!(request["jobId"], THIRD);
+        let job = json!({"id":THIRD,"queueId":7,"isQueued":true});
+        q.reply("job.event", &json!({"job":job}));
+        assert_eq!(q.orders[&7], [FIRST, SECOND]);
+        if drift {
+            q.reply(
+                "job.event",
+                &json!({"job":{"id":A,"queueId":7,"isQueued":true}}),
+            );
+        }
+        q.reply("job.actionResult", &json!({"ok":true,"job":job}));
+        let next = q.take_command();
+        if drift {
+            assert!(next.is_none());
+            assert_eq!(
+                q.notice,
+                format!("1 saved before failure. {MEMBERSHIP_CHANGED}")
+            );
+            assert!(q.moves.is_empty() && q.dirty());
+        } else {
+            assert_eq!(next.unwrap().1["jobOrder"], json!([FIRST, SECOND, THIRD]));
+        }
+    }
+}
+
+#[test]
+fn dirty_queue_editors_keep_edits_until_discard_or_successful_save() {
+    for action in ["queue.new", "queue.edit:1"] {
+        let mut q = open("queues");
+        q.action(action);
+        q.action("queue.cancel");
+        assert!(q.page == Page::List && !q.discard);
+        q.action(action);
+        q.action("queue.quota");
+        q.action("queue.cancel");
+        assert!(q.discard);
+        q.action("queue.cancel");
+        assert!(q.page == Page::Edit && q.editor["quotaEnabled"] == true);
+        q.action("queue.cancel");
+        q.action("queue.discard");
+        assert!(q.page == Page::List && !q.dirty());
+    }
+    let mut q = open("queues");
+    q.action("queue.edit:1");
+    q.action("queue.quota");
+    let (_, request) = q.action("queue.save").unwrap();
+    let mut settings = q.saved.clone();
+    settings["queues"][1]["quotaEnabled"] = request["quotaEnabled"].clone();
+    q.reply("settings.result", &json!({"ok":true,"settings":settings}));
+    assert!(q.page == Page::List && !q.dirty() && !q.continuing);
 }
 
 #[test]
