@@ -299,6 +299,37 @@ fn both_pipes_round_trip_and_reconnect_to_runtime() {
     }
     assert_eq!(reply_id, event_id);
     let id = reply_id.unwrap();
+    assert!(
+        hello["capabilities"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s == "queueMoveNext")
+    );
+    let queue = &snapshot["settings"]["queues"][0];
+    for (expected, restore, ok, after) in [
+        (json!([]), None, true, json!([id])),
+        (json!([]), Some(-1), false, json!([id])),
+        (json!([id]), Some(-1), true, json!([])),
+    ] {
+        let request = client.send("queue.action", json!({
+            "action":"moveNext","queueId":queue["id"],"expectedQueueGeneration":queue["generation"],
+            "nextJobId":id,"jobOrder":expected,"restoreIndex":restore
+        }), false).unwrap();
+        loop {
+            match next() {
+                Update::Events(_) => continue,
+                Update::Reply(msg) => {
+                    assert_eq!(msg["replyTo"], request);
+                    assert_eq!(msg["type"], "settings.result");
+                    assert_eq!(msg["payload"]["ok"], ok, "{msg}");
+                    assert_eq!(msg["payload"]["settings"]["queues"][0]["jobOrder"], after);
+                    break;
+                }
+                _ => panic!("disconnected during queue promotion"),
+            }
+        }
+    }
     let query = client.send("jobs.query", json!({}), false).unwrap();
     loop {
         match next() {

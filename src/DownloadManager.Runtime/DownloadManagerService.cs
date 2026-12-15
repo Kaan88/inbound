@@ -2262,6 +2262,38 @@ public sealed partial class DownloadManagerService
                     if (request.QuotaWindowHours is { } hours) queue.QuotaWindowHours = hours;
                     // Usage and the current window belong to the Host, never the editor.
                     break;
+                case "movenext":
+                    // Compare and change one slot under the same lock as scheduler admission.
+                    // Do not start stopped queues, release Later jobs or override priorities.
+                    if (request.ExpectedQueueGeneration != queue.Generation ||
+                        request.NextJobId is not { } nextId || !_jobs.TryGetValue(nextId, out var nextJob) ||
+                        !nextJob.Job.IsQueued || nextJob.Job.QueueId != queue.Id ||
+                        nextJob.Job.State != DownloadState.Queued || nextJob.Starting ||
+                        nextJob.Runner is { IsCompleted: false } || request.JobOrder is null ||
+                        !request.JobOrder.SequenceEqual(queue.JobOrder ?? []) ||
+                        request.JobOrder.Count(id => id == nextId) > 1)
+                    {
+                        error = "The download or queue order changed. Review the queue again.";
+                        break;
+                    }
+                    var order = request.JobOrder.ToList();
+                    if (request.RestoreIndex is { } prior)
+                    {
+                        if (order.IndexOf(nextId) != 0 || prior < -1 || prior >= order.Count)
+                        {
+                            error = "The queue position can no longer be restored.";
+                            break;
+                        }
+                        order.RemoveAt(0);
+                        if (prior >= 0) order.Insert(prior, nextId);
+                    }
+                    else
+                    {
+                        order.Remove(nextId);
+                        order.Insert(0, nextId);
+                    }
+                    queue.JobOrder = order;
+                    break;
                 case "reorderfiles":
                     var members = _jobs.Values.Where(r => r.Job.IsQueued && r.Job.QueueId == queue.Id)
                         .Select(r => r.Job.Id).ToHashSet();

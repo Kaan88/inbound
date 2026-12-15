@@ -1089,6 +1089,15 @@ or the web UI (the CLI has no provider commands), and in a batch or an import it
 `undetermined` one is refused too unless `--direct` is given. `checkIncomplete` only
 prints the note, because it can go on for hours and a script shouldn't stop for it.
 
+**`queue.action` `moveNext`** (Windows desktop `queueMoveNext` capability)
+compares `queueId`, `expectedQueueGeneration` and the complete existing
+`jobOrder` under the scheduler lock. `nextJobId` must still be a queued
+member that has not started. Omitting `restoreIndex` moves it to the front
+of that order. To undo, send the promoted order and the original zero-based
+index (`-1` if previously implicit). The download must still be first.
+Both operations return `settings.result`. Priority, queue policy and
+deferred starts still apply; neither operation starts a stopped queue.
+
 **`queue.action` `start`** starts what waits in that queue: queued downloads, "later" ones (`startMode: later`, which a
 running queue holds until it is started), and ones its own stop, quota, a move or an exit paused. A download the user
 paused (`job.pause`, or Stop All) keeps `pausedByUser: true` until it runs again and stays paused; so does a job saved paused

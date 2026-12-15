@@ -9,6 +9,8 @@ and near-pixel matching of the approved mockups.
 The owner's subsequent interaction refinements supersede the mockup's
 Add chevron and selection-dependent typography. Track motion and system
 material acceptance separately from static raster comparisons.
+Queue promotion and reversal: Host and real pipe verified; desktop and
+completed-list Undo acceptance tracked separately in PROGRESS.
 The usability preview now incorporates the original Alternative B scenes,
 including Sites, with My TorBox in the workspace. Screen navigation checked;
 the owner approved this revision with system file icons. Native adoption is

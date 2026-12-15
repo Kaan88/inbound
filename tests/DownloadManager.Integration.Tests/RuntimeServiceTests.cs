@@ -2194,6 +2194,23 @@ public sealed partial class RuntimeServiceTests
         var reorder = await ctx.Service.QueueActionAsync(new QueueActionRequest
             { QueueId = 0, Action = "reorderfiles", JobOrder = ids });
         Assert.True(reorder.Ok, reorder.Error);
+        var move = new QueueActionRequest
+        {
+            Action = "moveNext", QueueId = 0, NextJobId = ids[2], JobOrder = ids,
+            ExpectedQueueGeneration = settings.Queues[0].Generation,
+        };
+        var promoted = await ctx.Service.QueueActionAsync(move);
+        Assert.True(promoted.Ok, promoted.Error);
+        Assert.Equal(new[] { ids[2], ids[0], ids[1] }, promoted.Settings.Queues[0].JobOrder);
+        Assert.False(promoted.Settings.Queues[0].IsRunning);
+        move.RestoreIndex = 2;
+        Assert.False((await ctx.Service.QueueActionAsync(move)).Ok); // stale order
+        move.JobOrder = promoted.Settings.Queues[0].JobOrder;
+        move.ExpectedQueueGeneration = Guid.NewGuid();
+        Assert.False((await ctx.Service.QueueActionAsync(move)).Ok);
+        move.ExpectedQueueGeneration = settings.Queues[0].Generation;
+        Assert.True((await ctx.Service.QueueActionAsync(move)).Ok);
+        Assert.Equal(ids, ctx.Service.GetSnapshot().Settings.Queues[0].JobOrder);
         foreach (var invalid in new[] { ids.Take(2).ToList(), new List<Guid> { ids[0], ids[0], ids[2] },
                      new List<Guid> { ids[0], ids[1], Guid.NewGuid() } })
         {

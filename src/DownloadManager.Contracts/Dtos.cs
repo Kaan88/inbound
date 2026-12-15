@@ -794,6 +794,10 @@ public sealed class QueueActionRequest
     public int? MoveContentsToQueueId { get; set; }
     public Guid? ExpectedDestinationQueueGeneration { get; set; }
     public List<Guid>? JobOrder { get; set; }
+    /// <summary>For moveNext, JobOrder is the expected persisted order. Undo restores
+    /// the original index, or -1 if the job had no explicit position.</summary>
+    public Guid? NextJobId { get; set; }
+    public int? RestoreIndex { get; set; }
     public int QueueId { get; set; }
     public string Action { get; set; } = "start";
     public int MaxConcurrentDownloads { get; set; }

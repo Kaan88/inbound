@@ -95,7 +95,7 @@ public sealed partial class HostCommandDispatcherTests
         Assert.Equal(HostKinds.Windows, webHello.HostKind);
 
         var pipeHello = web.Pipe.Frames[0].GetPayload<HostHelloDto>();
-        Assert.Equal(["jobs", "settings", "handoff", "tray", "status", "updater", "programSettings", "folderPicker", "openUi", "shutdown", "completionActions", "browserRefresh", "queueSpeedLimit", "settingsCompareAndSwap", "queueDeleteSchedules", "queueConditionalMove", "queueIdentity", JobQueueRequest.UnqueuedPreconditionCapability, JobActionRequest.StopUnfinishedCapability, "moveSourceGuard", "removeSelectionGuard", "remoteRemovalGuard", "torrentSourceGuard", "sitesReviewGuard", "groupMembershipGuard", "orphanScanGuard", HostCommandDispatcher.FileDragCapability, "remoteOrdinaryWeb", "meetingLimit"],
+        Assert.Equal(["jobs", "settings", "handoff", "tray", "status", "updater", "programSettings", "folderPicker", "openUi", "shutdown", "completionActions", "browserRefresh", "queueSpeedLimit", "settingsCompareAndSwap", "queueDeleteSchedules", "queueConditionalMove", "queueIdentity", JobQueueRequest.UnqueuedPreconditionCapability, JobActionRequest.StopUnfinishedCapability, "moveSourceGuard", "removeSelectionGuard", "remoteRemovalGuard", "torrentSourceGuard", "sitesReviewGuard", "groupMembershipGuard", "orphanScanGuard", HostCommandDispatcher.FileDragCapability, "remoteOrdinaryWeb", "meetingLimit", "queueMoveNext"],
             pipeHello.Capabilities);
     }
 

@@ -1,5 +1,23 @@
 # Progress - session handoff
 
+## 2026-12-15 - Guarded Download next and verification (partial)
+
+`queueMoveNext` compares queue generation, explicit order and waiting
+membership before promotion or reversal. `RuntimeServiceTests` exercises
+explicit positions, concurrent changes, stopped state and restart.
+`tests/host_contract.rs` promotes an implicit entry over the live pipe,
+rejects an outdated reversal and restores the implicit order.
+`artifacts/order27.log`: 368 passed, 4 native-worker cases skipped.
+
+G33: the isolated Windows 11 guest ran `live_shell_recycles_and_restores_exact_file`
+twice (`recycleB27`). Both runs verified the returned Recycle Bin item,
+original file identity and bytes after restore. The standalone test exe
+needed Setup's app-local vcruntime140.dll. This checks the Shell path, not
+all two-pane UI interactions. G21/22/31/35 source cross-check: per-site
+limits use `connectionProfiles` in options.rs, proxy identity changes
+are checked in settings_model.rs, manual paste in sites/oauth.rs and
+transfer resizing in sites/transfer.rs with persisted `transferHeight`.
+
 ## 2026-12-15 - Meeting mode and queue guidance (partial)
 
 The Windows desktop session advertises `meetingLimit`. `speed.meeting`

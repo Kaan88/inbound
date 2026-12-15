@@ -123,7 +123,7 @@ public sealed partial class HostCommandDispatcher
         // Issue #68: job.drag, only for the person at this machine.
         if (rights.Capabilities.SupportsFileDrag && rights.Scope is null) capabilities.Add(FileDragCapability);
         capabilities.Add("remoteOrdinaryWeb");
-        if (OffersMeeting(rights)) capabilities.Add("meetingLimit");
+        if (IsWindowsDesktop(rights)) capabilities.AddRange(["meetingLimit", "queueMoveNext"]);
         return capabilities;
     }
 
@@ -448,7 +448,7 @@ public sealed partial class HostCommandDispatcher
                     await Reply(client, message, MessageTypes.StatisticsResult, _service.GetStatistics()).ConfigureAwait(false);
                     break;
 
-                case MessageTypes.Meeting when OffersMeeting(rights):
+                case MessageTypes.Meeting when IsWindowsDesktop(rights):
                     await Reply(client, message, MessageTypes.MeetingState,
                         _service.Meeting(message.Payload is null ? new() : message.GetPayload<MeetingRequest>())).ConfigureAwait(false);
                     break;
@@ -780,6 +780,13 @@ public sealed partial class HostCommandDispatcher
 
                 case MessageTypes.QueueAction:
                     var queueAction = message.GetPayload<QueueActionRequest>();
+                    if (string.Equals(queueAction.Action, "moveNext", StringComparison.OrdinalIgnoreCase)
+                        && !IsWindowsDesktop(rights))
+                    {
+                        await Reply(client, message, MessageTypes.SettingsResult,
+                            new SettingsResult { Error = "Download next requires a local desktop session." }).ConfigureAwait(false);
+                        break;
+                    }
                     if (!platform.SupportsQueueCompletionNotifications && queueAction.NotifyWhenFinished is { } requestedNotice &&
                         (queueAction.Action.ToLowerInvariant() is "create" or "policy") &&
                         requestedNotice != (queueAction.Action.Equals("create", StringComparison.OrdinalIgnoreCase) ? false : _service.GetSettings().Queues.FirstOrDefault(q => q.Id == queueAction.QueueId)?.NotifyWhenFinished ?? false))
@@ -1461,14 +1468,14 @@ public sealed partial class HostCommandDispatcher
         Broadcast(IpcMessage.Create(MessageTypes.UpdateProgress, progress));
     }
 
-    private static bool OffersMeeting(SessionRights rights) =>
+    private static bool IsWindowsDesktop(SessionRights rights) =>
         rights.Role == ClientRoles.Desktop && rights.Scope is null && rights.Capabilities.HostKind == HostKinds.Windows;
 
     private void OnMeetingChanged(MeetingState state)
     {
         var change = IpcMessage.Create(MessageTypes.MeetingState, state);
         foreach (var client in _sessions.Values)
-            if (OffersMeeting(RightsOf(client))) client.Enqueue(change);
+            if (IsWindowsDesktop(RightsOf(client))) client.Enqueue(change);
     }
 
     private void OnSettingsChanged(object? sender, AppSettings settings)

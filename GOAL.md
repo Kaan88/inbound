@@ -15,6 +15,8 @@ stricter caps and the latest saved settings. Explain queued downloads using
 the Host's current queue state, without predicting an unreported start time.
 Keep floating progress attached to its original download across selection
 changes. Smart Add's cached-only action must use confirmed TorBox results.
+Download next must preserve higher priorities and admission rules. Undo
+must not overwrite a newer queue order or delete any completed files.
 
 Seven web and extension fixes landed on the audit branch (`3b1239ee`).
 Finish Alternative B Rust desktop feasibility (physical tearing and wake-up
