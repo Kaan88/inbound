@@ -22,6 +22,9 @@ folder and disclose missing sizes. Keep route checks specific to the
 selected source and never infer a TorBox cache hit from web metadata.
 An unchecked magnet must offer local intake or provider review; opening
 the review alone must not contact the provider.
+For a checked single cached magnet, highlight TorBox but prefer This PC
+when available unless the user chose TorBox or set a provider preference.
+Keep download admission separate from provider processing.
 
 Seven web and extension fixes landed on the audit branch (`3b1239ee`).
 Finish Alternative B Rust desktop feasibility (physical tearing and wake-up

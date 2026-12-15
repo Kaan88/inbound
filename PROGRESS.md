@@ -1,5 +1,46 @@
 # Progress - session handoff
 
+## 2026-12-15 - Smart Add routing and queue admission (partial)
+
+`1F8AEC74` at 150% in the disposable Windows guest: opening the TorBox
+card showed a review with Check links; returning and selecting This PC
+opened the local torrent sheet with CachedFilm.mkv preserved. See
+`installed30`, `provider30`, `local30` in `artifacts/desktop-parity`.
+
+The follow-up restores the compact heading, supporting text and lower
+import links. A 34 DIP file row reserves a separate size column. Checked
+single cached magnets default local when available unless the user
+prefers or chose TorBox. The Routing selector allows refusal of uncached
+fetches after a confirmed hit. The footer uses the selected queue's
+capacity, running state and wait reason; queue, immediate and deferred
+modes stay fixed across a batch. The Host retains scheduling authority.
+Deferred provider requests can still start provider processing.
+`artifacts/full31.log`: 736 library + 10 integration + 55 render passes,
+3 ignored; 55 render passes again at 150%. `artifacts/pair31.png`
+compares a checked magnet to the approved mockup. Differences include
+actual metadata availability, selection and provider controls, missing
+demo-only actions and a live queue label. Not a blanket visual pass.
+
+Review found a malformed file list followed by an uncached retry could
+silently allow uncached processing. `invalid_file_refresh_cannot_upgrade_cached_only_to_uncached_consent`
+failed with `approveUncached=true`, then passed after separating the
+restriction from the provider's cache observation. The mixed-batch
+disclosure now scopes the promise to this item only. Independent review
+cleared both findings. `full32.log`: 737 library, 10 integration, 55
+render passed, 3 ignored; 55 render passes again at 150%. After final
+copy and size-unit changes: all 92 Add tests and the Smart Add render
+check at both scales passed.
+
+`bench30` records the previous app's release window harness (built
+alongside B5373E9A), `--foreground --frost --require-150`, Windows 11
+guest, 144 DPI, 2400x1500 client, focused Mica, 500 jobs / five active
+at 2 Hz. Across three rounds: UI cycles/update median 50,264,424,
+worst 55,573,057. Process and UI CPU ms/update median/worst 18.750/18.750
+with a much lower third sample (3.125); idle CPU ms/5s median/worst 0/0.
+The UI figure exceeds the previous WinUI fixture's 9.375/12.500.
+No contemporary paired baseline, physical tearing or hardware wake
+measurement. The test window feeds in-process synthetic events.
+
 ## 2026-12-15 - Installed Smart Add and presentation
 
 `B5373E9A`, isolated Windows 11 with mock TorBox: Paste opened the

@@ -75,7 +75,8 @@ impl Row {
         self.ordinary_link = false;
         self.web_account = None;
         self.cached = None;
-        self.only_if_cached = false;
+        // A cached-only restriction belongs to the user's input, not the
+        // provider's latest cache observation or account.
         self.torrent_badge = None;
     }
 
@@ -544,6 +545,7 @@ impl Add {
         if self.review_state.routes_stale {
             return;
         }
+        let single = self.rows.len() == 1;
         let row = &mut self.rows[i];
         // Cache status is per check. Route choices belong to the last
         // confirmed classification, even when a retry fails.
@@ -640,12 +642,18 @@ impl Add {
         if row.via == Route::Torrent {
             row.torrent_badge = TorrentBadge::read(p);
             row.cached = magnet_cached;
-            if local_magnet {
+            // Validate and retain provider files before applying the local default.
+            let default_local = single
+                && magnet_cached == Some(true)
+                && self.local_torrents
+                && !self.torrents_disabled
+                && !self.prefer_torrent_provider
+                && !row.only_if_cached
+                && !row.provider_chosen;
+            if local_magnet || default_local {
                 row.via = Route::LocalMagnet;
-                row.only_if_cached = false;
             }
         } else {
-            row.only_if_cached = false;
             if ordinary && torbox_web && !changed_web {
                 row.via = Route::TorBoxWeb;
             }
@@ -685,12 +693,12 @@ impl Add {
         }
     }
 
-    pub(super) fn remote_request(&self, i: usize, later: bool) -> (String, Value) {
+    pub(super) fn remote_request(&self, i: usize, mode: &str) -> (String, Value) {
         let row = &self.rows[i];
         let approve_uncached = !(row.only_if_cached && row.via == Route::Torrent);
         let mut body = json!({"destination":self.destination(),
             "queueId":self.queues.get(self.queue).map_or(0,|q|q.id),
-            "startMode":if later {"later"} else {"startNow"},"approveUncached":approve_uncached});
+            "startMode":mode,"approveUncached":approve_uncached});
         match &row.via {
             Route::TorBoxWeb => {
                 body["input"] = json!(row.url);
@@ -999,7 +1007,7 @@ impl Add {
         } else if row.only_if_cached && row.via == Route::Torrent {
             ui.label(
                 r(0., 56., w, 21.),
-                "TorBox will only fetch this item if it stays cached. Other selected links use this PC.",
+                "Cached only for this item. Other TorBox selections may approve uncached fetches.",
             );
         } else if cached_batch.is_some_and(|b| b.applied) {
             ui.label(

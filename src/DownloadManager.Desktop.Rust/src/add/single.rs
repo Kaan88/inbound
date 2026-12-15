@@ -3,7 +3,7 @@
 //! no fake cache, and no extra probing) and expands all controls under More options.
 use super::*;
 
-pub(super) const COMPACT_HEIGHT: f32 = 428.;
+pub(super) const COMPACT_HEIGHT: f32 = 488.;
 
 pub(super) fn folder_key(folder: &str) -> String {
     if folder.as_bytes().get(1) == Some(&b':') || folder.starts_with("\\\\") {
@@ -163,7 +163,12 @@ impl Add {
             (false, false) => Route::LocalMagnet,
             (false, true) => Route::Torrent,
         };
-        row.only_if_cached = false;
+        row.provider_chosen = row.via == Route::Torrent;
+        // Re-clicking the selected cloud card is not a request to spend
+        // uncached quota. The explicit Routing menu can lift the restriction.
+        if !remote {
+            row.only_if_cached = false;
+        }
         row.label = format!("Link 1 · {}", row.via.name());
         self.notice.clear();
         self.control = Some(
@@ -191,7 +196,7 @@ impl Add {
                         host.to_owned()
                     }
                 } else {
-                    file.to_owned()
+                    file.replace("%20", " ")
                 };
             }
         }
@@ -204,10 +209,7 @@ impl Add {
                 .and_then(|(_, args)| args.split('&').find_map(|kv| kv.strip_prefix("dn=")))
                 .filter(|s| !s.is_empty())
                 .unwrap_or("Magnet");
-            return match row.torrent_badge.as_ref().and_then(|b| b.size) {
-                Some(n) => format!("{base} ({})", display_size(n)),
-                None => base.to_owned(),
-            };
+            return base.replace('+', " ").replace("%20", " ");
         }
         row.label.clone()
     }
@@ -377,6 +379,8 @@ impl Add {
                 };
                 let note = if !row.selected {
                     "Select this link to choose a route.".into()
+                } else if row.only_if_cached {
+                    "Cached only. TorBox will refuse an uncached fetch.".into()
                 } else if is_cached {
                     if row.via == Route::Torrent {
                         format!("Ready to download from {cloud_title}.")
@@ -690,7 +694,10 @@ impl Add {
         if let Some(n) = needed {
             title.push_str(&format!(" · {}", choices::size(n)));
         }
-        let mut note = format!("{} remaining in this folder", choices::size(pending));
+        let mut note = format!(
+            "Unfinished downloads in this folder: {}",
+            choices::size(pending)
+        );
         if unknown > 0 || item.is_some() && needed.is_none() {
             note.push_str(" · unknown sizes excluded");
         }
@@ -737,9 +744,97 @@ impl Add {
         );
     }
 
+    fn draw_compact_summary(&self, ui: &mut Form<'_, '_>, card: Rect, item: &Row, label: &str) {
+        let direct = item.via.direct();
+        let bytes = if direct {
+            self.choices.needed
+        } else {
+            item.torrent_badge.as_ref().and_then(|b| b.size)
+        };
+        // Reserve the trailing columns independently of the filename, even when deselected.
+        let mut right = card.right() - 10.;
+        if let Some(n) = bytes {
+            let size = choices::size(n);
+            let w = ui.p.measure(Face::Ui, 12., &size);
+            right -= w;
+            ui.p.text(Face::Ui, 12., right, card.cy(), &size, ui.pal.muted, w + 1.);
+            right -= 10.;
+        }
+
+        let files = item.files.as_ref().filter(|_| item.via == Route::Torrent);
+        let summary = files.map(|f| f.summary());
+        let (action, caption) = if !direct {
+            (
+                "add.review.open",
+                summary.as_deref().unwrap_or("Provider options…"),
+            )
+        } else if self.probe.is_some() {
+            ("add.cancelCheck", "Cancel check")
+        } else if self.managed.is_some() {
+            ("add.check", "Check on server")
+        } else if self.provider_configured && item.via == Route::Plain {
+            ("add.check", "Check route")
+        } else {
+            ("add.check", "Check again")
+        };
+        let h = (card.h - 4.).min(26.);
+        let y = card.cy() - h / 2.;
+        let w = (ui.p.measure(Face::Ui, 12., caption).ceil() + 10.).min(card.w * 0.44);
+        let secondary = Rect::new(right - w, y, w, h);
+        right = secondary.x - 6.;
+        let existing = self.existing_id().is_some().then(|| {
+            let r = Rect::new(right - 104., y, 104., h);
+            right = r.x - 6.;
+            r
+        });
+        let x = card.x + 34.;
+        let selectable = direct || (item.eligible() && !item.accepted);
+        if selectable {
+            ui.check(Rect::new(right - 22., y, 30., h), "", "", item.selected);
+            ui.register(
+                Rect::new(card.x + 3., y, (right - card.x - 3.).max(0.), h),
+                "add.row.0",
+            );
+            right -= 26.;
+        }
+        let status = (direct
+            && !self.preview.is_empty()
+            && bytes.is_none()
+            && self.choices.metadata_name.is_none())
+        .then(|| format!("{} · {label}", self.preview));
+        ui.p.text(
+            Face::Semibold,
+            12.,
+            x,
+            card.cy(),
+            status.as_deref().unwrap_or(label),
+            if self.refused {
+                ui.pal.warn
+            } else {
+                ui.pal.text
+            },
+            (right - x).max(0.),
+        );
+        if let Some(r) = existing {
+            ui.button(r, "add.selectExisting", "Select existing", false);
+        }
+        ui.p.text(
+            Face::Ui,
+            12.,
+            secondary.x + 5.,
+            card.cy(),
+            caption,
+            if ui.busy { ui.pal.muted } else { ui.pal.accent },
+            w - 9.,
+        );
+        ui.register(secondary, action);
+    }
+
     fn draw_single_card(&self, ui: &mut Form<'_, '_>, card: Rect, s: f32) {
-        ui.p.frame(card, 7., ui.pal.pane, ui.pal.line);
-        let pad = 12.;
+        let compact = !self.single_expanded();
+        let fill = if compact { ui.pal.field } else { ui.pal.pane };
+        ui.p.frame(card, if compact { 6. } else { 7. }, fill, ui.pal.line);
+        let pad = if compact { 10. } else { 12. };
         let mut inner_x = card.x + pad;
         let mut inner_w = (card.w - pad * 2.).max(0.);
         let Some(item) = self.rows.first() else {
@@ -749,13 +844,15 @@ impl Add {
             );
             return;
         };
-        let display_name = self.single_display_name(item);
-        if !self.single_expanded() && inner_w > 420. {
+        let mut display_name = self.single_display_name(item);
+        if compact {
             if !crate::file_icons::draw(ui.p, &display_name, false, inner_x + 8., card.cy()) {
                 ui.p.text(Face::Ui, 14., inner_x, card.cy(), "📄", ui.pal.muted, 20.);
             }
             inner_x += 24.;
             inner_w -= 24.;
+        } else if let Some(n) = item.torrent_badge.as_ref().and_then(|b| b.size) {
+            display_name.push_str(&format!(" ({})", display_size(n)));
         }
         let top_row = Rect::new(inner_x, card.y + 5. * s, inner_w, 22. * s);
         let bot_row = Rect::new(inner_x, card.y + 29. * s, inner_w, 23. * s);
@@ -765,7 +862,9 @@ impl Add {
             display_name
         };
 
-        if !item.via.direct() {
+        if compact && (!item.via.direct() || item.problem.is_none()) {
+            self.draw_compact_summary(ui, card, item, &label);
+        } else if !item.via.direct() {
             let btn_w = 136.;
             ui.check(
                 Rect::new(
@@ -1006,7 +1105,7 @@ impl Add {
             }
             top + route_h + 26. * s
         };
-        let card_h = if expanded { 54. * s } else { 58. * s };
+        let card_h = if expanded { 54. * s } else { 34. * s };
         self.draw_single_card(ui, Rect::new(x, card_top, w, card_h), s);
 
         let summary_y = card_top + card_h + if expanded { 6. * s } else { 10. * s };
@@ -1108,8 +1207,12 @@ impl Add {
         }
 
         let picker_y = my + 140. * s;
+        let routing = self.can_single_route() && w >= 540.;
+        let folder_w = if routing { 143. } else { 200. };
+        let mode_w = if routing { 109. } else { 150. };
+        let queue_x = x + folder_w + mode_w + 16.;
         ui.select(
-            Rect::new(x, picker_y, 200., 30. * s),
+            Rect::new(x, picker_y, folder_w, 30. * s),
             "add.folders",
             "Folders",
             if self.single_folder || self.value(DEST).is_some() {
@@ -1119,7 +1222,7 @@ impl Add {
             },
         );
         ui.select(
-            Rect::new(x + 208., picker_y, 150., 30. * s),
+            Rect::new(x + folder_w + 8., picker_y, mode_w, 30. * s),
             "add.mode",
             "Start",
             if self.later {
@@ -1129,7 +1232,12 @@ impl Add {
             },
         );
         ui.select(
-            Rect::new(x + 366., picker_y, 150., 30. * s),
+            Rect::new(
+                queue_x,
+                picker_y,
+                if routing { 106. } else { 150. },
+                30. * s,
+            ),
             if self.queues.len() > 1 {
                 "add.queue"
             } else {
@@ -1141,6 +1249,22 @@ impl Add {
                 .map_or("Default queue", |q| q.name.as_str()),
         );
 
+        if routing {
+            let row = &self.rows[0];
+            let left = queue_x + 114.;
+            ui.select(
+                Rect::new(left, picker_y, x + w - left, 30. * s),
+                "add.route.0",
+                "Routing",
+                if row.only_if_cached {
+                    "TorBox if cached"
+                } else if row.via.remote() {
+                    "TorBox"
+                } else {
+                    "Direct only"
+                },
+            );
+        }
         let policy_y = my + 198. * s;
         ui.select(
             Rect::new(x, policy_y, 220., 30. * s),
@@ -1436,6 +1560,55 @@ mod tests {
     }
 
     #[test]
+    fn compact_summary_reserves_known_size_beside_long_names_and_file_controls() {
+        let name = format!("Summit+{}.mkv", "timelapse".repeat(30));
+        let mut add = classify_single(
+            &MAGNET.replace("SampleFilm.mkv", &name),
+            json!({
+                "ok": true, "kind": "magnet", "provider": "torbox",
+                "providerName": "TorBox", "cached": true,
+                "files": [{"fileId":"1", "relativePath":"film.mkv", "size":3422552064_u64,
+                           "selectable":true}]
+            }),
+        );
+        assert_eq!(
+            add.single_display_name(&add.rows[0]),
+            name.replace('+', " ")
+        );
+        let hits = render(&mut add, 1280, 720, true);
+        assert_no_overlap(&hits);
+        let hit = |key: &str| hits.iter().find(|(id, _)| id == key).unwrap().1;
+        let row = hit("add.row.0");
+        let files = hit("add.review.open");
+        assert_eq!(row.cy(), files.cy());
+        assert!(row.h <= 34. && row.right() <= files.x);
+        assert!(hit("add.routeTorbox").right() - files.right() > 48.);
+        add.action("add.review.open");
+        add.action("add.review.files.open");
+        let hits = render(&mut add, 1280, 720, true);
+        assert!(hits.iter().any(|(id, _)| id == "add.review.files.done"));
+    }
+
+    #[test]
+    fn routing_menu_does_not_approve_uncached_fallback() {
+        let mut add = classify_single(
+            MAGNET,
+            json!({"ok":true,"kind":"magnet","cached":true,"providerName":"TorBox"}),
+        );
+        add.action("add.advanced");
+        assert!(
+            render(&mut add, 1280, 800, false)
+                .iter()
+                .any(|(id, _)| id == "add.route.0")
+        );
+        add.action("add.route.0");
+        add.action("add.choice.2");
+        let (kind, body) = add.action("add.start").unwrap();
+        assert_eq!(kind, "remote.add");
+        assert_eq!(body["approveUncached"], false);
+    }
+
+    #[test]
     fn compact_magnet_cards_open_existing_local_or_provider_review_without_submitting() {
         let mut add = Add::default();
         add.set_route_capabilities(&json!({"capabilities": ROUTES}));
@@ -1491,20 +1664,21 @@ mod tests {
         assert_eq!(body["expectedWebAccount"], "rev");
 
         // 3. Checked cached magnet: green cached state, switching to local & back preserves fileIds.
-        let mut mag = classify_single(
-            MAGNET,
-            json!({
-                "ok": true,
-                "kind": "magnet",
-                "provider": "torbox",
-                "providerName": "TorBox",
-                "cached": true,
-                "files": [
-                    {"fileId": "17", "relativePath": "a.mkv", "size": 1024, "selectable": true},
-                    {"fileId": "23", "relativePath": "b.srt", "size": 64, "selectable": true}
-                ]
-            }),
-        );
+        let cached = json!({
+            "ok": true,
+            "kind": "magnet",
+            "provider": "torbox",
+            "providerName": "TorBox",
+            "cached": true,
+            "files": [
+                {"fileId": "17", "relativePath": "a.mkv", "size": 1024, "selectable": true},
+                {"fileId": "23", "relativePath": "b.srt", "size": 64, "selectable": true}
+            ]
+        });
+        let mut mag = classify_single(MAGNET, cached.clone());
+        let initial = mag.single_routes();
+        assert!(initial.local.pressed && !initial.cloud.pressed && initial.cloud.cached);
+        assert!(mag.action("add.routeTorbox").is_none());
         mag.action("add.review.open");
         mag.action("add.review.files.open");
         mag.action("add.review.files.tick:1");
@@ -1520,6 +1694,10 @@ mod tests {
         assert!(m1.local.pressed && !m1.cloud.pressed && m1.cloud.cached);
         assert!(m1.note.contains("Choose TorBox to use the cached copy"));
         assert!(mag.action("add.routeTorbox").is_none());
+        mag.action("add.review.open");
+        mag.action("add.review.retry").unwrap();
+        mag.reply("remote.classifyResult", &cached);
+        mag.action("add.review.done");
         let (kind, body) = mag.action("add.start").unwrap();
         assert_eq!(kind, "remote.add");
         assert_eq!(body["selection"], "chosen");
@@ -1531,7 +1709,7 @@ mod tests {
             json!({"ok": true, "kind": "magnet", "provider": "torbox", "providerName": "TorBox", "cached": false}),
         );
         let u = uncached.single_routes();
-        assert!(!u.cloud.cached && u.cloud.hint == "Not cached");
+        assert!(u.cloud.pressed && !u.cloud.cached && u.cloud.hint == "Not cached");
         assert!(u.note.contains("must fetch this file first"));
 
         let unknown = classify_single(
@@ -1539,7 +1717,7 @@ mod tests {
             json!({"ok": true, "kind": "magnet", "provider": "torbox", "providerName": "TorBox"}),
         );
         let k = unknown.single_routes();
-        assert!(!k.cloud.cached && k.cloud.hint == "Cache unknown");
+        assert!(k.cloud.pressed && !k.cloud.cached && k.cloud.hint == "Cache unknown");
     }
 
     #[test]

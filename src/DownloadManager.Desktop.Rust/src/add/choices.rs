@@ -296,6 +296,19 @@ impl Add {
         ui.register(button, "add.space");
     }
 
+    fn choice_count(&self, menu: Menu) -> usize {
+        if let Menu::Route(i) = menu
+            && self
+                .rows
+                .get(i)
+                .is_some_and(|r| r.is_cached() || r.only_if_cached)
+        {
+            3
+        } else {
+            self.choices.len(menu)
+        }
+    }
+
     fn close_choices(&mut self, menu: Menu) {
         self.choices.menu = None;
         if let Menu::Route(i) = menu {
@@ -333,7 +346,9 @@ impl Add {
             self.close_rect = Rect::default();
             self.tab_order.clear();
             self.control = Some(
-                if matches!(menu, Menu::Route(i) if self.rows[i].via.remote()) {
+                if matches!(menu, Menu::Route(i) if self.rows[i].only_if_cached) {
+                    "add.choice.2"
+                } else if matches!(menu, Menu::Route(i) if self.rows[i].via.remote()) {
                     "add.choice.1"
                 } else if self.choices.len(menu) == 0 {
                     "add.choiceBack"
@@ -344,7 +359,7 @@ impl Add {
             );
             return None;
         };
-        let len = self.choices.len(menu);
+        let len = self.choice_count(menu);
         match id {
             "add.choiceBack" => {
                 self.close_choices(menu);
@@ -381,7 +396,8 @@ impl Add {
                             (false, 0) => Route::LocalMagnet,
                             (false, _) => Route::Torrent,
                         };
-                        row.only_if_cached = false;
+                        row.provider_chosen = row.via == Route::Torrent;
+                        row.only_if_cached = index == 2;
                         row.label = format!("Link {} · {}", i + 1, row.via.name());
                         self.notice.clear();
                     }
@@ -477,7 +493,7 @@ impl Add {
             else {"Replace the current links. Queries are hidden here; the full URL will be inserted."}
         }else{"Choose a destination and check free space on the selected Host."});
         let first = self.choices.page * PAGE;
-        let len = self.choices.len(menu);
+        let len = self.choice_count(menu);
         let h = ((panel.h - 155.) / PAGE as f32).min(54.);
         if len == 0 {
             ui.label(
@@ -500,8 +516,17 @@ impl Add {
                 },
             );
             let label = if let Some(row) = route {
-                let name = if i == 0 { "This PC" } else { "TorBox" };
-                if row.via.remote() == (i == 1) {
+                let name = [
+                    "This PC · direct only",
+                    "TorBox",
+                    "TorBox if cached · refuse an uncached fetch",
+                ][i];
+                let current = if row.only_if_cached {
+                    2
+                } else {
+                    usize::from(row.via.remote())
+                };
+                if i == current {
                     format!("{name}  ✓")
                 } else {
                     name.to_owned()

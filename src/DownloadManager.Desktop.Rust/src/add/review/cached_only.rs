@@ -406,7 +406,7 @@ fn managed_auth_provider_change_and_panel_guards_block_cached_only() {
     assert!(auth.cached_only_batch().is_none());
     assert!(auth.action("add.cachedOnly").is_none());
 
-    // Provider account change clears cache state and cached-only approval.
+    // Account replacement discards the observation, never the restriction.
     let mut replaced = reviewed_batch(
         &format!("{CACHED_MAGNET}\n{WEB_A}"),
         ROUTES,
@@ -417,7 +417,7 @@ fn managed_auth_provider_change_and_panel_guards_block_cached_only() {
     assert!(replaced.rows[0].only_if_cached);
     replaced.provider_account_event(true);
     assert_eq!(replaced.rows[0].cached, None);
-    assert!(!replaced.rows[0].only_if_cached);
+    assert!(replaced.rows[0].only_if_cached);
     assert!(replaced.cached_only_batch().is_none());
 
     // Panel::Links allows cached-only; Panel::Category blocks it.

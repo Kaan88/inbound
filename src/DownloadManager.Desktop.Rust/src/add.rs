@@ -68,6 +68,7 @@ struct Row {
     web_account: Option<String>,
     cached: Option<bool>,
     only_if_cached: bool,
+    provider_chosen: bool,
     torrent_badge: Option<TorrentBadge>,
     files: Option<review::TorrentFiles>,
     url: String,
@@ -187,6 +188,7 @@ fn url_key(url: &str) -> String {
 
 struct Queue {
     id: i64,
+    slots: Option<usize>,
     name: String,
     generation: Option<String>,
 }
@@ -198,7 +200,7 @@ struct Submission {
     stopping: bool,
     remaining: VecDeque<usize>,
     current: Option<usize>,
-    later: bool,
+    mode: &'static str,
     package: Option<String>,
     failed: usize,
 }
@@ -207,6 +209,7 @@ pub struct Add {
     advanced: bool,
     local_torrents: bool,
     torrents_disabled: bool,
+    prefer_torrent_provider: bool,
     ordinary_web: bool,
     provider_configured: bool,
     retired_probe: bool,
@@ -235,6 +238,7 @@ pub struct Add {
     close_pressed: bool,
     existing: HashMap<String, String>,
     unfinished: HashMap<String, (u64, usize)>,
+    queue_load: HashMap<i64, usize>,
     queues: Vec<Queue>,
     queue: usize,
     categories: Vec<(String, String)>,
@@ -280,6 +284,7 @@ impl Default for Add {
             advanced: false,
             local_torrents: false,
             torrents_disabled: false,
+            prefer_torrent_provider: false,
             ordinary_web: false,
             retired_probe: false,
             metadata: Default::default(),
@@ -310,6 +315,7 @@ impl Default for Add {
             close_pressed: false,
             existing: HashMap::new(),
             unfinished: HashMap::new(),
+            queue_load: HashMap::new(),
             queues: vec![],
             queue: 0,
             categories: categories(),
@@ -1120,6 +1126,7 @@ impl Add {
                     web_account: None,
                     cached: None,
                     only_if_cached: false,
+                    provider_chosen: false,
                     torrent_badge: None,
                     files: None,
                     url,
@@ -1238,8 +1245,18 @@ impl Add {
     }
     /// Refresh duplicate information without rebuilding editors or discarding row choices.
     pub fn update_jobs(&mut self, jobs: &[Value]) {
+        self.queue_load.clear();
         self.unfinished.clear();
         for job in jobs {
+            if job["isQueued"] == true
+                && let Some(id) = job["queueId"].as_i64()
+                && matches!(
+                    job["state"].as_str(),
+                    Some("queued" | "connecting" | "downloading" | "verifying" | "finishing")
+                )
+            {
+                *self.queue_load.entry(id).or_default() += 1;
+            }
             if matches!(job["state"].as_str(), Some("completed" | "cancelled")) {
                 continue;
             }
@@ -1411,17 +1428,17 @@ impl Add {
         }
         let index = batch.remaining.pop_front()?;
         batch.current = Some(index);
-        let later = batch.later;
+        let mode = batch.mode;
         if self.rows[index].via == Route::LocalMagnet {
             return Some((
                 "torrent.add".into(),
                 json!({"input":self.rows[index].url,
                 "destination":self.destination(),"queueId":self.queues.get(self.queue).map_or(0,|q|q.id),
-                "startMode":if later {"later"} else {"startNow"},"files":"askWhenReady"}),
+                "startMode":mode,"files":"askWhenReady"}),
             ));
         }
         if self.rows[index].via.remote() {
-            return Some(self.remote_request(index, later));
+            return Some(self.remote_request(index, mode));
         }
         let package = batch.package.clone();
         let queue = self.queues.get(self.queue);
@@ -1430,7 +1447,7 @@ impl Add {
             "job.add".into(),
             json!({
                 "url":self.rows[index].url,"source":if multiple {"batch"} else {"api"},
-                "startMode":if later {"later"} else {"now"},
+                "startMode":if mode=="startNow" {"now"} else {mode},
                 "destinationDirectory":self.destination(),"rememberDestination":self.remember,
                 "fileName":if multiple {None} else {self.value(NAME)},
                 "description":self.value(DESCRIPTION),
@@ -1443,6 +1460,25 @@ impl Add {
         ))
     }
     /// Dispatch add.next after a reply and on Wake. Never pipeline additions.
+    fn submission_mode(&self, later: bool, count: usize) -> &'static str {
+        if later || self.later {
+            return "later";
+        }
+        if let Some(q) = self.queues.get(self.queue)
+            && let Some(slots) = q.slots
+            && self
+                .queue_load
+                .get(&q.id)
+                .copied()
+                .unwrap_or_default()
+                .saturating_add(count)
+                > slots
+        {
+            return "queue";
+        }
+        "startNow"
+    }
+
     pub fn action(&mut self, id: &str) -> Option<(String, Value)> {
         if id == "add.next" {
             if self.review_state.saving.is_some() {
@@ -1661,6 +1697,7 @@ impl Add {
                     self.notice = "Use a full destination path for provider links.".into();
                     return None;
                 }
+                let mode = self.submission_mode(id == "add.later", remaining.len());
                 self.submission = Some(Submission {
                     queue_changed: false,
                     direct_ids: vec![],
@@ -1669,7 +1706,7 @@ impl Add {
                     package: (direct > 1 && self.package).then(|| Uuid::new_v4().to_string()),
                     remaining,
                     current: None,
-                    later: id == "add.later" || self.later,
+                    mode,
                     failed: 0,
                 });
                 return self.next();
@@ -1770,6 +1807,7 @@ impl Add {
                 || [
                     "queues",
                     "torrentsEnabled",
+                    "torrentRoute",
                     "customCategories",
                     "categoryFolders",
                     "useCategoryFolders",
@@ -1788,6 +1826,9 @@ impl Add {
                 return;
             }
             self.settings_revision = Some(revision);
+        }
+        if let Some(route) = settings["torrentRoute"].as_str() {
+            self.prefer_torrent_provider = route == "provider";
         }
         if let Some(enabled) = settings["torrentsEnabled"].as_bool() {
             self.torrents_disabled = !enabled;
@@ -1830,6 +1871,17 @@ impl Add {
                 .iter()
                 .filter_map(|q| {
                     Some(Queue {
+                        slots: if q["isRunning"] == false
+                            || q["conditionWaitReason"]
+                                .as_str()
+                                .is_some_and(|r| !r.is_empty())
+                        {
+                            Some(0)
+                        } else {
+                            q["maxConcurrentDownloads"]
+                                .as_u64()
+                                .and_then(|v| usize::try_from(v).ok())
+                        },
                         id: q["id"].as_i64()?,
                         name: q["name"].as_str()?.into(),
                         generation: q["generation"].as_str().map(str::to_owned),
@@ -2233,6 +2285,7 @@ pub fn draw(
     ui.p.fill(Rect::new(panel.x + 1., foot, panel.w - 2., 10.), pal.bar);
     ui.p.fill(Rect::new(panel.x + 1., foot, panel.w - 2., 1.), pal.line);
     let compact = w < 640.;
+    let first_step = single_mode && !state.single_expanded() && state.managed.is_none();
     let parts = if state.managed.is_some() {
         [
             ("Add to ", ""),
@@ -2274,8 +2327,8 @@ pub fn draw(
     };
     let mut left = x;
     for (index, (text, id)) in parts.into_iter().enumerate() {
-        if index == 1 && single_mode && !state.single_expanded() && state.managed.is_none() {
-            left = x + w - 254.;
+        if index == 1 && first_step {
+            left = x;
         }
         if index == 1
             && let Some(name) = state.managed.as_deref()
@@ -2292,7 +2345,8 @@ pub fn draw(
             );
             left = x + w - 218.;
         }
-        let link = single_mode && !state.single_expanded() && state.managed.is_none() && index > 0;
+        let link = first_step && index > 0;
+        let line_y = if link { foot - 20. * s } else { header };
         let font = if link { 12.5 } else { 16. };
         let len =
             ui.p.measure(Face::Semibold, font, text)
@@ -2301,13 +2355,13 @@ pub fn draw(
             Face::Semibold,
             font,
             left,
-            header,
+            line_y,
             text,
             if link { pal.accent } else { pal.text },
             len + 1.,
         );
-        if !id.is_empty() && route_row(id).is_none() {
-            ui.register(Rect::new(left, header - 12., len, 24.), id);
+        if !id.is_empty() && (first_step || route_row(id).is_none()) {
+            ui.register(Rect::new(left, line_y - 12., len, 24.), id);
         }
         left += len;
     }
@@ -2324,7 +2378,29 @@ pub fn draw(
         e.bounds = Rect::default();
     }
     let focused = state.control.is_none() && state.focus == 0 && !busy;
-    let box_rect = Rect::new(x, y + if single_mode { 66. } else { 72. } * s, w, paste);
+    if first_step {
+        ui.p.text(
+            Face::Semibold,
+            12.,
+            x,
+            y + 76. * s,
+            "Links or magnets",
+            pal.text,
+            w,
+        );
+    }
+    let box_rect = Rect::new(
+        x,
+        y + if first_step {
+            90.
+        } else if single_mode {
+            66.
+        } else {
+            72.
+        } * s,
+        w,
+        paste,
+    );
     let size_button = state.size_button();
     let bottom_sizes =
         !state.expanded && state.review_state.panel == Panel::Closed && review.len() <= 4;
@@ -2384,7 +2460,20 @@ pub fn draw(
             false,
         );
     }
-    let top = box_rect.bottom() + if single_mode { 10. } else { 12. } * s;
+    if first_step {
+        ui.label(
+            Rect::new(x, box_rect.bottom() + 3. * s, w, 21. * s),
+            "One per line, or use a numbered range such as [01-05].",
+        );
+    }
+    let top = box_rect.bottom()
+        + if first_step {
+            34.
+        } else if single_mode {
+            10.
+        } else {
+            12.
+        } * s;
     if single_mode {
         state.draw_single(&mut ui, x, top, w, s, dark);
     } else {
@@ -2903,7 +2992,25 @@ pub fn draw(
         && state.probe != Some(state.revision)
         && state.uncertain.is_none()
         && !state.complete;
-    let start = if multi {
+    let start = if selected == 0 {
+        "Add".into()
+    } else if state.needs_classification() {
+        "Check links".into()
+    } else if state.submission_mode(false, selected) == "queue"
+        && !state.rows.iter().any(|r| r.selected && r.duplicate)
+    {
+        let queue = &state.queues[state.queue].name;
+        let name =
+            ui.p.elide(Face::Semibold, 12.5, queue, (w - 400.).clamp(52., 140.));
+        let suffix = if selected > 1 {
+            format!(" ({selected})")
+        } else if state.rows.iter().any(|r| r.selected && r.via.remote()) {
+            " via TorBox".into()
+        } else {
+            String::new()
+        };
+        format!("Add to {name}{suffix}")
+    } else if multi {
         format!(
             "Start {}{selected}",
             if state.rows.iter().all(|r| r.selected) {
@@ -2951,7 +3058,11 @@ pub fn draw(
     ui.button(
         Rect::new(later_x, footer, 109., 30. * s),
         if ok { "add.later" } else { "" },
-        "Queue for later",
+        if state.rows.iter().any(|r| r.selected && r.via.remote()) {
+            "Pause local"
+        } else {
+            "Add paused"
+        },
         state.later,
     );
     let cancel = Rect::new(right - cancel_width, footer, cancel_width, 30. * s);
@@ -3312,6 +3423,33 @@ mod tests {
         assert!(!state.complete());
         state.set_links(r"C:\Downloads\links.dlc");
         assert_eq!(state.rows[0].route(), Some(("Container", "add.container")));
+    }
+
+    #[test]
+    fn queue_admission_tracks_the_target_and_freezes_mode_for_the_batch() {
+        for (running, occupied, action, expected) in [
+            (true, false, "add.start", "now"),
+            (true, true, "add.start", "queue"),
+            (false, false, "add.start", "queue"),
+            (false, true, "add.later", "later"),
+        ] {
+            let mut add = Add::default();
+            add.update_settings(&json!({"defaultQueueId":4,"queues":[
+                {"id":4,"name":"Studio","isRunning":running,"maxConcurrentDownloads":2}
+            ]}));
+            add.update_jobs(&[json!({"id":"existing","queueId":if occupied {4} else {5},
+                "isQueued":true,"state":"downloading"})]);
+            add.set_links("https://example.org/first.zip\nhttps://example.org/second.zip");
+            let (_, first) = add.action(action).unwrap();
+            assert_eq!(first["queueId"], 4);
+            assert_eq!(first["startMode"], expected);
+            add.update_jobs(&[]);
+            add.reply(
+                "job.addResult",
+                &json!({"accepted":true,"job":{"id":"first"}}),
+            );
+            assert_eq!(add.action("add.next").unwrap().1["startMode"], expected);
+        }
     }
 
     #[test]

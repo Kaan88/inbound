@@ -39,6 +39,54 @@ fn choose_route(a: &mut Add, choice: &str) {
 }
 
 #[test]
+fn cached_single_magnet_respects_route_preference_and_local_availability() {
+    for (route, caps, enabled, expected) in [
+        ("ask", ROUTES, true, "torrent.add"),
+        ("thisPc", ROUTES, true, "torrent.add"),
+        ("provider", ROUTES, true, "remote.add"),
+        ("thisPc", &[][..], true, "remote.add"),
+        ("thisPc", ROUTES, false, "remote.add"),
+    ] {
+        let mut a = open(MAGNET);
+        a.set_route_capabilities(&json!({"capabilities":caps}));
+        a.set_provider_configured(true);
+        a.update_settings(&json!({"torrentRoute":route}));
+        a.update_settings(&json!({"revision":2,"torrentsEnabled":enabled}));
+        a.update_settings(&json!({"revision":1,"torrentRoute":"provider"}));
+        assert!(a.action("add.start").is_none());
+        let (kind, request) = a.action("add.review.check").unwrap();
+        assert_eq!(kind, "remote.classify");
+        assert_eq!(request["withFiles"], true);
+        a.reply(
+            "remote.classify",
+            &json!({"ok":true,"kind":"magnet","cached":true}),
+        );
+        let (kind, body) = a.action("add.start").unwrap();
+        assert_eq!(kind, expected);
+        if kind == "torrent.add" {
+            assert_eq!(body["files"], "askWhenReady");
+            assert!(body.get("fileIds").is_none());
+        }
+    }
+}
+
+#[test]
+fn cached_single_magnet_cannot_bypass_invalid_provider_files() {
+    for files in [
+        json!([]),
+        json!([{"fileId":"1","relativePath":"a","size":5,"selectable":false}]),
+    ] {
+        let mut a = smart_add(
+            MAGNET,
+            ROUTES,
+            json!({"ok":true,"kind":"magnet","cached":true,"files":files}),
+        );
+        assert!(a.rows[0].via == Route::Unsupported);
+        assert!(a.action("add.start").is_none());
+    }
+}
+
+#[test]
 fn smart_add_local_magnet_asks_for_files_and_switching_back_restores_torbox_ids() {
     for back_to_torbox in [false, true] {
         let mut a = smart_add(

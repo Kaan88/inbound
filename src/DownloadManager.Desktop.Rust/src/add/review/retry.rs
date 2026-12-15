@@ -25,6 +25,40 @@ fn retry(a: &mut Add, result: &Value) {
 }
 
 #[test]
+fn invalid_file_refresh_cannot_upgrade_cached_only_to_uncached_consent() {
+    let mut a = chosen(
+        MAGNET,
+        &json!({"ok":true,"kind":"magnet","cached":true}),
+        "add.choice.2",
+    );
+    assert!(a.rows[0].only_if_cached);
+    retry(&mut a, &json!({"ok":true,"kind":"magnet","files":[]}));
+    assert!(!a.rows[0].eligible());
+    retry(&mut a, &json!({"ok":true,"kind":"magnet","cached":false}));
+    let (kind, body) = a.action("add.start").unwrap();
+    assert_eq!(kind, "remote.add");
+    assert_eq!(body["approveUncached"], false);
+}
+
+#[test]
+fn provider_menu_choice_survives_cache_hit_but_not_replacement_input() {
+    let mut a = chosen(
+        MAGNET,
+        &json!({"ok":true,"kind":"magnet","cached":false}),
+        "add.choice.1",
+    );
+    let cached = json!({"ok":true,"kind":"magnet","cached":true});
+    retry(&mut a, &json!({"ok":false}));
+    retry(&mut a, &cached);
+    assert!(a.rows[0].via == Route::Torrent);
+    a.set_links(&format!("{MAGNET}&dn=Other"));
+    a.action("add.review.open");
+    a.action("add.review.check").unwrap();
+    a.reply("remote.classify", &cached);
+    assert!(a.rows[0].via == Route::LocalMagnet);
+}
+
+#[test]
 fn replacing_a_provider_cannot_reroute_a_local_magnet() {
     let result = json!({"ok":true,"kind":"magnet","cached":true,"files":[
         {"fileId":"1","relativePath":"a.zip","size":42,"selectable":true}]});

@@ -30,6 +30,9 @@ from the read-only explanation.
 Pass 2 also covers floating single-download progress and cached-only
 batch routing. Installed mock-provider Smart Add review and the compact
 space estimate passed; final redesign matching remains open.
+Compact Smart Add follow-up: queue-aware submission, magnet defaults,
+34 px file summary and explicit routing. The 150% focused redraw
+measurement still exceeds the earlier WinUI UI-thread figure.
 
 **Checkpoint:** seven fixes in `3b1239ee`. Rust Phase 0 partial:
 real Host transport/Runtime fixture and synthetic restart tests pass.
