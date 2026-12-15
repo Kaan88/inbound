@@ -20,8 +20,28 @@ sealed class Replay : IDisposable
     public int GlobalReads => Volatile.Read(ref globalReads);
     public bool RequiresSparkline => commands != null;
 
-    public Replay(string root, bool rust)
+    private readonly bool fullHistory, varyRate;
+    private readonly long startSecond = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+    private readonly Dictionary<long, long> rates = new();
+
+    private SpeedHistoryDto History(Guid? job)
     {
+        long end = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        int count = fullHistory ? 3600 : 1;
+        var result = new SpeedHistoryDto { JobId = job, Start = DateTimeOffset.FromUnixTimeSeconds(end - count + 1) };
+        for (long second = end - count + 1; second <= end; second++)
+        {
+            long age = startSecond - second;
+            long rate = age > 0 ? (20 + age % 24) * MiB : rates.GetValueOrDefault(second, 32 * MiB);
+            result.BytesPerSecond.Add((job.HasValue ? 1 : 5) * rate);
+        }
+        return result;
+    }
+
+    public Replay(string root, bool rust, bool fullHistory, bool varyRate)
+    {
+        this.fullHistory = fullHistory;
+        this.varyRate = varyRate;
         pipes = rust ? [Listen()] : [Listen(), Listen()];
         commands = rust ? Listen(true) : null;
         var now = DateTimeOffset.UtcNow;
@@ -91,8 +111,7 @@ sealed class Replay : IDisposable
                     ArchiveMessageTypes.SettingsGet => IpcMessage.Create(ArchiveMessageTypes.SettingsResult,
                         new ArchiveSettingsResult { Ok = true }, request.Id),
                     MessageTypes.SpeedHistoryGet => IpcMessage.Create(MessageTypes.SpeedHistoryResult,
-                        new SpeedHistoryDto { JobId = job, Start = DateTimeOffset.UtcNow,
-                            BytesPerSecond = [(job.HasValue ? 32 : 160) * MiB] }, request.Id),
+                        History(job), request.Id),
                     MessageTypes.JobSegments => IpcMessage.Create(MessageTypes.JobSegmentsResult,
                         Array.Empty<SegmentDto>(), request.Id),
                     MessageTypes.JobConnections => IpcMessage.Create(MessageTypes.JobConnectionsResult,
@@ -125,10 +144,13 @@ sealed class Replay : IDisposable
             // One pipe write for the five normal framed messages, matching Rust's one batch per wake.
             using var batch = new MemoryStream();
             var now = DateTimeOffset.UtcNow;
+            long rate = (varyRate ? 24 + Batches % 9 * 2 : 32) * MiB;
+            rates[now.ToUnixTimeSeconds()] = rate;
             foreach (var job in snapshot.Jobs.Take(5))
             {
                 job.UpdatedAt = now;
-                job.ReceivedBytes += 16 * MiB;
+                job.BytesPerSecond = rate;
+                job.ReceivedBytes += rate / 2;
                 job.Progress = (double)job.ReceivedBytes / Total;
                 await IpcFraming.WriteAsync(batch, IpcMessage.Create(MessageTypes.JobEvent,
                     new JobEventDto { Job = job, EventType = "updated" }), token);

@@ -1,5 +1,11 @@
 # WinUI comparison for F0.2
 
+Use the same switches on both clients. `--full-history` supplies 3,600
+one-second samples per history reply (synthetic sawtooth before launch,
+last tick rate per second thereafter; 32 MiB/s when frozen without a tick).
+`--vary-rate` cycles each active job from 24 to 40 MiB/s in 2 MiB/s steps.
+With neither flag the fixture serves a single sample and a steady rate.
+
 Publish from the worktree root. Copy the whole `bench` directory and a separate
 genuine unpackaged WinUI publish (`.exe`, `.dll`, `.pri` and dependencies)
 to the test guest. The Rust preview uses the same executable name.

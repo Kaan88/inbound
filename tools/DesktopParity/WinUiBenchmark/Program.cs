@@ -6,7 +6,7 @@ using DownloadManager.Contracts;
 CultureInfo.DefaultThreadCurrentCulture = CultureInfo.InvariantCulture;
 if (args.Length == 0 || args[0] == "--help")
 {
-    Console.WriteLine("WinUiBenchmark.exe <DownloadManager.Desktop.WinUI.exe> [--rust-sha256 HASH] [--at X Y] [--graph-off]");
+    Console.WriteLine("WinUiBenchmark.exe <DownloadManager.Desktop.WinUI.exe> [--rust-sha256 HASH] [--at X Y] [--graph-off] [--full-history] [--vary-rate]");
     return args.Length == 0 ? 2 : 0;
 }
 
@@ -14,12 +14,15 @@ try
 {
     (int X, int Y)? at = null;
     bool graph = true;
+    bool fullHistory = false, varyRate = false;
     string? rustHash = null;
     for (int i = 1; i < args.Length; i++)
     {
         if (args[i] == "--at" && i + 2 < args.Length)
             at = (int.Parse(args[++i]), int.Parse(args[++i]));
         else if (args[i] == "--graph-off") graph = false;
+        else if (args[i] == "--full-history") fullHistory = true;
+        else if (args[i] == "--vary-rate") varyRate = true;
         else if (args[i] == "--rust-sha256" && i + 1 < args.Length) rustHash = args[++i];
         else throw new ArgumentException($"Unknown or incomplete argument: {args[i]}");
     }
@@ -60,11 +63,11 @@ try
                     expanded = Array.Empty<string>(), torrents = Array.Empty<string>() }
             }));
         }
-        Console.WriteLine($"Client={(rust ? "Rust" : "WinUI")} graph={graph}");
+        Console.WriteLine($"Client={(rust ? "Rust" : "WinUI")} graph={graph} fullHistory={fullHistory} varyRate={varyRate}");
         // HostLauncher checks existence, not ownership. Keep this handle open until the child is gone.
         using var mutex = new Mutex(false, PipeNames.MutexName(), out bool created);
         if (!created) throw new InvalidOperationException("Unexpected instance collision.");
-        using var replay = new Replay(root.FullName, rust);
+        using var replay = new Replay(root.FullName, rust, fullHistory, varyRate);
         using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(2));
         Console.CancelKeyPress += (_, e) => { e.Cancel = true; timeout.Cancel(); };
         var serving = replay.ServeAsync(timeout.Token);

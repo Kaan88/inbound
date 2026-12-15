@@ -1,5 +1,16 @@
 # Progress - session handoff
 
+## 2026-12-16 - Full history replay baseline
+
+WinUiBenchmark --full-history --vary-rate serves a rolling synthetic
+3,600-point series and cycles the five active jobs from 24 to 40 MiB/s.
+Same guest, graph expanded, 3 x 5 seconds: UI ms and Mcycles per submitted
+batch, median/worst in full56rust43 and full56winui. Rust preview 0E6EBEAB
+34.375/35.938 and 116.139/119.961 vs WinUI 10.938/14.062 and 46.091/48.272.
+WinUI requested zero global history refreshes during measured intervals;
+Rust requested 4–5 per interval. Same input stream, different polling load.
+Frozen active jobs do not establish true idle CPU or wake-ups.
+
 ## 2026-12-16 - Installed guarded failure and restored layout
 
 Windows 11 QA clone, 150%, offline, isolated Flow55, installer SHA-256
