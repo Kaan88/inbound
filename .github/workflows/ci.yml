@@ -33,7 +33,16 @@ env:
 
 jobs:
   windows:
-    runs-on: windows-latest
+    runs-on: >-
+      ${{ fromJSON(
+        vars.KWEB_VM_ENABLED == 'true' && github.repository == 'Kaan88/inbound' &&
+        github.actor == 'Kaan88' && github.triggering_actor == 'Kaan88' &&
+        (github.event_name == 'push' || github.event_name == 'workflow_dispatch' ||
+         github.event_name == 'schedule' ||
+         (github.event_name == 'pull_request' &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          github.event.pull_request.user.login == 'Kaan88')) &&
+        '["self-hosted","kweb-vm","windows"]' || '["windows-latest"]') }}
     timeout-minutes: 90
     steps:
       - name: Check out
@@ -50,7 +59,15 @@ jobs:
             webui/package-lock.json
             extensions/chrome/package-lock.json
 
+      - name: Verify preinstalled .NET SDK 10
+        if: runner.environment == 'self-hosted'
+        shell: pwsh
+        run: |
+          $sdk = dotnet --version
+          if ($LASTEXITCODE -ne 0 -or $sdk -notmatch '^10[.]0[.][0-9]+$') { throw "Expected .NET SDK 10.0.x, got $sdk" }
+
       - name: .NET SDK 10
+        if: runner.environment != 'self-hosted'
         uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: 10.0.x
@@ -64,7 +81,16 @@ jobs:
         run: .\scripts\test.ps1 -Configuration Release
 
   linux:
-    runs-on: ubuntu-latest
+    runs-on: >-
+      ${{ fromJSON(
+        vars.KWEB_VM_ENABLED == 'true' && github.repository == 'Kaan88/inbound' &&
+        github.actor == 'Kaan88' && github.triggering_actor == 'Kaan88' &&
+        (github.event_name == 'push' || github.event_name == 'workflow_dispatch' ||
+         github.event_name == 'schedule' ||
+         (github.event_name == 'pull_request' &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          github.event.pull_request.user.login == 'Kaan88')) &&
+        '["self-hosted","kweb-vm","linux"]' || '["ubuntu-latest"]') }}
     timeout-minutes: 45
     steps:
       - name: Check out
@@ -81,7 +107,15 @@ jobs:
             webui/package-lock.json
             extensions/chrome/package-lock.json
 
+      - name: Verify preinstalled .NET SDK 10
+        if: runner.environment == 'self-hosted'
+        shell: pwsh
+        run: |
+          $sdk = dotnet --version
+          if ($LASTEXITCODE -ne 0 -or $sdk -notmatch '^10[.]0[.][0-9]+$') { throw "Expected .NET SDK 10.0.x, got $sdk" }
+
       - name: .NET SDK 10
+        if: runner.environment != 'self-hosted'
         uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: 10.0.x
