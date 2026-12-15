@@ -22,6 +22,7 @@ const SEQUENTIAL: &str = "inspector.sequential";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {
+    Files,
     Http,
     Torrent,
     Package,
@@ -32,7 +33,11 @@ impl Page {
         if job["jobIds"].is_array() || job["children"].is_array() {
             (state.tab == 1).then_some(Self::Package)
         } else if job["torrent"].is_object() {
-            (state.tab == 5).then_some(Self::Torrent)
+            match state.tab {
+                1 => Some(Self::Files),
+                5 => Some(Self::Torrent),
+                _ => None,
+            }
         } else {
             (state.tab == 2).then_some(Self::Http)
         }
@@ -166,7 +171,7 @@ impl Options {
                     completion: None,
                 }
             }
-            Page::Package => Self::default(),
+            Page::Package | Page::Files => Self::default(),
         }
     }
 }
@@ -220,12 +225,16 @@ impl Edit {
             self.page = page;
             self.id = id.into();
             let ids: &[&'static str] = match page {
+                Some(Page::Files) => &["inspector.filter"],
                 Some(Page::Http) => &[DOWN],
                 Some(Page::Torrent) => &[DOWN, UP, GOAL],
                 Some(Page::Package) => &[PASSWORD],
                 None => &[],
             };
             self.inputs = ids.iter().copied().map(Input::new).collect();
+            if page == Some(Page::Files) {
+                self.inputs[0].set(&state.filter);
+            }
         }
         let Some(page) = page else { return };
         self.caret = None;
@@ -236,7 +245,7 @@ impl Edit {
             || (page == Page::Http
                 && job["canChangeSpeedLimit"] == true
                 && job["isTerminal"] != true);
-        if page == Page::Package || self.pending.is_some() {
+        if matches!(page, Page::Package | Page::Files) || self.pending.is_some() {
             return;
         }
         let v = if page == Page::Torrent {
@@ -651,6 +660,33 @@ mod tests {
     }
 
     #[test]
+    fn file_filter_keeps_selection_history_across_refresh_without_writing_options() {
+        let mut s = Inspector {
+            tab: 1,
+            filter: "file".into(),
+            ..Default::default()
+        };
+        let job = json!({"id":"t","torrent":{}});
+        bind(&mut s, &job);
+        s.edit.inputs[0].enabled = true;
+        assert!(s.edit_action("inspector.filter").is_none());
+        assert!(s.filtering_files());
+        let field = &mut s.edit.inputs[0].text;
+        field.select_all();
+        assert!(field.insert("file-3"));
+        s.filter = field.text().into();
+        bind(&mut s, &job);
+        assert!(s.filtering_files());
+        let field = &mut s.edit.inputs[0].text;
+        assert!(field.undo());
+        assert_eq!(field.text(), "file");
+        assert!(field.redo());
+        assert_eq!(field.text(), "file-3");
+        assert!(s.edit_action(APPLY).is_none());
+        assert!(s.take_request().is_none());
+    }
+
+    #[test]
     fn password_is_masked_not_exportable_consumed_once_and_never_retargeted() {
         let mut s = Inspector {
             tab: 1,
@@ -689,10 +725,15 @@ mod tests {
 }
 
 impl Inspector {
+    pub fn filtering_files(&self) -> bool {
+        self.tab == 1 && self.edit.page == Some(Page::Files) && self.edit.focus.is_some()
+    }
     fn on_edit_tab(&self) -> bool {
         matches!(
             (self.edit.page, self.tab),
-            (Some(Page::Package), 1) | (Some(Page::Http), 2) | (Some(Page::Torrent), 5)
+            (Some(Page::Package | Page::Files), 1)
+                | (Some(Page::Http), 2)
+                | (Some(Page::Torrent), 5)
         )
     }
     /// Returns a command directly for a click; local focus/choice changes return None.
@@ -765,6 +806,14 @@ impl Inspector {
                 && edit.inputs[i].text.preedit().is_none()
             {
                 match key.name.as_ref() {
+                    Some(KeyName::Enter | KeyName::Escape | KeyName::Tab | KeyName::F(6))
+                        if edit.page == Some(Page::Files) =>
+                    {
+                        edit.focus(None);
+                        cx.set_ime_focus(None);
+                        cx.request_redraw_all();
+                        return !matches!(key.name, Some(KeyName::Tab | KeyName::F(6)));
+                    }
                     Some(KeyName::Enter) => {
                         if !key.repeat {
                             edit.queued = Some(if edit.page == Some(Page::Package) {
@@ -823,6 +872,10 @@ impl Inspector {
                 edit.focus(Some(i));
                 cx.request_redraw_all();
             } else if outcome == FieldOutcome::Edited {
+                if edit.page == Some(Page::Files) {
+                    self.filter = e.text.text().to_owned();
+                    self.scroll = 0.;
+                }
                 edit.notice = "";
                 cx.request_redraw_all();
             }

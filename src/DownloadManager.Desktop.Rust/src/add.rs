@@ -18,6 +18,7 @@ use std::{
 use uuid::Uuid;
 
 mod choices;
+mod clipboard;
 mod inputs;
 mod metadata;
 mod review;

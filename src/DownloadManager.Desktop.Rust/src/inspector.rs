@@ -418,7 +418,16 @@ impl Dock<'_, '_> {
             .frame(r, 6., bg, if style == 0 { self.line } else { bg });
         let fg = if id.is_empty() { mix(bg, fg, 0.42) } else { fg };
         if title.is_empty() {
-            self.p.icon(glyph::DELETE, 13., r.cx(), r.cy(), fg);
+            self.action_icon("inspector.delete", r.cx(), r.cy(), fg);
+        } else if id == "inspector.properties" {
+            // The small text-only control has a 1 DIP border and 9 DIP inset.
+            self.text(
+                Rect::new(r.x + 10., r.y - 2. * self.p.px(), r.w - 14., r.h),
+                Ui,
+                12.,
+                title,
+                fg,
+            );
         } else {
             self.center(r, if style == 0 { Ui } else { Semibold }, 12., title, fg)
         }
@@ -488,10 +497,14 @@ impl Dock<'_, '_> {
                 };
                 self.p
                     .frame(b, 6., bg, if primary { bg } else { self.line });
-                let cx = x + 15.;
+                let cx = x + if id == "inspector.stop" { 16. } else { 15. };
                 let cy = b.cy();
                 self.action_icon(id, cx, cy, fg);
-                let offset = if id == "inspector.folder" { 30. } else { 25. };
+                let offset = match id {
+                    "inspector.folder" => 30.5,
+                    "inspector.stop" => 26.5,
+                    _ => 25.,
+                };
                 self.text(
                     Rect::new(x + offset, y, width - offset - 2., 26.),
                     if primary { Semibold } else { Ui },
@@ -525,12 +538,9 @@ impl Dock<'_, '_> {
                     .fill(Rect::new(tab.x, cy - 3., 12., 2.), [255, 226, 148]);
             }
             "inspector.delete" => {
-                self.p.fill(Rect::new(cx - 4., cy - 5., 8., 1.), fg);
-                self.p.rbox(Rect::new(cx - 3., cy - 3., 6., 8.), 1., fg);
-                for dx in [-1.5, 0.5] {
-                    self.p
-                        .fill_a(Rect::new(cx + dx, cy - 2., 1., 6.), [196, 43, 28], 0.5);
-                }
+                self.p.rbox(Rect::new(cx - 2., cy - 5., 4., 2.), 1., fg);
+                self.p.rbox(Rect::new(cx - 4., cy - 4., 8., 2.), 1., fg);
+                self.p.rbox(Rect::new(cx - 3.5, cy - 3., 7., 9.), 1.5, fg);
             }
             _ => self
                 .p
@@ -613,14 +623,20 @@ impl Dock<'_, '_> {
         for (i, title) in titles.iter().enumerate() {
             let cell = Rect::new(x, r.y, widths[i] * scale, r.h);
             let on = i == selected;
+            // Center the native face in the reference tab's advance width.
+            // Retain the full gap allowance for elision on narrow docks.
+            let face = if on { Semibold } else { Ui };
+            let size = if on { 12.5 } else { 12. };
+            let inset = ((cell.w - self.p.measure(face, size, title)) * 0.5).max(0.);
             self.text(
                 Rect {
+                    x: cell.x + inset,
                     y: cell.y - 2.5,
-                    w: cell.w + gap.min(6.),
+                    w: cell.w + gap.min(6.) - inset,
                     ..cell
                 },
-                if on { Semibold } else { Ui },
-                12.,
+                face,
+                size,
                 title,
                 if on { self.ink } else { self.muted },
             );
@@ -633,25 +649,19 @@ impl Dock<'_, '_> {
         }
     }
     fn prop(&mut self, r: Rect, key: &str, value: &str, face: Face) -> f32 {
-        self.text(Rect::new(r.x, r.y, 104., 16.), Ui, 12., key, self.muted);
+        // Include the fractional pixel of UI leading before snapping both
+        // columns. The shorter mono line instead aligns to the upper pixel.
+        let row = r.y * self.p.scale;
+        let y = (row + self.p.scale.fract()).ceil() * self.p.px();
+        self.text(Rect::new(r.x, y, 104., 16.), Ui, 12., key, self.muted);
         let w = (r.w - 114.).max(1.);
         if self.p.measure(face, 12., value) <= w {
-            self.text(
-                Rect::new(
-                    r.x + 114.,
-                    r.y,
-                    w,
-                    if matches!(face, Mono) {
-                        14.
-                    } else {
-                        16. + (r.y * self.p.scale).fract() * self.p.px() * 2.
-                    },
-                ),
-                face,
-                12.,
-                value,
-                self.ink,
-            );
+            let value_rect = if matches!(face, Mono) {
+                Rect::new(r.x + 114., row.floor() * self.p.px(), w, 14.)
+            } else {
+                Rect::new(r.x + 114., y, w, 16.)
+            };
+            self.text(value_rect, face, 12., value, self.ink);
             return r.y + 21.;
         }
         let h = self.p.paragraph_wrapped(
@@ -674,23 +684,6 @@ impl Dock<'_, '_> {
             self.p.rbox(r, 3., self.accent);
             self.p.restore(clip);
         }
-    }
-    fn field(&mut self, r: Rect, value: &str, hint: &str, id: &str) {
-        self.p
-            .frame(r, 5., if self.dark { [29; 3] } else { [255; 3] }, self.line);
-        let empty = value.is_empty();
-        self.text(
-            Rect::new(r.x + 11., r.y, r.w - 22., r.h),
-            Ui,
-            12.,
-            if empty { hint } else { value },
-            if empty {
-                if self.dark { [118; 3] } else { [112; 3] }
-            } else {
-                self.ink
-            },
-        );
-        self.target(r, id)
     }
     fn check(&mut self, r: Rect, checked: Option<bool>, radio: bool, id: &str) {
         let b = Rect::new(r.x, r.cy() - 6.5, 13., 13.);
@@ -973,7 +966,7 @@ pub fn draw(
         limits(&mut d, r, &mut edit, true)
     } else if tor {
         let mut live = std::mem::take(&mut state.live);
-        let end = torrent_body(&mut d, r, state, job, &mut live);
+        let end = torrent_body(&mut d, r, state, job, &mut live, &mut edit);
         state.live = live;
         end
     } else if state.tab == 1 {
@@ -1714,6 +1707,7 @@ fn torrent_body(
     s: &Inspector,
     j: &Value,
     live: &mut Live,
+    edit: &mut edit::Edit,
 ) -> f32 {
     match s.tab {
         1 => {
@@ -1761,13 +1755,13 @@ fn torrent_body(
                     filter.is_empty() || string(&f["path"]).to_lowercase().contains(&filter)
                 })
                 .collect();
-            d.field(
+            edit.field(
+                d,
                 Rect {
                     w: (r.w - 168.1).max(1.),
                     h: 26.,
                     ..r
                 },
-                &s.filter,
                 &format!("Filter {} torrent files…", files.len()),
                 "inspector.filter",
             );
@@ -1786,6 +1780,7 @@ fn torrent_body(
             r.y += 37.;
             let unit = 1. / (r.w - 2.).max(325.);
             let order = live.files(&shown, held(s, d.view, r, shown.len()));
+            let mut path_tip = None;
             r.y = table(
                 d,
                 r,
@@ -1804,7 +1799,7 @@ fn torrent_body(
                 } else {
                     "No matching files"
                 },
-                |d, i, _, c| {
+                |d, i, band, c| {
                     let file = shown[order[i]];
                     let id = &file["index"];
                     let priority = if waiting {
@@ -1823,7 +1818,19 @@ fn torrent_body(
                         false,
                         &action(&format!("wanted:{id}")),
                     );
-                    d.text(c[1], Ui, 12., string(&file["path"]), d.ink);
+                    let path = string(&file["path"]);
+                    let name = if d.p.measure(Ui, 12., path) > c[1].w {
+                        d.target(c[1], &format!("list:filePath:{id}"));
+                        if s.pointer
+                            .is_some_and(|(x, y)| d.view.contains(x, y) && c[1].contains(x, y))
+                        {
+                            path_tip = Some((band, path));
+                        }
+                        path.rsplit(['/', '\\']).next().unwrap_or(path)
+                    } else {
+                        path
+                    };
+                    d.text(c[1], Ui, 12., name, d.ink);
                     d.right(c[2], Ui, &size(&file["size"]), d.muted);
                     let progress = match (file["done"].as_u64(), file["size"].as_u64()) {
                         _ if !wanted => "Skipped".into(),
@@ -1858,15 +1865,27 @@ fn torrent_body(
                     );
                 },
             );
-            r.y + d.p.paragraph(
-                Ui,
-                12.,
-                r.x,
-                r.y,
-                r.w,
-                "Skipped files may still receive boundary bytes from shared pieces.",
-                d.muted,
-            )
+            let end = r.y
+                + d.p.paragraph(
+                    Ui,
+                    12.,
+                    r.x,
+                    r.y,
+                    r.w,
+                    "Skipped files may still receive boundary bytes from shared pieces.",
+                    d.muted,
+                );
+            if let Some((band, path)) = path_tip {
+                let y = if band.bottom() + 30. <= d.view.bottom() {
+                    band.bottom() + 2.
+                } else {
+                    band.y - 30.
+                };
+                let tip = Rect::new(band.x, y, band.w, 28.);
+                d.p.frame(tip, 5., d.bg, d.line);
+                d.center(tip.inset(4.), Ui, 12., path, d.ink);
+            }
+            end
         }
         2 => {
             let peers = s.rows("peers");

@@ -63,7 +63,7 @@ impl Sites {
 
     fn restore_host(&mut self) {
         if self.has_second() {
-            self.focus_grid(false);
+            self.reset_grid_focus();
             self.local = std::mem::take(&mut self.second).host;
             self.two = self.local_allowed() || has(&self.hello, "folders");
         }

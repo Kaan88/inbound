@@ -3,6 +3,9 @@
 use super::*;
 use std::path::{Component, Prefix};
 
+#[path = "addresses.rs"]
+mod addresses;
+
 const MAX_STARS: usize = 20;
 
 #[derive(Default)]
@@ -330,6 +333,9 @@ impl Sites {
     }
 
     pub(super) fn local_dialog_action(&mut self, id: &str) -> bool {
+        if self.pasted_address_submit(id) {
+            return true;
+        }
         let typed = self.dialog == Dialog::Path
             && id == "submit"
             && self.fields.first().is_some_and(|e| e.key == "localPath");

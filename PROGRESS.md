@@ -20,6 +20,38 @@ stuck remote preview: immutable raw state now preserves request identity
 and the test reads the returned text. Extension worker: 406 tests passed,
 typecheck and Chrome/Firefox builds passed; store links not opened live.
 
+### Editor menus, clipboard and file identification, 2026-12-15
+
+Offline Windows 11 clone, 1280×800, isolated HostFixture. Installed desktop
+`100D0E97` (fixture checked path and SHA-256): Smart Add opened with two
+guest clipboard URLs, both Unchecked on This PC. Shift+F10 → Undo cleared
+`C:\QA` and Redo restored it. On the four-file synthetic torrent, paste
+`file-3` → one row, Ctrl+Z → four, menu Redo → one; Ctrl+A replacement
+and F6 left `file-1` displayed without the editing caret. The original
+four rows showed identical truncated folder prefixes. Render regression
+`torrent_tabs_render_their_own_replies` now distinguishes leaf names.
+
+Properties keeps first-click gestures. Open provider and Remote files
+edit menus receive events ahead of the surrounding controls. Local Add
+prefill skips managed targets and automatic metadata checks. Remote files
+offers address/path copy and a review before browsing a pasted folder.
+Review fixes: F6 passes through, narrow toolbar slots stay put during a
+drag, and loss of the second remote clears keyboard targeting. Tests in
+`add/clipboard.rs`, `inspector/edit.rs`, `sites/{addresses,gestures}.rs`.
+Final installed desktop `2FC004A5` matched the pinned hash. Files displayed
+`file-0.bin` through `file-3.bin` and the path preview; paste, menu Undo
+and Ctrl+Y restored just `file-3.bin`. Dismissing the mock provider filter
+menu over Select none retained both checkmarks. First right-click on the
+Properties description opened its menu; Paste then Ctrl+Z/Ctrl+Y left
+`file-3` in the editor. Installed Remote files clipboard and first-drag
+selection checks remain open. No process key for live TorBox.
+
+Rust: 649 library, 9 integration and 54 render passed, 3 ignored across
+these suites. An overlapping render run locked the test executable; the
+serialized rerun passed. 92/92 synthetic states at both scales, pixels
+with a channel difference above 30: median/worst 2.621/3.974% at 100%
+(disconnected), 2.474/3.489% at 150% (Smart Add).
+
 ### Overflow menus and Scheduler recovery, 2026-12-15
 
 Windows 11 offline clone at 1280×720, isolated data. Guest certutil matched

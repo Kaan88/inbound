@@ -650,10 +650,30 @@ impl Desktop {
             self.intake(id, text);
             return;
         }
-        self.command("add");
-        if let Some(add) = &mut self.add {
-            add.set_links(text);
+        if self.online && self.shell_input() {
+            self.open_add(Some(text));
         }
+    }
+    fn open_add(&mut self, input: Option<&str>) {
+        let mut add = crate::add::Add::default();
+        add.set_route_capabilities(&self.hello);
+        add.set_provider_configured(
+            self.supports("remote") && self.provider_configured.unwrap_or(self.client.is_some()),
+        );
+        if self.managed.remote() {
+            add.set_managed(self.managed.name());
+        }
+        add.reply(
+            "jobs.snapshot",
+            &json!({"jobs":self.jobs,"settings":self.settings}),
+        );
+        if let Some(link) = input.or_else(|| self.overlay.pasted_link()) {
+            add.set_links(link);
+        } else if self.client.is_some() && !self.managed.remote() {
+            add.seed_clipboard(mdshared_ui::platform::clipboard_text);
+        }
+        self.overlay.close();
+        self.add = Some(add);
     }
     pub fn add_text_matches(&self, expected: &str) -> bool {
         self.add
@@ -1604,11 +1624,12 @@ impl Desktop {
             self.set_limit(id);
             return;
         }
-        self.file_search = id == "inspector.filter";
+        self.file_search = false;
         if id.starts_with("inspector.goal:")
             || matches!(
                 id,
-                "inspector.limit"
+                "inspector.filter"
+                    | "inspector.limit"
                     | "inspector.uploadLimit"
                     | "inspector.goalValue"
                     | "inspector.password"
@@ -1620,10 +1641,11 @@ impl Desktop {
             )
         {
             let req = self.inspector.edit_action(id);
+            self.file_search = self.inspector.filtering_files();
             self.submit_inspector(req);
             return;
         }
-        if self.file_search || self.torrent_action(id) {
+        if self.torrent_action(id) {
             return;
         }
         if id == "confirm.toggleFiles" {
@@ -1639,30 +1661,7 @@ impl Desktop {
             return;
         }
         if id == "add" && self.online {
-            let mut add = crate::add::Add::default();
-            add.set_route_capabilities(&self.hello);
-            add.set_provider_configured(
-                self.supports("remote")
-                    && self.provider_configured.unwrap_or(self.client.is_some()),
-            );
-            if self.managed.remote() {
-                add.set_managed(self.managed.name());
-            }
-            add.reply(
-                "jobs.snapshot",
-                &json!({"jobs":self.jobs,"settings":self.settings}),
-            );
-            if let Some(link) = self.overlay.pasted_link() {
-                add.set_links(link);
-            } else if self.client.is_some()
-                && !self.managed.remote()
-                && let Some(text) = mdshared_ui::platform::clipboard_text()
-                && crate::add::clipboard_url(text.trim())
-            {
-                add.set_links(text.trim());
-            }
-            self.overlay.close();
-            self.add = Some(add);
+            self.open_add(None);
             return;
         }
         if let Some(index) = id.strip_prefix("quickQueue:") {
@@ -2946,7 +2945,15 @@ impl host::App for Desktop {
         if search_first && self.search_event(cx, &event) {
             return;
         }
-        if self.online && self.inspector_editable() && self.inspector.edit_event(cx, &event) {
+        let editing =
+            self.online && self.inspector_editable() && self.inspector.edit_event(cx, &event);
+        self.file_search =
+            self.online && self.inspector_editable() && self.inspector.filtering_files();
+        if self.file_search {
+            self.list_focus = false;
+            self.key_focus = "inspector.filter".into();
+        }
+        if editing {
             let req = self.inspector.take_request();
             self.submit_inspector(req);
             cx.request_redraw_all();
@@ -3214,24 +3221,6 @@ impl host::App for Desktop {
                 if let Some(name) = key.name.clone()
                     && self.focus_key(name, key.mods, key.repeat)
                 {
-                    cx.request_redraw_all();
-                    return;
-                }
-                if self.file_search {
-                    match key.name {
-                        Some(KeyName::Escape | KeyName::Enter) => self.file_search = false,
-                        Some(KeyName::Backspace) => {
-                            self.inspector.filter.pop();
-                        }
-                        _ => {
-                            if let Some(text) = key.text {
-                                self.inspector
-                                    .filter
-                                    .extend(text.chars().filter(|c| !c.is_control()));
-                            }
-                        }
-                    }
-                    self.inspector.scroll = 0.;
                     cx.request_redraw_all();
                     return;
                 }

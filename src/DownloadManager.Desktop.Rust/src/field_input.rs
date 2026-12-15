@@ -8,10 +8,19 @@ use mdshared_ui::{
 };
 use std::ops::{Deref, DerefMut};
 
-#[derive(Default)]
 pub(crate) struct FieldInput {
     inner: Input,
     bar: MenuBar,
+}
+
+impl Default for FieldInput {
+    fn default() -> Self {
+        // The toolkit omits these rows for fields without undo history.
+        Self {
+            inner: Input::new().undo_rows(true),
+            bar: MenuBar::default(),
+        }
+    }
 }
 
 impl Deref for FieldInput {
@@ -35,11 +44,6 @@ impl FieldInput {
 
     pub(crate) fn timer_name(mut self, name: &'static str) -> Self {
         self.inner = self.inner.timer_name(name);
-        self
-    }
-
-    pub(crate) fn undo_rows(mut self, on: bool) -> Self {
-        self.inner = self.inner.undo_rows(on);
         self
     }
 

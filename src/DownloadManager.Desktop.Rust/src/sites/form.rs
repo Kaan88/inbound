@@ -2,6 +2,10 @@ use super::*;
 use std::io::Read;
 
 impl Editor {
+    fn cancel_input(&mut self) -> bool {
+        self.input.cancel() | self.field.cancel_press() | self.field.field_mut().set_preedit(None)
+    }
+
     pub(super) fn new(key: &str, label: &str, value: &str) -> Self {
         let mut field = FramedField::new();
         field.set_escape_clears(false);
@@ -466,7 +470,48 @@ impl Sites {
             _ => {}
         }
     }
+    fn field_event<M: 'static>(&mut self, cx: &mut Cx<'_, M>, i: usize, event: &Event) -> bool {
+        let e = &mut self.fields[i];
+        let result = e
+            .input
+            .framed_event(cx, &mut e.field, e.bounds, i == self.focus, event);
+        if result == FieldOutcome::Focus && i != self.focus {
+            if let Some(old) = self.fields.get_mut(self.focus) {
+                old.cancel_input();
+            }
+            self.focus = i;
+        } else if result == FieldOutcome::Edited {
+            if e.key == "keyPassphrase" {
+                self.setup.remove_passphrase = false;
+            }
+            self.draft_changed();
+            self.notice.clear()
+        }
+        if result.taken() {
+            cx.request_redraw_all();
+        }
+        result.taken()
+    }
+
+    fn cancel_inactive_editors(&mut self, event: &Event) -> bool {
+        let reset = matches!(
+            event,
+            Event::Focus(false) | Event::PressLost { .. } | Event::Scale(_)
+        );
+        let active = self.visible && self.modal() && self.pending.is_none();
+        let mut redraw = false;
+        for (i, e) in self.fields.iter_mut().enumerate() {
+            if reset || !active || i != self.focus || e.bounds.w <= 0. {
+                redraw |= e.cancel_input();
+            }
+        }
+        redraw
+    }
+
     pub fn event<M: 'static>(&mut self, cx: &mut Cx<'_, M>, event: &Event) -> bool {
+        if self.cancel_inactive_editors(event) {
+            cx.request_redraw_all();
+        }
         if !self.visible {
             return false;
         }
@@ -476,6 +521,16 @@ impl Sites {
         ) || self.modal()
         {
             self.recycle.list_focus = false;
+        }
+        // A menu can extend over other fields and page controls. Even a wheel
+        // at its scroll limit belongs to the menu.
+        if self
+            .fields
+            .get(self.focus)
+            .is_some_and(|e| e.input.menu_open())
+        {
+            cx.set_ime_focus(self.caret);
+            return self.field_event(cx, self.focus, event) || matches!(event, Event::Wheel { .. });
         }
         if self.scroll_event(event)
             || self.home_event(cx, event)
@@ -576,6 +631,10 @@ impl Sites {
                 .collect();
             if !tabs.is_empty() {
                 let i = tabs.iter().position(|i| *i == self.focus).unwrap_or(0);
+                if let Some(old) = self.fields.get_mut(self.focus) {
+                    old.cancel_input();
+                }
+                cx.cancel_ime_composition();
                 self.focus = tabs[(i + if k.mods.shift { tabs.len() - 1 } else { 1 }) % tabs.len()];
                 cx.request_redraw_all();
                 return true;
@@ -584,25 +643,7 @@ impl Sites {
         cx.set_ime_focus(self.caret);
         for offset in 0..self.fields.len() {
             let i = (self.focus + offset) % self.fields.len();
-            let e = &mut self.fields[i];
-            if e.bounds.w <= 0. {
-                continue;
-            }
-            let result = e
-                .input
-                .framed_event(cx, &mut e.field, e.bounds, i == self.focus, event);
-            if result == FieldOutcome::Focus {
-                self.focus = i
-            }
-            if result == FieldOutcome::Edited {
-                if e.key == "keyPassphrase" {
-                    self.setup.remove_passphrase = false;
-                }
-                self.draft_changed();
-                self.notice.clear()
-            }
-            if result.taken() {
-                cx.request_redraw_all();
+            if self.fields[i].bounds.w > 0. && self.field_event(cx, i, event) {
                 return true;
             }
         }
@@ -611,13 +652,46 @@ impl Sites {
     pub fn timer<M: 'static>(&mut self, cx: &mut Cx<'_, M>, name: &str) {
         self.navigation_timer(cx, name);
         self.home_timer(cx, name);
-        for e in &mut self.fields {
-            if e.bounds.w > 0. {
-                e.field.on_timer(cx, &mut e.input, e.bounds, name);
-            }
+        if self.visible
+            && self.modal()
+            && self.pending.is_none()
+            && let Some(e) = self.fields.get_mut(self.focus)
+            && e.bounds.w > 0.
+        {
+            e.field.on_timer(cx, &mut e.input, e.bounds, name);
         }
         if self.poll_local() | self.poll_preview() | self.poll_drop() {
             cx.request_redraw_all()
         }
+    }
+}
+
+#[test]
+fn dialog_menu_expires_on_blur_or_page_change() {
+    let mut s = Sites::default();
+    s.visible = true;
+    s.single(Dialog::Form, "host", "Host", "example.org");
+    let mut gfx = mdshared_ui::gfx::Gfx::new();
+    for blur in [false, true] {
+        let e = &mut s.fields[0];
+        e.bounds = Rect::new(0., 0., 180., 30.);
+        let area = e.field.input_area(e.bounds, 1.);
+        e.input.secondary_press(
+            e.field.field_mut(),
+            &mut gfx,
+            area,
+            (10., 10.),
+            std::time::Instant::now(),
+        );
+        assert!(!s.cancel_inactive_editors(&Event::PointerLeave));
+        assert!(s.fields[0].input.menu_open());
+        if blur {
+            assert!(s.cancel_inactive_editors(&Event::Focus(false)));
+        } else {
+            s.fields[0].bounds = Rect::default();
+            assert!(s.cancel_inactive_editors(&Event::PointerLeave));
+        }
+        assert!(!s.fields[0].input.menu_open());
+        assert_eq!(s.value("host"), "example.org");
     }
 }

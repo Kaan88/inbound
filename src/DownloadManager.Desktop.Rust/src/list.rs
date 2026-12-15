@@ -1440,6 +1440,34 @@ fn grid_rule(p: &mut Painter<'_>, r: Rect, color: mdshared_ui::gfx::Rgb) {
     }
 }
 
+// Painter snaps rounded rectangles to whole pixels. Keep the solid centre
+// inside the track and blend the fractional scanlines along its flat edges.
+fn progress_layer(p: &mut Painter<'_>, bar: Rect, color: mdshared_ui::gfx::Rgb, fill: bool) {
+    let scale = p.scale;
+    let top = bar.y * scale;
+    let bottom = bar.bottom() * scale;
+    let solid = Rect {
+        y: top.ceil() / scale,
+        h: (bottom.floor() - top.ceil()) / scale,
+        ..bar
+    };
+    p.rbox(solid, 2.5, color);
+    for (y, coverage) in [
+        (top.floor(), top.ceil() - top),
+        (bottom.floor(), bottom - bottom.floor()),
+    ] {
+        if coverage > 0. && bar.w > 5. {
+            // The coloured child is also clipped by its rounded parent.
+            let alpha = if fill { coverage * coverage } else { coverage };
+            p.fill_a(
+                Rect::new(bar.x + 2.5, y / scale, bar.w - 5., 1. / scale),
+                color,
+                alpha,
+            );
+        }
+    }
+}
+
 fn button_hit(view: Rect, button: Rect, hit: &mut dyn FnMut(Rect, &str), target: &str) {
     let x = button.x.max(view.x);
     let y = button.y.max(view.y);
@@ -1690,16 +1718,18 @@ pub fn draw(
                 if key == "icon" {
                     let cy = r.cy();
                     if contrast.is_none() {
-                        let (glyph, tint) = if is_side {
-                            ("☁", accent)
+                        // Emoji fallback has different bearings from UI symbols.
+                        let (glyph, tint, dx, dy) = if is_side {
+                            ("☁", accent, 0., 0.)
                         } else if is_package {
-                            ("📦", ink)
+                            ("📦", ink, 1., 1.)
                         } else if tor {
-                            ("⇄", purple)
+                            ("⇄", purple, 0., 0.)
                         } else {
-                            ("📄", ink)
+                            ("📄", ink, if selected { 2. } else { 1. }, 1.)
                         };
-                        p.text_center(Face::Ui, size, Rect { y, h: ROW, ..*cell }, glyph, tint);
+                        let icon = Rect::new(cell.x + dx, y + dy, cell.w, ROW);
+                        p.text_center(Face::Ui, size, icon, glyph, tint);
                     } else if is_side {
                         p.rbox(Rect::new(cell.cx() - 5.5, cy - 1.5, 11., 5.), 2.5, accent);
                         p.rbox(Rect::new(cell.cx() - 3.5, cy - 4., 7., 7.), 3.5, accent);
@@ -1818,12 +1848,12 @@ pub fn draw(
                         };
                         if f > 0. && (f < 1. || row.seeding()) {
                             let bar = Rect::new(
-                                left.round(),
+                                left,
                                 y + if action.is_some() { 24. } else { 22. },
                                 width,
-                                (5. * p.scale).floor().max(1.) / p.scale,
+                                5.,
                             );
-                            p.rbox(bar, 2.5, line);
+                            progress_layer(p, bar, line, false);
                             let fill = if row.seeding() {
                                 done
                             } else if tor {
@@ -1832,10 +1862,10 @@ pub fn draw(
                                 accent
                             };
                             let progress = p.clip(Rect {
-                                w: (width * f as f32).round().max(1.),
+                                w: (width * f as f32).max(1. / p.scale),
                                 ..bar
                             });
-                            p.rbox(bar, 2.5, fill);
+                            progress_layer(p, bar, fill, true);
                             p.restore(progress);
                             button_cy -= 3.5;
                             cy = line_center(p, Face::Ui, size, button_cy + 5.);
@@ -1884,15 +1914,25 @@ pub fn draw(
                 if let Some((action, title)) = action
                     && (key == "status" || key == "ext" && action == "password" && width >= 33.)
                 {
-                    let icon_only = key == "ext" || p.measure(Face::Ui, 11., title) + 22. > width;
+                    // The mockup uses 11px Arial for buttons, with 7px padding
+                    // and a 1px border on either side. Allow for wider UI fonts.
+                    let reference_width: f32 = match action {
+                        "refreshUrl" => 79.578125,
+                        "password" => 92.4375,
+                        "extract" => 50.234375,
+                        _ => 0.,
+                    };
+                    let measured = p.measure(Face::Ui, 11., title) + 16.;
+                    let icon_only = key == "ext" || measured + 6. > width;
                     let w = if icon_only {
                         27.
                     } else {
-                        p.measure(Face::Ui, 11., title) + 16.
+                        measured.max(reference_width).min(width - 6.)
                     };
                     width = (width - w - 6.).max(0.);
                     let x = left + p.measure(Face::Ui, size, &label).min(width) + 6.;
-                    cy = line_center(p, Face::Ui, size, button_cy + 4.5);
+                    let baseline = if button_cy < r.cy() { 4. } else { 4.5 };
+                    cy = line_center(p, Face::Ui, size, button_cy + baseline);
                     let button = Rect::new(x, button_cy - 10., w, 20.);
                     p.frame(button, 4., color(0x292929, 0xffffff), line);
                     if icon_only {

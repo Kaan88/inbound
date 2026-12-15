@@ -660,16 +660,30 @@ impl Properties {
         if self.focus == id {
             return;
         }
-        cx.cancel_ime_composition();
-        self.description.set_preedit(None);
-        self.description.cancel();
-        self.description_menu_bar.clear();
-        self.field.field_mut().set_preedit(None);
-        self.field.cancel_press();
-        self.input.cancel();
+        if matches!(self.focus.as_str(), DESC | FIELD) {
+            cx.cancel_ime_composition();
+        }
+        self.change_focus(id);
+        cx.request_redraw_all();
+    }
+
+    fn change_focus(&mut self, id: String) {
+        // The incoming editor already started its drag or opened its menu before requesting focus.
+        match self.focus.as_str() {
+            DESC => {
+                self.description.set_preedit(None);
+                self.description.cancel();
+                self.description_menu_bar.clear();
+            }
+            FIELD => {
+                self.field.field_mut().set_preedit(None);
+                self.field.cancel_press();
+                self.input.cancel();
+            }
+            _ => {}
+        }
         self.focus = id;
         self.caret = None;
-        cx.request_redraw_all();
     }
 
     fn scroll_event(&mut self, event: &Event) -> bool {
@@ -1711,6 +1725,37 @@ impl Properties {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn first_editor_gesture_survives_focus_until_blur() {
+        let mut d = Properties::default();
+        d.open("properties", &json!({"id":"a"}), &json!({}));
+        assert_eq!(d.focus, CANCEL);
+        let mut gfx = mdshared_ui::gfx::Gfx::new();
+        let rect = Rect::new(0., 0., 240., 36.);
+        let at = (16., 16.);
+        let area = Area::new(rect, Face::Ui, 12., 1.);
+        assert!(d.description.secondary_press(&mut gfx, area, at) == Outcome::Focus);
+        d.change_focus(DESC.into());
+        assert!(d.description.menu_open());
+        d.change_focus(CANCEL.into());
+        assert!(!d.description.menu_open());
+
+        let area = d.field.input_area(rect, 1.);
+        let result = d.input.press(
+            d.field.field_mut(),
+            &mut gfx,
+            area,
+            at,
+            Default::default(),
+            std::time::Instant::now(),
+        );
+        assert!(result == FieldOutcome::Focus);
+        d.change_focus(FIELD.into());
+        assert!(d.input.is_dragging());
+        d.change_focus(DESC.into());
+        assert!(!d.input.is_dragging());
+    }
 
     #[test]
     fn outer_track_pages_and_consumes_release_over_content() {

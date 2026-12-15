@@ -32,7 +32,8 @@ try
     FakeTorrentEngine? worker = null;
     FakeTorrentEngine CreateWorker()
     {
-        var next = new FakeTorrentEngine();
+        // Installed Files-tab QA needs both matching and nonmatching rows.
+        var next = new FakeTorrentEngine { FilesPerTorrent = installed ? 4 : 1 };
         Volatile.Write(ref worker, next);
         return next;
     }

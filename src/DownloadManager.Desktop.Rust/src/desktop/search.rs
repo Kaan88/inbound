@@ -21,9 +21,7 @@ impl Default for Search {
         field.set_undo(true);
         Self {
             field,
-            input: FieldInput::new()
-                .undo_rows(true)
-                .timer_name("inbound.search.input"),
+            input: FieldInput::new().timer_name("inbound.search.input"),
             area: None,
             caret: None,
         }

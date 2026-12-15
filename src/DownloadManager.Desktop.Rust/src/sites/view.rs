@@ -1752,6 +1752,22 @@ impl Ui<'_, '_> {
         let remote_copy = has(&s.hello, "sitesRemoteCopy");
         let picker = wide && s.two && remote_copy;
         let mut tools = vec![("path", "Go to…", false), ("stars", "Starred", false)];
+        let clipboard = [
+            ("copyAddress", "Copy address"),
+            ("copyPath", "Copy path"),
+            ("pasteAddress", "Paste address…"),
+        ];
+        if !wide {
+            for (id, label) in clipboard
+                .into_iter()
+                .chain([("localCopyPath", "Copy PC path")])
+            {
+                // A drag must not reflow the toolbar above the pressed row.
+                if id != "localCopyPath" || (s.two && s.local_allowed() && !second) {
+                    tools.push((if s.can_address_action(id) { id } else { "" }, label, false));
+                }
+            }
+        }
         if s.can_preview() {
             tools.push(("preview", "Preview", false));
         }
@@ -1971,6 +1987,17 @@ impl Ui<'_, '_> {
                 );
                 self.hit(select, "second");
             }
+            if wide
+                && s.can_address_action("localCopyPath")
+                && l.contains(self.pointer.0, self.pointer.1)
+            {
+                self.btn(
+                    r(l.x + 162., l.bottom() - 30., 86., 24.),
+                    "localCopyPath",
+                    "Copy path",
+                    false,
+                );
+            }
             if second && s.can_copy_left_path() {
                 let x = l.x + 6.;
                 self.btn(
@@ -2148,7 +2175,23 @@ impl Ui<'_, '_> {
                 let x = rr.x + 16. + self.p.measure(Face::Semibold, 13., &title).min(width);
                 self.badge(r(x, y + 5., kind_w, 34.), &kind);
             }
-            if s.site["encrypted"] == false
+            if r(rr.x, rr.bottom() - 35., rr.w, 35.).contains(self.pointer.0, self.pointer.1)
+                && clipboard.iter().any(|(id, _)| s.can_address_action(id))
+            {
+                let mut x = rr.x + 161.;
+                if s.site["encrypted"] == false {
+                    self.p
+                        .fill(r(rr.x + 5., rr.bottom() - 31., 155., 26.), pal.pane);
+                    self.label(r(rr.x + 6., rr.bottom() - 30., 150., 25.), &link, pal.warn);
+                }
+                for (id, label) in clipboard {
+                    if s.can_address_action(id) {
+                        let w = self.p.measure(Face::Ui, 12., label).ceil() + 21.;
+                        self.btn(r(x, rr.bottom() - 30., w, 24.), id, label, false);
+                        x += w + 5.;
+                    }
+                }
+            } else if s.site["encrypted"] == false
                 || self.host.is_some()
                 || !s.two
                 || rr.contains(self.pointer.0, self.pointer.1)

@@ -26,6 +26,9 @@ Scrollbars and button feedback: What's New installed checks passed; other
 application bars covered by focused tests. The desktop routes pointer input
 to scrolling toolkit context menus; automated capture and release tests pass.
 The main menu and palette also passed installed overflow checks at 1280×720.
+Editor parity partial: installed two-link prefill, destination Undo/Redo
+and torrent filter checks passed. Remote files copy and reviewed address
+paste have automated coverage; installed clipboard checks remain open.
 F0.2 passed focused 150% Mica; process CPU below WinUI in the
 [synthetic comparison](tools/DesktopParity/WinUiBenchmark/README.md),
 UI-thread CPU above. VM frame sampling only; physical tearing and OS wakes open.

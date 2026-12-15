@@ -1263,7 +1263,82 @@ impl Provider {
             .is_some_and(|row| self.tree_bar.event(event, &mut row.tree.scroll));
         table || tree
     }
+    fn editor_enabled(&self, i: usize) -> bool {
+        if self.columns || self.fields[i].area.is_none() {
+            return false;
+        }
+        if let Some(w) = &self.waiting {
+            return i == PASSWORD && w.mode == "password" && self.pending.is_empty();
+        }
+        self.visible()
+            && i != PASSWORD
+            && self.menu.is_none()
+            && self.confirm.is_none()
+            && !self.folder_menu
+            && !matches!(
+                self.pending,
+                "remote.add" | "remote.select" | "remote.deleteRemote" | "host.pickFolder"
+            )
+            && self.hosters == (i == SEARCH)
+            && (i != DEST || self.locked().is_none())
+    }
+
+    fn editor_event<M: 'static>(&mut self, cx: &mut Cx<'_, M>, i: usize, event: &Event) -> bool {
+        let e = &mut self.fields[i];
+        let Some(area) = e.area else { return false };
+        let outcome = e.input.on_event(
+            cx,
+            &mut e.field,
+            area,
+            i == PASSWORD || self.focus == Some(i),
+            event,
+        );
+        if outcome == FieldOutcome::Focus {
+            self.focus = Some(i)
+        }
+        if outcome == FieldOutcome::Edited {
+            match i {
+                QUERY => {
+                    self.pages[self.tab].scroll = 0.;
+                    self.reconcile()
+                }
+                DEST => {
+                    self.destination_dirty = true;
+                    self.space = None;
+                    self.need_space = true
+                }
+                SEARCH => self.hosts_scroll = 0.,
+                _ => {}
+            }
+        }
+        outcome.taken()
+    }
+
+    fn cancel_inactive_editors(&mut self, event: &Event) -> bool {
+        let reset = matches!(
+            event,
+            Event::Focus(false) | Event::PressLost { .. } | Event::Scale(_)
+        );
+        let mut redraw = false;
+        for i in 0..self.fields.len() {
+            if reset || self.focus != Some(i) || !self.editor_enabled(i) {
+                let e = &mut self.fields[i];
+                redraw |= e.input.cancel() | e.field.set_preedit(None);
+            }
+        }
+        redraw
+    }
+
     pub fn input<M: 'static>(&mut self, cx: &mut Cx<'_, M>, event: &Event) -> bool {
+        if self.cancel_inactive_editors(event) {
+            cx.request_redraw_all();
+        }
+        if let Some(i) = self.focus
+            && self.fields[i].input.menu_open()
+        {
+            // The shell scrolls the page on any unhandled wheel.
+            return self.editor_event(cx, i, event) || matches!(event, Event::Wheel { .. });
+        }
         if self.scroll_input(event) || self.header_input(event) {
             cx.request_redraw_all();
             return true;
@@ -1275,16 +1350,8 @@ impl Provider {
             cx.request_redraw_all();
             return true;
         }
-        if let Some(w) = &self.waiting {
-            if w.mode != "password" || !self.pending.is_empty() {
-                return false;
-            }
-            let e = &mut self.fields[PASSWORD];
-            let Some(area) = e.area else { return false };
-            return e
-                .input
-                .on_event(cx, &mut e.field, area, true, event)
-                .taken();
+        if self.waiting.is_some() {
+            return self.editor_enabled(PASSWORD) && self.editor_event(cx, PASSWORD, event);
         }
         if let Event::Press { x, y, button, .. } = event {
             if self.menu.is_some() && !self.menu_rect.is_some_and(|r| r.contains(*x, *y)) {
@@ -1306,49 +1373,9 @@ impl Provider {
                 return true;
             }
         }
-        if self.menu.is_some() {
-            return false;
-        }
-        if self.confirm.is_some()
-            || self.folder_menu
-            || matches!(
-                self.pending,
-                "remote.add" | "remote.select" | "remote.deleteRemote" | "host.pickFolder"
-            )
-        {
-            return false;
-        }
-        for i in [QUERY, DEST, SEARCH] {
-            if self.hosters != (i == SEARCH) || (i == DEST && self.locked().is_some()) {
-                continue;
-            }
-            let e = &mut self.fields[i];
-            let Some(area) = e.area else { continue };
-            let outcome = e
-                .input
-                .on_event(cx, &mut e.field, area, self.focus == Some(i), event);
-            if outcome == FieldOutcome::Focus {
-                self.focus = Some(i)
-            }
-            if outcome == FieldOutcome::Edited {
-                match i {
-                    QUERY => {
-                        self.pages[self.tab].scroll = 0.;
-                        self.reconcile()
-                    }
-                    DEST => {
-                        self.destination_dirty = true;
-                        self.space = None;
-                        self.need_space = true
-                    }
-                    _ => self.hosts_scroll = 0.,
-                }
-            }
-            if outcome.taken() {
-                return true;
-            }
-        }
-        false
+        [QUERY, DEST, SEARCH]
+            .into_iter()
+            .any(|i| self.editor_enabled(i) && self.editor_event(cx, i, event))
     }
 }
 
@@ -1363,6 +1390,31 @@ mod header_tests {
             header: Some(Rect::new(0., 0., width, 29.)),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn only_the_active_provider_editor_keeps_its_menu_until_blur() {
+        let mut p = page(900.);
+        p.focus = Some(DEST);
+        let mut gfx = mdshared_ui::gfx::Gfx::new();
+        let area = mdshared_ui::controls::field::FramedField::new()
+            .input_area(Rect::new(0., 0., 180., 30.), 1.);
+        for i in [QUERY, DEST] {
+            let e = &mut p.fields[i];
+            e.area = Some(area);
+            e.input.secondary_press(
+                &mut e.field,
+                &mut gfx,
+                area,
+                (10., 10.),
+                std::time::Instant::now(),
+            );
+        }
+        assert!(p.cancel_inactive_editors(&Event::PointerLeave));
+        assert!(!p.fields[QUERY].input.menu_open());
+        assert!(p.fields[DEST].input.menu_open());
+        assert!(p.cancel_inactive_editors(&Event::Focus(false)));
+        assert!(!p.fields[DEST].input.menu_open());
     }
 
     #[test]

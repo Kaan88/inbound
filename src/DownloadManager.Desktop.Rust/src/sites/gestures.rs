@@ -6,6 +6,7 @@ use mdshared_ui::host::Button;
 #[derive(Default)]
 pub(super) struct Gestures {
     left: bool,
+    list_focus: bool,
     anchors: [Option<Anchor>; 2],
     drawn: Option<[Grid; 2]>,
     press: Option<Press>,
@@ -77,6 +78,13 @@ impl Sites {
 
     pub(super) fn focus_grid(&mut self, left: bool) {
         self.gestures.left = left;
+        self.gestures.list_focus = true;
+    }
+
+    pub(super) fn reset_grid_focus(&mut self) {
+        self.gestures.left = false;
+        self.gestures.list_focus = false;
+        self.gestures.press = None;
     }
 
     fn grid_pane(&self, left: bool) -> &Pane {
@@ -283,7 +291,19 @@ impl Sites {
     }
 
     pub(super) fn pane_event<M: 'static>(&mut self, cx: &mut Cx<'_, M>, event: &Event) -> bool {
+        if self.modal()
+            || matches!(
+                event,
+                Event::Press { .. } | Event::PressLost { .. } | Event::Focus(false)
+            )
+            || matches!(event, Event::Key(k) if k.name == Some(KeyName::Tab))
+        {
+            self.gestures.list_focus = false;
+        }
         if self.navigation_event(cx, event) {
+            if matches!(event, Event::Key(_) | Event::Text(_)) {
+                self.gestures.list_focus = false;
+            }
             if matches!(
                 event,
                 Event::Press { .. }
@@ -295,8 +315,33 @@ impl Sites {
             }
             return true;
         }
+        if let Some(id) = self.copy_shortcut(event) {
+            self.address_action(id);
+            return true;
+        }
         let mods = cx.mods();
         self.gesture_event(event, mods.ctrl, mods.shift)
+    }
+
+    fn copy_shortcut(&self, event: &Event) -> Option<&'static str> {
+        let Event::Key(key) = event else { return None };
+        if !self.gestures.list_focus
+            || self.caret.is_some()
+            || !self.fields.is_empty()
+            || key.repeat
+            || !key.mods.ctrl
+            || !key.mods.shift
+            || key.mods.alt
+            || key.name != Some(KeyName::Char('c'))
+        {
+            return None;
+        }
+        let id = if self.gestures.left {
+            "localCopyPath"
+        } else {
+            "copyAddress"
+        };
+        self.can_address_action(id).then_some(id)
     }
 
     fn gesture_event(&mut self, event: &Event, ctrl: bool, shift: bool) -> bool {
@@ -342,6 +387,50 @@ impl Sites {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn copy_shortcut_needs_a_focused_live_list_and_never_falls_back() {
+        let mut s = setup(false);
+        s.site["kind"] = json!("sftp");
+        let mut key = mdshared_ui::host::KeyPress {
+            name: Some(KeyName::Char('c')),
+            mods: Default::default(),
+            text: None,
+            repeat: false,
+        };
+        key.mods.ctrl = true;
+        key.mods.shift = true;
+        let event = Event::Key(key);
+        assert_eq!(s.copy_shortcut(&event), None);
+        s.focus_grid(false);
+        assert_eq!(s.copy_shortcut(&event), Some("copyAddress"));
+        s.focus_grid(true);
+        assert_eq!(s.copy_shortcut(&event), None); // managed Host folder
+        s.hello = json!({"hostKind":"windows","capabilities":["sites","folderPicker"]});
+        s.local.path = if cfg!(windows) { r"C:\Files" } else { "/Files" }.into();
+        assert_eq!(s.copy_shortcut(&event), Some("localCopyPath"));
+        let mut replaced = setup(true);
+        replaced.site["kind"] = json!("sftp");
+        replaced.focus_grid(true);
+        replaced.update_second(&[]);
+        assert!(!replaced.has_second());
+        assert!(replaced.can_address_action("copyAddress"));
+        assert_eq!(replaced.copy_shortcut(&event), None);
+        s.two = false;
+        assert_eq!(s.copy_shortcut(&event), None);
+        s.focus_grid(false);
+        s.dialog = Dialog::Info;
+        assert_eq!(s.copy_shortcut(&event), None);
+        s.dialog = Dialog::None;
+        s.pending = Some(("sites.browse".into(), Value::Null));
+        assert_eq!(s.copy_shortcut(&event), None);
+        s.pending = None;
+        let Event::Key(mut key) = event else {
+            unreachable!()
+        };
+        key.mods.shift = false;
+        assert_eq!(s.copy_shortcut(&Event::Key(key)), None);
+    }
 
     fn setup(second: bool) -> Sites {
         let mut s = Sites {

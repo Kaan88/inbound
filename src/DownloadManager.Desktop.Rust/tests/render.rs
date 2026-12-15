@@ -862,10 +862,23 @@ fn torrent_tabs_render_their_own_replies() {
         bodies[0] == canvas.inspector_body(),
         "returning to Files changed its contents"
     );
+    let mut nested = torrent_files();
+    let mut previous = None;
+    for leaf in ["file-0.bin", "file-3.bin"] {
+        nested["files"][0]["path"] = json!(format!("{}\\{leaf}", "abcdef".repeat(12)));
+        ui.broadcast("torrent.filesResult", nested.clone());
+        canvas.draw(&mut ui);
+        let body = canvas.inspector_body();
+        assert!(
+            previous.as_ref() != Some(&body),
+            "long folder hid the filename"
+        );
+        previous = Some(body);
+    }
     ui.broadcast("torrent.filesResult", json!({"ok":true,"files":[]}));
     canvas.draw(&mut ui);
     assert!(
-        bodies[0] != canvas.inspector_body(),
+        previous.unwrap() != canvas.inspector_body(),
         "an empty reply left stale files visible"
     );
 }

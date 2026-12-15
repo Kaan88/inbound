@@ -274,6 +274,10 @@ impl Sites {
             .is_some_and(|e| e.input.menu_open())
     }
 
+    pub(in crate::sites) fn address_bar_busy(&self) -> bool {
+        self.nav.focused || self.filter_menu_open()
+    }
+
     pub(in crate::sites) fn navigation_event<M: 'static>(
         &mut self,
         cx: &mut Cx<'_, M>,
@@ -456,6 +460,9 @@ impl Sites {
     }
 
     pub(in crate::sites) fn navigation_action(&mut self, id: &str) -> bool {
+        if self.address_action(id) {
+            return true;
+        }
         if id == "retryTick" {
             self.retry_tick(Instant::now());
             return true;
