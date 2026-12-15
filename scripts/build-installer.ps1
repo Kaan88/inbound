@@ -5,7 +5,9 @@ param(
     # A Setup without the Firefox add-on, for local test builds. A release Setup carries it (EXT.S4).
     [switch]$NoFirefoxXpi,
     # The native torrent worker, passed on to publish.ps1 (default: artifacts\torrent-worker\win-x64\inbound-torrent.exe).
-    [string]$TorrentWorker
+    [string]$TorrentWorker,
+    # Local preview only. Setup still uses the production AppId and install directory.
+    [switch]$RustDesktop
 )
 
 # Builds artifacts\installer\InboundSetup-<Version>.exe: a per-user Inno Setup installer
@@ -30,8 +32,11 @@ if ($Version -cne $sourceVersion) {
     throw "Installer version $Version must match the project version $sourceVersion in Directory.Build.props."
 }
 
-$appOut = Join-Path $root "artifacts\installer-app"
 $artifactsRoot = [IO.Path]::GetFullPath((Join-Path $root "artifacts")).TrimEnd([IO.Path]::DirectorySeparatorChar, [IO.Path]::AltDirectorySeparatorChar)
+$sourceRoot = if ($RustDesktop) { Join-Path $artifactsRoot "rust-preview" } else { $artifactsRoot }
+$appOut = Join-Path $sourceRoot "installer-app"
+$setupName = if ($RustDesktop) { "InboundSetup-RustPreview-$Version" } else { "InboundSetup-$Version" }
+$setup = Join-Path $sourceRoot "installer\$setupName.exe"
 $artifactsPrefix = $artifactsRoot + [IO.Path]::DirectorySeparatorChar
 foreach ($target in @($appOut)) {
     $canonicalTarget = [IO.Path]::GetFullPath($target).TrimEnd([IO.Path]::DirectorySeparatorChar, [IO.Path]::AltDirectorySeparatorChar)
@@ -56,6 +61,10 @@ function Assert-NoReparsePointInPath([string]$path) {
 }
 Assert-NoReparsePointInPath $artifactsRoot
 Assert-NoReparsePointInPath $appOut
+if ($RustDesktop) {
+    Assert-NoReparsePointInPath $setup
+    if (Test-Path -LiteralPath $setup) { throw "Refusing to overwrite existing preview: $setup" }
+}
 
 if (-not $Iscc) {
     $Iscc = @(
@@ -68,12 +77,14 @@ if (-not $Iscc) {
 if (-not $Iscc) { throw "Inno Setup (ISCC.exe) not found; pass -Iscc <path>." }
 
 $workerArgs = @{}
+if ($RustDesktop) { $workerArgs.RustDesktop = $true }
 if ($TorrentWorker) { $workerArgs.TorrentWorker = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($TorrentWorker) }
 & (Join-Path $PSScriptRoot "publish.ps1") -Configuration Release -Output ([IO.Path]::GetFullPath($appOut)) -SelfContained @workerArgs
 if ($LASTEXITCODE -ne 0) { throw "Publish failed." }
 
 # EXT.S4: the signed Firefox add-on (scripts\sign-extension-firefox.ps1) for the extension version being built.
-$isccArgs = @("/DAppVersion=$Version", "/DSourceRoot=$(Join-Path $root 'artifacts')")
+$isccArgs = @("/DAppVersion=$Version", "/DSourceRoot=$sourceRoot")
+if ($RustDesktop) { $isccArgs += "/F$setupName" }
 if (-not $NoFirefoxXpi) {
     $extensionVersion = ([IO.File]::ReadAllText((Join-Path $root "extensions\chrome\package.json")) | ConvertFrom-Json).version
     $xpi = Join-Path $root "artifacts\firefox-addon\inbound-bridge-$extensionVersion-firefox.xpi"
@@ -90,7 +101,6 @@ if (-not $NoFirefoxXpi) {
 & $Iscc @isccArgs (Join-Path $root "installer\DownloadManager.iss")
 if ($LASTEXITCODE -ne 0) { throw "Inno Setup compile failed." }
 
-$setup = Join-Path $root "artifacts\installer\InboundSetup-$Version.exe"
 # The repository root carries an explicit Low mandatory label (agent sandbox), which files built here
 # inherit. Windows starts a Low-labelled exe at Low integrity, and Inno Setup then cannot create its
 # %TEMP%\is-*.tmp folder ("Error 5: Access is denied") unless run as admin. Give the setup an explicit

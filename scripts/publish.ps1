@@ -287,6 +287,9 @@ Copy-Item -LiteralPath $TorrentWorker (Join-Path $Output "inbound-torrent.exe") 
 
 # SITES.9: what others made that ships here, next to the programs (Help > About links it).
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot "..\THIRD-PARTY-NOTICES.md") (Join-Path $Output "THIRD-PARTY-NOTICES.md") -Force
+if ($RustDesktop) {
+    & (Join-Path $PSScriptRoot "rust-desktop-notices.ps1") -Output $Output
+}
 
 $required = @(
     "THIRD-PARTY-NOTICES.md",
@@ -303,7 +306,7 @@ $required = @(
     "tools\7-Zip\7z.dll",
     "tools\7-Zip\License.txt"
 )
-if ($RustDesktop) { $required += "vcruntime140.dll" }
+if ($RustDesktop) { $required += @("vcruntime140.dll", "RUST-DESKTOP-NOTICES.md") }
 else { $required += "DownloadManager.Desktop.WinUI.pri" }
 foreach ($file in $required) {
     if (-not (Test-Path (Join-Path $Output $file))) {

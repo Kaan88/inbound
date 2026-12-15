@@ -29,8 +29,11 @@ is mean absolute channel error; the thresholds count pixels by maximum
 channel error. The Rust render fixtures are synthetic. The five server
 captures exercise the native component over the shell without a paired
 transport. Comparing all frames measures visual differences only. The C# contract
-test runs `HostPipeServer` and Runtime with private temporary state, no
-transfers, and a transport restart. It does not run the installed Host.
+test runs `HostPipeServer`, Runtime and the HTTP engine with private
+temporary state. After a transport restart it downloads a fixed 256 KiB
+payload from the loopback test server, checks SHA-256, verifies a stale
+removal is refused and removes the reviewed file. It does not run the
+installed Host.
 
 For a framework-dependent parity build, run
 `./scripts/publish.ps1 -RustDesktop -TorrentWorker <path-to-inbound-torrent.exe>`.
@@ -39,6 +42,15 @@ It stages `artifacts/rust-preview/app` separately from release packaging.
 Cargo binary under the existing Host/shortcut/association filename; this
 mode skips XAML and `.pri` generation. Staging does not isolate user state
 when launching the app. Use the test harnesses below for verification.
+
+For isolated self-contained staging, supply the same worker to
+`scripts/build-installer.ps1 -RustDesktop -NoFirefoxXpi` or
+`scripts/package.ps1 -RustDesktop`. Run them sequentially (shared build
+outputs). They emit local artifacts in `artifacts/rust-preview/installer`
+and `artifacts/rust-preview/package` and refuse an existing preview.
+The Rust publish also generates `RUST-DESKTOP-NOTICES.md` from the locked
+Windows dependency tree. Setup and the zip use the normal installation
+identity and paths: test installation only in a disposable VM.
 
 From `src/DownloadManager.Desktop.Rust`, use the release tests for Phase 0:
 

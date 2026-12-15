@@ -2,24 +2,46 @@
 param(
     [string]$Version = "0.9.3",
     # The native torrent worker, passed on to publish.ps1 (default: artifacts\torrent-worker\win-x64\inbound-torrent.exe).
-    [string]$TorrentWorker
+    [string]$TorrentWorker,
+    # Local preview only; keep both the publish tree and zip out of release paths.
+    [switch]$RustDesktop
 )
 
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
-$packageRoot = Join-Path $root "artifacts\package\Inbound-$Version-windows-x64"
-$packageFile = Join-Path $root "artifacts\package\Inbound-$Version-windows-x64.zip"
+$workerArgs = @{}
+if ($RustDesktop) {
+    if ($Version -notmatch '\A\d+(?:\.\d+){2,3}\z') { throw "Invalid Rust preview version." }
+    $props = [xml](Get-Content -LiteralPath (Join-Path $root "Directory.Build.props") -Raw)
+    $versions = $props.SelectNodes('/Project/PropertyGroup/Version')
+    if ($versions.Count -ne 1 -or $Version -cne $versions[0].InnerText.Trim()) {
+        throw "Rust preview version must match Directory.Build.props."
+    }
+    $preview = Join-Path $root "artifacts\rust-preview\package"
+    $packageRoot = Join-Path $preview "Inbound-RustPreview-$Version-windows-x64"
+    # publish.ps1 validates all ancestors (including package) before writing.
+    # Keep its sibling extension directory outside the archive.
+    $appOut = Join-Path $preview "publish\app"
+    $workerArgs.Output = $appOut
+    $workerArgs.RustDesktop = $true
+    foreach ($target in @($packageRoot, "$packageRoot.zip")) {
+        if (Test-Path -LiteralPath $target) { throw "Refusing to overwrite existing preview: $target" }
+    }
+} else {
+    $packageRoot = Join-Path $root "artifacts\package\Inbound-$Version-windows-x64"
+    $appOut = Join-Path $root "artifacts\app"
+    & (Join-Path $PSScriptRoot "build.ps1") -Configuration Release
+}
+$packageFile = "$packageRoot.zip"
 
-& (Join-Path $PSScriptRoot "build.ps1") -Configuration Release
 # Self-contained like Setup: an update replaces the whole app folder, so it must not start
 # depending on a .NET or Windows App SDK runtime that Setup never asked the PC to have.
-$workerArgs = @{}
 if ($TorrentWorker) { $workerArgs.TorrentWorker = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($TorrentWorker) }
 & (Join-Path $PSScriptRoot "publish.ps1") -Configuration Release -SelfContained @workerArgs
 
-if (Test-Path $packageRoot) { Remove-Item $packageRoot -Recurse -Force }
-New-Item -ItemType Directory -Path $packageRoot -Force | Out-Null
-Copy-Item (Join-Path $root "artifacts\app") (Join-Path $packageRoot "app") -Recurse -Force
+if (-not $RustDesktop -and (Test-Path $packageRoot)) { Remove-Item $packageRoot -Recurse -Force }
+New-Item -ItemType Directory -Path $packageRoot -Force:(!$RustDesktop) | Out-Null
+Copy-Item $appOut (Join-Path $packageRoot "app") -Recurse -Force
 $installText = Get-Content (Join-Path $PSScriptRoot "install.ps1") -Raw
 $installText = $installText.Replace('[string]$Version = "0.9.1"', "[string]`$Version = `"$Version`"")
 Set-Content -Path (Join-Path $packageRoot "install.ps1") -Value $installText -Encoding UTF8
@@ -47,6 +69,6 @@ foreach ($doc in $packagedDocs) {
     Copy-Item -LiteralPath $docPath (Join-Path $packageRoot "docs")
 }
 
-if (Test-Path $packageFile) { Remove-Item $packageFile -Force }
+if (-not $RustDesktop -and (Test-Path $packageFile)) { Remove-Item $packageFile -Force }
 Compress-Archive -Path (Join-Path $packageRoot "*") -DestinationPath $packageFile -CompressionLevel Optimal
 Write-Host "Package: $packageFile"

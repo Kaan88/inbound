@@ -20,6 +20,48 @@ stuck remote preview: immutable raw state now preserves request identity
 and the test reads the returned text. Extension worker: 406 tests passed,
 typecheck and Chrome/Firefox builds passed; store links not opened live.
 
+### Alternative B workflow audit and installed preview, 2026-12-15
+
+`e5421f05` and `3543221c`: reviewed provider removal, torrent source
+identity, remote revision and listing guards; container package grouping
+without sharing archive passwords; Smart Add tree and per-row routing;
+managed completion, torrent watches, linked archives, server-first Options
+saves, Scheduler close protection, passive updates, account and extension
+status, Remote files navigation, gestures, trust and incomplete conflicts.
+See the [acceptance matrix](docs/plans/mdshared-port-antigravity/parity-gaps.md).
+
+- `cargo test --locked --lib --tests`: 562 library, 1 Runtime pipe,
+  3 synthetic pipe and 51 render tests passed (617 total). The Runtime
+  fixture reconnects, downloads 262,144 bytes, checks the digest and
+  exercises stale refusal followed by valid file removal.
+- Host integration: 83/84 in the rclone/remote/source run. The one
+  outdated test submitted no site and asserted an unsupported-backend
+  error. Replaced it with an actual loopback WebDAV site and valid listing
+  under production settings. Targeted rerun including that case, S3 and
+  other guard tests: 19/19. Separate container/guard selection 17/17;
+  filters overlap. The entire 84-case set was not rerun.
+- Re-rendered all 92 states at each scale, then reran the four provider
+  renders after dismissing the synthetic no-transport notice. Final
+  `compare.py --all` (>30 channel difference) median/worst:
+  100% 3.194%/4.707% (`main-disconnected`), 150% 3.077%/4.240%
+  (`sites-transfers`). The disconnected state suppresses stale rates and
+  disables commands; transfer panes still differ in columns and actions.
+- `-RustDesktop` self-contained preview Setup (`-NoFirefoxXpi`) and zip
+  built separately from release outputs. Locked notices: 140 dependencies,
+  98 texts. Zip CRC check passed. In a disposable offline Windows 11
+  clone with pre-existing fixture history, Setup started the Rust UI
+  through Host `--open`. The initial build reproduced a remembered-folder
+  mismatch. Reinstalled the fix and selected Download again for the same
+  loopback URL: the displayed `C:\Users\tester\Downloads` matched the
+  completed file location. SHA-256 of the 90,112-byte file:
+  `3fd8ac1391d186960025b8b52039277711b296afefab526a1856709528117f48`.
+  Installed desktop SHA-256 matched installer staging and zip:
+  `cc7c81c2050e1db9e49a5df8ef1fc99aec4b55c841105e35fa619ff9afe88fb2`.
+  Local screenshots: `artifacts/desktop-parity/{vm-typed,preview-download,
+  vm-fixed-typed,fixed-completed,fixed-sha}.png`. Removed the clone.
+  Not a release or full acceptance: paired-server and provider workflows,
+  remaining visual differences, physical tearing and OS wake-ups remain open.
+
 ### Alternative B workflow and dual-monitor check, 2026-12-15
 
 Second disposable Windows 11 linked clone, network and clipboard off,

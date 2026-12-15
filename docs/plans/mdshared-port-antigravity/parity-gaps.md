@@ -4,6 +4,21 @@
 
 Use the named scene as the visual baseline. **Missing** means no corresponding workflow/state shown, even if a button or plan mentions it. **Partial** identifies what the example leaves out. **Contract** needs behavioral evidence beyond screenshots. **Guide** flags a requirement beyond the pictured WinUI controls. Paths below are relative to [WinUI](../../../src/DownloadManager.Desktop.WinUI/) unless prefixed `src/`; `Main` = `MainWindow.xaml.cs`. See [frontend guide](../../new-frontend-guide.md) §§1–5 and [IPC](../../ipc-protocol.md).
 
+## Native verification checkpoint, 2026-12-15
+
+The tables below describe the original acceptance exercises. The source
+audit now spans G01–36 and PR-01–09. Evidence is partial; these are not
+blanket passes. See [progress](../../../PROGRESS.md) for the Windows VM runs.
+
+| Area | Evidence in the Rust project or Host integration suite | Still to exercise |
+|---|---|---|
+| G01–10 | `tests/host_contract.rs`: reconnect, loopback HTTP, byte hash, stale and valid guarded removal. `tests/pipe.rs`: coalescing and disconnects. | Full installed keyboard, grouping, layout and restart matrix |
+| G11–16 | `add/review/tests.rs`, `intake.rs`, `RuntimeRemoteContainerTests.cs`: individual routes, reviewed files, package placement and password isolation | External JDownloader, provider and paired-server workflows |
+| G17–23 | `desktop/completion.rs`, `desktop/telemetry.rs`, `options.rs`: managed completion, visible torrent leases, staged writes | Multi-host live permissions, telemetry and failure recovery |
+| G24–29 | `queues.rs`, `desktop/lifecycle.rs`, `updates.rs`, `info/news.rs`: membership drift, close guards, passive progress and release state | Installed Scheduler edits, pairing recovery, updater and browser repair |
+| G30–36 | `sites/` tests and `SiteChangesEndToEndTests.cs`: endpoint binding, reviewed deletion, gestures, transfer conflicts and device stream retirement | Full paired-host and provider flow comparison on real data |
+| PR-01–09 | `desktop/options_guard.rs`, `options.rs`, `servers/`, `updates.rs` and the web audit checks | End-to-end fault and input exercises in each row below |
+
 ## Scope decisions
 
 - [Owner decisions](index.md#owner-decisions-recorded-2026-12-14) and [Alternative B §1](plan-alt-b.md): **full My TorBox only** (no drawer, pin, mode setting or separate provider workspace); **no Options search**. Command bar, ☰ and Ctrl+K replace the menu strip and large/small toolbar. Smart Add replaces separate add forms; container import keeps a sheet. Inspector replaces progress/package windows and Torrent Info; sparkline opens the graph. Keep the actions, facts and entry points in these new hosts. No legacy chrome requirement.

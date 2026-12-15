@@ -19,8 +19,10 @@ Parallel parity work: native screen and dialog fixtures cover all 92
 reference states. The opt-in Rust preview publish has passed with the
 existing Host launch filename. Live display, managed-server, layout, activation and
 workflow acceptance remain open in the [matrix](docs/plans/mdshared-port-antigravity/parity-gaps.md).
-G11–20 intake, provider and inspector actions and G30–36 Remote files
-have further native coverage (see [progress](PROGRESS.md)). Conditional
+G11–36 and PR-01–09 have been audited in source; intake, provider,
+settings, Scheduler and Remote files fixes have regression coverage.
+Phase 4 partial: preview Setup, dependency notices, zip and isolated HTTP
+transfer exercised (see [progress](PROGRESS.md)). Conditional
 managed S3 uploads, guarded device reads and local Recycle have automated
 coverage. Windows 11 Explorer drag and Recycle/restore passed on a disposable
 guest. Full visual and workflow acceptance remain open.

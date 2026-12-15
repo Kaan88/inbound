@@ -8,7 +8,9 @@ verification remain open), then carry the port through full visual and
 functional parity, filling any gaps against WinUI. Both WinUI and Uno are retired. Android is
 unpaused, with no new task assigned; latest release 0.1.5.
 All 92 desktop reference states now have synthetic comparisons and the
-opt-in Rust preview stages alongside the C# Host. Continue
+opt-in Rust preview stages alongside the C# Host in both Setup and zip.
+An isolated Windows 11 install reached the Rust shell and completed a
+loopback download. Continue
 closing visual differences and the flow matrix; acceptance is still open.
 Account isolation for Remote files now has synthetic rclone coverage.
 Windows 11 VM checks passed for focused Mica, Microsoft Korean IME in
