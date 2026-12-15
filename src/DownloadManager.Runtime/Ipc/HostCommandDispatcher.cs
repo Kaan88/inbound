@@ -113,6 +113,8 @@ public sealed partial class HostCommandDispatcher
         capabilities.Add("queueIdentity");
         capabilities.Add(JobQueueRequest.UnqueuedPreconditionCapability);
         capabilities.Add(JobActionRequest.StopUnfinishedCapability);
+        capabilities.Add("moveSourceGuard");
+        if (rights.Scope is null && rights.Capabilities.SupportsFolderPicker) capabilities.Add("orphanScanGuard");
         // Issue #68: job.drag, only for the person at this machine.
         if (rights.Capabilities.SupportsFileDrag && rights.Scope is null) capabilities.Add(FileDragCapability);
         return capabilities;
@@ -422,7 +424,7 @@ public sealed partial class HostCommandDispatcher
                 case MessageTypes.HostCleanOrphans:
                     var cleanOrphans = message.GetPayload<CleanOrphansRequest>() ?? new CleanOrphansRequest();
                     await Reply(client, message, MessageTypes.HostCleanOrphansResult,
-                        await _service.CleanOrphanPartFilesAsync(cleanOrphans.Delete, cancellationToken, caller)
+                        await _service.CleanOrphanPartFilesAsync(cleanOrphans.Delete, cancellationToken, caller, cleanOrphans.ExpectedPaths)
                             .ConfigureAwait(false))
                         .ConfigureAwait(false);
                     break;

@@ -3436,6 +3436,7 @@ public sealed partial class DownloadManagerService
         {
             JobId = request.JobId,
             NewFilePath = Path.Combine(folder, request.NewFileName!.Trim()),
+            ExpectedSourcePath = request.ExpectedSourcePath ?? current,
             CategoryId = request.CategoryId,
             CompletionOptions = request.CompletionOptions,
             Description = request.Description,
@@ -3515,6 +3516,11 @@ public sealed partial class DownloadManagerService
                 return new JobActionResponse { Ok = false, Error = "Job not found." };
             }
 
+            if (request.NewFilePath is not null && request.ExpectedSourcePath is { } expectedSource &&
+                !string.Equals(expectedSource, runtime.Job.FinalFilePath, StringComparison.Ordinal))
+            {
+                return new JobActionResponse { Ok = false, Error = "The download was moved or renamed. Review its current location." };
+            }
             if (request.NewFilePath is not null && runtime.Job.Torrent is not null)
                 return new JobActionResponse { Ok = false, Error = "A torrent's files can't be moved or renamed.", Job = Map(runtime.Job) };
             beforeEdit = runtime.Job.Clone();
@@ -4241,7 +4247,18 @@ public sealed partial class DownloadManagerService
     /// and at each start (docs\architecture.md, "Deleting a download").
     /// </summary>
     /// <param name="caller">A caller limited to some folders has only the leftovers inside them cleaned.</param>
-    public Task<CleanOrphansResponse> CleanOrphanPartFilesAsync(bool delete, CancellationToken cancellationToken, CallerScope? caller = null)
+    public async Task<CleanOrphansResponse> CleanOrphanPartFilesAsync(bool delete, CancellationToken cancellationToken, CallerScope? caller = null,
+        IReadOnlyList<string>? expectedPaths = null)
+    {
+        // UpdateJobAsync holds this gate across the filesystem move, publication and
+        // possible rollback. Neither location may be scanned in the gap between them.
+        await _settingsUpdateGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try { return CleanOrphanPartFiles(delete, cancellationToken, caller, expectedPaths); }
+        finally { _settingsUpdateGate.Release(); }
+    }
+
+    private CleanOrphansResponse CleanOrphanPartFiles(bool delete, CancellationToken cancellationToken,
+        CallerScope? caller, IReadOnlyList<string>? expectedPaths)
     {
         var scanned = ScanOrphanPartFiles();
         List<string> candidates;
@@ -4251,6 +4268,12 @@ public sealed partial class DownloadManagerService
         }
 
         if (caller is not null) candidates = candidates.Where(path => caller.Roots.Allowed(path) is not null).ToList();
+
+        if (expectedPaths is not null && (expectedPaths.Count == 0 || expectedPaths.Count != candidates.Count ||
+            !candidates.ToHashSet(StringComparer.Ordinal).SetEquals(expectedPaths)))
+        {
+            return new CleanOrphansResponse { Ok = false, Error = "The leftover files changed. Review the list again." };
+        }
 
         var response = new CleanOrphansResponse { Ok = true };
         foreach (var path in candidates)
@@ -4297,7 +4320,7 @@ public sealed partial class DownloadManagerService
             response.Error = $"{response.Failed.Count} orphan file(s) could not be cleaned";
         }
 
-        return Task.FromResult(response);
+        return response;
     }
 
     private static string NormalizePath(string path)
@@ -4314,9 +4337,9 @@ public sealed partial class DownloadManagerService
 
     private HashSet<string> AttachedPartPathsLocked()
         => _jobs.Values
-            .Select(runtime => runtime.Job.PartFilePath)
+            .SelectMany(runtime => new[] { runtime.Job.PartFilePath, runtime.Job.FinalFilePath })
             .Where(path => !string.IsNullOrWhiteSpace(path))
-            .Select(path => NormalizePath(path!))
+            .Select(path => NormalizePath(PartBaseOf(path!)))
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
     private void CleanOrphanLocked(string path, bool delete)
@@ -4429,10 +4452,7 @@ public sealed partial class DownloadManagerService
             }
         }
 
-        lock (_sync)
-        {
-            _orphanPartFiles.Clear();
-        }
+        var orphans = new List<string>();
 
         foreach (var directory in directories)
         {
@@ -4460,10 +4480,7 @@ public sealed partial class DownloadManagerService
                         continue;
                     }
 
-                    lock (_sync)
-                    {
-                        _orphanPartFiles.Add(path);
-                    }
+                    orphans.Add(path);
 
                     _log?.Invoke($"Orphan partial file detected (not attached to a job): {path}");
                 }
@@ -4476,6 +4493,11 @@ public sealed partial class DownloadManagerService
             if (removeEmptyQuarantine) RemoveEmptyQuarantine(directory);
         }
 
+        lock (_sync)
+        {
+            _orphanPartFiles.Clear();
+            _orphanPartFiles.AddRange(orphans);
+        }
         return directories.ToList();
     }
 

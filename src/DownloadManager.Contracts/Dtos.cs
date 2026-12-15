@@ -753,6 +753,8 @@ public static class JobActionErrorCodes
 
 public sealed class CleanOrphansRequest
 {
+    /// <summary>With orphanScanGuard: refuse a changed scan. Never a source of deletion candidates.</summary>
+    public List<string>? ExpectedPaths { get; set; }
     /// <summary>When true orphans are deleted; otherwise moved to a per-folder quarantine.</summary>
     public bool Delete { get; set; }
 }
@@ -842,6 +844,8 @@ public sealed class JobUpdateRequest
 
     /// <summary>New absolute path for a completed download (Move/Rename).</summary>
     public string? NewFilePath { get; set; }
+    /// <summary>With moveSourceGuard, refuse a move if another client already changed the source.</summary>
+    public string? ExpectedSourcePath { get; set; }
 
     /// <summary>
     /// EXT.R11: a new name for a completed download's file, in the same folder. A bare file name: no folder, no

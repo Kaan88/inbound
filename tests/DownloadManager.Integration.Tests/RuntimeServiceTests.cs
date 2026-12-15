@@ -308,6 +308,37 @@ public sealed partial class RuntimeServiceTests
     }
 
     [Fact]
+    public async Task GuardedCleanupRefusesAnOrphanDiscoveredAfterConfirmation()
+    {
+        var ctx = await ServiceContext.CreateAsync(_server, autoResume: false);
+        try
+        {
+            var finalName = $"keep.{Guid.NewGuid():N}.part";
+            var job = await ctx.Service.AddJobAsync(new AddJobRequest {
+                Url = $"{_server.BaseAddress}/file/keep.bin?size=8192", DestinationDirectory = ctx.Destination,
+                FileName = finalName, StartMode = "later", Source = "cli" });
+            Assert.True(job.Accepted, job.Error);
+            var final = Path.Combine(ctx.Destination, finalName);
+            Assert.Equal(final, job.Job!.FinalFilePath);
+            await File.WriteAllTextAsync(final, "protected");
+            var first = Path.Combine(ctx.Destination, $"reviewed.{Guid.NewGuid():N}.part");
+            var second = Path.Combine(ctx.Destination, $"late.{Guid.NewGuid():N}.part");
+            await File.WriteAllTextAsync(first, "reviewed");
+            await File.WriteAllTextAsync(second, "late");
+            var refused = await ctx.Service.CleanOrphanPartFilesAsync(true, CancellationToken.None, expectedPaths: [first]);
+            Assert.False(refused.Ok);
+            Assert.Empty(refused.Processed);
+            Assert.Equal("reviewed", await File.ReadAllTextAsync(first));
+            Assert.Equal("late", await File.ReadAllTextAsync(second));
+            var moved = await ctx.Service.CleanOrphanPartFilesAsync(false, CancellationToken.None, expectedPaths: [second, first]);
+            Assert.True(moved.Ok, moved.Error);
+            Assert.Equal(2, moved.Processed.Count);
+            Assert.Equal("protected", await File.ReadAllTextAsync(final));
+        }
+        finally { await ctx.DisposeAsync(); }
+    }
+
+    [Fact]
     public async Task OrphanPartFilesCanBeQuarantinedOrDeleted()
     {
         var ctx = await ServiceContext.CreateAsync(_server, autoResume: false);
@@ -722,6 +753,23 @@ public sealed partial class RuntimeServiceTests
         Assert.Equal("renamed.bin", update.Job!.FileName);
         Assert.Equal(newPath, update.Job.FinalFilePath);
         Assert.Equal(Path.GetDirectoryName(newPath), update.Job.DestinationDirectory);
+        Assert.True(File.Exists(newPath));
+        Assert.False(File.Exists(completed.FinalFilePath));
+
+        var stale = await ctx.Service.UpdateJobAsync(new JobUpdateRequest
+        {
+            JobId = completed.Id,
+            ExpectedSourcePath = completed.FinalFilePath,
+            NewFilePath = completed.FinalFilePath,
+        });
+        Assert.False(stale.Ok);
+        var staleRename = await ctx.Service.UpdateJobAsync(new JobUpdateRequest
+        {
+            JobId = completed.Id,
+            ExpectedSourcePath = completed.FinalFilePath,
+            NewFileName = "other.bin",
+        });
+        Assert.False(staleRename.Ok);
         Assert.True(File.Exists(newPath));
         Assert.False(File.Exists(completed.FinalFilePath));
 

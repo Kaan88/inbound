@@ -29,7 +29,43 @@ advances the revision with the folder/history change under the same lock.
 failed before the fix (stale save accepted); after, six focused Release
 integration tests passed, including the regression and legacy folder saves.
 
-### Rust feasibility in progress
+### Guarded Host mutations, 2026-12-15
+
+`moveSourceGuard` checks `expectedSourcePath` before moving, including a
+bare-name rename. `orphanScanGuard` checks `expectedPaths` against a fresh
+Host scan. Cleanup serializes against moves and rollback, publishes scans
+together and protects tracked final paths as well as partial files. This
+checks path sets, not whether an external writer replaced a file at the
+same path. Older callers can still omit the preconditions. Integration
+filter `Orphan|HostGoldenFrames|MoveCompletedDownload|RenameInPlace`:
+7 passed, including the changed scan, protected final filename, stale
+move/rename and both updated hello frames.
+
+### Rust desktop integration checkpoint, 2026-12-15
+
+The native shell now integrates Options, queues and Scheduler, HTTP and
+torrent inspectors, package and job completion, archive prompts, provider
+and intake screens, Remote files, Properties, Updates and information
+dialogs. Synthetic data, not live service acceptance. `cargo test --lib
+--tests`: 194 unit, 1 C# fixture, 3 pipe and 39 render tests passed before
+the guarded Host mutations and export follow-up. `python tools/DesktopParity/compare.py
+--all`: 92/92 dark states; fraction of pixels with >30 channel difference
+median 4.888%, worst 8.521% (`sites-transfers`). The server dialog renders
+exercise the component over the shell, not an actual server connection.
+
+Managed connections use a private Host stdio mode and the existing C#
+server store, DPAPI and WebSocket client. Host Release build passed; 85
+filtered Core tests passed (`DesktopServerBridge|ServerStore|RemoteServer`),
+including stale-target, credential omission, origin checks and two
+loopback uploads (torrent and container) verifying that submission after
+local removal reuses the reviewed reference within the same session. The Rust
+switch test rejects stale events and local-only capabilities. A packaged
+bridge, live pairing, uploads and cross-machine workflows remain unverified.
+Activation, persistent layout, bulk/context commands, remaining Smart Add,
+archive and provider flows, physical display/input gates, visual refinement
+and combined review are still open. No merge or release sign-off.
+
+### Earlier Rust feasibility evidence
 
 `mdfile` coordination: pinned toolkit `53d40202`; verified PathBar, status
 tones and Painter ring/arc. `mdfile` owns marquee/table work. Reference
