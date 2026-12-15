@@ -185,7 +185,7 @@ mod tests {
         ];
         list.activate("sort:name", &jobs, false, false);
         list.begin_marquee(90., 150., false);
-        list.update_marquee(20., 66., &jobs);
+        list.update_marquee(20., 2. * ROW + 4., &jobs);
         assert_eq!(list.package.as_deref(), Some("g"));
         assert_eq!(list.selected.len(), 2);
         list.update_marquee(20., 0., &jobs);

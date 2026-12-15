@@ -20,6 +20,7 @@ pub(crate) mod bridge;
 mod owner;
 
 pub enum Update {
+    FileIconsReady,
     /// A replacement transport cannot publish its command queues before the UI
     /// has invalidated this session's request IDs, including delayed GETs.
     Retire(tokio::sync::oneshot::Sender<()>),

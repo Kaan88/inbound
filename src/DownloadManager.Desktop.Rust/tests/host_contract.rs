@@ -278,6 +278,7 @@ fn both_pipes_round_trip_and_reconnect_to_runtime() {
     loop {
         match next() {
             Update::Offline => offline = true,
+            Update::FileIconsReady => panic!("unexpected UI event on local pipe"),
             Update::PairingEnded => panic!("unexpected remote pairing result on local pipe"),
             Update::Retire(ack) => {
                 offline = true;

@@ -7,6 +7,7 @@ pub(super) struct Toolbar {
     pub stop: String,
     pub can_start: bool,
     pub can_stop: bool,
+    pub running: bool,
 }
 
 impl Toolbar {
@@ -23,6 +24,41 @@ pub(super) struct Actions {
 }
 
 impl Desktop {
+    pub(super) fn rail_queues(&self) -> Vec<(i64, String, String)> {
+        let Some(rows) = self.settings["queues"].as_array() else {
+            return vec![];
+        };
+        let mut names = std::collections::HashMap::new();
+        let mut ids = std::collections::HashMap::new();
+        for q in rows {
+            *names
+                .entry(q["name"].as_str().unwrap_or("").trim().to_lowercase())
+                .or_insert(0usize) += 1;
+            if let Some(id) = q["id"].as_i64() {
+                *ids.entry(id).or_insert(0usize) += 1;
+            }
+        }
+        rows.iter()
+            .filter_map(|q| {
+                let id = crate::queues::identity(q)?;
+                let name = q["name"].as_str()?.trim();
+                if name.is_empty() || ids[&id] != 1 {
+                    return None;
+                }
+                let label = if names[&name.to_lowercase()] > 1 {
+                    format!("#{id} · {name}")
+                } else {
+                    name.to_owned()
+                };
+                Some((
+                    id,
+                    format!("queue:{id}:{}", q["generation"].as_str()?),
+                    label,
+                ))
+            })
+            .collect()
+    }
+
     fn target_queue(&self) -> Option<&Value> {
         let id = self
             .list
@@ -43,13 +79,28 @@ impl Desktop {
         if name.is_empty() {
             return None;
         }
-        let label = format!("#{} · {name}", q["id"]);
-        let key = format!("{}:{label}", q["generation"].as_str()?);
+        let label = if self.settings["queues"]
+            .as_array()?
+            .iter()
+            .filter(|v| {
+                v["name"]
+                    .as_str()
+                    .is_some_and(|s| s.trim().eq_ignore_ascii_case(name))
+            })
+            .count()
+            > 1
+        {
+            format!("#{} · {name}", q["id"])
+        } else {
+            name.to_string()
+        };
+        let key = format!("{}-{}:{label}", q["id"], q["generation"].as_str()?);
         let ready = self.can_control_queue();
         Some(Toolbar {
             start: format!("queueStart:{key}"),
             stop: format!("queueStop:{key}"),
             label,
+            running: q["isRunning"].as_bool()?,
             can_start: ready && crate::queues::eligible(q, &self.jobs, "start"),
             can_stop: ready && crate::queues::eligible(q, &self.jobs, "stop"),
         })
@@ -105,6 +156,24 @@ impl Desktop {
 }
 
 #[test]
+fn rail_filters_only_members_and_expires_with_the_queue_generation() {
+    let mut ui = Desktop::default();
+    ui.settings = json!({"queues":[{"id":7,"name":"Archive","generation":"e503282d-962b-4d24-901a-0ee1fdf6e4f0"}]});
+    ui.jobs = vec![
+        json!({"id":"a","queueId":7,"isQueued":false}),
+        json!({"id":"b","isQueued":true,"queueId":7}),
+        json!({"id":"c","isQueued":true,"queueId":3}),
+    ];
+    ui.refresh();
+    ui.filter(&ui.rail_queues[0].1.clone());
+    assert_eq!(ui.visible(), &ui.jobs[1..2]);
+    ui.settings["queues"][0]["generation"] = json!("e503282d-962b-4d24-901a-0ee1fdf6e4f1");
+    ui.refresh();
+    assert_eq!(ui.active, "all");
+    assert_eq!(ui.visible(), &ui.jobs);
+}
+
+#[test]
 fn toolbar_dispatch_is_bound_to_the_displayed_queue_and_live_state() {
     let mut ui = Desktop::default();
     ui.online = true;
@@ -114,6 +183,8 @@ fn toolbar_dispatch_is_bound_to_the_displayed_queue_and_live_state() {
         {"name":"Same","generation":"e503282d-962b-4d24-901a-0ee1fdf6e4f1","id":0,"isRunning":false}
     ]});
     let default = ui.toolbar_queue().unwrap();
+    let entries = ui.rail_queues();
+    assert_ne!(entries[0].2, entries[1].2);
     assert_eq!(ui.toolbar_request(&default.start).unwrap()["queueId"], 0);
     assert!(ui.toolbar_request(&default.stop).is_none());
     ui.jobs = vec![

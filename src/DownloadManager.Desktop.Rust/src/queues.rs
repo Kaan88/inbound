@@ -96,7 +96,7 @@ fn text(v: &Value) -> &str {
 fn number(v: &Value) -> i64 {
     v.as_i64().unwrap_or_default()
 }
-fn identity(q: &Value) -> Option<i64> {
+pub(crate) fn identity(q: &Value) -> Option<i64> {
     let id = q["id"].as_i64()?;
     let generation = Uuid::parse_str(text(&q["generation"])).ok()?;
     (id >= 0 && id <= i32::MAX as i64 && !generation.is_nil()).then_some(id)

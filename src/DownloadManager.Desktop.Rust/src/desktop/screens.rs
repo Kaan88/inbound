@@ -720,7 +720,7 @@ impl Desktop {
             self.search("");
             self.filter("waitTB");
             if let Some(index) = self.list.provider.iter().position(|j| j["id"] == id) {
-                self.list.scroll_y = index as f32 * 31.;
+                self.list.scroll_y = index as f32 * crate::list::ROW;
                 self.select_shell_row(&format!("provider:{id}"), Mods::default());
             } else {
                 self.notice =
@@ -971,8 +971,10 @@ impl Desktop {
                 self.intake(id, "");
                 return true;
             }
-            _ if matches!(id, "sites-home" | "remotes" | "sites-add")
-                || id.starts_with("remote:") =>
+            _ if matches!(
+                id,
+                "sites-home" | "remotes" | "sites-add" | "sites-transfers"
+            ) || id.starts_with("remote:") =>
             {
                 let mut prefs = json!({});
                 self.screens.sites.save_local_navigation(&mut prefs);

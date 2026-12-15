@@ -145,6 +145,10 @@ fn torrent_matches(job: &Value, key: &str) -> bool {
 fn password(job: &Value) -> bool {
     job["needsPassword"] == true
         || job["archive"]["needsPassword"] == true
+        || matches!(
+            text(&job["archive"], "failureKind"),
+            "passwordRequired" | "wrongPassword"
+        )
         || job["archiveText"] == "Password needed"
 }
 
@@ -170,6 +174,8 @@ fn in_view(job: &Value, active: &str) -> bool {
         ),
         "unf:queued" => matches!(state, "queued" | "paused"),
         "unf:failed" => state == "failed",
+        "attention" => state == "failed" || password(job) || job["archive"]["state"] == "failed",
+        "fromTB" => text(job, "remoteProvider").eq_ignore_ascii_case("torbox"),
         "completed" => state == "completed",
         "tor" => job["torrent"].is_object(),
         "pwd" => password(job),
@@ -236,6 +242,8 @@ fn title(key: &str) -> Cow<'_, str> {
         "unf:active" => "Active",
         "unf:queued" => "Queued",
         "unf:failed" => "Failed",
+        "attention" => "Needs attention",
+        "fromTB" => "From TorBox",
         "completed" => "Completed",
         "tor" => "Torrents",
         "extractions" => "Extractions",
@@ -253,17 +261,16 @@ fn title(key: &str) -> Cow<'_, str> {
     })
 }
 
-const CHIPS: [(&str, &str); 5] = [
+const CHIPS: [(&str, &str); 4] = [
     ("all", "All"),
     ("unf:active", "Active"),
-    ("tor", "Torrents"),
-    ("unf:failed", "Failed"),
-    ("pwd", "Needs Password"),
+    ("unf:queued", "Queued"),
+    ("attention", "Needs attention"),
 ];
 
 #[derive(Default)]
 struct Summary {
-    totals: [usize; 5],
+    totals: [usize; CHIPS.len()],
     resume: bool,
     stop: bool,
     delete: bool,
@@ -275,7 +282,7 @@ fn summary(jobs: &[Value], list: &List) -> Summary {
         let id = text(job, "id");
         for (i, (key, _)) in CHIPS.iter().enumerate() {
             if in_view(job, key)
-                || *key == "pwd"
+                || *key == "attention"
                     && list
                         .extraction
                         .get(id)
@@ -305,7 +312,7 @@ pub fn draw(
     draw_with_counts(p, bounds, active, jobs, list, dark, &[], hit)
 }
 
-/// Supply the rail's unfiltered counts (including `pwd`) when available.
+/// Supply the rail's unfiltered counts when available.
 /// Command eligibility always uses the visible selection.
 #[allow(clippy::too_many_arguments)]
 pub fn draw_with_counts(
@@ -323,11 +330,11 @@ pub fn draw_with_counts(
     }
     let mut state = summary(jobs, list);
     let color = |d, l| rgb(if dark { d } else { l });
-    let bg = color(0x262626, 0xf5f5f5);
-    let line = color(0x383838, 0xdcdcdc);
-    let ink = color(0xe6e6e6, 0x1b1b1b);
-    let muted = color(0xa3a3a3, 0x5c5c5c);
-    let card = color(0x292929, 0xffffff);
+    let bg = color(0x222326, 0xf7f8fa);
+    let line = color(0x393b40, 0xdcdcdc);
+    let ink = color(0xededf0, 0x202228);
+    let muted = color(0xb1b5bf, 0x545d69);
+    let card = color(0x2a2c30, 0xffffff);
     let left = bounds.x + 10.;
     let right = bounds.right() - 10.;
     let room = bounds.w - 20.;
@@ -339,10 +346,15 @@ pub fn draw_with_counts(
         "waitTB" => 116.125,
         _ => 0.,
     };
-    let title_w = (p.measure(Semibold, 13., &heading) + 1.)
-        .max(heading_min)
-        .min(room);
-    let mut x = left + title_w + 12.;
+    let show_title = !CHIPS.iter().any(|(key, _)| *key == active) && !active.starts_with("queue:");
+    let title_w = if show_title {
+        (p.measure(Semibold, 13., &heading) + 1.)
+            .max(heading_min)
+            .min(room)
+    } else {
+        0.
+    };
+    let mut x = left + if show_title { title_w + 12. } else { 0. };
     let mut y = bounds.y + 4.;
     let mut chips = Vec::new();
     for (i, (key, name)) in CHIPS.into_iter().enumerate() {
@@ -356,9 +368,8 @@ pub fn draw_with_counts(
         let (normal, selected) = match key {
             "all" => (53.34375, 55.34375),
             "unf:active" => (72.6875, 76.015625),
-            "tor" => (83.359375, 87.796875),
-            "unf:failed" => (72.6875, 74.671875),
-            "pwd" => (130.71875, 136.03125),
+            "unf:queued" => (83., 83.),
+            "attention" => (130., 130.),
             _ => unreachable!(),
         };
         let base = if key == active { selected } else { normal };
@@ -403,16 +414,14 @@ pub fn draw_with_counts(
         r.y += shift;
         let on = active == key;
         let tone = match key {
-            "tor" => Some(color(0xb180d7, 0x7c4dbd)),
-            "unf:failed" => Some(color(0xf58b8b, 0xb3261e)),
-            "pwd" => Some(color(0xe0a93e, 0x8a5a00)),
+            "attention" => Some(color(0xf3c475, 0x8e5600)),
             _ => None,
         };
         let edge = tone.unwrap_or(if on { color(0x4aa3f0, 0x1f6fc5) } else { line });
         p.frame(
             r,
             12.5,
-            if on { color(0x333a48, 0xdce7f6) } else { bg },
+            if on { color(0x2b3d51, 0xdfedfc) } else { bg },
             edge,
         );
         p.text_center(
@@ -432,7 +441,7 @@ pub fn draw_with_counts(
     x += 11.;
     let actions = [
         ("resume", "Resume", glyph::PLAY, state.resume),
-        ("stop", "Stop", glyph::PAUSE, state.stop),
+        ("stop", "Pause", glyph::PAUSE, state.stop),
         ("delete", "Delete", glyph::DELETE, state.delete),
         ("columns", "", "M2 2h12v12H2zM6 2v12M10 2v12", true),
     ];
@@ -525,6 +534,16 @@ mod tests {
 
     #[test]
     fn waiting_is_distinct_from_provider_backed_download() {
+        assert!(!matches(
+            &json!({"provider":"TorBox","state":"waiting"}),
+            "fromTB",
+            ""
+        ));
+        assert!(matches(
+            &json!({"isRemote":true,"remoteProvider":"TorBox"}),
+            "fromTB",
+            ""
+        ));
         assert!(matches(
             &json!({"provider":"TorBox","state":"waiting"}),
             "waitTB",
@@ -538,6 +557,17 @@ mod tests {
     }
 
     #[test]
+    fn attention_is_a_union_and_does_not_count_one_job_twice() {
+        let rows = [
+            json!({"state":"completed","archive":{"failureKind":"wrongPassword"}}),
+            json!({"state":"failed","needsPassword":true}),
+            json!({"state":"completed","archive":{"state":"failed"}}),
+            json!({"state":"queued"}),
+        ];
+        assert_eq!(summary(&rows, &List::default()).totals, [4, 0, 1, 3]);
+        assert!(matches(&rows[0], "pwd", ""));
+    }
+    #[test]
     fn eligibility_is_union_of_visible_selected_host_flags() {
         let jobs = [
             json!({"id":"a","state":"paused","canResume":true}),
@@ -547,7 +577,7 @@ mod tests {
         let mut list = List::default();
         list.select_all(&jobs);
         let all = summary(&jobs, &list);
-        assert_eq!(all.totals, [3, 1, 1, 1, 1]);
+        assert_eq!(all.totals, [3, 1, 1, 1]);
         assert!(all.resume && all.stop && all.delete);
         let visible = summary(&jobs[1..], &list);
         assert!(!visible.resume && visible.stop);

@@ -247,7 +247,7 @@ mod tests {
         restored.provider_view = true;
         restored.reconcile(&[]);
         assert_eq!(restored.sort, Some("name"));
-        assert_eq!(restored.base_width(&COLUMNS[3]), 90.);
+        assert_eq!(restored.base_width(&COLUMNS[2]), 90.);
         assert!(restored.visible("lastTry"));
     }
 
@@ -265,7 +265,7 @@ mod tests {
         assert_eq!(list.widths[0]["size"], 40.);
         assert!(!list.resize_column("size", f32::NAN));
         list.reset_column("list:resize:size");
-        assert_eq!(list.base_width(&COLUMNS[3]), 78.);
+        assert_eq!(list.base_width(&COLUMNS[2]), 78.);
         list.resize_key("sort:name", 0);
         assert_eq!(list.filling_key(), "name");
         list.toggle_column("q");
@@ -275,7 +275,7 @@ mod tests {
         list.reset_columns();
         assert!(list.widths[1].is_empty());
         list.torrents = false;
-        assert!(list.visible("q"));
+        assert!(!list.visible("q"));
     }
 
     #[test]

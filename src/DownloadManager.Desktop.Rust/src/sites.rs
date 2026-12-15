@@ -38,6 +38,24 @@ mod view;
 
 #[cfg(test)]
 #[test]
+fn transfer_shortcut_opens_the_live_drawer_and_collapse_restores_home() {
+    let mut s = Sites::default();
+    let hello = json!({"capabilities":["sites"]});
+    assert_eq!(
+        s.open("sites-transfers", &hello, &[]).unwrap().0,
+        "sites.get"
+    );
+    assert_eq!(s.rail_key().as_deref(), Some("sites-transfers"));
+    s.reply("sites.getResult", &json!({"enabled":true}));
+    assert_eq!(s.next_command().unwrap().0, "sites.list");
+    s.reply("sites.listResult", &json!({"sites":[]}));
+    assert_eq!(s.next_command().unwrap().0, "sites.transfer.list");
+    s.reply("sites.transfer.listResult", &json!({"transfers":[]}));
+    s.action("sites.transfers");
+    assert_eq!(s.rail_key().as_deref(), Some("sites-home"));
+}
+#[cfg(test)]
+#[test]
 fn local_preferences_survive_open_but_managed_browsing_stays_on_the_host() {
     let mut s = Sites::default();
     let folder = if cfg!(windows) { r"C:\Inbox" } else { "/Inbox" };
@@ -394,7 +412,9 @@ impl Sites {
     }
     pub(crate) fn rail_key(&self) -> Option<String> {
         self.visible.then(|| {
-            if self.id().is_empty() || self.home.reviewing {
+            if self.expanded && self.id().is_empty() {
+                "sites-transfers".into()
+            } else if self.id().is_empty() || self.home.reviewing {
                 "sites-home".into()
             } else {
                 format!("remote:{}", self.id())
@@ -623,7 +643,8 @@ impl Sites {
             transfer_height: self.transfer_height,
             ..Default::default()
         };
-        self.visible = matches!(id, "sites-home" | "sites-add") || id.starts_with("remote:");
+        self.visible = matches!(id, "sites-home" | "sites-add" | "sites-transfers")
+            || id.starts_with("remote:");
         if !self.visible {
             return None;
         }
@@ -633,6 +654,7 @@ impl Sites {
             return None;
         }
         self.sites = sites.to_vec();
+        self.expanded = id == "sites-transfers";
         if let Some(id) = id.strip_prefix("remote:") {
             self.check_endpoint(id);
         } else {

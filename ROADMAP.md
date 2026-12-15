@@ -11,7 +11,13 @@ Add chevron and selection-dependent typography. Track motion and system
 material acceptance separately from static raster comparisons.
 The usability preview now incorporates the original Alternative B scenes,
 including Sites, with My TorBox in the workspace. Screen navigation checked;
-design approval and native adoption remain open.
+the owner approved this revision with system file icons. Native adoption is
+in progress. Compare the changed shell to `usability-preview.html`; the old
+92-state raster baseline remains historical evidence for Alternative B.
+Native shell pass 1: Windows file-type icons, queue controls and filters,
+responsive list/Inspector and Remote files navigation. Preserve the
+connected This PC selector inside the toolbar. Full redesign acceptance
+remains open; see PROGRESS for installed coverage.
 
 **Checkpoint:** seven fixes in `3b1239ee`. Rust Phase 0 partial:
 real Host transport/Runtime fixture and synthetic restart tests pass.

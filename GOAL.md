@@ -2,12 +2,14 @@
 
 ## Current objectives (2026-12-15)
 
-Review the revised interactive desktop proposal before replacing production
-layouts. Keep My TorBox distinct from the local download filter, preserve
+Implement the owner-approved [desktop redesign](docs/plans/mdshared-port-antigravity/usability-preview.html)
+in Rust with Windows file-type icons. Keep My TorBox distinct from the local download filter, preserve
 the main menu commands, put appearance in Options and highlight cached
-TorBox routes without hiding advanced Smart Add choices. Base review on
+TorBox routes without hiding advanced Smart Add choices. Retain
 the complete Alternative B screen set. Keep My TorBox and Remote files
 inside the main workspace, with the navigation rail and toolbar available.
+Keep the connected This PC / server selector dropdown with keyboard
+shortcuts, Servers… and Add server… in the same window (owner, 2026-12-15).
 
 Seven web and extension fixes landed on the audit branch (`3b1239ee`).
 Finish Alternative B Rust desktop feasibility (physical tearing and wake-up

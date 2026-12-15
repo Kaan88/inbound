@@ -192,6 +192,10 @@ impl Desktop {
         )
     }
     pub(super) fn restore_view(&mut self) {
+        self.folded = ["all", "unf", "tor"]
+            .map(str::to_owned)
+            .into_iter()
+            .collect();
         let Some(path) = self.view_path() else { return };
         if !path.metadata().is_ok_and(|m| m.len() <= 1024 * 1024) {
             return;

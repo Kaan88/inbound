@@ -14,7 +14,7 @@ mod torrent;
 pub use provider_layout::ProviderLayout;
 
 pub const HEADER: f32 = 28.;
-pub const ROW: f32 = 31.;
+pub const ROW: f32 = 36.;
 const ROW_TEXT_FACE: Face = Face::Ui;
 const ROW_TEXT_SIZE: f32 = 12.;
 const TRACK: f32 = 14.;
@@ -42,13 +42,9 @@ pub const COLUMNS: [Column; 17] = [
         label: "File type icon (no header)",
         ..col("icon", "", 30., false)
     },
-    col("name", "File Name", 230., false),
-    Column {
-        label: "Queue",
-        ..col("q", "Q", 30., false)
-    },
+    col("name", "File name", 192., false),
     col("size", "Size", 78., true),
-    col("status", "Status", 230., false),
+    col("status", "Status", 206., false),
     col("ext", "Extraction", 140., false),
     col("seeds", "Seeds", 56., true),
     col("peers", "Peers", 56., true),
@@ -61,18 +57,21 @@ pub const COLUMNS: [Column; 17] = [
     col("seedTime", "Seeding time", 96., true),
     col("seedGoal", "Seeding goal", 120., false),
     col("eta", "Time left", 78., true),
-    col("rate", "Transfer rate", 90., true),
+    col("rate", "Speed", 90., true),
+    col("q", "Queue", 106., false),
     col("lastTry", "Last Try Date", 116., false),
     col("desc", "Description", 210., false),
 ];
 
-const COMPACT: &[&str] = &["icon", "name", "size", "status", "eta", "rate", "desc"];
+const COMPACT: &[&str] = &["icon", "name", "size", "status", "eta", "rate", "q"];
+const WAITING: &[&str] = &["icon", "name", "size", "status", "eta", "rate", "desc"];
 const TORRENT: &[&str] = &[
     "icon", "name", "size", "status", "seeds", "peers", "up", "ratio", "eta", "rate",
 ];
 
 #[derive(Default)]
 pub struct List {
+    pub(crate) queue_names: HashMap<i64, String>,
     pub(crate) stale_remote: bool,
     pub selected: HashSet<String>,
     /// DownloadGroupDto snapshots. Group IDs never enter `selected` or `focus`.
@@ -129,7 +128,13 @@ impl List {
         if key == "ext" && self.show_extraction {
             return true;
         }
-        let defaults = if self.torrents { TORRENT } else { COMPACT };
+        let defaults = if self.torrents {
+            TORRENT
+        } else if self.provider_view {
+            WAITING
+        } else {
+            COMPACT
+        };
         defaults.contains(&key) ^ self.toggles[self.view()].contains(key)
     }
 
@@ -1354,7 +1359,21 @@ impl Job<'_> {
 
     fn cell(&self, key: &str) -> String {
         match key {
-            "q" if self.j["mixedQueue"] == true => return "*".into(),
+            "q" if self.j["mixedQueue"] == true => return "Mixed".into(),
+            "q" if self.j["isQueued"] == true => {
+                let Some(id) = self.j["queueId"]
+                    .as_f64()
+                    .filter(|n| n.fract() == 0. && (0.0..=i32::MAX as f64).contains(n))
+                else {
+                    return String::new();
+                };
+                return self
+                    .list
+                    .queue_names
+                    .get(&(id as i64))
+                    .cloned()
+                    .unwrap_or_else(|| format!("#{id}"));
+            }
             "status" if self.j["memberCount"].is_number() => {
                 let status = self.status();
                 if self.state() == "downloading" && self.progress() > 0. {
@@ -1572,22 +1591,22 @@ pub fn draw(
     let color = |d, l| match contrast {
         None => rgb(if dark { d } else { l }),
         Some(c) => match d {
-            0x181818 | 0x202020 | 0x292929 => c.window,
-            0x333a48 => c.highlight,
+            0x191a1c | 0x222326 | 0x2a2c30 => c.window,
+            0x2b3d51 => c.highlight,
             _ => c.window_text,
         },
     };
-    let muted = color(0xa3a3a3, 0x5c5c5c);
-    let ink = color(0xe6e6e6, 0x1b1b1b);
-    let line = color(0x383838, 0xdcdcdc);
-    let accent = color(0x4aa3f0, 0x1f6fc5);
-    let purple = color(0xb180d7, 0x7c4dbd);
-    let done = color(0x5dc879, 0x1b7130);
+    let muted = color(0xb1b5bf, 0x545d69);
+    let ink = color(0xededf0, 0x202228);
+    let line = color(0x34373d, 0xdcdcdc);
+    let accent = color(0x4fa9fa, 0x116dc3);
+    let purple = color(0xba9bf8, 0x7446b7);
+    let done = color(0x76d5ac, 0x137451);
     if bounds.w <= 0. || bounds.h <= 0. {
         return;
     }
     let clip = p.clip(bounds);
-    p.fill(bounds, color(0x181818, 0xffffff));
+    p.fill(bounds, color(0x191a1c, 0xffffff));
     let columns: Vec<_> = COLUMNS.iter().filter(|c| list.visible(c.key)).collect();
     let min_width = columns.iter().map(|c| list.base_width(c)).sum::<f32>();
     let count = list.provider_rows().count();
@@ -1618,7 +1637,7 @@ pub fn draw(
             w: bounds.w,
             ..header
         },
-        color(0x202020, 0xf3f3f3),
+        color(0x222326, 0xf7f8fa),
     );
     let hclip = p.clip(header);
     let header_cy = line_center(p, Face::Semibold, 12., bounds.y + HEADER / 2. + 5.);
@@ -1758,11 +1777,9 @@ pub fn draw(
                     && !parent.is_some_and(|p| list.selected_groups.contains(p.id()))
             };
             if selected {
-                p.fill(background, color(0x333a48, 0xdce7f6));
+                p.fill(background, color(0x2b3d51, 0xdfedfc));
                 if contrast.is_none() {
-                    for x in [r.x, r.right() - 1.] {
-                        p.fill(Rect::new(x, background.y, 1., background.h), line);
-                    }
+                    p.rbox(Rect::new(r.x, r.y + 5., 3., ROW - 10.), 1.5, accent);
                 }
             } else if list
                 .hover
@@ -1775,7 +1792,7 @@ pub fn draw(
             if contrast.is_some() {
                 p.fill_a(rule, rgb(0x808080), 0.07);
             } else {
-                grid_rule(p, rule, color(0x1f1f1f, 0xf6f6f6));
+                grid_rule(p, rule, color(0x252629, 0xf6f6f6));
             }
             let face = ROW_TEXT_FACE;
             let size = ROW_TEXT_SIZE;
@@ -1800,6 +1817,18 @@ pub fn draw(
                 }
                 if key == "icon" {
                     let cy = r.cy();
+                    if !is_side && !is_package && !tor {
+                        let child_name;
+                        let name = if let Some(f) = file {
+                            child_name = list.inline.cell(f, &row, "name");
+                            &child_name
+                        } else {
+                            text(j, "fileName")
+                        };
+                        if crate::file_icons::draw(p, name, false, cell.cx(), cy) {
+                            continue;
+                        }
+                    }
                     if contrast.is_none() {
                         // Emoji fallback has different bearings from UI symbols.
                         let (glyph, tint, dx, dy) = if is_side {
@@ -1991,7 +2020,7 @@ pub fn draw(
                     };
                     let w = p.measure(Face::Ui, 11., title) + 16.;
                     let button = Rect::new(left + width - w, button_cy - 10., w, 20.);
-                    p.frame(button, 4., color(0x292929, 0xffffff), line);
+                    p.frame(button, 4., color(0x2a2c30, 0xffffff), line);
                     p.text_center(Face::Ui, 11., button, title, button_ink);
                     if !list.stale_remote {
                         button_hit(view, button, hit, &format!("archive.details:{set}"));
@@ -2021,7 +2050,7 @@ pub fn draw(
                     let baseline = if button_cy < r.cy() { 4. } else { 4.5 };
                     cy = line_center(p, face, size, button_cy + baseline);
                     let button = Rect::new(x, button_cy - 10., w, 20.);
-                    p.frame(button, 4., color(0x292929, 0xffffff), line);
+                    p.frame(button, 4., color(0x2a2c30, 0xffffff), line);
                     if icon_only {
                         p.icon(
                             match action {
@@ -2044,9 +2073,9 @@ pub fn draw(
                 if label.is_empty() {
                     continue;
                 }
-                if col.right || key == "q" {
+                if col.right {
                     let gap = (width - p.measure(face, size, &label)).max(0.);
-                    left += if col.right { gap } else { gap / 2. };
+                    left += gap;
                 }
                 let c = if selected && let Some(theme) = contrast {
                     theme.highlight_text
@@ -2169,9 +2198,12 @@ mod tests {
 
     #[test]
     fn partial_rows_and_large_scroll() {
-        assert_eq!(visible_rows(31_000_001., 62., 2_000_000).start, 1_000_000);
-        assert_eq!(visible_rows(30., 62., 20), 0..3);
-        assert_eq!(visible_rows(31., 62., 2), 1..2);
+        assert_eq!(
+            visible_rows(ROW * 1_000_000., 2. * ROW, 2_000_000).start,
+            1_000_000
+        );
+        assert_eq!(visible_rows(ROW - 1., 2. * ROW, 20), 0..3);
+        assert_eq!(visible_rows(ROW, 2. * ROW, 2), 1..2);
     }
 
     #[test]
@@ -2201,10 +2233,11 @@ mod tests {
         assert_eq!(provider_cell(rows[0], "status"), "Waiting for TorBox");
         assert_eq!(provider_cell(rows[0], "desc"), "In queue");
         assert_eq!(provider_cell(rows[0], "rate"), "");
-        assert_eq!(provider_height(rows.len(), true), 66.);
-        assert_eq!(provider_height(rows.len(), false), 62.);
-        assert_eq!(visible_rows(-66., 60., 2), 0..0);
-        assert_eq!(visible_rows(-66., 67., 2), 0..1);
+        let prefix = 2. * ROW + 4.;
+        assert_eq!(provider_height(rows.len(), true), prefix);
+        assert_eq!(provider_height(rows.len(), false), 2. * ROW);
+        assert_eq!(visible_rows(-prefix, prefix - 1., 2), 0..0);
+        assert_eq!(visible_rows(-prefix, prefix + 1., 2), 0..1);
     }
 
     #[test]
@@ -2495,14 +2528,14 @@ mod tests {
         };
 
         // Displayed row geometry at 1x for bounds 960x300 (no scrollbars):
-        // icon=[0.5, 30.5], name=[30.5, 273.5] (base left=38.5, base width=227.0).
+        // icon=[0.5, 30.5], name starts at 30.5 and absorbs spare width.
         // (action_id, activate_action, row_y, extra_indent, baseline_delta, is_side, filename)
         let rows: [(&str, Option<&str>, f32, f32, f32, bool, &str); 6] = [
             ("provider:p1", None, 28., 0., 5.5, true, "remote-pack.mkv"),
             (
                 "row:j1",
                 Some("row:j1"),
-                63.,
+                HEADER + ROW + 4.,
                 0.,
                 4.5,
                 false,
@@ -2511,7 +2544,7 @@ mod tests {
             (
                 "package:g1",
                 Some("package:g1"),
-                94.,
+                HEADER + 2. * ROW + 4.,
                 19.,
                 4.5,
                 false,
@@ -2520,7 +2553,7 @@ mod tests {
             (
                 "row:m1",
                 Some("row:m1"),
-                125.,
+                HEADER + 3. * ROW + 4.,
                 16.,
                 5.5,
                 false,
@@ -2529,7 +2562,7 @@ mod tests {
             (
                 "row:t1",
                 Some("row:t1"),
-                187.,
+                HEADER + 5. * ROW + 4.,
                 0.,
                 5.5,
                 false,
@@ -2538,7 +2571,7 @@ mod tests {
             (
                 "torrent-file:t1:0",
                 Some("torrent-file:t1:0"),
-                218.,
+                HEADER + 6. * ROW + 4.,
                 19.,
                 5.5,
                 false,
@@ -2567,8 +2600,8 @@ mod tests {
             let bg_unselected = pixel_at(&unselected, 700, sample_y);
             let bg_hovered = pixel_at(&hovered, 700, sample_y);
             let bg_selected = pixel_at(&selected, 700, sample_y);
-            assert_eq!(bg_unselected, bgra(0x181818), "{action_id} unselected bg");
-            assert_eq!(bg_selected, bgra(0x333a48), "{action_id} selected bg");
+            assert_eq!(bg_unselected, bgra(0x191a1c), "{action_id} unselected bg");
+            assert_eq!(bg_selected, bgra(0x2b3d51), "{action_id} selected bg");
             assert_ne!(
                 bg_hovered, bg_unselected,
                 "{action_id} hover highlight missing"
@@ -2579,7 +2612,7 @@ mod tests {
             );
 
             let left = 38.5 + indent;
-            let width = 227. - indent;
+            let width = bounds.w - 1. - 30. - 78. - 206. - 78. - 90. - 106. - 16. - indent;
             let x0 = left.floor() as usize;
             let x1 = (left + width).floor() as usize;
             let y0 = row_y as usize + 1;
@@ -2593,11 +2626,11 @@ mod tests {
                 let mut reference = Bitmap::new(bounds.w as u32, bounds.h as u32);
                 {
                     let mut p = Painter::new(&mut reference, &mut gfx, 1.);
-                    p.fill(bounds, rgb(0x181818));
+                    p.fill(bounds, rgb(0x191a1c));
                     let bg_rect = Rect::new(0., row_y + 1., bounds.w, ROW - 1.);
                     match mode {
                         1 => p.fill_a(bg_rect, rgb(0xffffff), 0.04),
-                        2 => p.fill(bg_rect, rgb(0x333a48)),
+                        2 => p.fill(bg_rect, rgb(0x2b3d51)),
                         _ => {}
                     }
                     let cy = line_center(
@@ -2612,7 +2645,7 @@ mod tests {
                         let spans = [Span::new(0..shown.len(), RunStyle::default().italic())];
                         let block = BlockText::new(
                             &shown,
-                            BlockStyle::new(ROW_TEXT_SIZE, rgb(0xe6e6e6), rgb(0x4aa3f0)),
+                            BlockStyle::new(ROW_TEXT_SIZE, rgb(0xededf0), rgb(0x4fa9fa)),
                         )
                         .spans(&spans);
                         let layout =
@@ -2627,13 +2660,13 @@ mod tests {
                             left,
                             cy,
                             name,
-                            rgb(0xe6e6e6),
+                            rgb(0xededf0),
                             width,
                         );
                     }
                     if action_id == "row:j1" {
                         let icon = Rect::new(1.5, row_y + 1., 30., ROW);
-                        p.text_center(ROW_TEXT_FACE, ROW_TEXT_SIZE, icon, "📄", rgb(0xe6e6e6));
+                        p.text_center(ROW_TEXT_FACE, ROW_TEXT_SIZE, icon, "📄", rgb(0xededf0));
                     }
                 }
                 assert_eq!(
@@ -2643,8 +2676,8 @@ mod tests {
                 );
                 if action_id == "row:j1" {
                     assert_eq!(
-                        slice_box(actual, 2, 30, y0, y1),
-                        slice_box(&reference, 2, 30, y0, y1),
+                        slice_box(actual, 3, 30, y0, y1),
+                        slice_box(&reference, 3, 30, y0, y1),
                         "row:j1 ({state_name}) file icon shifted or resized"
                     );
                 }

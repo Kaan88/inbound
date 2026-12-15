@@ -154,6 +154,9 @@ pub fn action(hits: &[Hit], node: NodeId) -> Option<String> {
 }
 
 fn name(key: &str) -> String {
+    if key == "queueMenu" {
+        return "Queue controls and scheduler".into();
+    }
     let (prefix, arg) = key.split_once(':').unwrap_or((key, ""));
     if matches!(prefix, "queueStart" | "queueStop") {
         let verb = if prefix == "queueStart" {

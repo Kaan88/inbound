@@ -2633,6 +2633,8 @@ impl Ui<'_, '_> {
                 )
             } else if pane.ready && row.contains(self.pointer.0, self.pointer.1) {
                 self.p.frame(check, 3., pal.field, pal.faint);
+            } else if crate::file_icons::draw(self.p, name(v), folder(v), c.x + 10., y + 15.) {
+                // The same slot becomes the selection checkbox on hover.
             } else if folder(v) {
                 self.folder_icon(c.x + 4., y + 16.);
             } else {

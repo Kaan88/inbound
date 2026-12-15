@@ -2401,7 +2401,7 @@ pub fn draw(
             ui.chip(chip, kind, "");
             if let Some(badge) = cached {
                 let r = Rect::new(right - 108., cy - 10.5, 108., 21.);
-                ui.p.rbox(r, 10., pal.accent);
+                ui.p.rbox(r, 10., if dark { [118, 213, 172] } else { [19, 116, 81] });
                 let text = format!("Cached on {}", badge.provider);
                 let fits = ui.p.measure(Face::Semibold, 11., &text) <= 100.;
                 ui.p.text_center(
@@ -2524,6 +2524,34 @@ pub fn draw(
                     "Provider options…",
                     false,
                 );
+                if let Some(badge) = item.torrent_badge.as_ref().filter(|b| {
+                    b.cached
+                        && !item.accepted
+                        && matches!(item.via, Route::Torrent | Route::LocalMagnet)
+                }) {
+                    let badge_rect =
+                        Rect::new(x + 204., top + 44. * s, (w - 218.).clamp(0., 172.), 24. * s);
+                    if badge_rect.w >= 110. {
+                        let label = ui.p.elide(
+                            Face::Semibold,
+                            12.,
+                            &format!("Cached on {}", badge.provider),
+                            badge_rect.w - 12.,
+                        );
+                        ui.p.rbox(
+                            badge_rect,
+                            10.,
+                            if dark { [118, 213, 172] } else { [19, 116, 81] },
+                        );
+                        ui.p.text_center(
+                            Face::Semibold,
+                            12.,
+                            badge_rect,
+                            &label,
+                            if dark { [11, 26, 36] } else { [255; 3] },
+                        );
+                    }
+                }
                 if state.can_route(0) {
                     ui.select(
                         Rect::new(x + w - 94., top + 8. * s, 82., 26. * s),

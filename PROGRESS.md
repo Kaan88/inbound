@@ -1,5 +1,34 @@
 # Progress - session handoff
 
+## 2026-12-15 - Native redesign, shell pass 1 (partial)
+
+Windows looks up file associations on a worker using synthetic type names
+and SHGFI_USEFILEATTRIBUTES. The bounded cache wakes the UI on results.
+Disposable Windows 11 installation `85168677`: six loopback downloads
+(PNG, TXT, ZIP, HTML, WAV, PDF); compared the file types with Explorer,
+checked the PDF in the Inspector, Stop/Start Main, Remote files Transfers
+and My TorBox in the workspace. Captures under `artifacts/desktop-parity/`
+include `system22`, `inspect22`, `queue22`, `transfers22`, `torbox22`.
+
+Follow-up: narrower default columns, named queues with generation-bound
+rail filters, folded categories and a wider torrent detail layout. The first
+narrower layout failed `torrent_tabs_render_their_own_replies`: the common
+folder prefix obscured the different filenames. Restored room for all six
+torrent columns. `cargo test --locked --lib --tests` passed 694 library,
+10 integration and 55 render tests (3 ignored); 150% render 55 passed,
+1 ignored. These are regression checks, not visual sign-off. Full redesign
+comparison, Smart Add, progress pop-out, temporary limits and recovery
+interactions remain open.
+
+Rebuilt preview `3C56512A` (installer SHA-256
+`F7069B35A400653475DECC5491A80727E34996835773F9A4542D6F8F9EE0C48C`):
+installed binary hash checked before the guest fixture ran. At 1440×900
+the default columns through Queue fit with the Inspector open; This PC
+opened attached to the toolbar over the Inspector, with Ctrl+0, Servers…
+and Add server… (`connected23`, `inspectorSwitch23`). Escape dismissed it;
+Main rail selection showed six members (`rail23`). No paired server in
+this guest; saved-server rows checked only in the render fixture.
+
 ## 2026-12-15 — Restore Alternative B coverage in the design preview
 
 The separate layout study missed Sites and covered the app with My TorBox.

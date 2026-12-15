@@ -235,6 +235,7 @@ pub struct Overlay {
     reveal: bool,
     files: bool,
     completed_only: bool,
+    queue_menu: bool,
     summary: Option<(usize, String, String)>,
     limit_x: Option<f32>,
     limit_spec: Option<&'static LimitSpec>,
@@ -315,6 +316,7 @@ impl Overlay {
             )
         });
         let key = match self.kind {
+            Kind::Menu if self.queue_menu => "queueMenu",
             Kind::Menu => "menu",
             Kind::Columns => "columns",
             Kind::Limit if self.limit_x.is_some() => "limit",
@@ -335,6 +337,9 @@ impl Overlay {
         pal.popup_line = c.edge;
         if let Some(r) = self.glass.draw(p, card, &pal, self.tab) {
             match self.kind {
+                Kind::Menu if self.queue_menu => {
+                    p.icon(mdshared_ui::glyph::DOWN, 12., r.cx(), r.cy(), c.text)
+                }
                 Kind::Menu => p.icon(crate::shell::MENU, 13., r.cx(), r.cy(), c.text),
                 Kind::Columns => {
                     p.icon("M2 2h12v12H2zM6 2v12M10 2v12", 13., r.cx(), r.cy(), c.text)
@@ -496,8 +501,9 @@ impl Overlay {
         }
         self.close();
         self.completed_only = id == "delete-completed";
+        self.queue_menu = id == "queueMenu";
         self.kind = match id {
-            "menu" => Kind::Menu,
+            "menu" | "queueMenu" => Kind::Menu,
             "palette" => Kind::Palette,
             "columns" => Kind::Columns,
             "jobs" => Kind::Jobs,
@@ -536,6 +542,7 @@ impl Overlay {
             };
             self.rows = commands
                 .iter()
+                .filter(|(id, ..)| !self.queue_menu || matches!(*id, "queues" | "scheduler"))
                 .map(|&(id, label, hint)| Row {
                     id: id.into(),
                     label: label.into(),
@@ -873,6 +880,7 @@ impl Overlay {
             let gap = if reset || self.limit_spec.is_some_and(|s| i == s.presets.len() + 1) {
                 9.
             } else if self.kind == Kind::Menu
+                && !self.queue_menu
                 && matches!(self.rows[i].id.as_str(), "scheduler" | "whats-new")
             {
                 7.
@@ -1627,7 +1635,7 @@ mod tests {
             {"id":7,"name":"Night","generation":"01010101-0000-4000-8000-000000000001","isRunning":false},
             {"id":7,"name":"Old"},
             {"id":9,"name":"Day","generation":"02020202-0000-4000-8000-000000000002","isRunning":true}]});
-        for kind in ["menu", "palette"] {
+        for kind in ["menu", "palette", "queueMenu"] {
             let mut o = Overlay::default();
             o.open(kind);
             o.add_queues(&settings, &[]);
@@ -1640,6 +1648,11 @@ mod tests {
             );
             if kind == "menu" {
                 assert_eq!(o.rows.last().unwrap().id, "exit");
+            } else if kind == "queueMenu" {
+                assert_eq!(
+                    o.rows.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
+                    ["scheduler", "queues", "quickQueue:0"]
+                );
             }
         }
     }
@@ -1776,7 +1789,7 @@ mod tests {
         let mut o = Overlay::default();
         o.open("columns");
         key(&mut o, Down);
-        assert_eq!(key(&mut o, Space).as_deref(), Some("column:q"));
+        assert_eq!(key(&mut o, Space).as_deref(), Some("column:size"));
         key(&mut o, Up);
         assert_eq!(key(&mut o, Enter).as_deref(), Some("column:reset"));
         o.open("menu");

@@ -9,6 +9,7 @@ pub mod desktop;
 mod drag;
 mod feedback;
 mod field_input;
+mod file_icons;
 pub mod filters;
 pub mod info;
 pub mod inspector;

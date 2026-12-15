@@ -1471,7 +1471,23 @@ fn draw_tree(c: &mut Canvas<'_, '_>, r: Rect, tree: &mut Tree, bar: &mut ScrollB
         } else {
             format!("{} · {}", n.note, n.name)
         };
-        let start = x + indent + 23.;
+        let mut start = x + indent + 23.;
+        if right - start > 155. {
+            if !crate::file_icons::draw(c.p, &n.name, n.folder, start + 8., y + 12.5) {
+                c.p.icon(
+                    if n.folder {
+                        "M1 4H6L8 6H15V14H1Z"
+                    } else {
+                        "M3 1H9L13 5V15H3ZM9 1V5H13"
+                    },
+                    14.,
+                    start + 8.,
+                    y + 12.5,
+                    c.muted,
+                );
+            }
+            start += 20.;
+        }
         c.p.text(
             Ui,
             13.,

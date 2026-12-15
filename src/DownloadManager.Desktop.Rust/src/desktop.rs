@@ -72,6 +72,7 @@ pub struct Desktop {
     list_focus: bool,
     file_search: bool,
     folded: HashSet<String>,
+    rail_queues: Vec<(i64, String, String)>,
     compact: bool,
     graph: bool,
     graph_summary: bool,
@@ -405,6 +406,21 @@ impl Desktop {
         }
     }
     fn refresh(&mut self) {
+        self.rail_queues = self.rail_queues();
+        self.list.queue_names = self
+            .rail_queues
+            .iter()
+            .map(|(id, _, name)| (*id, name.clone()))
+            .collect();
+        let queue_filter = self
+            .rail_queues
+            .iter()
+            .find(|(_, key, _)| key == &self.active)
+            .map(|q| q.0);
+        if self.active.starts_with("queue:") && queue_filter.is_none() {
+            self.active = "all".into();
+            self.list.clear();
+        }
         self.browser.update(
             self.online && !self.managed.remote(),
             &self.host_status,
@@ -425,7 +441,15 @@ impl Desktop {
             self.filtered = self
                 .jobs
                 .iter()
-                .filter(|j| filters::matches(j, &key, self.query.text()))
+                .filter(|j| {
+                    if let Some(id) = queue_filter {
+                        j["isQueued"] == true
+                            && j["queueId"] == id
+                            && filters::matches(j, "all", self.query.text())
+                    } else {
+                        filters::matches(j, &key, self.query.text())
+                    }
+                })
                 .cloned()
                 .collect();
             self.list.reconcile_filtered(&self.jobs, &self.filtered);
@@ -1017,6 +1041,7 @@ impl Desktop {
     }
     pub fn apply(&mut self, update: Update) {
         match update {
+            Update::FileIconsReady => {}
             Update::ExitResult(ok) if self.lifecycle.exit_pending => {
                 self.lifecycle.exit_pending = false;
                 if ok {
@@ -1739,9 +1764,9 @@ impl Desktop {
             }
             return;
         }
-        if matches!(id, "menu" | "palette" | "columns") {
+        if matches!(id, "menu" | "palette" | "columns" | "queueMenu") {
             self.overlay.open(id);
-            if matches!(id, "menu" | "palette") && self.can_control_queue() {
+            if matches!(id, "menu" | "palette" | "queueMenu") && self.can_control_queue() {
                 self.overlay.add_queues(&self.settings, &self.jobs);
             }
             return;
@@ -2035,6 +2060,8 @@ impl Desktop {
             "tor:checking",
             "tor:stalled",
             "pwd",
+            "attention",
+            "fromTB",
             "waitTB",
             "extractions",
         ];
@@ -2090,12 +2117,29 @@ impl Desktop {
                 .filter_map(|j| j["torrent"]["uploadRate"].as_f64())
                 .sum(),
         );
-        let rail_key = self.screens.sites.rail_key();
+        let rail_key = self
+            .screens
+            .sites
+            .rail_key()
+            .or_else(|| self.screens.provider.visible().then(|| "torbox".into()));
         if let Some(n) = self.torbox_count {
             counts.push(("torbox", n));
         }
         if let Some(queues) = self.settings["queues"].as_array() {
             counts.push(("queues", queues.len()));
+        }
+        if !self.rail_queues.is_empty() {
+            let mut totals = std::collections::HashMap::<i64, usize>::new();
+            for j in &self.jobs {
+                if j["isQueued"] == true
+                    && let Some(id) = j["queueId"].as_i64()
+                {
+                    *totals.entry(id).or_default() += 1;
+                }
+            }
+            for (id, key, _) in &self.rail_queues {
+                counts.push((key, totals.get(id).copied().unwrap_or_default()));
+            }
         }
         if !self.sites.is_empty() {
             counts.push(("sites-home", self.sites.len()));
@@ -2245,7 +2289,7 @@ impl Desktop {
                 || id == "browser.repair" && repair
                 || id == "options" && self.managed.remote()
                 || id == "exit" && can_exit
-                || queue_control && id.starts_with("quickQueue:")
+                || queue_control && (id == "queueMenu" || id.starts_with("quickQueue:"))
                 || toolbar_queue.as_ref().is_some_and(|bar| bar.enabled(id))
                 || can_limit && (id == "limit" || id.starts_with("limit:"))
                 || job_commands.contains(&(id, true))
@@ -2286,9 +2330,13 @@ impl Desktop {
                             )
                         || sites
                             && (id.starts_with("nav:remote:")
-                                || matches!(id, "nav:sites-home" | "remotes"))))
+                                || matches!(
+                                    id,
+                                    "nav:sites-home" | "nav:sites-transfers" | "remotes"
+                                ))))
                 || id.starts_with("fold:")
                 || id.starts_with("nav:cat:")
+                || id.starts_with("nav:queue:")
                 || id.starts_with("nav:tor:")
                 || id.strip_prefix("nav:").is_some_and(|k| keys.contains(&k))
         };
@@ -2303,9 +2351,17 @@ impl Desktop {
         let search_layout = std::cell::Cell::new(None);
         let search_focused = self.searching && self.shell_input();
         let shell = Shell {
-            queue: toolbar_queue
-                .as_ref()
-                .map(|bar| (bar.label.as_str(), bar.start.as_str(), bar.stop.as_str())),
+            queue: toolbar_queue.as_ref().map(|bar| {
+                (
+                    bar.label.as_str(),
+                    if bar.running {
+                        bar.stop.as_str()
+                    } else {
+                        bar.start.as_str()
+                    },
+                    bar.running,
+                )
+            }),
             release_notes: self.online && !self.managed.remote() && !self.updates.has_newer(),
             contrast: self.contrast,
             limit: &limit,
@@ -2328,6 +2384,7 @@ impl Desktop {
             focused: search_focused,
             folded: &folded,
             categories: &cats,
+            queues: &self.rail_queues,
             counts: &counts,
             selected: self.list.selected.len(),
             download: if self.online { &down } else { "— MB/s" },
@@ -2476,6 +2533,14 @@ impl Desktop {
             })
             && let Some(mut pane) = shell::split_inspector(&mut area)
         {
+            // The torrent file table needs room for six columns and a useful
+            // filename. Never take the list's minimum width to get it.
+            if job["torrent"].is_object() {
+                let extra = (460. - pane.w).min((area.w - 320.).max(0.));
+                area.w -= extra;
+                pane.x -= extra;
+                pane.w += extra;
+            }
             // Single-window v1: give connection details room for all six
             // columns without losing the list, selection or edit draft.
             if self.inspector.expanded {
@@ -2754,6 +2819,10 @@ impl host::App for Desktop {
         self.listen(cx);
         #[cfg(windows)]
         {
+            let wake = cx.proxy();
+            crate::file_icons::start(move || {
+                wake.send(Update::FileIconsReady);
+            });
             let proxy = cx.proxy();
             self.managed.notify = Some(std::sync::Arc::new(move |u| {
                 proxy.send(u);
@@ -2944,7 +3013,11 @@ impl host::App for Desktop {
         };
         cx.set_dark(self.dark);
         if self.contrast.is_none() {
-            pal.title = if self.dark { [32; 3] } else { [243; 3] };
+            pal.title = if self.dark {
+                [33, 35, 40]
+            } else {
+                [247, 248, 250]
+            };
             pal.pane = pal.title;
             pal.bar = pal.title;
         }

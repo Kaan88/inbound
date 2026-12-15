@@ -734,13 +734,13 @@ pub fn draw(
         hit,
         view: bounds,
         dark,
-        bg: color([32; 3], [243; 3]),
-        card: color([41; 3], [255; 3]),
-        line: color([56; 3], [220; 3]),
-        ink: color([230; 3], [27; 3]),
-        muted: color([163; 3], [92; 3]),
-        accent: color([74, 163, 240], [31, 111, 197]),
-        ok: color([93, 200, 121], [27, 113, 48]),
+        bg: color([32, 33, 37], [246, 247, 249]),
+        card: color([42, 44, 48], [255; 3]),
+        line: color([52, 55, 61], [220; 3]),
+        ink: color([237, 237, 240], [32, 34, 40]),
+        muted: color([177, 181, 191], [84, 93, 105]),
+        accent: color([79, 169, 250], [17, 109, 195]),
+        ok: color([118, 213, 172], [19, 116, 81]),
         error: color([245, 139, 139], [179, 38, 30]),
         active: color([109, 179, 242], [27, 101, 180]),
         purple: color([177, 128, 215], [124, 77, 189]),
@@ -862,7 +862,10 @@ pub fn draw(
         d.p.icon("M2 5h12l-3-3M14 11H2l3 3", 14., x + 7., y + 9., d.purple);
         18.
     } else {
-        0.
+        if !crate::file_icons::draw(d.p, name, false, x + 8., y + 9.) {
+            d.p.icon("M3 1H9L13 5V15H3ZM9 1V5H13", 15., x + 8., y + 9., d.muted);
+        }
+        23.
     };
     let chip = if package {
         d.p.measure(Semibold, 11., &label(status)) + 16.
@@ -1830,7 +1833,27 @@ fn torrent_body(
                         &action(&format!("wanted:{id}")),
                     );
                     let path = string(&file["path"]);
-                    let name = if d.p.measure(Ui, 12., path) > c[1].w {
+                    let mut label_cell = c[1];
+                    if label_cell.w >= 115. {
+                        if !crate::file_icons::draw(
+                            d.p,
+                            path,
+                            false,
+                            label_cell.x + 8.,
+                            label_cell.cy(),
+                        ) {
+                            d.p.icon(
+                                "M3 1H9L13 5V15H3ZM9 1V5H13",
+                                14.,
+                                label_cell.x + 8.,
+                                label_cell.cy(),
+                                d.muted,
+                            );
+                        }
+                        label_cell.x += 20.;
+                        label_cell.w -= 20.;
+                    }
+                    let name = if d.p.measure(Ui, 12., path) > label_cell.w {
                         d.target(c[1], &format!("list:filePath:{id}"));
                         if s.pointer
                             .is_some_and(|(x, y)| d.view.contains(x, y) && c[1].contains(x, y))
@@ -1841,7 +1864,7 @@ fn torrent_body(
                     } else {
                         path
                     };
-                    d.text(c[1], Ui, 12., name, d.ink);
+                    d.text(label_cell, Ui, 12., name, d.ink);
                     d.right(c[2], Ui, &size(&file["size"]), d.muted);
                     let progress = match (file["done"].as_u64(), file["size"].as_u64()) {
                         _ if !wanted => "Skipped".into(),
@@ -2426,10 +2449,18 @@ fn package_body(
                 } else {
                     [186, 194, 207]
                 };
-                d.p.rbox(page, 1., paper);
-                d.p.fill(Rect::new(page.right() - 3., page.y, 3., 3.), fold);
-                for offset in [5., 7., 9.] {
-                    d.p.fill(Rect::new(page.x + 2., page.y + offset, 5., 1.), fold);
+                if !crate::file_icons::draw(
+                    d.p,
+                    string(&j["fileName"]),
+                    false,
+                    page.cx(),
+                    page.cy(),
+                ) {
+                    d.p.rbox(page, 1., paper);
+                    d.p.fill(Rect::new(page.right() - 3., page.y, 3., 3.), fold);
+                    for offset in [5., 7., 9.] {
+                        d.p.fill(Rect::new(page.x + 2., page.y + offset, 5., 1.), fold);
+                    }
                 }
                 d.text(
                     Rect {

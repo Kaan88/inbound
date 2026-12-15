@@ -37,7 +37,8 @@ pub struct Shell<'a> {
     pub inspector_open: bool,
     pub server: &'a str,
     pub limit: &'a str,
-    pub queue: Option<(&'a str, &'a str, &'a str)>,
+    /// Visible label, generation-bound action, and current running state.
+    pub queue: Option<(&'a str, &'a str, bool)>,
     pub query: &'a str,
     pub search_layout: Option<&'a std::cell::Cell<Option<SearchLayout>>>,
     pub focused: bool,
@@ -50,6 +51,7 @@ pub struct Shell<'a> {
     /// Same keys as `active`. Missing counts are unknown, not zero.
     pub counts: &'a [(&'a str, usize)],
     pub categories: &'a [&'a str],
+    pub queues: &'a [(i64, String, String)],
     pub remotes: &'a [Remote<'a>],
     pub selected: usize,
     pub download: &'a str,
@@ -94,7 +96,9 @@ pub fn split_inspector(area: &mut Rect) -> Option<Rect> {
     if area.w < 504. {
         return None;
     }
-    let width = (area.w - 320.).clamp(320., 420.);
+    let width = ((area.w + area.x) * 0.24)
+        .clamp(320., 376.)
+        .min((area.w - 320.).max(320.));
     area.w -= width;
     Some(Rect::new(area.right(), area.y, width, area.h))
 }
@@ -169,7 +173,11 @@ fn rail_tab_reveals_offscreen_rows_and_wheel_stays_in_bounds() {
 
 #[test]
 fn inspector_fits_at_minimum_width_and_keeps_the_wide_mockup_size() {
-    for (window, rail, width) in [(700., 54., 326.), (720., 196., 320.), (1440., 196., 420.)] {
+    for (window, rail, width) in [
+        (700., 54., 320.),
+        (720., 196., 320.),
+        (1440., 196., 1440. * 0.24),
+    ] {
         let mut list = Rect::new(rail, 46., window - rail, 600.);
         let pane = split_inspector(&mut list).unwrap();
         assert_eq!(pane.w, width);
@@ -245,14 +253,14 @@ pub fn draw_with_rail(
         p,
         s: state,
         hit,
-        win: state.color(0x202020, 0xf3f3f3),
-        card: state.color(0x292929, 0xffffff),
-        field: state.color(0x1d1d1d, 0xffffff),
-        line: state.color(0x383838, 0xdcdcdc),
-        text: state.color(0xe6e6e6, 0x1b1b1b),
+        win: state.color(0x212328, 0xf7f8fa),
+        card: state.color(0x2a2c30, 0xffffff),
+        field: state.color(0x191b1f, 0xfefeff),
+        line: state.color(0x393b40, 0xdcdcdc),
+        text: state.color(0xededf0, 0x202228),
         muted: state.ink(Tone::Muted),
-        hover: state.color(0x353535, 0xe6e6e6),
-        accent: state.color(0x4aa3f0, 0x1f6fc5),
+        hover: state.color(0x35383e, 0xe6e6e6),
+        accent: state.color(0x79c4ff, 0x0965b8),
         upload: state.color(0xf0a35e, 0xb35c00),
     };
     if let Some(c) = state.contrast {
@@ -274,7 +282,7 @@ pub fn draw_with_rail(
     } else if compact {
         54.
     } else {
-        196.
+        (bounds.w * 0.14).clamp(172., 202.)
     };
     ui.p.fill(bounds, ui.win);
     if top == 46. {
@@ -304,7 +312,7 @@ pub fn draw_with_rail(
             bottom,
         ));
     }
-    ui.p.fill(body, state.color(0x181818, 0xffffff));
+    ui.p.fill(body, state.color(0x191a1c, 0xffffff));
     ui.p.restore(clip);
     body
 }
@@ -336,6 +344,9 @@ impl Chrome<'_, '_> {
             ),
             "menu" | "rail.toggle" => (if hot { self.hover } else { self.win }, self.text),
             "limit" => (self.field, self.text),
+            "torbox" if self.s.active == "torbox" => {
+                (self.s.color(0x2b3d51, 0xdfedfc), self.accent)
+            }
             _ => (if hot { self.hover } else { self.card }, self.text),
         };
         let fade = |color| {
@@ -489,20 +500,28 @@ impl Chrome<'_, '_> {
         if room < 38. {
             return;
         }
-        // The pill and the blank spacer both have flex:1, until the pill reaches 520.
-        let w = (room * 0.5 + 7.).clamp(room.min(if compact { 220. } else { 296. }), 520.);
+        let has_queue = s.queue.is_some() && room >= 245.;
+        let w = (room - if has_queue { 158. } else { 0. }).min(520.);
         let pill = Rect::new(left, r.y + 6.5, w, 32.);
-        if let Some((label, start, stop)) = s.queue
-            && room - w >= 158.
+        if let Some((label, action, running)) = s.queue
+            && has_queue
         {
-            let x = pill.right() + 14.;
-            let available = (right - x - 72.).min(185.);
-            let label = self.p.elide(Ui, 12., label, available);
-            self.p
-                .text(Ui, 12., x, pill.cy(), &label, self.muted, available);
-            let x = x + self.p.measure(Ui, 12., &label).min(available) + 8.;
-            self.button(Rect::new(x, y, 28., 26.), start, glyph::PLAY, "");
-            self.button(Rect::new(x + 32., y, 28., 26.), stop, glyph::STOP, "");
+            let x = pill.right() + 9.;
+            let width = (right - x - 30.).min(186.);
+            let label = format!("{} {label}", if running { "Stop" } else { "Start" });
+            let label = self.p.elide(Ui, 12., &label, width - 37.);
+            self.button(
+                Rect::new(x, y - 2., width, 30.),
+                action,
+                if running { glyph::STOP } else { glyph::PLAY },
+                &label,
+            );
+            self.button(
+                Rect::new(x + width, y - 2., 30., 30.),
+                "queueMenu",
+                glyph::DOWN,
+                "",
+            );
         }
         let text_y = (pill.cy() * self.p.scale * 2.).round() / (self.p.scale * 2.);
         let key_w = if w >= 138. { 43.53125 + 11. } else { 0. };
@@ -563,7 +582,7 @@ impl Chrome<'_, '_> {
                 }
             }
             let text = if s.query.is_empty() {
-                "Filter downloads, paste a URL or magnet link, or press Ctrl+K for commands…"
+                "Search or paste a link"
             } else {
                 s.query
             };
@@ -619,16 +638,20 @@ impl Chrome<'_, '_> {
                         "tor:checking" | "tor:stalled" | "tor:files" | "tor:errored"
                     ) && s.count(key).unwrap_or(0) > 0
             });
-        let rows = 9
-            + s.remotes.len()
-            + if open("all") { s.categories.len() } else { 0 }
-            + if open("unf") { 3 } else { 0 }
-            + if open("tor") {
-                torrents.clone().count()
-            } else {
+        let rows =
+            12 + if compact || s.queues.is_empty() {
                 0
-            };
-        let height = 40. + 27. * rows as f32 + if compact { 0. } else { 27. };
+            } else {
+                1 + s.queues.len()
+            } + s.remotes.len()
+                + if open("all") { s.categories.len() } else { 0 }
+                + if open("unf") { 3 } else { 0 }
+                + if open("tor") {
+                    torrents.clone().count()
+                } else {
+                    0
+                };
+        let height = 40. + 27. * rows as f32 + if compact { 0. } else { 54. };
         navigation.max = (height - r.h).max(0.);
         navigation.scroll = navigation.scroll.clamp(0., navigation.max);
         let origin = r.y - navigation.scroll;
@@ -693,7 +716,7 @@ impl Chrome<'_, '_> {
                         || s.active.starts_with(&format!("{id}:"))));
             let bg = if active {
                 s.contrast
-                    .map_or_else(|| s.color(0x333a48, 0xdce7f6), |c| c.highlight)
+                    .map_or_else(|| s.color(0x2b3d51, 0xdfedfc), |c| c.highlight)
             } else if enabled && s.hovered == action {
                 self.hover
             } else {
@@ -852,19 +875,31 @@ impl Chrome<'_, '_> {
             }
         }
         row("extractions", glyph::BOX, "Extractions", None);
+        row("pwd", glyph::LOCK, "Needs password", None);
         row("queues", MENU, "Queues", None);
+        if !compact {
+            row("", "", "TORBOX", None);
+        }
+        row("torbox", CLOUD, "My TorBox", None);
         let waiting = s.count("waitTB").map_or_else(
             || "Waiting for TorBox".to_string(),
             |n| format!("Waiting for TorBox ({n})"),
         );
         row("waitTB", glyph::CLOCK, &waiting, None);
-        row("torbox", CLOUD, "My TorBox", None);
+        row("fromTB", glyph::DOWNLOAD, "From TorBox", None);
         if !compact {
             row("", "", "REMOTE FILES", None);
         }
         row("sites-home", glyph::GLOBE, "All remotes", None);
         for item in s.remotes {
             row(&format!("remote:{}", item.id), "", item.name, Some(item));
+        }
+        row("sites-transfers", TORRENT, "Transfers", None);
+        if !compact && !s.queues.is_empty() {
+            row("", "", "QUEUES", None);
+            for (_, key, name) in s.queues {
+                row(key, glyph::CLOCK, name, None);
+            }
         }
         self.p.restore(clip);
     }
