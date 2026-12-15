@@ -1,5 +1,9 @@
 namespace DownloadManager.Contracts;
 
+// A null Enabled queries the current Host session. Writes require its observed revision.
+public sealed record MeetingRequest(bool? Enabled = null, long? ExpectedRevision = null);
+public sealed record MeetingState(bool Ok, bool Enabled, long Revision, DateTimeOffset? UntilUtc);
+
 public sealed class FailureDto
 {
     public string Kind { get; set; } = "none";

@@ -296,6 +296,10 @@ public sealed partial class DownloadManagerService
     {
         lock (_sync)
             if (!_initialized || _shuttingDown) return;
+        long? expired;
+        lock (_budgetSync)
+            expired = _meetingUntil <= _timeProvider.GetUtcNow() ? _meetingRevision : null;
+        if (expired is { } revision) Meeting(new(false, revision));
         _ = SchedulerTickAsync();
     }
 

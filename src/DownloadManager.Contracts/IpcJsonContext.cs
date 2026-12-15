@@ -161,6 +161,8 @@ public sealed class ErrorPayload
 [JsonSerializable(typeof(SiteLoginDto))]
 [JsonSerializable(typeof(SnapshotDto))]
 [JsonSerializable(typeof(SpeedHistoryDto))]
+[JsonSerializable(typeof(MeetingRequest))]
+[JsonSerializable(typeof(MeetingState))]
 [JsonSerializable(typeof(SpeedHistoryRequest))]
 [JsonSerializable(typeof(TorrentActionResult))]
 [JsonSerializable(typeof(TorrentAddRequest))]

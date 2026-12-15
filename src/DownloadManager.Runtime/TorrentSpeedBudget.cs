@@ -1,4 +1,5 @@
 using DownloadManager.Core;
+using DownloadManager.Contracts;
 
 namespace DownloadManager.Runtime;
 
@@ -7,7 +8,7 @@ namespace DownloadManager.Runtime;
 /// (<see cref="SpeedBudgetSplit"/>). It is split again only while the torrent worker or a site transfer runs, on events
 /// that come anyway: the worker starting or stopping, a site transfer starting or every one ending, any download's
 /// progress (a torrent's comes about once a second, or every 5 seconds while no window shows torrents), a seeding
-/// torrent's progress and a site transfer's, at most once a second. No timer of its own; with neither running, HTTP has
+/// torrent's progress and a site transfer's, at most once a second. Only Meeting expiry uses a timer; with neither running, HTTP has
 /// the whole limit and a progress report costs one lock.
 /// </summary>
 public sealed partial class DownloadManagerService
@@ -25,6 +26,62 @@ public sealed partial class DownloadManagerService
     /// split that raced a settings change never puts the old ones back.</summary>
     private (long? Limit, long UploadCap) _budgetSettings;
     private long _lastSplitAt;
+
+    // Session-only ceiling. Never save or replay an old settings snapshot.
+    private ITimer? _meetingTimer;
+    private long _meetingRevision;
+    private DateTimeOffset? _meetingUntil;
+    private bool _budgetClosing;
+    internal event Action<MeetingState>? MeetingChanged;
+
+    internal MeetingState Meeting(MeetingRequest request)
+    {
+        MeetingState state;
+        lock (_budgetSync)
+        {
+            var enabled = _meetingTimer is not null;
+            if (request.Enabled is not { } next)
+                return new(true, enabled, _meetingRevision, _meetingUntil);
+            if (_budgetClosing || request.ExpectedRevision != _meetingRevision || enabled == next)
+                return new(false, enabled, _meetingRevision, _meetingUntil);
+
+            var revision = _meetingRevision + 1;
+            if (next)
+            {
+                var duration = TimeSpan.FromMinutes(15);
+                _meetingTimer = _timeProvider.CreateTimer(_ =>
+                {
+                    // An old callback must not cancel a later meeting.
+                    try { Meeting(new(false, revision)); }
+                    catch (Exception ex) { _log?.Invoke($"Meeting expiry failed: {ex.GetType().Name}"); }
+                }, null, duration, Timeout.InfiniteTimeSpan);
+                _meetingUntil = _timeProvider.GetUtcNow() + duration;
+            }
+            else
+            {
+                _meetingTimer?.Dispose();
+                _meetingTimer = null;
+                _meetingUntil = null;
+            }
+            _meetingRevision = revision;
+            state = new(true, next, revision, _meetingUntil);
+        }
+        SplitSpeedBudget(null, force: true);
+        UpdateProgressRate();
+        MeetingChanged?.Invoke(state);
+        return state;
+    }
+
+    private void StopMeetingTimer()
+    {
+        lock (_budgetSync)
+        {
+            _budgetClosing = true;
+            _meetingTimer?.Dispose();
+            _meetingTimer = null;
+            _meetingUntil = null;
+        }
+    }
 
     /// <summary>The shares in force now (tests and diagnostics); null while no overall limit is set.</summary>
     public SpeedShares? CurrentSpeedShares
@@ -86,7 +143,7 @@ public sealed partial class DownloadManagerService
         SpeedDemand http = default, download = default, upload = default;
         bool guessLimit;
         Func<SpeedDemand>? siteDemand;
-        lock (_budgetSync) (guessLimit, siteDemand) = ((settings ?? _budgetSettings).Limit is not null, _siteDemand);
+        lock (_budgetSync) (guessLimit, siteDemand) = (_meetingTimer is not null || (settings ?? _budgetSettings).Limit is not null, _siteDemand);
         // Read outside the lock too (it takes the site transfers' own lock); whether one runs is decided by this reading.
         var site = siteDemand?.Invoke() ?? default;
         if (guessLimit && (_torrentEngine?.WorkerRunning == true || site.Active))
@@ -99,6 +156,7 @@ public sealed partial class DownloadManagerService
         {
             if (settings is { } fresh) _budgetSettings = fresh;
             var (limit, uploadCap) = _budgetSettings;
+            if (_meetingTimer is not null) limit = Math.Min(limit ?? long.MaxValue, 2L * 1024 * 1024);
             var running = _torrentEngine?.WorkerRunning == true;
             var sites = site.Active;
             _lastSplitAt = _timeProvider.GetTimestamp();

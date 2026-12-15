@@ -680,6 +680,11 @@ public sealed partial class HostCommandDispatcherTests
             foreach (var timer in due) timer.Fire();
         }
 
+        public void JumpWithoutTimers(TimeSpan by)
+        {
+            lock (_sync) _now += by;
+        }
+
         public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
         {
             var timer = new StepTimer(this, callback, state);

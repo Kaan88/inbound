@@ -4197,6 +4197,7 @@ public sealed partial class DownloadManagerService
         var schedulerTask = _schedulerTask;
         _schedulerCts?.Cancel();
         StopSchedulerTimer();
+        StopMeetingTimer();
         lock (_sync)
         {
             _shuttingDown = true;

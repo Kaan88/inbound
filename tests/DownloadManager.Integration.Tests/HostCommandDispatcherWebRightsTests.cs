@@ -95,7 +95,7 @@ public sealed partial class HostCommandDispatcherTests
         Assert.Equal(HostKinds.Windows, webHello.HostKind);
 
         var pipeHello = web.Pipe.Frames[0].GetPayload<HostHelloDto>();
-        Assert.Equal(["jobs", "settings", "handoff", "tray", "status", "updater", "programSettings", "folderPicker", "openUi", "shutdown", "completionActions", "browserRefresh", "queueSpeedLimit", "settingsCompareAndSwap", "queueDeleteSchedules", "queueConditionalMove", "queueIdentity", JobQueueRequest.UnqueuedPreconditionCapability, JobActionRequest.StopUnfinishedCapability, "moveSourceGuard", "removeSelectionGuard", "remoteRemovalGuard", "torrentSourceGuard", "sitesReviewGuard", "groupMembershipGuard", "orphanScanGuard", HostCommandDispatcher.FileDragCapability, "remoteOrdinaryWeb"],
+        Assert.Equal(["jobs", "settings", "handoff", "tray", "status", "updater", "programSettings", "folderPicker", "openUi", "shutdown", "completionActions", "browserRefresh", "queueSpeedLimit", "settingsCompareAndSwap", "queueDeleteSchedules", "queueConditionalMove", "queueIdentity", JobQueueRequest.UnqueuedPreconditionCapability, JobActionRequest.StopUnfinishedCapability, "moveSourceGuard", "removeSelectionGuard", "remoteRemovalGuard", "torrentSourceGuard", "sitesReviewGuard", "groupMembershipGuard", "orphanScanGuard", HostCommandDispatcher.FileDragCapability, "remoteOrdinaryWeb", "meetingLimit"],
             pipeHello.Capabilities);
     }
 
@@ -147,6 +147,18 @@ public sealed partial class HostCommandDispatcherTests
     }
 
     // ---- what acts on this PC ----------------------------------------------------------------------
+
+    [Fact]
+    public async Task MeetingModeIsNeitherControllableNorBroadcastToWebSessions()
+    {
+        var web = await WebAsync();
+        var request = new MeetingRequest(true, 0);
+        var refused = await AskAsync(web.Dispatcher, web.Session, MessageTypes.Meeting, request);
+        Assert.False(refused.GetPayload<HostActionResult>().Ok);
+        var accepted = await AskAsync(web.Dispatcher, web.Pipe, MessageTypes.Meeting, request);
+        Assert.True(accepted.GetPayload<MeetingState>().Enabled);
+        Assert.DoesNotContain(web.Session.Frames, frame => frame.Type == MessageTypes.MeetingState);
+    }
 
     [Fact]
     public async Task AWebSessionCantOpenTheWindowTheFolderDialogShutDownOrUpdate()

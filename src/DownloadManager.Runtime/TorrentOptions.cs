@@ -375,7 +375,7 @@ public sealed partial class DownloadManagerService
             // limit change) can't leave the worker at an older rate: the engine call returns at once and its last value
             // wins. _budgetSync is only ever taken inside _watchSync, never the other way round.
             bool limited;
-            lock (_budgetSync) limited = _budgetSettings.Limit is not null;
+            lock (_budgetSync) limited = _meetingTimer is not null || _budgetSettings.Limit is not null;
             var fast = watched || limited;
             if (_progressWatched == fast) return;
             _progressWatched = fast;

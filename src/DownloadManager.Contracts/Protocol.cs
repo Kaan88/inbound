@@ -128,6 +128,8 @@ public static class MessageTypes
     /// <summary>UI.R24: the last hour of total download speed (<see cref="SpeedHistoryDto"/>). A Host from before it answers with an error.</summary>
     public const string SpeedHistoryGet = "speed.history";
     public const string SpeedHistoryResult = "speed.historyResult";
+    public const string Meeting = "speed.meeting";
+    public const string MeetingState = "speed.meetingState";
     public const string JobsQuery = "jobs.query";
     public const string JobSegments = "job.segments";
     public const string JobSegmentsResult = "job.segmentsResult";

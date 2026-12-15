@@ -210,6 +210,73 @@ public sealed partial class HostCommandDispatcherTests
     private long HttpBudget => _engine!.SpeedBudget.BytesPerSecond;
 
     [Fact]
+    public async Task MeetingCeilingExpiresWithoutAClientAndPreservesNewerSettings()
+    {
+        var clock = new StepTime();
+        var service = await TorrentServiceAsync(timeProvider: clock);
+        var dispatcher = Dispatcher(service);
+        async Task<MeetingState> Send(MeetingRequest request) =>
+            (await AskAsync(dispatcher, Session(), MessageTypes.Meeting, request)).GetPayload<MeetingState>();
+        var initial = await Send(new());
+        Assert.False(initial.Enabled);
+        Assert.False((await Send(new(true))).Ok);
+        var start = await Send(new(true, initial.Revision));
+        Assert.True(start.Ok && start.Enabled);
+        Assert.Equal(clock.GetUtcNow().AddMinutes(15), start.UntilUtc);
+        Assert.Equal(2 * 1024 * 1024, HttpBudget);
+        Assert.Null(service.GetSettings().GlobalSpeedLimitBytesPerSecond);
+        Assert.False((await Send(new(false, initial.Revision))).Ok);
+        var settings = service.GetSettings();
+        settings.GlobalSpeedLimitBytesPerSecond = 100_000;
+        Assert.True((await service.UpdateSettingsAsync(settings)).Ok);
+        Assert.Equal(100_000, HttpBudget);
+        settings = service.GetSettings();
+        settings.GlobalSpeedLimitBytesPerSecond = 8_000_000;
+        Assert.True((await service.UpdateSettingsAsync(settings)).Ok);
+        clock.Advance(TimeSpan.FromSeconds(899));
+        Assert.Equal(2 * 1024 * 1024, HttpBudget);
+        clock.Advance(TimeSpan.FromSeconds(1));
+        Assert.Equal(8_000_000, HttpBudget);
+        var expired = await Send(new());
+        Assert.False(expired.Enabled);
+        Assert.Null(expired.UntilUtc);
+        Assert.True(expired.Revision > start.Revision);
+    }
+
+    [Fact]
+    public async Task ResumeAfterMeetingDeadlineReleasesTheBudgetBeforeTimerDelivery()
+    {
+        var clock = new StepTime();
+        var service = await TorrentServiceAsync(timeProvider: clock);
+        var dispatcher = Dispatcher(service);
+        await AskAsync(dispatcher, Session(), MessageTypes.Meeting, new MeetingRequest(true, 0));
+        Assert.Equal(2 * 1024 * 1024, HttpBudget);
+        clock.JumpWithoutTimers(TimeSpan.FromMinutes(20));
+        service.NotifyClockChanged();
+        Assert.Equal(0, HttpBudget);
+    }
+
+    [Fact]
+    public async Task EndingAMeetingEarlyRestoresUnlimitedAndDoesNotCancelTheNextMeeting()
+    {
+        var clock = new StepTime();
+        var service = await TorrentServiceAsync(timeProvider: clock);
+        var dispatcher = Dispatcher(service);
+        async Task<MeetingState> Set(bool on, long revision) =>
+            (await AskAsync(dispatcher, Session(), MessageTypes.Meeting, new MeetingRequest(on, revision))).GetPayload<MeetingState>();
+        var first = await Set(true, 0);
+        clock.Advance(TimeSpan.FromMinutes(10));
+        var ended = await Set(false, first.Revision);
+        Assert.Equal(0, HttpBudget);
+        Assert.True((await Set(true, ended.Revision)).Ok);
+        Assert.False((await Set(false, first.Revision)).Ok);
+        clock.Advance(TimeSpan.FromMinutes(5));
+        Assert.Equal(2 * 1024 * 1024, HttpBudget);
+        clock.Advance(TimeSpan.FromMinutes(10));
+        Assert.Equal(0, HttpBudget);
+    }
+
+    [Fact]
     public async Task WithNoTorrentOnTheWorkerHttpDownloadsHaveTheWholeLimit()
     {
         var service = await LimitedTorrentServiceAsync(100_000);

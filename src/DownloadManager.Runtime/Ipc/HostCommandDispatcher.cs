@@ -123,6 +123,7 @@ public sealed partial class HostCommandDispatcher
         // Issue #68: job.drag, only for the person at this machine.
         if (rights.Capabilities.SupportsFileDrag && rights.Scope is null) capabilities.Add(FileDragCapability);
         capabilities.Add("remoteOrdinaryWeb");
+        if (OffersMeeting(rights)) capabilities.Add("meetingLimit");
         return capabilities;
     }
 
@@ -192,6 +193,7 @@ public sealed partial class HostCommandDispatcher
         _service.DockerLatestVersionChanged += OnDockerLatestChanged;
         _service.MeteredWaitChanged += OnMeteredWaitChanged;
         _service.SettingsChanged += OnSettingsChanged;
+        _service.MeetingChanged += OnMeetingChanged;
         if (_remote is not null) _remote.Changed += OnRemoteChanged;
     }
 
@@ -205,6 +207,7 @@ public sealed partial class HostCommandDispatcher
         _service.DockerLatestVersionChanged -= OnDockerLatestChanged;
         _service.MeteredWaitChanged -= OnMeteredWaitChanged;
         _service.SettingsChanged -= OnSettingsChanged;
+        _service.MeetingChanged -= OnMeetingChanged;
         if (_remote is not null) _remote.Changed -= OnRemoteChanged;
         _stopping.Cancel();
     }
@@ -443,6 +446,11 @@ public sealed partial class HostCommandDispatcher
 
                 case MessageTypes.StatisticsGet:
                     await Reply(client, message, MessageTypes.StatisticsResult, _service.GetStatistics()).ConfigureAwait(false);
+                    break;
+
+                case MessageTypes.Meeting when OffersMeeting(rights):
+                    await Reply(client, message, MessageTypes.MeetingState,
+                        _service.Meeting(message.Payload is null ? new() : message.GetPayload<MeetingRequest>())).ConfigureAwait(false);
                     break;
 
                 case MessageTypes.SpeedHistoryGet:
@@ -1451,6 +1459,16 @@ public sealed partial class HostCommandDispatcher
             Interlocked.Exchange(ref _updateInstallWindowOpened, 0);
         }
         Broadcast(IpcMessage.Create(MessageTypes.UpdateProgress, progress));
+    }
+
+    private static bool OffersMeeting(SessionRights rights) =>
+        rights.Role == ClientRoles.Desktop && rights.Scope is null && rights.Capabilities.HostKind == HostKinds.Windows;
+
+    private void OnMeetingChanged(MeetingState state)
+    {
+        var change = IpcMessage.Create(MessageTypes.MeetingState, state);
+        foreach (var client in _sessions.Values)
+            if (OffersMeeting(RightsOf(client))) client.Enqueue(change);
     }
 
     private void OnSettingsChanged(object? sender, AppSettings settings)
