@@ -245,7 +245,7 @@ public sealed partial class SitesCommands : ISitesCommands, IAsyncDisposable
                 return IpcMessage.Create(SitesMessageTypes.SignInResult,
                     await SignInAsync(request.GetPayload<SiteSignInRequest>() ?? new SiteSignInRequest(), cancellationToken).ConfigureAwait(false), request.Id);
             case SitesMessageTypes.SignInCancel:
-                return Result(request, await SignInCancelAsync(request.GetPayload<SiteIdRequest>()?.Id ?? "").ConfigureAwait(false));
+                return Result(request, SignInCancel(request.GetPayload<SiteIdRequest>() ?? new()));
             case SitesMessageTypes.Test:
                 return Result(request, await TestAsync(request.GetPayload<SiteIdRequest>()?.Id ?? "", cancellationToken).ConfigureAwait(false));
             case SitesMessageTypes.TestDraft:
@@ -847,6 +847,7 @@ public sealed partial class SitesCommands : ISitesCommands, IAsyncDisposable
                     : Seal(request.ClientSecret, existing?.ClientId == clientId ? existing.SealedClientSecret : null),
                 // Another app registration is another grant: the site signs in again.
                 SealedSignIn = existing is not null && existing.ClientId == clientId ? existing.SealedSignIn : null,
+                AuthorizationRevision = existing is not null && existing.ClientId == clientId ? existing.AuthorizationRevision : null,
             };
         }
 
@@ -1791,6 +1792,7 @@ public sealed partial class SitesCommands : ISitesCommands, IAsyncDisposable
 
     private SiteDto ToDtoOfFile(SiteRecord site) => new()
     {
+        AuthorizationRevision = site.AuthorizationRevision,
         Id = site.Id,
         FreeBytes = RecentFreeBytes(site),
         Name = site.Name,

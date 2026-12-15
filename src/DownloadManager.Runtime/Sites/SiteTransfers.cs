@@ -352,6 +352,9 @@ public sealed class SiteTransfers : IAsyncDisposable
                 return new SiteTransferResultDto { Ok = false, Problem = SiteProblems.HostKeyNotAccepted, Message = $"The key of {target.Name}'s server has not been accepted yet." };
         }
 
+        if ((request.ExpectedAuthorizationRevision is { } sourceAuth && sourceAuth != (site.AuthorizationRevision ?? ""))
+            || (request.ExpectedTargetAuthorizationRevision is { } targetAuth && targetAuth != (target?.AuthorizationRevision ?? "")))
+            return Fail("Remote sign-in changed. Reopen the folders and review the transfer again.");
         var localFolder = between ? "" : !string.IsNullOrWhiteSpace(request.LocalFolder) ? request.LocalFolder.Trim()
             : site.LocalFolder
             // The same guards follow as for a folder given: a full path, outside Inbound's data; made when missing.
@@ -451,6 +454,8 @@ public sealed class SiteTransfers : IAsyncDisposable
                 : safeSingleDownload ? SiteTransferRecord.SafeDownloadSchemaVersion : 1,
             Id = SiteTransferStore.NewId(),
             SiteId = site.Id,
+            AuthorizationRevision = site.AuthorizationRevision,
+            TargetAuthorizationRevision = target?.AuthorizationRevision,
             SiteName = site.Name,
             Direction = direction,
             RemoteFolder = remoteFolder,
@@ -1511,6 +1516,14 @@ public sealed class SiteTransfers : IAsyncDisposable
         if (download && IsInside(SiteTransferPaths.Local(record.LocalFolder, item.Target ?? item.Path), _stateDirectory))
             throw new ItemFailure("The file would land in Inbound's own data folder; it was not copied.");
 
+        var site = await _getSite(record.SiteId, token).ConfigureAwait(false) ?? throw new ItemFailure("The remote no longer exists.");
+        var between = record.Direction == SiteTransferDirections.Between;
+        var target = between
+            ? await _getSite(record.TargetSiteId ?? "", token).ConfigureAwait(false) ?? throw new ItemFailure("The remote to copy to no longer exists.")
+            : null;
+        if (record.AuthorizationRevision != site.AuthorizationRevision || record.TargetAuthorizationRevision != target?.AuthorizationRevision)
+            throw new ItemFailure("Remote sign-in changed. Review a new transfer for this account.");
+
         if (item.Folder && download)
         {
             // An empty folder: made here, nothing to copy. A file of that name stays and the folder fails.
@@ -1528,11 +1541,6 @@ public sealed class SiteTransfers : IAsyncDisposable
             return SiteTransferItemStates.Done;
         }
 
-        var site = await _getSite(record.SiteId, token).ConfigureAwait(false) ?? throw new ItemFailure("The remote no longer exists.");
-        var between = record.Direction == SiteTransferDirections.Between;
-        var target = between
-            ? await _getSite(record.TargetSiteId ?? "", token).ConfigureAwait(false) ?? throw new ItemFailure("The remote to copy to no longer exists.")
-            : null;
         SiteLimitsChanged(site);
         if (target is not null) SiteLimitsChanged(target);
         using var lease = await _acquire(token).ConfigureAwait(false);
@@ -1870,7 +1878,9 @@ public sealed class SiteTransfers : IAsyncDisposable
                 }
             }
             else if (await _getSite(record.Direction == SiteTransferDirections.Between ? record.TargetSiteId ?? "" : record.SiteId, token)
-                         .ConfigureAwait(false) is { } site)
+                         .ConfigureAwait(false) is { } site
+                     && site.AuthorizationRevision == (record.Direction == SiteTransferDirections.Between
+                         ? record.TargetAuthorizationRevision : record.AuthorizationRevision))
             {
                 var into = record.Direction == SiteTransferDirections.Between ? record.TargetFolder ?? "/" : record.RemoteFolder;
                 using var limit = CancellationTokenSource.CreateLinkedTokenSource(token);

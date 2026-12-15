@@ -99,6 +99,8 @@ public sealed class SiteTransferItem
 /// </summary>
 public sealed class SiteTransferRecord
 {
+    public string? AuthorizationRevision { get; set; }
+    public string? TargetAuthorizationRevision { get; set; }
     public bool SafeSingleDownload { get; init; }
     /// <summary>The Host may have left the public file incomplete; never treat it as an ordinary skip.</summary>
     public bool PublicationPending { get; set; }

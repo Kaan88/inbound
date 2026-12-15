@@ -165,7 +165,8 @@ public static class SiteRemote
     }
 
     /// <summary>The name of a sign-in site's in-memory remote in rclone (never written to a config file).</summary>
-    public static string RemoteName(SiteRecord site) => "site-" + site.Id;
+    public static string RemoteName(SiteRecord site) => site.AuthorizationRevision is { } revision
+        ? $"site-{site.Id}-{Guid.ParseExact(revision, "N"):N}" : "site-" + site.Id;
 
     /// <summary>
     /// Uses an operation-scoped remote so another session cannot reconfigure an upload's destination

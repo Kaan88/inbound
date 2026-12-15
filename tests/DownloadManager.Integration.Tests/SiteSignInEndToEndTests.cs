@@ -29,6 +29,7 @@ public sealed partial class SiteTransfersEndToEndTests
 
         var started = await Call<SiteSignInResultDto>(commands, SitesMessageTypes.SignIn, new SiteSignInRequest { Id = box.Site.Id });
         Assert.True(started.Ok, started.Message);
+        Assert.True(Guid.TryParseExact(started.SessionId, "N", out var firstSession));
         Assert.StartsWith("http://127.0.0.1:53682/auth?state=", started.Url);
         Assert.Contains("rclone authorize \"dropbox\"", started.AuthorizeCommand);
         var listed = await Call<SitesListDto>(commands, SitesMessageTypes.ListRequest, new { });
@@ -38,11 +39,25 @@ public sealed partial class SiteTransfersEndToEndTests
         Assert.False(refused.Ok);
         Assert.Contains("Another remote's sign-in", refused.Message);
 
-        var cancelled = await Call<SiteResultDto>(commands, SitesMessageTypes.SignInCancel, new SiteIdRequest { Id = box.Site.Id });
+        var cancelFirst = new SiteIdRequest { Id = box.Site.Id, SessionId = started.SessionId };
+        var cancelled = await Call<SiteResultDto>(commands, SitesMessageTypes.SignInCancel, cancelFirst);
         Assert.True(cancelled.Ok);
         listed = await Call<SitesListDto>(commands, SitesMessageTypes.ListRequest, new { });
         Assert.False(listed.Sites.Single(s => s.Id == box.Site.Id).SigningIn);
         Assert.False(listed.Sites.Single(s => s.Id == box.Site.Id).SignedIn);
+
+        // A delayed retry of the first cancellation must not stop a new sign-in on the same remote.
+        var restarted = await Call<SiteSignInResultDto>(commands, SitesMessageTypes.SignIn, new SiteSignInRequest { Id = box.Site.Id });
+        Assert.True(restarted.Ok, restarted.Message);
+        Assert.True(Guid.TryParseExact(restarted.SessionId, "N", out var secondSession));
+        Assert.NotEqual(firstSession, secondSession);
+        var delayed = await Call<SiteResultDto>(commands, SitesMessageTypes.SignInCancel, cancelFirst);
+        Assert.False(delayed.Ok);
+        listed = await Call<SitesListDto>(commands, SitesMessageTypes.ListRequest, new { });
+        Assert.True(listed.Sites.Single(s => s.Id == box.Site.Id).SigningIn);
+        var current = await Call<SiteResultDto>(commands, SitesMessageTypes.SignInCancel,
+            new SiteIdRequest { Id = box.Site.Id, SessionId = restarted.SessionId });
+        Assert.True(current.Ok, current.Message);
 
         // The port is free again: another sign-in can start (and is cancelled by removing its site).
         var next = await Call<SiteSignInResultDto>(commands, SitesMessageTypes.SignIn, new SiteSignInRequest { Id = other.Site.Id });
@@ -50,7 +65,10 @@ public sealed partial class SiteTransfersEndToEndTests
         Assert.True((await Call<SiteResultDto>(commands, SitesMessageTypes.Remove, new SiteIdRequest { Id = other.Site.Id })).Ok);
         var again = await Call<SiteSignInResultDto>(commands, SitesMessageTypes.SignIn, new SiteSignInRequest { Id = box.Site.Id });
         Assert.True(again.Ok, again.Message);
-        await Call<SiteResultDto>(commands, SitesMessageTypes.SignInCancel, new SiteIdRequest { Id = box.Site.Id });
+        var legacy = await Call<SiteResultDto>(commands, SitesMessageTypes.SignInCancel, new SiteIdRequest { Id = box.Site.Id });
+        Assert.True(legacy.Ok, legacy.Message);
+        listed = await Call<SitesListDto>(commands, SitesMessageTypes.ListRequest, new { });
+        Assert.False(listed.Sites.Single(s => s.Id == box.Site.Id).SigningIn);
     }
 
     /// <summary>
@@ -140,6 +158,37 @@ public sealed partial class SiteTransfersEndToEndTests
         var signed = await Call<SiteSignInResultDto>(commands, SitesMessageTypes.SignIn, new SiteSignInRequest { Id = id, Token = pasted });
         Assert.True(signed.Ok, signed.Message);
         Assert.True(signed.Site!.SignedIn);
+        Assert.False(string.IsNullOrWhiteSpace(signed.Site.AuthorizationRevision));
+        Assert.NotEqual(saved.Site.AuthorizationRevision, signed.Site.AuthorizationRevision);
+        var schedule = new SiteSyncScheduleRequest
+        {
+            SiteId = id, Direction = "upload", LocalFolder = Local, RemoteFolder = "/backup", Enabled = true,
+            ExpectedAuthorizationRevision = signed.Site.AuthorizationRevision
+        };
+        var scheduled = await Call<SiteResultDto>(commands, SitesMessageTypes.SyncSchedule, schedule);
+        Assert.NotNull(scheduled.Site!.ScheduledSync);
+
+        // Reauthorizing with even the same synthetic token must be visible to polling clients.
+        var repeated = await Call<SiteSignInResultDto>(commands, SitesMessageTypes.SignIn, new SiteSignInRequest { Id = id, Token = pasted });
+        Assert.True(repeated.Ok, repeated.Message);
+        Assert.True(repeated.Site!.SignedIn);
+        Assert.False(string.IsNullOrWhiteSpace(repeated.Site.AuthorizationRevision));
+        Assert.NotEqual(signed.Site.AuthorizationRevision, repeated.Site.AuthorizationRevision);
+        var listed = Assert.Single((await Call<SitesListDto>(commands, SitesMessageTypes.ListRequest, new { })).Sites);
+        Assert.Equal(repeated.Site.AuthorizationRevision, listed.AuthorizationRevision);
+        Assert.Null(listed.ScheduledSync);
+        Assert.False((await Call<SiteResultDto>(commands, SitesMessageTypes.SyncSchedule, schedule)).Ok);
+        // No names supplied: even if the guard regresses, no provider request can run.
+        var start = new SiteTransferStartRequest
+        {
+            SiteId = id, Direction = "between", RemoteFolder = "/pub", TargetSiteId = id, TargetFolder = "/copy",
+            ExpectedAuthorizationRevision = signed.Site.AuthorizationRevision
+        };
+        Assert.Contains("sign-in changed", (await Call<SiteTransferResultDto>(commands, SitesMessageTypes.TransferStart, start)).Message);
+        start.ExpectedAuthorizationRevision = listed.AuthorizationRevision;
+        start.ExpectedTargetAuthorizationRevision = signed.Site.AuthorizationRevision;
+        Assert.Contains("sign-in changed", (await Call<SiteTransferResultDto>(commands, SitesMessageTypes.TransferStart, start)).Message);
+
         // The token is sealed in the file.
         foreach (var file in Directory.EnumerateFiles(Path.Combine(State, "sites"), "*.json", SearchOption.AllDirectories))
             Assert.DoesNotContain("made-up-access-0009", await File.ReadAllTextAsync(file));
@@ -147,10 +196,12 @@ public sealed partial class SiteTransfersEndToEndTests
         // An edit that keeps the app registration keeps the sign-in; a new client ID is a new grant.
         var renamed = await Call<SiteResultDto>(commands, SitesMessageTypes.Save, new SiteSaveRequest { Id = id, Name = "Box 2", Kind = SiteKinds.Dropbox });
         Assert.True(renamed.Site!.SignedIn);
+        Assert.Equal(listed.AuthorizationRevision, renamed.Site.AuthorizationRevision);
         var ownApp = await Call<SiteResultDto>(commands, SitesMessageTypes.Save,
             new SiteSaveRequest { Id = id, Name = "Box 2", Kind = SiteKinds.Dropbox, ClientId = "my-app-id", ClientSecret = "my-secret-1" });
         Assert.True(ownApp.Ok, ownApp.Message);
         Assert.False(ownApp.Site!.SignedIn);
+        Assert.Null(ownApp.Site.AuthorizationRevision);
         Assert.Equal("my-app-id", ownApp.Site.ClientId);
         Assert.True(ownApp.Site.HasClientSecret);
         // A secret belongs to its client ID: another ID without one has none.

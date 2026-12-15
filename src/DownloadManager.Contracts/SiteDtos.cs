@@ -366,6 +366,8 @@ public sealed class SitesSetEnabledRequest
 /// <summary>A saved site as clients see it: never a secret, only whether one is stored.</summary>
 public sealed class SiteDto
 {
+    /// <summary>Changes on explicit sign-in, not automatic token renewal.</summary>
+    public string? AuthorizationRevision { get; set; }
     public long? FreeBytes { get; set; }
     public string Id { get; set; } = "";
     public string Name { get; set; } = "";
@@ -458,6 +460,7 @@ public sealed class SiteDto
 /// <summary>SITES.13, <c>sites.sync.schedule</c>: <see cref="Enabled"/> false forgets the remote's scheduled sync.</summary>
 public sealed class SiteSyncScheduleRequest
 {
+    public string? ExpectedAuthorizationRevision { get; set; }
     public string SiteId { get; set; } = "";
     public bool Enabled { get; set; } = true;
 
@@ -549,6 +552,7 @@ public sealed class SitePreviewDto
 /// <summary>SITES.13, <c>sites.sync.plan</c> and <c>sites.sync.run</c>: one-way, never deleting.</summary>
 public sealed class SiteSyncRequest
 {
+    public string? ExpectedAuthorizationRevision { get; set; }
     public string SiteId { get; set; } = "";
 
     /// <summary><c>download</c> (the remote's folder to this PC) or <c>upload</c> (this PC to the remote).</summary>
@@ -757,6 +761,8 @@ public static class SiteDeviceLimits
 
 public sealed class SiteSignInResultDto
 {
+    /// <summary>For cancelling only this browser sign-in. Never included in site broadcasts.</summary>
+    public string? SessionId { get; set; }
     public bool Ok { get; set; }
     public string? Message { get; set; }
 
@@ -771,6 +777,8 @@ public sealed class SiteSignInResultDto
 
 public sealed class SiteIdRequest
 {
+    /// <summary>Optional ownership check for sites.signInCancel.</summary>
+    public string? SessionId { get; set; }
     public string Id { get; set; } = "";
 }
 

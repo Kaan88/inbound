@@ -10,6 +10,33 @@ namespace DownloadManager.Integration.Tests;
 public sealed partial class SiteTransfersEndToEndTests
 {
     [SiteTransfersFact]
+    public async Task AWaitingBatchCannotRunAgainstAReplacementAccount()
+    {
+        var (commands, siteId) = await OpenSiteAsync(StartServer(slow: false));
+        var target = Path.Combine(Local, "reviewed");
+        var waiting = await Call<SiteTransferResultDto>(commands, SitesMessageTypes.TransferStart, new SiteTransferStartRequest
+        {
+            SiteId = siteId, Direction = SiteTransferDirections.Download, RemoteFolder = "/pub", LocalFolder = target,
+            WaitForSchedule = true, ExpectedAuthorizationRevision = "",
+            Names = [new SiteTransferNameDto { Name = "readme.txt" }]
+        });
+        Assert.True(waiting.Ok, waiting.Message);
+        await commands.DisposeAsync();
+        _commands.Remove(commands);
+        // Change only the account marker on the disposable loopback fixture.
+        var store = new SiteStore(State);
+        var original = (await store.GetAsync(siteId))!;
+        await store.SaveAsync(original with { AuthorizationRevision = Guid.NewGuid().ToString("N") });
+        var again = Open();
+        await Call<SitesStatusDto>(again, SitesMessageTypes.SetEnabled, new SitesSetEnabledRequest { Enabled = true, OwnRclonePath = Rclone });
+        Assert.NotNull((await store.GetAsync(siteId))!.AuthorizationRevision);
+        await again.ScheduleAsync(start: true);
+        var done = await WaitForAsync(again, waiting.Transfer!.Id, t => SiteTransferStates.IsFinished(t.State));
+        Assert.Equal(SiteTransferStates.Failed, done.State);
+        Assert.False(File.Exists(Path.Combine(target, "readme.txt")));
+    }
+
+    [SiteTransfersFact]
     public async Task ACopyToAnotherFolderOfTheSameRemoteArrivesWholeOnTheServer()
     {
         var port = StartServer(slow: false);

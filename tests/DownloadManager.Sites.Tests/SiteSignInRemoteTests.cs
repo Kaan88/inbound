@@ -105,10 +105,12 @@ public sealed class SiteSignInRemoteTests : IDisposable
         // Signed in again since (a new stored token): the remote is made from it.
         renewed = null;
         var third = Token("access-third-0003");
-        var again = site with { SealedSignIn = SecretProtector.ProtectSiteSecret(new JsonObject { ["token"] = third }.ToJsonString()) };
+        var again = site with { AuthorizationRevision = Guid.NewGuid().ToString("N"), SealedSignIn = SecretProtector.ProtectSiteSecret(new JsonObject { ["token"] = third }.ToJsonString()) };
         await SiteRemote.BuildAsync(again, client);
         Assert.Null(renewed);
         held = await client.CallAsync("config/get", new JsonObject { ["name"] = SiteRemote.RemoteName(site) });
+        Assert.Equal(second, held["token"]!.GetValue<string>());
+        held = await client.CallAsync("config/get", new JsonObject { ["name"] = SiteRemote.RemoteName(again) });
         Assert.Equal(third, held["token"]!.GetValue<string>());
     }
 

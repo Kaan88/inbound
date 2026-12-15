@@ -29,6 +29,7 @@ public sealed partial class SitesCommands
     private sealed class SignInSession(string siteId, Process process, CancellationTokenSource stop, long epoch)
     {
         public string SiteId { get; } = siteId;
+        public string SessionId { get; } = Guid.NewGuid().ToString("N");
         public Process Process { get; } = process;
         public CancellationTokenSource Stop { get; } = stop;
         public long Epoch { get; } = epoch;
@@ -161,7 +162,7 @@ public sealed partial class SitesCommands
         if (_disposing || epoch != Interlocked.Read(ref _signInEpoch))
             return new SiteSignInResultDto { Message = OffMessage };
         await RaiseChangedAsync(cancellationToken).ConfigureAwait(false);
-        return new SiteSignInResultDto { Ok = true, Url = url, AuthorizeCommand = command };
+        return new SiteSignInResultDto { Ok = true, Url = url, SessionId = session.SessionId, AuthorizeCommand = command };
     }
 
     /// <summary>Waits for <c>rclone authorize</c> to end; a token it printed signs the site in.</summary>
@@ -250,10 +251,18 @@ public sealed partial class SitesCommands
         }
     }
 
-    private async Task<SiteResultDto> SignInCancelAsync(string id)
+    private SiteResultDto SignInCancel(SiteIdRequest request)
     {
-        CancelSignIn(id);
-        await Task.CompletedTask.ConfigureAwait(false);
+        if (!SiteStore.IsId(request.Id)) return Fail("Invalid remote.");
+        SignInSession? expected = null;
+        if (request.SessionId is not null)
+        {
+            lock (_signInLock) expected = _signIn;
+            if (expected is null || expected.SiteId != request.Id || expected.SessionId != request.SessionId)
+                return Fail("This sign-in is no longer active.");
+        }
+        // CancelSignIn rechecks the object under the same lock before detaching it.
+        CancelSignIn(request.Id, expected);
         return new SiteResultDto { Ok = true };
     }
 
@@ -312,7 +321,13 @@ public sealed partial class SitesCommands
         {
             if (_disposing || !_config.Enabled || epoch != Interlocked.Read(ref _signInEpoch)) return Fail(OffMessage);
             if (await _sites.GetAsync(siteId, cancellationToken).ConfigureAwait(false) is not { } current) return Fail("That remote no longer exists.");
-            saved = current with { SealedSignIn = SecretProtector.ProtectSiteSecret(settings.ToJsonString()), ModifiedAt = DateTimeOffset.UtcNow };
+            saved = current with
+            {
+                SealedSignIn = SecretProtector.ProtectSiteSecret(settings.ToJsonString()),
+                AuthorizationRevision = Guid.NewGuid().ToString("N"),
+                ScheduledSync = null,
+                ModifiedAt = DateTimeOffset.UtcNow
+            };
             await _sites.SaveAsync(saved, cancellationToken).ConfigureAwait(false);
         }
         catch (SiteStoreException e)

@@ -20,6 +20,24 @@ stuck remote preview: immutable raw state now preserves request identity
 and the test reads the returned text. Extension worker: 406 tests passed,
 typecheck and Chrome/Firefox builds passed; store links not opened live.
 
+### Remote account isolation, 2026-12-15
+
+Browser cancellation can now name the exact session. Explicit authorization
+rotates a persisted account revision, gives rclone a separate in-memory name
+and clears scheduled sync. Transfer starts, sync and scheduled work check
+reviewed revisions; batches keep both endpoint revisions across restart.
+Older callers can still omit the conditional request fields.
+
+Release checks with `INBOUND_RCLONE`: 58 focused integration tests passed
+including `SiteSignInEndToEndTests.cs` and the replacement-account restart
+case in `SiteTransfersEndToEndTests.S13.cs`; four transfer cases passed after
+moving the check ahead of empty-folder creation. Five `SiteSignInRemoteTests`
+passed, including reading both synthetic account configurations from rclone.
+The original concurrent fixture reported Done instead of Failed; cause not
+established. The regression now stops the Host before changing the saved
+revision and exercises restart, not concurrent external store writes.
+No real cloud account or browser consent was used.
+
 ### Host settings race, 2026-12-15
 
 Rust review found that an add between a fresh settings read and the

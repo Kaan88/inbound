@@ -174,6 +174,8 @@ public sealed partial class SitesCommands
 
         if (!SiteStore.IsId(request.SiteId) || await _sites.GetAsync(request.SiteId, cancellationToken).ConfigureAwait(false) is not { } site)
             return Refused(NoSuchRemote);
+        if (request.ExpectedAuthorizationRevision is { } expected && expected != (site.AuthorizationRevision ?? ""))
+            return Refused("Remote sign-in changed. Review the sync again.");
         if (request.Direction is not (SiteTransferDirections.Download or SiteTransferDirections.Upload)) return Refused("Choose download or upload.");
         if (SitePaths.Normalize(request.RemoteFolder) is not { } remoteFolder) return Refused("That is not a folder path on the server.");
         plan.RemoteFolder = remoteFolder;
@@ -256,6 +258,8 @@ public sealed partial class SitesCommands
         {
             if (!SiteStore.IsId(request.SiteId) || await _sites.GetAsync(request.SiteId, cancellationToken).ConfigureAwait(false) is not { } site)
                 return Fail(NoSuchRemote);
+            if (request.ExpectedAuthorizationRevision is { } expected && expected != (site.AuthorizationRevision ?? ""))
+                return Fail("Remote sign-in changed. Review the schedule again.");
             SiteSyncRecord? sync = null;
             if (request.Enabled)
             {
@@ -318,6 +322,7 @@ public sealed partial class SitesCommands
                 var ran = await RunSyncAsync(new SiteSyncRequest
                 {
                     SiteId = site.Id, Direction = sync.Direction, RemoteFolder = sync.RemoteFolder, LocalFolder = sync.LocalFolder,
+                    ExpectedAuthorizationRevision = site.AuthorizationRevision ?? "",
                 }, limit.Token).ConfigureAwait(false);
                 _log($"Scheduled sync of remote {site.Id}: {(ran.Ok ? ran.Transfer is null ? "nothing to copy" : $"{ran.Transfer.Files} file(s) started" : ran.Message)}.");
             }

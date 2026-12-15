@@ -98,6 +98,7 @@ public sealed record SiteRecord
     /// JSON object, sealed. Null until the first sign-in. Written back when rclone renews the token.
     /// </summary>
     public string? SealedSignIn { get; init; }
+    public string? AuthorizationRevision { get; init; }
 
     /// <summary>SITES.6c: a sign-in kind with a token.</summary>
     [JsonIgnore]
@@ -404,6 +405,8 @@ public sealed class SiteStore
         if (string.IsNullOrWhiteSpace(site.Host) || site.Host.Any(c => char.IsWhiteSpace(c) || c is '/' or '@' or '?' or '#'))
             throw new SiteStoreException("A remote needs a server name or address, without a path, user or password in it.");
         if (site.Port is < 1 or > 65535) throw new SiteStoreException("The port must be between 1 and 65535.");
+        if (site.AuthorizationRevision is { } revision && !Guid.TryParseExact(revision, "N", out _))
+            throw new SiteStoreException("Invalid remote sign-in revision.");
         ValidateKind(site);
         foreach (var sealedValue in new[] { site.SealedPassword, site.SealedPrivateKey, site.SealedKeyPassphrase, site.SealedClientSecret, site.SealedSignIn })
             if (sealedValue is not null && !SecretProtector.IsProtected(sealedValue))

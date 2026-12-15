@@ -7,6 +7,9 @@ namespace DownloadManager.Contracts;
 /// </summary>
 public sealed class SiteTransferStartRequest
 {
+    // Null omits the check. Empty explicitly expects no previous authorization revision.
+    public string? ExpectedAuthorizationRevision { get; set; }
+    public string? ExpectedTargetAuthorizationRevision { get; set; }
     public const string SafeSingleDownloadCapability = "sitesSafeSingleDownload";
 
     /// <summary>

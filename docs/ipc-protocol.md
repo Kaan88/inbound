@@ -309,14 +309,20 @@ with one is refused, and so is a `clientId` on any other kind. `clientId` and `c
 registration (optional; rclone's shared one otherwise); a new `clientId` drops the stored secret and the sign-in.
 `SiteDto` carries `signedIn`, `clientId`, `hasClientSecret` and `signingIn`. `sites.signIn {id}` starts
 `rclone authorize <kind> [clientId clientSecret] --auth-no-open-browser` on the Host and answers `sites.signInResult
-{ok, message?, url?, authorizeCommand?, site?}` once rclone prints its address (`http://127.0.0.1:53682/auth?state=…`):
+{ok, message?, url?, sessionId?, authorizeCommand?, site?}` once rclone prints its address (`http://127.0.0.1:53682/auth?state=…`):
 the client opens `url` in a browser on the Host's PC. rclone listens on that one port, so one sign-in runs at a time
 (another site's is refused) and gives up after 10 minutes. The site shows `signingIn` until rclone ends; a token it
-printed is sealed into the site, and `sites.changed` follows. `sites.signInCancel {id}` stops it. `sites.signIn {id,
+printed is sealed into the site, and `sites.changed` follows. `sites.signInCancel {id, sessionId}` stops just that session;
+omitting `sessionId` cancels by remote ID alone. Explicit sign-in changes `SiteDto.authorizationRevision`; automatic renewal
+keeps it. Transfer starts accept `expectedAuthorizationRevision` and, for a copy, `expectedTargetAuthorizationRevision`
+(empty means no revision). Stored batches check account revisions again when resolving the remote for each item.
+`sites.signIn {id,
 token}` is the paste flow, for a browser on another computer: `token` is what `rclone authorize` printed (the part
 between `--->` and `<---End paste`, or the whole output), a JSON object with an `access_token`. The stored settings are
 the token, plus `scope: drive` for Drive and the `drive_id` and `drive_type` OneDrive's Graph `/me/drive` names, read
-with the new token at sign-in. rclone gets the site as a named in-memory remote (`site-<id>`, `config/create`); when
+with the new token at sign-in. Explicit sign-in clears scheduled sync. Sync plan/run/schedule also accept
+`expectedAuthorizationRevision`. rclone gets a named in-memory remote (`site-<id>-<authorizationRevision>`
+for revised accounts, `config/create`); when
 it renews the token the Host notices at the next use and seals the new one, unless the site was signed in again
 meanwhile. A site with no token, or one the provider refuses (`invalid_grant`), carries `problem: signInNeeded`. No
 token, client secret or B2 key is logged or returned.
