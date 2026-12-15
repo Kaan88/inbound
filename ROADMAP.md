@@ -35,6 +35,9 @@ Compact Smart Add follow-up: queue-aware submission, magnet defaults,
 measurement still exceeds the earlier WinUI UI-thread figure.
 Rail counting and settled graph damage narrowed; pixel equivalence
 checked at 150%. F0.2 remains open pending stable measurements.
+G04/G17/G18: conditional torrent filters, precise HTTP range details
+and shared package calculations tested. Installed segmented transfers
+and child/Back passed; see PROGRESS for remaining acceptance.
 
 **Checkpoint:** seven fixes in `3b1239ee`. Rust Phase 0 partial:
 real Host transport/Runtime fixture and synthetic restart tests pass.

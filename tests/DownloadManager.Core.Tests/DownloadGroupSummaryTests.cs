@@ -1,9 +1,29 @@
 using DownloadManager.Contracts;
+using System.Text.Json;
 
 namespace DownloadManager.Core.Tests;
 
 public sealed class DownloadGroupSummaryTests
 {
+    [Fact]
+    public void DesktopPackageExamplesMatchTheContract()
+    {
+        using var cases = JsonDocument.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "group-summary.json")));
+        foreach (var item in cases.RootElement.EnumerateArray())
+        {
+            var jobs = item.GetProperty("jobs").Deserialize<JobDto[]>(JsonSerializerOptions.Web)!;
+            var s = DownloadGroupSummary.Create(jobs);
+            var expected = item.GetProperty("expected");
+            Assert.Equal(expected[0].GetString(), s.State);
+            Assert.Equal(expected[1].GetInt32(), s.CompletedCount);
+            Assert.Equal(expected[2].GetInt64(), s.ReceivedBytes);
+            Assert.Equal(expected[3].Deserialize<long?>(), s.TotalBytes);
+            Assert.Equal(expected[4].GetDouble(), s.BytesPerSecond);
+            Assert.Equal(expected[5].Deserialize<double?>(), s.Progress);
+            Assert.Equal(expected[6].Deserialize<double?>(), s.EstimatedRemaining?.TotalSeconds);
+        }
+    }
+
     [Fact]
     public void UnknownMemberTotalKeepsAggregateProgressAndEtaUnknown()
     {

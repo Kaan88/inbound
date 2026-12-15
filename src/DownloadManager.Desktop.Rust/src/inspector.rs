@@ -814,29 +814,18 @@ pub fn draw(
     }
     let mut edit = std::mem::take(&mut state.edit);
     edit.prepare(state, job);
-    let kids = if package {
+    let (kids, count) = if package {
         members(state, job)
     } else {
-        Vec::new()
+        (Vec::new(), 0)
     };
-    let done = kids.iter().filter(|j| j["state"] == "completed").count();
-    let count = kids.len().max(list(&job["jobIds"]).len());
-    let status = if package {
-        if count > 0 && done == count {
-            "completed"
-        } else if kids
-            .iter()
-            .any(|j| matches!(string(&j["state"]), "connecting" | "downloading"))
-        {
+    let summary = package.then(|| crate::list::group::summarize(kids.iter().copied(), count));
+    let done = summary.as_ref().map_or(0, |s| s.completed);
+    let status = if let Some(summary) = &summary {
+        if summary.state == "active" {
             "downloading"
-        } else if kids.iter().any(|j| j["state"] == "failed") {
-            "failed"
-        } else if kids.iter().any(|j| j["state"] == "queued") {
-            "queued"
-        } else if kids.is_empty() {
-            ""
         } else {
-            "paused"
+            summary.state
         }
     } else if torrent["checking"] == true {
         "checking"
@@ -1020,8 +1009,8 @@ pub fn draw(
     d.view = Rect::new(bounds.x, top, bounds.w, (bounds.bottom() - top).max(0.));
     let body = d.p.clip(d.view);
     let r = Rect::new(x, top + 12. - state.scroll.max(0.), w, d.view.h - 24.);
-    let end = if package {
-        package_body(&mut d, r, state, job, &kids, done, count, &mut edit)
+    let end = if let Some(summary) = summary {
+        package_body(&mut d, r, state, job, &kids, summary, count, &mut edit)
     } else if state.tab == 0 {
         overview(&mut d, r, state, job, status, tone)
     } else if tor && state.tab == 5 {
@@ -1511,6 +1500,23 @@ fn display_unit(bytes: f64) -> (f64, &'static str) {
     }
     unreachable!()
 }
+fn connection_tip(v: &Value, j: &Value) -> (String, String) {
+    let received = v["receivedBytes"]
+        .as_u64()
+        .map_or_else(|| "—".into(), |n| format!("{n} B"));
+    let state = label(string(&v["state"]));
+    let start = v["rangeStart"].as_u64().unwrap_or(0);
+    let end = v["rangeEnd"]
+        .as_u64()
+        .or_else(|| j["totalBytes"].as_u64()?.checked_sub(1));
+    let range = match end {
+        Some(last) if last >= start => format!("Bytes {start}–{last} (inclusive)"),
+        _ if v["rangeStart"].is_u64() => format!("From byte {start}"),
+        _ => "Full file".into(),
+    };
+    (format!("Downloaded: {received}     State: {state}"), range)
+}
+
 fn connections(d: &mut Dock<'_, '_>, r: Rect, s: &Inspector, j: &Value) -> f32 {
     let rows = s.rows("connections");
     let first = 28. / (r.w - 2.);
@@ -1524,8 +1530,7 @@ fn connections(d: &mut Dock<'_, '_>, r: Rect, s: &Inspector, j: &Value) -> f32 {
         ("Downloaded", column),
         ("State", column),
     ];
-    // Keep a request on one line in the dock. Surface the two extra columns
-    // on hover, after drawing the table so later rows cannot cover the tip.
+    // Show exact offsets even when both ends round to the same display unit.
     let mut detail = None;
     let end = table(
         d,
@@ -1536,15 +1541,13 @@ fn connections(d: &mut Dock<'_, '_>, r: Rect, s: &Inspector, j: &Value) -> f32 {
         "No connections",
         |d, i, band, c| {
             let v = &rows[i];
-            if compact {
-                // Passive list hits invalidate hover without issuing a command.
-                d.target(band, &format!("list:connection:{i}"));
-                if s.pointer
-                    .is_some_and(|(x, y)| d.view.contains(x, y) && band.contains(x, y))
-                {
-                    d.p.fill_a(band, d.accent, 0.09);
-                    detail = Some((band, v));
-                }
+            // Passive list hits invalidate hover without issuing a command.
+            d.target(band, &format!("list:connection:{i}"));
+            if s.pointer
+                .is_some_and(|(x, y)| d.view.contains(x, y) && band.contains(x, y))
+            {
+                d.p.fill_a(band, d.accent, 0.09);
+                detail = Some((band, v));
             }
             d.text(c[0], Ui, 12., &(i + 1).to_string(), d.ink);
             d.text(c[1], Mono, 12., &connection_range(v, j), d.ink);
@@ -1561,19 +1564,17 @@ fn connections(d: &mut Dock<'_, '_>, r: Rect, s: &Inspector, j: &Value) -> f32 {
         },
     );
     if let Some((band, v)) = detail {
-        let text = format!(
-            "Downloaded: {}     State: {}",
-            size(&v["receivedBytes"]),
-            label(string(&v["state"]))
-        );
-        let y = if band.bottom() + 30. <= d.view.bottom() {
+        let (text, range) = connection_tip(v, j);
+        let y = if band.bottom() + 48. <= d.view.bottom() {
             band.bottom() + 2.
         } else {
-            band.y - 30.
+            band.y - 48.
         };
-        let tip = Rect::new(band.x, y, band.w, 28.);
+        let tip = Rect::new(band.x, y, band.w, 46.);
         d.p.frame(tip, 5., d.bg, d.line);
-        d.center(tip.inset(4.), Ui, 12., &text, d.ink);
+        let line = Rect::new(tip.x + 4., y + 3., tip.w - 8., 20.);
+        d.center(line, Ui, 12., &text, d.ink);
+        d.center(Rect { y: y + 23., ..line }, Ui, 12., &range, d.muted);
     }
     end
 }
@@ -2247,19 +2248,20 @@ fn piece_map(d: &mut Dock<'_, '_>, mut r: Rect, s: &Inspector, j: &Value) -> f32
     control_note(d, r, announce.filter(|_| announce != check))
 }
 
-fn members<'a>(s: &'a Inspector, group: &'a Value) -> Vec<&'a Value> {
-    if let Some(kids) = group["children"].as_array() {
-        return kids.iter().collect();
+fn members<'a>(s: &'a Inspector, group: &'a Value) -> (Vec<&'a Value>, usize) {
+    let inline = group["children"].as_array();
+    let rows = inline.map_or_else(|| s.rows("jobs"), Vec::as_slice);
+    if inline.is_some() && crate::list::member_ids(group).next().is_none() {
+        return (rows.iter().collect(), rows.len());
     }
-    let jobs: std::collections::HashMap<_, _> = s
-        .rows("jobs")
-        .iter()
-        .map(|j| (string(&j["id"]), j))
+    let jobs: std::collections::HashMap<_, _> =
+        rows.iter().map(|j| (string(&j["id"]), j)).collect();
+    let mut seen = std::collections::HashSet::new();
+    let kids = crate::list::member_ids(group)
+        .filter(|id| seen.insert(*id))
+        .filter_map(|id| jobs.get(id).copied())
         .collect();
-    list(&group["jobIds"])
-        .iter()
-        .filter_map(|id| jobs.get(string(id)).copied())
-        .collect()
+    (kids, seen.len())
 }
 
 fn package_size(j: &Value, partial: bool) -> String {
@@ -2363,35 +2365,22 @@ fn package_body(
     s: &Inspector,
     group: &Value,
     kids: &[&Value],
-    done: usize,
+    summary: crate::list::group::Summary,
     count: usize,
     edit: &mut Edit,
 ) -> f32 {
     let bottom = r.y + r.h;
-    let sum = |key: &str| kids.iter().map(|j| num(&j[key])).sum::<f64>();
-    let total = sum("totalBytes");
-    let received = sum("receivedBytes");
-    let download_rate = sum("bytesPerSecond");
-    let known =
-        kids.len() == count && total > 0. && kids.iter().all(|j| j["totalBytes"].is_number());
-    let fraction = if done == count && count > 0 {
-        Some(1.)
-    } else if known {
-        Some(received / total)
-    } else {
-        None
-    };
+    let done = summary.completed;
+    let received = summary.received as f64;
+    let download_rate = summary.rate;
+    let fraction = summary.progress;
     let mut unfinished = kids.iter().copied().filter(|j| j["state"] != "completed");
     let single = unfinished
         .next()
         .filter(|_| unfinished.next().is_none() && kids.len() == count);
-    let eta = if let Some(file) = single.filter(|j| j["estimatedRemaining"].is_string()) {
-        eta(&file["estimatedRemaining"])
-    } else if download_rate > 0. && known {
-        duration(((total - received) / download_rate).ceil() as u64)
-    } else {
-        "—".into()
-    };
+    let eta = summary
+        .eta
+        .map_or_else(|| "-".into(), |seconds| duration(seconds.ceil() as u64));
     let split = |title, value: String| {
         let (n, unit) = value.split_once(' ').unwrap_or((&value, ""));
         (title, n.to_string(), format!(" {unit}"))
@@ -2696,6 +2685,24 @@ mod tests {
             connection_range(&json!({"rangeStart":13*gib}), &job),
             "13.0–14.0 GB"
         );
+    }
+
+    #[test]
+    fn package_snapshot_counts_only_distinct_nonempty_declared_members() {
+        let state = Inspector {
+            jobs: json!([{"id":"a","state":"completed","totalBytes":5},
+                         {"id":"b","state":"completed","totalBytes":5}]),
+            ..Default::default()
+        };
+        let group = json!({"jobIds":["b","a","gone","a",""]});
+        let (kids, count) = members(&state, &group);
+        assert_eq!(count, 3);
+        assert_eq!(kids.len(), 2);
+        assert_eq!(kids[0]["id"], "b");
+        let summary = crate::list::group::summarize(kids.into_iter(), count);
+        assert_eq!(summary.state, "queued");
+        assert_eq!(summary.completed, 2);
+        assert!(summary.progress.is_none());
     }
 
     #[cfg(windows)]

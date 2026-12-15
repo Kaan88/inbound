@@ -27,6 +27,8 @@ when available unless the user chose TorBox or set a provider preference.
 Keep download admission separate from provider processing.
 Measure full five-job repaints separately from speed-graph motion
 and retain both process and UI-thread results for F0.2.
+Keep package status, progress and rates consistent in the list and
+Inspector, including when the Host has not delivered every member.
 
 Seven web and extension fixes landed on the audit branch (`3b1239ee`).
 Finish Alternative B Rust desktop feasibility (physical tearing and wake-up

@@ -6,6 +6,7 @@ use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+pub(crate) mod group;
 mod layout;
 mod marquee;
 mod provider_layout;
@@ -609,7 +610,7 @@ impl List {
             }
             let mut summary = full
                 .cloned()
-                .unwrap_or_else(|| self.summary(g, jobs, &members));
+                .unwrap_or_else(|| self.summary(g, jobs, &members, seen.len()));
             let n = summary["memberCount"].as_u64().unwrap_or_default() as usize;
             if n > members.len() {
                 summary["description"] = format!("{} of {n} files shown", members.len()).into();
@@ -621,12 +622,8 @@ impl List {
 
     // DownloadGroupDto carries membership only. Mirror DownloadGroupSummary.Create,
     // including retry waits, state precedence, and unknown totals suppressing ETA.
-    fn summary(&self, group: &Value, jobs: &[Value], members: &[usize]) -> Value {
-        let mut received = 0i64;
-        let mut total = Some(0i64);
-        let mut rate = 0.;
-        let mut rank = 5;
-        let mut completed = 0;
+    fn summary(&self, group: &Value, jobs: &[Value], members: &[usize], n: usize) -> Value {
+        let summary = group::summarize(members.iter().map(|&i| &jobs[i]), n);
         let mut latest = None;
         let mut archive = String::new();
         let mut local = false;
@@ -640,25 +637,6 @@ impl List {
                 list: self,
                 time: 0.,
             };
-            received =
-                received.saturating_add(j["receivedBytes"].as_i64().unwrap_or_default().max(0));
-            total = total
-                .zip(j["totalBytes"].as_i64().filter(|v| *v >= 0))
-                .map(|(a, b)| a.saturating_add(b));
-            rank = rank.min(match row.state() {
-                "downloading" | "connecting" | "verifying" | "retryWaiting" => {
-                    rate = (rate + num(j, "bytesPerSecond")).min(f64::MAX);
-                    0
-                }
-                "failed" => 1,
-                "paused" => 2,
-                "cancelled" => 4,
-                "completed" => {
-                    completed += 1;
-                    5
-                }
-                _ => 3,
-            });
             local |= j["isRemote"] == true || text(j, "url").starts_with("remote://");
             mixed |= queue(j) != q;
             if let Some(t) = timestamp(row.last_try())
@@ -671,24 +649,18 @@ impl List {
                 archive = label.to_owned();
             }
         }
-        let n = members.len();
-        let state = [
-            "downloading",
-            "failed",
-            "paused",
-            "queued",
-            "cancelled",
-            "completed",
-        ][rank];
+        let state = if summary.state == "active" {
+            "downloading"
+        } else {
+            summary.state
+        };
         let description =
             multipart_description(jobs, members, &archive).unwrap_or_else(|| format!("{n} files"));
-        let eta = total
-            .filter(|_| rate > 0.)
-            .map(|n| (n - received).max(0) as f64 / rate);
         serde_json::json!({
             "id":group["id"], "fileName":format!("{} ({n} files)",text(group,"name")),
-            "memberCount":n,"completedCount":completed,"description":description,
-            "receivedBytes":received,"totalBytes":total,"bytesPerSecond":rate,"packageEta":eta,
+            "memberCount":n,"completedCount":summary.completed,"description":description,
+            "receivedBytes":summary.received,"totalBytes":summary.total,"bytesPerSecond":summary.rate,
+            "packageEta":summary.eta,"progress":summary.progress,
             "updatedAt":latest.map(|(_,s)|s),"state":state,"isRemote":local,
             "isQueued":q.is_some() && !mixed,"queueId":q,"mixedQueue":mixed,"archiveText":archive
         })
@@ -788,7 +760,7 @@ impl List {
     }
 }
 
-fn member_ids(group: &Value) -> impl Iterator<Item = &str> {
+pub(crate) fn member_ids(group: &Value) -> impl Iterator<Item = &str> {
     group["jobIds"]
         .as_array()
         .into_iter()
@@ -2106,7 +2078,7 @@ mod tests {
 
     fn grouped() -> (List, Vec<Value>) {
         let list = List {
-            groups: vec![json!({"id":"g","name":"Parts","jobIds":["a","b","gone","a"]})],
+            groups: vec![json!({"id":"g","name":"Parts","jobIds":["a","b","a"]})],
             ..Default::default()
         };
         let jobs = vec![
@@ -2164,6 +2136,19 @@ mod tests {
         list.activate("row:a", &jobs, true, false);
         assert_eq!(list.selected, HashSet::from(["b".into()]));
         assert!(list.package.is_none());
+    }
+
+    #[test]
+    fn missing_package_member_does_not_report_false_completion() {
+        let mut list = List::default();
+        list.groups = vec![json!({"id":"p","jobIds":["a","b","gone","a",""]})];
+        let jobs = ["a", "b"]
+            .map(|id| json!({"id":id,"state":"completed","receivedBytes":1,"totalBytes":1}));
+        let row = &list.packages(&jobs)[0].summary;
+        assert_eq!(row["memberCount"], 3);
+        assert_eq!(row["completedCount"], 2);
+        assert_eq!(row["state"], "queued");
+        assert!(row["progress"].is_null() && row["totalBytes"].is_null());
     }
 
     #[test]

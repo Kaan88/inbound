@@ -1,0 +1,9 @@
+[
+  {"jobs": [], "expected": ["empty",0,0,null,0.0,null,null]},
+  {"jobs": [{"state":"completed","totalBytes":0},{"state":"completed","totalBytes":0}], "expected": ["completed",2,0,0,0.0,1.0,null]},
+  {"jobs": [{"state":"paused","totalBytes":0},{"state":"queued","totalBytes":0}], "expected": ["paused",0,0,0,0.0,0.0,null]},
+  {"jobs": [{"state":"completed","totalBytes":5,"receivedBytes":5,"bytesPerSecond":100},{"state":" retryWaiting ","totalBytes":15,"receivedBytes":5,"bytesPerSecond":2}], "expected": ["active",1,10,20,2.0,0.5,5.0]},
+  {"jobs": [{"state":"verifying","receivedBytes":5,"bytesPerSecond":2},{"state":"failed","totalBytes":15}], "expected": ["active",0,5,null,2.0,null,null]},
+  {"jobs": [{"state":"completed","totalBytes":10,"receivedBytes":10},{"state":"cancelled","totalBytes":10,"receivedBytes":5}], "expected": ["cancelled",1,15,20,0.0,0.75,null]},
+  {"jobs": [{"state":"FAILED","totalBytes":4,"receivedBytes":-1},{"state":"paused","totalBytes":-1}], "expected": ["failed",0,0,null,0.0,null,null]}
+]

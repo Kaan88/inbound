@@ -637,12 +637,8 @@ impl Chrome<'_, '_> {
             .into_iter()
             .filter(|&(key, _)| {
                 matches!(key, "tor:downloading" | "tor:seeding" | "tor:stopped")
-                    || s.active == "tor"
-                    || s.active.starts_with("tor:")
-                    || matches!(
-                        key,
-                        "tor:checking" | "tor:stalled" | "tor:files" | "tor:errored"
-                    ) && s.count(key).unwrap_or(0) > 0
+                    || s.active == key
+                    || s.count(key).unwrap_or(0) > 0
             });
         let rows =
             12 + if compact || s.queues.is_empty() {

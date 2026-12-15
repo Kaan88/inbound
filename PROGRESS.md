@@ -1,5 +1,27 @@
 # Progress - session handoff
 
+## 2026-12-15 - Torrent rail, HTTP connections and package consistency
+
+`final35.log`: 742 library + 16 integration + 55 render = 813 passed,
+3 ignored. `summary34.log`: 6 C# DownloadGroupSummary tests passed.
+`group-summary.json` supplies both languages seven examples, including
+inactive speeds, retry waits, unknown totals and empty files. The pipe
+sends membership, not a computed aggregate. The list and Inspector now
+share the computation. Review caught false list completion with one
+missing child; both views now deduplicate nonempty IDs, suppress totals
+on incomplete membership and have regression coverage. Re-review passed.
+
+Windows 11 at 150%, installed D5A811B2 (before the missing-member fix),
+isolated loopback Host: `job34` and `connections34` show Atlantic.bin
+on four requests. `exact34` showed Reading, 7,995,392 B, inclusive
+134217728–201326591. Expanded `wide34` shows Downloaded and State.
+After switching to Pacific.bin, `exactPacific34` shows 14,024,704 B,
+67108864–134217727. `childOpen34` → `return34`: Back restored Pacific
+at 31.6% in Oceans (32.3%, 165.2 MB, 1.0 MB/s). The fixture did not
+exercise missing members, reconnect, final notification or sound.
+Conditional torrent filters and password navigation are render-tested
+here, not installed-tested. See the G04/G17/G18 checkpoint.
+
 ## 2026-12-15 - Installed routing and redraw work
 
 `f163a651` preview: `InboundSetup-RustPreview-0.9.3-81F9A89C.exe`,

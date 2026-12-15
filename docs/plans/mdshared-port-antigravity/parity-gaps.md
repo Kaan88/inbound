@@ -10,6 +10,14 @@ The tables below describe the original acceptance exercises. The source
 audit now spans G01–36 and PR-01–09. Evidence is partial; these are not
 blanket passes. See [progress](../../../PROGRESS.md) for the Windows VM runs.
 
+G04/G17/G18: `tests/{rail,connections,package}_acceptance.rs` cover
+rendered filter/navigation, exact byte changes and Back after completion.
+The group DTO carries membership; `src/list/group.rs` and Contracts
+`DownloadGroupSummary.Create` both run the same seven examples. Windows
+VM checks cover two simultaneous four-connection files and child/Back.
+Still partial: live torrent and password flows, permissions, cancellation,
+completion shell actions, notification and sound checks.
+
 Redesign follow-up: G03/G09/G24 include installed Download next, Ctrl+Z
 and deferred list-only cleanup. G08/G17 include an installed HTTP 404
 recovered to completion with a refreshed loopback URL and identical bytes.
