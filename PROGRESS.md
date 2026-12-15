@@ -5,6 +5,22 @@
 `done36.log`: 747 library + 21 integration + 55 render = 823
 passed, 3 ignored. Separate 150% render: 55 passed, 1 ignored.
 
+Installed Windows 11 at 150%, executable `9FEADFA3`, installer
+`9A919AF6`. Delete opened with disk removal clear at 11.2 MB;
+Right then Enter cancelled. Shift+Delete opened checked at 12.2 MB
+and Escape cancelled. No active file was deleted (`normal36`, `shift36`).
+Late-open 30 min history showed current/average/peak (`graph36`).
+The VM powered off before the period checks, so the black captures
+were discarded as evidence. After restart a fresh isolated Host
+showed 1 h, 5 min and 1 min, hover 504.1 KB/s at 13:09:21, and
+collapsed current rate 530.3 KB/s (`cycle37`). With Inspector hidden,
+four selected; Statistics refreshed 55.31 → 57.5 MB from 13:10:38
+to 13:10:42 (`summary37`); exact cadence not measured here.
+Clipboard prefill kept the valid range alone, explicit paste marked
+`bad[a,,b]` unsupported, Add paused marked the valid row Added,
+and CLI listed only Part007–009 queued alongside the live transfer
+(`add37`, `paste37`, `after37`, `list37`). Local QA captures only.
+
 G06: late history, all four periods, summary figures, hover times
 and live upload fallback tested. Idle tails stay blue; expanding the
 summary requests a fresh hour even with no running job. Statistics
