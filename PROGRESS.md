@@ -20,6 +20,33 @@ stuck remote preview: immutable raw state now preserves request identity
 and the test reads the returned text. Extension worker: 406 tests passed,
 typecheck and Chrome/Firefox builds passed; store links not opened live.
 
+### Installed queue, waiting and startup activity checks, 2026-12-15
+
+Disposable offline Windows 11 VM, [installed-QA instructions](tools/DesktopParity/README.md).
+Final Setup SHA-256 `B9F58968602EAC1623427681259B9C91806950C46ECAB38A7E1458D8D9120254`;
+fixture verified installed Rust path and SHA-256
+`D5BC05AB4774CF7BA8A9D97D4B949BB0D8DFA4B0D4800D16D9AAE76721B02874`.
+Installed desktop, isolated Runtime and loopback provider, no live credentials.
+Before opening Remote files the footer showed “Remote files · 1 failed”
+from a restored batch. Ctrl+K Stop then Start Main: console `PASS Waiting=3`
+and `default queue id=0 name=Main running=True`. Shift+Down then Ctrl+A
+and Shift+F10 showed three selected. On the first build Ctrl+Space on
+Bravo left Shift+F10 inert. After repair, Delete did nothing on deselected
+Bravo and Shift+F10 showed two. Cancelled provider deletion, confirmed
+list-only removal: Bravo alone remained; Refresh showed Alpha and Charlie
+still cached and only Bravo on list. Tabs 4/0/0 and rail 4. Local captures:
+`artifacts/desktop-parity/{startActivity11,three11,blockedDelete11,pairMenu11,removedTwo11,finalCount11}.png`.
+
+Unselected package baseline, HTTP inspector label placement and plot
+geometry adjusted. The render test supplies nine samples using the
+reference curve; all nine sampled x positions matched its stroke rows
+at 100%. No change to comparison thresholds. 92/92 at each scale:
+>30 median/worst 2.632% / 4.102% (disconnected) and 2.551% / 3.610%
+(torrent-add). Library 591, Host contract 1, paired 5, pipe 3 and render
+54 passed (654 unique; two library and one render ignored). Initial
+render relink denied and paired fixture build failed during concurrent
+builds; separate reruns passed. Live TorBox remains unverified.
+
 ### Queue palette, provider focus and remote activity, 2026-12-15
 
 Ctrl+K offers named Start/Stop commands with queue number and generation.

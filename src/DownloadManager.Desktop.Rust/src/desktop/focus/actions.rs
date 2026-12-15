@@ -66,7 +66,21 @@ impl Desktop {
     pub(super) fn waiting_command(&self, action: &str) -> Option<String> {
         let key = self.key_focus.strip_prefix("provider:")?;
         let selected = &self.list.provider_selected;
-        if !self.online || !selected.contains(key) || !self.list.selected.is_empty() {
+        // Ctrl+Space can leave the focus rectangle on a deselected row.
+        // The menu describes the remaining selection; direct shortcuts must
+        // still require an explicitly selected focus target.
+        if !self.online
+            || selected.is_empty()
+            || !self.list.selected.is_empty()
+            || (!selected.contains(key)
+                && (action != "menu"
+                    || !self
+                        .list
+                        .provider
+                        .iter()
+                        .filter_map(provider_id)
+                        .any(|id| id == key)))
+        {
             return None;
         }
         let ids: Vec<_> = self

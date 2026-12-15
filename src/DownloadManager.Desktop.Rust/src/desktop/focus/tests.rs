@@ -150,8 +150,19 @@ fn waiting_ctrl_selection_uses_filtered_rows_and_never_toggles_on_repeat() {
     assert!(ui.focus_key(KeyName::Down, ctrl, false));
     assert_eq!(ui.key_focus, "provider:b");
     assert!(ui.waiting_command("remove").is_none());
+    assert_eq!(
+        ui.waiting_command("menu").as_deref(),
+        Some("provider:waiting:menu:a")
+    );
     assert!(ui.focus_key(KeyName::Space, ctrl, false));
     assert!(ui.focus_key(KeyName::Space, ctrl, true));
+    assert!(ui.focus_key(KeyName::Space, ctrl, false));
+    assert_eq!(
+        ui.waiting_command("menu").as_deref(),
+        Some("provider:waiting:menu:a")
+    );
+    assert!(ui.waiting_command("remove").is_none());
+    assert!(ui.focus_key(KeyName::Space, ctrl, false));
     assert_eq!(
         ui.waiting_command("check").as_deref(),
         Some("provider:waiting:check:a,b")
@@ -173,6 +184,13 @@ fn waiting_ctrl_selection_uses_filtered_rows_and_never_toggles_on_repeat() {
     assert!(!ui.list.provider_selected.contains("b"));
     assert!(ui.list.provider_selected.contains("a"));
     assert!(ui.list.provider_selected.contains("c"));
+    assert_eq!(
+        ui.waiting_command("menu").as_deref(),
+        Some("provider:waiting:menu:a,c")
+    );
+    for action in ["enter", "remove", "check"] {
+        assert!(ui.waiting_command(action).is_none());
+    }
 }
 
 #[test]

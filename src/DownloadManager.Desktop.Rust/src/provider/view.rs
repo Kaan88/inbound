@@ -794,11 +794,11 @@ impl Provider {
         c.title(rect(x, y + 2., w, 22.), "☁ My TorBox", 16.);
         let plan = text(&self.account, "plan");
         let total: usize = self.pages.iter().map(|p| p.rows.len()).sum();
-        let summary = if plan.is_empty() {
-            format!("{total} items so far")
-        } else {
-            format!("{total} items so far · {plan} plan")
-        };
+        let unit = if total == 1 { "item" } else { "items" };
+        let mut summary = format!("{total} {unit} so far");
+        if !plan.is_empty() {
+            summary.push_str(&format!(" · {plan} plan"));
+        }
         c.label(
             rect(x, y + 22., if narrow { w } else { w - 506. }, 17.),
             &summary,
@@ -1245,6 +1245,7 @@ impl Provider {
             selected_bytes(&row.tree)
         );
         let summary = match (row.item["fileCount"].as_u64(), row.item["size"].as_u64()) {
+            (Some(1), Some(_)) => format!("1 file · {}", bytes(&row.item["size"])),
             (Some(count), Some(_)) => format!("{count} files · {}", bytes(&row.item["size"])),
             _ => selection.clone(),
         };

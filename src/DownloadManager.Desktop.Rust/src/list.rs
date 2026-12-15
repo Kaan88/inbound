@@ -1731,7 +1731,7 @@ pub fn draw(
                             if opened { "⌄" } else { "›" },
                             muted,
                         );
-                        if is_package && selected {
+                        if is_package {
                             cy = line_center(p, Face::Ui, size, baseline - 1.);
                         }
                         let x = (center - 12.).max(view.x);

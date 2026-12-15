@@ -7,6 +7,8 @@ using DownloadManager.Providers.TorBox;
 using DownloadManager.Runtime;
 using DownloadManager.Runtime.Ipc;
 using DownloadManager.Runtime.Remote;
+using DownloadManager.Runtime.Sites;
+using DownloadManager.Sites;
 using DownloadManager.TestSupport;
 using DownloadManager.Torrents;
 using TestServer;
@@ -56,7 +58,25 @@ try
     await remote.StartAsync();
     using var commands = new RemoteCommands(providers, remote);
     var log = new FileLogger(root.CreateSubdirectory("logs").FullName);
-    var dispatcher = new HostCommandDispatcher(service, new TestPlatform(), log, commands);
+    if (installed)
+    {
+        // Restore a failed batch before connecting. No transfer push or remote endpoint.
+        var batch = new SiteTransferRecord
+        {
+            Id = SiteTransferStore.NewId(), SiteId = SiteTransferStore.NewId(), SiteName = "QA",
+            LocalFolder = downloads.FullName, State = SiteTransferStates.Failed,
+            CreatedAt = DateTimeOffset.UtcNow, FinishedAt = DateTimeOffset.UtcNow,
+            Items = [new SiteTransferItem { Path = "offline.bin", State = SiteTransferItemStates.Failed }],
+        };
+        var store = new SiteTransferStore(state);
+        await store.WriteAsync(batch.Id, SiteTransferStore.Serialize(batch));
+        if (store.LoadAll() is not [{ State: SiteTransferStates.Failed }])
+            throw new InvalidOperationException("Could not restore the QA transfer.");
+    }
+    await using var sites = installed
+        ? new SitesCommands(state, _ => { }, findRclone: _ => null, transferExecutionAllowed: false)
+        : null;
+    var dispatcher = new HostCommandDispatcher(service, new TestPlatform(), log, commands) { Sites = sites };
     dispatcher.Start();
     try
     {
@@ -69,7 +89,7 @@ try
             {
                 if (installed)
                 {
-                    try { await InstalledQaAsync(args, downloads, remote, mock, item, selected, account); }
+                    try { await InstalledQaAsync(args, downloads, service, remote, mock, item, selected, account); }
                     catch (Exception e)
                     {
                         Console.Error.WriteLine($"FAIL: {e.Message}");
@@ -111,7 +131,7 @@ finally
     root.Delete(recursive: true);
 }
 
-static async Task InstalledQaAsync(string[] args, DirectoryInfo downloads, RemoteJobCoordinator remote,
+static async Task InstalledQaAsync(string[] args, DirectoryInfo downloads, DownloadManagerService service, RemoteJobCoordinator remote,
     MockTorBox mock, MockTorBoxItem item, MockTorBoxFile selected, RemoteAccountStore account)
 {
     if (args is not ["--installed-qa", { Length: 64 } expected])
@@ -146,7 +166,7 @@ static async Task InstalledQaAsync(string[] args, DirectoryInfo downloads, Remot
             throw new InvalidOperationException($"Unexpected UI path: {actual}");
         Console.WriteLine($"PID={ui.Id} EXE={actual} SHA256={sha}");
         Console.WriteLine($"PIPE={PipeNames.HostPipe()} DOWNLOADS={downloads.FullName}");
-        Console.WriteLine("Select only Contract/second.bin in TorBox. Commands: rotate (before any job), tick, verify, finish (after remote deletion), quit.");
+        Console.WriteLine("Select only Contract/second.bin in TorBox. Commands: rotate (before any job), tick, verify, finish (after remote deletion), quit. For selection QA instead: waiting (empty list).");
         var path = Path.Combine(downloads.FullName, "Contract", "second.bin");
         Guid? accepted = null;
         var verified = false;
@@ -154,6 +174,35 @@ static async Task InstalledQaAsync(string[] args, DirectoryInfo downloads, Remot
         {
             if (ui.HasExited) throw new InvalidOperationException("Installed UI exited.");
             var jobs = remote.List();
+            if (command == "waiting")
+            {
+                var snapshot = service.GetSnapshot();
+                if (jobs.Count != 0 || snapshot.Jobs.Count != 0 || accepted is not null)
+                {
+                    Console.WriteLine("NOT READY: expected an empty fixture.");
+                    continue;
+                }
+                var queue = snapshot.Settings.Queues.Single(q => q.Id == snapshot.Settings.DefaultQueueId);
+                string[] labels = ["QA Alpha.bin", "QA Bravo.bin", "QA Charlie.bin"];
+                foreach (var label in labels)
+                {
+                    var row = mock.AddItem(RemoteItemKind.Torrent, label, [MockTorBoxFile.Of(1, label, 1024, 1)]);
+                    var result = await remote.AddAsync(new RemoteAddRequest
+                    {
+                        ExistingItem = new RemoteItemRef(TorBoxClient.ProviderId, RemoteItemKind.Torrent, row.Id.ToString()),
+                        NameHint = label,
+                        QueueId = queue.Id,
+                    });
+                    if (result.Existing || result.Job is not { State: RemoteJobState.Waiting })
+                        throw new InvalidOperationException("Expected a new mock Waiting job.");
+                }
+                var rows = remote.List();
+                if (rows.Count != labels.Length || !labels.All(label =>
+                    rows.Any(row => row.Name == label && row.State == RemoteJobState.Waiting)))
+                    throw new InvalidOperationException("Expected three distinct mock Waiting rows.");
+                Console.WriteLine($"PASS Waiting={rows.Count} labels={string.Join(", ", labels)} default queue id={queue.Id} name={queue.Name} running={queue.IsRunning}");
+                continue;
+            }
             if (command == "rotate" && jobs.Count == 0 && accepted is null)
             {
                 var previous = account.Revision;
@@ -181,7 +230,7 @@ static async Task InstalledQaAsync(string[] args, DirectoryInfo downloads, Remot
             }
             if (command is not ("verify" or "finish"))
             {
-                Console.WriteLine("Expected tick, verify, finish or quit.");
+                Console.WriteLine("Expected waiting, rotate, tick, verify, finish or quit.");
                 continue;
             }
             if (!File.Exists(path))

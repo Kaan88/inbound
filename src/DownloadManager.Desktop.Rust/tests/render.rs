@@ -528,8 +528,9 @@ fn history(ui: &mut Desktop, selected: &Value) {
     };
     let received = selected["receivedBytes"].as_u64().unwrap();
     let (start, samples) = if minute.iter().sum::<u64>() > received {
-        let ramp = [4., 8., 14., 20., 18., 26., 28., 27., 36.]
-            .map(|weight| (rate * weight / 36.).round() as u64);
+        // The mockup's nine HTTP samples measured from its zero baseline (38).
+        let ramp = [0., 4., 10., 16., 14., 22., 24., 23., 28.]
+            .map(|weight| (rate * weight / 28.).round() as u64);
         assert!(ramp.iter().sum::<u64>() <= received);
         ("2026-12-15T14:59:51Z", ramp.to_vec())
     } else {

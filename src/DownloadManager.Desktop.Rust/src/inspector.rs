@@ -641,7 +641,11 @@ impl Dock<'_, '_> {
                     r.x + 114.,
                     r.y,
                     w,
-                    if matches!(face, Mono) { 14. } else { 17. },
+                    if matches!(face, Mono) {
+                        14.
+                    } else {
+                        16. + (r.y * self.p.scale).fract() * self.p.px() * 2.
+                    },
                 ),
                 face,
                 12.,
@@ -876,9 +880,15 @@ pub fn draw(
         17.
     };
     let subtitle_y = y + title_h + 2.;
+    // Snap the HTTP text block independently of the adjacent window button.
+    let text_offset = if !package && !tor {
+        ((y * d.p.scale).round() - (y * d.p.scale).floor()) * d.p.px()
+    } else {
+        0.
+    };
     crate::shell::heading(
         d.p,
-        Rect::new(x + left, y, w - left - chip - 39., title_h),
+        Rect::new(x + left, y + text_offset, w - left - chip - 39., title_h),
         name,
         d.ink,
     );
@@ -910,7 +920,7 @@ pub fn draw(
         );
         let len = d.p.measure(Ui, 12., &prefix);
         d.text(
-            Rect::new(x, subtitle_y, w - 40., 16.),
+            Rect::new(x, subtitle_y + text_offset, w - 40., 16.),
             Ui,
             12.,
             &prefix,
@@ -918,7 +928,7 @@ pub fn draw(
         );
         let title = status_text(job, status);
         d.text(
-            Rect::new(x + len, subtitle_y, w - len - 40., 16.),
+            Rect::new(x + len, subtitle_y + text_offset, w - len - 40., 16.),
             Ui,
             12.,
             &title,
@@ -1063,8 +1073,14 @@ fn graph(d: &mut Dock<'_, '_>, r: Rect, s: &Inspector, job: &Value, package: boo
     let tor = !package && job["torrent"].is_object();
     let h = if package { 81. } else { 85. };
     d.p.frame(Rect::new(r.x, r.y, r.w, h), 8., d.card, d.line);
+    let caption = r.y + 9.;
+    let caption = if !tor && !package {
+        caption + ((caption * d.p.scale).round() - (caption * d.p.scale).floor()) * d.p.px()
+    } else {
+        caption
+    };
     d.text(
-        Rect::new(r.x + 9., r.y + 9., r.w - 18., 16.),
+        Rect::new(r.x + 9., caption, r.w - 18., 16.),
         Ui,
         12.,
         if package {
@@ -1106,7 +1122,8 @@ fn graph(d: &mut Dock<'_, '_>, r: Rect, s: &Inspector, job: &Value, package: boo
         } else if package {
             1.2
         } else {
-            1.25
+            // HTTP: leave eight DIP above the peak inside the inset trace.
+            36. / 28.
         };
         // The package sparkline sits inside the 40 DIP plot with space
         // below its baseline as well as above the peak.
@@ -1114,6 +1131,11 @@ fn graph(d: &mut Dock<'_, '_>, r: Rect, s: &Inspector, job: &Value, package: boo
             Rect {
                 y: chart.y + 2.,
                 h: chart.h - 9.,
+                ..chart
+            }
+        } else if !tor {
+            Rect {
+                h: chart.h - 4.,
                 ..chart
             }
         } else {

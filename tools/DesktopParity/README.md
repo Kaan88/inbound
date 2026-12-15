@@ -111,3 +111,13 @@ choosing This PC for the magnet and deselecting the URL. Rotate again, then
 start just the magnet. Expect one local torrent and zero provider intents.
 `rotate` again checks for no provider jobs or submissions. This fixture uses
 an in-memory torrent worker, so it verifies routing, not peer transfers.
+
+For keyboard QA start a separate `--installed-qa` session. Check the footer
+before opening Remote files: the fixture restores one failed transfer with
+execution disabled. Use Ctrl+K to stop Main and reopen the palette to start
+it. Enter `waiting` in the console. Expect `PASS Waiting=3` and `running=True`.
+Click Alpha, Shift+Down, Ctrl+A, Shift+F10: expect three selected items.
+Escape, Ctrl+Space on Bravo, Shift+F10: expect two. Direct Delete with
+Bravo deselected must not open a confirmation. Ctrl+T, Refresh, visit
+Web Downloads and Usenet and return to Torrents: expect counts 4/0/0
+and My TorBox 4. End this synthetic session with `quit` (abort exit code).
