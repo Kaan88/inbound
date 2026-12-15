@@ -75,6 +75,33 @@ fn smart_add_local_magnet_asks_for_files_and_switching_back_restores_torbox_ids(
 }
 
 #[test]
+fn ordinary_redownload_can_switch_to_provider_with_the_original_folder() {
+    let source =
+        json!({"id":"a","state":"completed","url":WEB,"destinationDirectory":"C:/original"});
+    let mut a = Add::default();
+    a.set_route_capabilities(&json!({"capabilities":ROUTES}));
+    a.set_provider_configured(true);
+    a.update_jobs(std::slice::from_ref(&source));
+    a.set_links(WEB);
+    assert!(!a.rows[0].selected);
+    assert!(a.redownload_destination(&source));
+    a.update_jobs(std::slice::from_ref(&source));
+    a.action("add.review.open");
+    assert_eq!(a.action("add.review.check").unwrap().0, "remote.classify");
+    a.reply(
+        "remote.classify",
+        &json!({"ok":true,"kind":"ordinaryLink","webAccountRevision":"r"}),
+    );
+    a.action("add.review.done");
+    assert!(a.rows[0].allow_duplicate && a.can_route(0));
+    choose_route(&mut a, "add.choice.1");
+    let (kind, body) = a.action("add.start").unwrap();
+    assert_eq!(kind, "remote.add");
+    assert_eq!(body["destination"], "C:/original");
+    assert_eq!(body["expectedWebAccount"], "r");
+}
+
+#[test]
 fn smart_add_ordinary_web_requires_explicit_torbox_choice() {
     for choice in [None, Some("add.choice.1"), Some("add.choice.0")] {
         let mut a = smart_add(WEB, ROUTES, json!({"ok":true,"kind":"ordinaryLink"}));

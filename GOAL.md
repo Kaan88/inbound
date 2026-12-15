@@ -26,8 +26,9 @@ Installed QA also reproduced the multi-release What's New layout, verified
 mouse paging, dragging and button feedback, and checked a synthetic active
 upload in the graph. The overflowing main menu and command palette passed
 installed paging or drag checks. Installed editor checks cover Smart Add
-batch prefill, destination history and the torrent file filter. Finish the
-interaction matrix, including Scheduler and Remote files clipboard checks.
+batch prefill, destination history, the torrent file filter, Properties
+first-drag selection and two-pane WebDAV clipboard commands. Finish the
+interaction matrix, including Scheduler and bulk file operations.
 Account isolation for Remote files now has synthetic rclone coverage.
 Windows 11 VM checks passed for focused Mica, Microsoft Korean IME in
 both Smart Add editors at both scales, cross-monitor repaint after settling,

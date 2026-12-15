@@ -211,6 +211,24 @@ impl List {
         self.update_package();
     }
 
+    pub(crate) fn selected_row_count(&self) -> usize {
+        if self.selected_groups.is_empty() {
+            return self.selected.len();
+        }
+        let mut remaining = self.selected.clone();
+        let mut headers = 0;
+        for group in &self.groups {
+            if self.selected_groups.contains(text(group, "id")) {
+                let before = remaining.len();
+                for id in member_ids(group) {
+                    remaining.remove(id);
+                }
+                headers += usize::from(remaining.len() < before);
+            }
+        }
+        headers + remaining.len()
+    }
+
     fn update_package(&mut self) {
         self.package = self
             .selected_groups
@@ -2024,6 +2042,7 @@ mod tests {
         assert!(!list.activate("row:a", &jobs, false, false));
         list.move_focus(&jobs, 1, false);
         assert_eq!(list.package.as_deref(), Some("g"));
+        assert_eq!(list.selected_row_count(), 1);
         assert!(list.focus.is_none());
         assert_eq!(list.selected, HashSet::from(["a".into(), "b".into()]));
         assert!(list.activate("expand:g", &jobs, false, false));
@@ -2040,6 +2059,7 @@ mod tests {
         list.activate("row:x", &jobs, false, false);
         list.activate("package:g", &jobs, false, true);
         assert_eq!(list.selected.len(), 3);
+        assert_eq!(list.selected_row_count(), 2);
         assert!(list.package.is_none());
         list.activate("row:x", &jobs, true, false);
         assert_eq!(list.package.as_deref(), Some("g"));

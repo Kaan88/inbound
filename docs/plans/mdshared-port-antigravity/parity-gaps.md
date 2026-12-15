@@ -10,6 +10,14 @@ The tables below describe the original acceptance exercises. The source
 audit now spans G01–36 and PR-01–09. Evidence is partial; these are not
 blanket passes. See [progress](../../../PROGRESS.md) for the Windows VM runs.
 
+G08 follow-up: Rust `job_tools`, `desktop/screens.rs` and `add/review/tests.rs`
+cover file-specific category errors, move refusal recovery, multiple-row
+grouping and the Smart Add route choice alongside direct redownload.
+`desktop/focus/tests.rs` checks a surviving package with detached members.
+Installed Properties first-drag replacement and loopback WebDAV clipboard
+checks are in PROGRESS. Multi-file failures and managed moves still need
+installed acceptance.
+
 G03/G06 follow-up: `desktop/limit.rs` and `overlay.rs` cover palette
 access without a toolbar anchor, conditional writes and binding server
 caps. `desktop/graph.rs` and `desktop/polling.rs` cover upload eligibility,

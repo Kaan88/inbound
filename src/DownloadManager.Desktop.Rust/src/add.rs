@@ -866,6 +866,33 @@ impl Add {
             }
         }
     }
+    pub(crate) fn redownload_destination(&mut self, source: &Value) -> bool {
+        // A saved URL is one literal input, never a numbered batch.
+        if self.rows.len() != 1
+            || source["url"] != self.rows[0].url
+            || self.rows[0].problem.is_some()
+        {
+            return false;
+        }
+        let Some(folder) = source["destinationDirectory"]
+            .as_str()
+            .filter(|p| !p.trim().is_empty())
+        else {
+            return false;
+        };
+        self.fields[DEST].field.field_mut().set_text(folder);
+        // The user explicitly asked for another copy. Keep duplicate
+        // protection for fresh edits and ordinary pastes.
+        let row = &mut self.rows[0];
+        if row.duplicate && row.eligible() && !row.accepted {
+            row.allow_duplicate = true;
+            row.selected = true;
+        }
+        self.due = None;
+        self.choices.measured = None;
+        self.choices.space_due = None;
+        true
+    }
     fn value(&self, i: usize) -> Option<&str> {
         let text = self.fields[i].field.text().trim();
         (!text.is_empty()).then_some(text)
@@ -2530,7 +2557,7 @@ pub fn draw(
                     &label,
                     item.selected,
                 );
-                if state.can_route(0) && !existing {
+                if state.can_route(0) && (!existing || item.allow_duplicate) {
                     ui.select(
                         Rect::new(x + w - 94., top + 5. * s, 82., 26. * s),
                         "add.route.0",
@@ -2971,6 +2998,25 @@ mod tests {
         );
         assert!(add.preview.is_empty());
         assert!(add.due.is_none());
+        assert!(add.action("add.next").is_none());
+    }
+
+    #[test]
+    fn redownload_review_preserves_managed_destination_and_never_expands_a_batch() {
+        let mut add = Add::default();
+        add.set_managed("Office");
+        add.set_provider_configured(true);
+        for (url, valid) in [
+            ("https://example.org/[1-3]", false),
+            ("https://example.org/file", true),
+        ] {
+            add.set_links(url);
+            assert_eq!(
+                add.redownload_destination(&json!({"url":url,"destinationDirectory":"/original"})),
+                valid
+            );
+        }
+        assert_eq!(add.destination(), Some("/original"));
         assert!(add.action("add.next").is_none());
     }
 

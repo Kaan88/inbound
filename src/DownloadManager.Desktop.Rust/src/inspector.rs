@@ -19,6 +19,7 @@ pub struct Inspector {
     pub live: Live,
     pub pointer: Option<(f32, f32)>,
     pub child_view: bool,
+    pub folder_disabled: bool,
     /// Set when the Host offers torrents and settings enable them.
     pub can_start_seeding: bool,
     /// Connection-scoped result of the empty-job torrent.options probe.
@@ -355,6 +356,7 @@ impl Inspector {
 }
 
 struct Dock<'a, 'b> {
+    folder_disabled: bool,
     p: &'a mut Painter<'b>,
     hit: &'a mut dyn FnMut(Rect, &str),
     view: Rect,
@@ -488,6 +490,7 @@ impl Dock<'_, '_> {
                 let enabled = match id {
                     "inspector.resume" => j["canResume"] == true,
                     "inspector.stop" => j["canPause"] == true,
+                    "inspector.folder" => !self.folder_disabled,
                     _ => true,
                 };
                 let (bg, fg) = if primary {
@@ -726,6 +729,7 @@ pub fn draw(
     }
     let color = |a: Rgb, b: Rgb| if dark { a } else { b };
     let mut d = Dock {
+        folder_disabled: state.folder_disabled,
         p,
         hit,
         view: bounds,
@@ -2203,7 +2207,13 @@ fn package_actions(d: &mut Dock<'_, '_>, r: Rect, stop: bool, resume: bool, canc
     let mut y = r.y;
     for (name, id, offset, width, enabled) in [
         ("Delete", "inspector.delete", 24., 67.75, true),
-        ("Open folder", "inspector.folder", 30., 102.53, true),
+        (
+            "Open folder",
+            "inspector.folder",
+            30.,
+            102.53,
+            !d.folder_disabled,
+        ),
         ("Stop all", "inspector.stopAll", 25., 75.36, stop),
         ("Resume all", "inspector.resumeAll", 25., 93.7, resume),
         (

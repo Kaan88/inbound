@@ -36,6 +36,28 @@ fn tab_enters_graph_and_header_without_exposing_delete() {
 }
 
 #[test]
+fn package_reveal_follows_live_membership_and_forgets_detached_segments() {
+    let mut ui = shell(&["package:p"]);
+    ui.jobs = vec![
+        json!({"id":"a"}),
+        json!({"id":"b"}),
+        json!({"id":"c"}),
+        json!({"id":"d","state":"downloading"}),
+    ];
+    ui.groups(&json!([{"id":"p","jobIds":["a","b"]}]));
+    ui.select_shell_row("package:p", Mods::default());
+    assert_eq!(ui.detail_id(), Some("a"));
+    ui.inspector.segments = json!([{"start":42}]);
+    ui.broadcast("groups.changed", json!([{"id":"p","jobIds":["c","b","d"]}]));
+    assert_eq!(ui.detail_id(), Some("d"));
+    assert!(ui.inspector.segments.is_null());
+    ui.broadcast("groups.changed", json!([{"id":"p","jobIds":["c","b"]}]));
+    assert_eq!(ui.detail_id(), Some("c"));
+    ui.broadcast("groups.changed", json!([{"id":"p","jobIds":["missing"]}]));
+    assert_eq!(ui.detail_id(), None);
+}
+
+#[test]
 fn package_primary_toggles_and_context_returns_to_package() {
     let mut ui = shell(&["package:p"]);
     ui.jobs = vec![json!({"id":"a"}), json!({"id":"b"})];

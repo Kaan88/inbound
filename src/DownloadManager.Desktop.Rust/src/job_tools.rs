@@ -41,6 +41,9 @@ pub struct JobTools {
     keyboard: Option<Request>,
     sent: usize,
     failed: usize,
+    category_failures: Vec<String>,
+    review_source: Option<Value>,
+    review_requested: bool,
 }
 
 fn text(v: &Value) -> &str {
@@ -116,6 +119,27 @@ fn queue<'a>(queues: &'a [Value], id: &Value) -> Option<&'a Value> {
     .then_some(q)
 }
 impl JobTools {
+    pub(crate) fn offer_routes(&mut self, job: &Value) {
+        if self.mode == "redownload"
+            && !self.blocked
+            && job["id"] == self.targets[0]["id"]
+            && crate::add::clipboard_url(text(&job["url"]))
+            && !text(&job["destinationDirectory"]).trim().is_empty()
+            && job["remoteSource"].is_null()
+        {
+            self.review_source = Some(json!({"id":job["id"],"url":job["url"],
+                "destinationDirectory":job["destinationDirectory"],"state":job["state"]}));
+        }
+    }
+
+    pub(crate) fn take_review(&mut self) -> Option<Value> {
+        if !std::mem::take(&mut self.review_requested) {
+            return None;
+        }
+        let source = self.review_source.take()?;
+        *self = Self::default();
+        Some(source)
+    }
     pub fn visible(&self) -> bool {
         !self.mode.is_empty()
     }
@@ -129,6 +153,7 @@ impl JobTools {
         settings: &Value,
         selected: &[Value],
         groups: &[Value],
+        selected_rows: usize,
     ) -> Option<Request> {
         if self.visible() {
             return None;
@@ -146,7 +171,7 @@ impl JobTools {
             _ => return None,
         };
         self.focus = "jt.cancel".into();
-        if let Err(reason) = self.prepare(hello, settings, selected, groups) {
+        if let Err(reason) = self.prepare(hello, settings, selected, groups, selected_rows) {
             self.blocked = true;
             self.error = reason.into();
         }
@@ -181,6 +206,7 @@ impl JobTools {
         settings: &Value,
         jobs: &[Value],
         groups: &[Value],
+        selected_rows: usize,
     ) -> Result<(), &'static str> {
         let has = |key: &str| items(&hello["capabilities"]).iter().any(|c| c == key);
         if !has("jobs") {
@@ -208,7 +234,7 @@ impl JobTools {
             .iter()
             .map(|j| {
                 json!({
-                    "id":j["id"],"state":j["state"],"isQueued":j["isQueued"],
+                    "id":j["id"],"fileName":j["fileName"],"state":j["state"],"isQueued":j["isQueued"],
                     "queueId":j["queueId"],"finalFilePath":j["finalFilePath"]
                 })
             })
@@ -252,6 +278,9 @@ impl JobTools {
                 format!("Download another copy of {filename}? The original stays in place.")
             }
             "group" => {
+                if selected_rows < 2 {
+                    return Err("Select at least two rows to create a package.");
+                }
                 if !(2..=1000).contains(&jobs.len()) {
                     return Err("Select between 2 and 1,000 downloads.");
                 }
@@ -501,10 +530,12 @@ impl JobTools {
             }
             return None;
         }
-        if self.blocked || self.pending.is_some() || !self.remaining.is_empty() {
+        if self.pending.is_some() || !self.remaining.is_empty() {
             return None;
         }
-        let count = if self.folders.is_some() {
+        let count = if self.blocked {
+            self.category_failures.len()
+        } else if self.folders.is_some() {
             self.paths().len()
         } else {
             self.choices.len()
@@ -512,6 +543,8 @@ impl JobTools {
         match id {
             "jt.next" if self.start + view::PAGE < count => self.start += view::PAGE,
             "jt.prev" => self.start = self.start.saturating_sub(view::PAGE),
+            _ if self.blocked => return None,
+            "jt.routes" if self.review_source.is_some() => self.review_requested = true,
             "jt.apply" if self.folders.is_none() => {
                 self.error.clear();
                 match self.build() {
@@ -590,6 +623,17 @@ impl JobTools {
         {
             return;
         }
+        if self.mode == "changeCategory" && (transport || v["ok"] != true) {
+            // One request per target in snapshot order. Never echo reply text or job details.
+            let name = text(&self.targets[self.sent - 1]["fileName"]);
+            let status = if !transport && v["ok"] == false {
+                "Failed"
+            } else {
+                "Result unknown"
+            };
+            self.category_failures
+                .push(format!("{status} · #{}  {name}", self.sent));
+        }
         self.pending = None;
         self.error.clear();
         if result == "folders.browseResult" || result == "host.folderPicked" {
@@ -612,6 +656,7 @@ impl JobTools {
         }
         if transport || !v["ok"].is_boolean() {
             self.blocked = true;
+            self.start = 0;
             self.remaining.clear();
             self.error =
                 "Result unknown. Refresh before retrying. Remaining changes stopped.".into();
@@ -626,14 +671,26 @@ impl JobTools {
         if self.failed == 0 {
             *self = Self::default();
         } else if self.mode == "moveRename" {
+            self.sent = 0;
+            self.failed = 0;
+            if v["errorCode"] == "outside_roots" {
+                if self.server {
+                    self.error =
+                        "Destination outside allowed folders. Select Roots to browse.".into();
+                    self.folders = Some(json!({}));
+                    self.focus = "jt.roots".into();
+                } else {
+                    self.error = "Choose a destination inside an allowed folder.".into();
+                    self.focus = "jt.field1".into();
+                }
+                return;
+            }
             self.error = match text(&v["error"]) {
                 "The target file already exists." => "The target file already exists.",
                 "The completed file no longer exists." => "The completed file no longer exists.",
                 _ => "Move refused. Check the name and allowed folder.",
             }
             .into();
-            self.sent = 0;
-            self.failed = 0;
             self.focus = "jt.field0".into();
         } else if matches!(self.mode, "group" | "renamePackage") {
             self.error = "Package change refused. Check the name and membership.".into();
@@ -642,6 +699,7 @@ impl JobTools {
             self.focus = "jt.field0".into();
         } else {
             self.blocked = true;
+            self.start = 0;
             self.error = format!(
                 "{} of {} requests failed. Refresh before trying again.",
                 self.failed, self.sent

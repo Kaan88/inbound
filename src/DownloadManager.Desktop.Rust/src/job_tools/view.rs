@@ -64,18 +64,20 @@ impl JobTools {
         self.order.clear();
         let folders = self.folders.is_some();
         let paths = self.paths();
-        let count = if folders {
+        let count = if self.blocked {
+            self.category_failures.len()
+        } else if folders {
             paths.len()
         } else {
             self.choices.len()
         };
         let pages = count > PAGE;
-        let body = if self.blocked {
-            0.
-        } else if folders || count > 0 {
+        let body = if folders || count > 0 {
             count.min(PAGE) as f32 * 34.
                 + if pages { 36. } else { 0. }
                 + if folders { 38. } else { 0. }
+        } else if self.blocked {
+            0.
         } else {
             self.fields.len() as f32 * 60.
         };
@@ -116,6 +118,8 @@ impl JobTools {
             }
         } else if let Some(v) = &self.folders {
             v["path"].as_str().unwrap_or("Allowed folders").into()
+        } else if self.blocked && count > 0 {
+            "Category changes that could not be confirmed:".into()
         } else {
             self.note.clone()
         };
@@ -129,7 +133,7 @@ impl JobTools {
             busy,
         };
         let mut y = panel.y + 74.;
-        if !self.blocked {
+        if !self.blocked || count > 0 {
             if let Some(v) = &self.folders {
                 ui.button(Rect::new(x, y, 90., 30.), "jt.roots", "Roots", false);
                 if v["parent"].is_string() {
@@ -209,7 +213,17 @@ impl JobTools {
             }
             for i in self.start..(self.start + PAGE).min(count) {
                 let r = Rect::new(x, y, width, 30.);
-                if folders {
+                if self.blocked {
+                    ui.p.text(
+                        Face::Ui,
+                        12.,
+                        x,
+                        r.cy(),
+                        &self.category_failures[i],
+                        ui.c.danger,
+                        width,
+                    );
+                } else if folders {
                     ui.button(r, &format!("jt.dir:{i}"), &paths[i], false);
                 } else {
                     let mark = if i == self.choice { "●" } else { "○" };
@@ -267,12 +281,21 @@ impl JobTools {
                 }
             } else if count == 0 || (self.start..self.start + PAGE).contains(&self.choice) {
                 let label = match self.mode {
+                    "redownload" if self.review_source.is_some() => "Direct",
                     "redownload" => "Redownload",
                     "moveRename" | "renamePackage" => "Save",
                     "group" => "Group",
                     "ungroup" | "detachQueue" => "Remove",
                     _ => "Apply",
                 };
+                if self.review_source.is_some() {
+                    ui.button(
+                        Rect::new(x, footer.cy() - 15., (width - 208.).min(175.), 30.),
+                        "jt.routes",
+                        "Review in Smart Add…",
+                        false,
+                    );
+                }
                 ui.button(button(104.), "jt.apply", label, true);
             }
         }

@@ -20,6 +20,42 @@ stuck remote preview: immutable raw state now preserves request identity
 and the test reads the returned text. Extension worker: 406 tests passed,
 typecheck and Chrome/Firefox builds passed; store links not opened live.
 
+### File actions and installed clipboard checks, 2026-12-15
+
+Isolated Windows 11 guest, 1600×1000, no NIC or shared clipboard. With
+`2FC004A5`, the installed Host and an external test rclone serving loopback
+WebDAV, Ctrl+Shift+C copied `http://u@127.0.0.1:18765/my%20files`. Paste
+showed `/my files` for review; Cancel kept `/`, Open listed `sample.txt`.
+Copy path produced `/my files/sample.txt`; after focusing the PC pane
+Ctrl+Shift+C copied the guest Downloads path to `desktop.ini`. Values read
+back with guest Get-Clipboard. A separate unauthenticated HTTP request
+returned 401 as expected. Saved `Alpha beta gamma` on that failed job,
+reopened Properties and dragged on the first press to select just `beta`.
+Typing `delta` produced `Alpha delta gamma`.
+
+Idle: two attempts to compare every thread failed as worker counts changed.
+`tools/DesktopParity/Measure-IdleThreads.ps1` pins the installed executable
+hash and measures the main window thread instead. TID 7640, unminimized
+behind the console: 0/3/0 switches in 8.36/8.34/8.29 s (median 0, worst
+0.360/s); minimized: 0/0/0 in 8.33/8.38/8.28 s. Process CPU delta reported
+0 ms in all six samples. These are guest scheduler counters, not hardware
+wake-ups, foreground performance or evidence about the separate Host.
+
+Reinstalled `08FA6711` with HostFixture verifying the executable hash.
+Single failed HTTP job (fixture deliberately refuses off-loopback traffic):
+Open, Move and Group were disabled. Redownload offered Direct, Smart Add
+and Cancel. Review retained the original Compressed directory, selected
+the existing URL for another copy and exposed the route selector after
+classification. Choosing TorBox and starting produced one mock waiting
+row alongside the original failure. No live provider or completion claim.
+Review also caught a stale Open Folder target on package changes; tested
+fallback to a downloading member, first surviving member, then no member.
+
+659 library, 9 integration and 54 render tests passed (3 ignored in these
+suites). Rechecked library and render after final menu guards. Footer rate
+spacing aligned with the reference: 92/92 comparisons, >30 median/worst
+2.538/3.898% at 100% (disconnected), 2.413/3.429% at 150% (Smart Add).
+
 ### Editor menus, clipboard and file identification, 2026-12-15
 
 Offline Windows 11 clone, 1280×800, isolated HostFixture. Installed desktop

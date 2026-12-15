@@ -8,7 +8,8 @@ fn dialog(id: &str, jobs: &[Value], groups: &[Value]) -> JobTools {
             &json!({"capabilities":["folders","jobs","moveSourceGuard"]}),
             &json!({}),
             jobs,
-            groups
+            groups,
+            jobs.len()
         )
         .is_none()
     );
@@ -49,6 +50,22 @@ fn rename_selects_stem_and_keeps_edits_on_refusal() {
 }
 
 #[test]
+fn redownload_never_offers_route_review_for_hidden_or_authenticated_inputs() {
+    for url in [
+        "https://a.example/f?token=***",
+        "https://user:pass@a.example/f",
+        "remote://a/f",
+    ] {
+        let job =
+            json!({"id":"a","url":url,"state":"completed","destinationDirectory":"C:/folder"});
+        let mut t = dialog("redownload", std::slice::from_ref(&job), &[]);
+        t.offer_routes(&job);
+        assert!(t.action("jt.routes").is_none());
+        assert!(t.take_review().is_none());
+    }
+}
+
+#[test]
 fn redownload_requires_confirmation_and_never_resends_url() {
     for job in [
         json!({"id":"a","state":"paused"}),
@@ -74,6 +91,102 @@ fn redownload_requires_confirmation_and_never_resends_url() {
     assert!(t.action("jt.apply").is_none());
     t.reply("job.actionResult", &json!({"ok":true,"job":{"id":"new"}}));
     assert!(!t.visible());
+}
+
+#[test]
+fn outside_roots_guides_to_picker_without_losing_move_edits() {
+    let mut t = dialog(
+        "moveRename",
+        &[json!({"id":"a","state":"completed","finalFilePath":"/old/a.zip"})],
+        &[],
+    );
+    t.fields[0].field.field_mut().insert("edited");
+    t.fields[1].field.field_mut().set_text("/other");
+    for back in [true, false] {
+        assert_eq!(
+            t.action("jt.apply").unwrap().1["newFilePath"],
+            "/other/edited.zip"
+        );
+        t.reply(
+            "job.actionResult",
+            &json!({"ok":false,"errorCode":"outside_roots","error":"private"}),
+        );
+        assert_eq!(t.focus, "jt.roots");
+        assert!(!t.error.contains("private"));
+        assert!(t.action("jt.apply").is_none());
+        if back {
+            t.action("jt.cancel");
+        }
+    }
+    assert_eq!(
+        t.action("jt.roots"),
+        Some(("folders.browse".into(), json!({"path":null})))
+    );
+    t.reply(
+        "folders.browseResult",
+        &json!({"ok":true,"roots":["/allowed"]}),
+    );
+    assert_eq!(t.action("jt.dir:0").unwrap().1["path"], "/allowed");
+    t.reply(
+        "folders.browseResult",
+        &json!({"ok":true,"path":"/allowed"}),
+    );
+    t.action("jt.use");
+    assert_eq!(
+        t.action("jt.apply").unwrap().1,
+        json!({"jobId":"a","newFilePath":"/allowed/edited.zip","expectedSourcePath":"/old/a.zip"})
+    );
+}
+
+#[test]
+fn one_package_row_cannot_regroup_its_expanded_members() {
+    let mut t = JobTools::default();
+    t.open(
+        "group",
+        &json!({"capabilities":["jobs"]}),
+        &json!({}),
+        &[json!({"id":"a","fileName":"a.rar"}), json!({"id":"b"})],
+        &[json!({"id":"g","jobIds":["a","b"]})],
+        1,
+    );
+    assert!(t.blocked);
+    assert!(t.action("jt.apply").is_none());
+}
+
+#[test]
+fn category_report_pages_snapshot_names_and_stops_on_unknown_result() {
+    let jobs: Vec<_> = (0..9)
+        .map(|i| json!({"id":i.to_string(),"fileName":format!("file{i}")}))
+        .collect();
+    for interrupted in [true, false] {
+        let mut t = dialog("changeCategory", &jobs, &[]);
+        t.action("jt.next");
+        t.action("jt.choice:5");
+        t.action("jt.apply").unwrap();
+        for i in 0..jobs.len() {
+            if i > 0 {
+                assert_eq!(t.take_request().unwrap().1["jobId"], jobs[i]["id"]);
+            }
+            if interrupted && i == 7 {
+                t.reply("protocol.error", &json!({"error":"private"}));
+                break;
+            }
+            t.reply("job.actionResult", &json!({"ok":i==1,"error":"private","job":{"id":jobs[i]["id"],"fileName":"private"}}));
+        }
+        assert!(t.blocked);
+        assert_eq!(t.start, 0);
+        assert_eq!(t.category_failures.len(), if interrupted { 7 } else { 8 });
+        assert_eq!(t.category_failures[1], "Failed · #3  file2");
+        assert!(!t.category_failures.join("").contains("private"));
+        assert_eq!(
+            t.category_failures.last().unwrap().contains("unknown"),
+            interrupted
+        );
+        t.action("jt.next");
+        assert_eq!(t.start, view::PAGE);
+        assert!(t.action("jt.apply").is_none());
+        assert!(t.take_request().is_none());
+    }
 }
 
 #[test]
@@ -138,14 +251,14 @@ fn conditional_queue_batch_preserves_both_generations_and_unqueued_guard() {
         json!({"id":"b","isQueued":false}),
     ];
     let mut t = JobTools::default();
-    t.open("detachQueue", &hello, &settings, &jobs, &[]);
+    t.open("detachQueue", &hello, &settings, &jobs, &[], jobs.len());
     let req = t.action("jt.apply").unwrap().1;
     assert_eq!(
         req,
         json!({"jobId":"a","detach":true,"expectedQueueId":0,"expectedSourceQueueGeneration":settings["queues"][0]["generation"]})
     );
     t.reply("job.actionResult", &json!({"ok":true}));
-    t.open("assignQueue", &hello, &settings, &jobs, &[]);
+    t.open("assignQueue", &hello, &settings, &jobs, &[], jobs.len());
     t.action("jt.choice:1");
     let old = settings["queues"][1]["generation"].clone();
     settings["queues"][1]["generation"] = json!("replacement");

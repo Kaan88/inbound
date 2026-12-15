@@ -471,6 +471,24 @@ fn cancel_folder_browse_retires_both_requests_and_ignores_late_results() {
 }
 
 #[test]
+fn shell_file_actions_require_a_local_host_and_a_retained_file() {
+    let mut ui = Desktop::default();
+    ui.online = true;
+    ui.hello = json!({"hostKind":"windows"});
+    let mut job = json!({"state":"downloading"});
+    assert!(ui.shell_file_allowed(&job, false));
+    assert!(!ui.shell_file_allowed(&job, true));
+    job["state"] = json!("completed");
+    assert!(ui.shell_file_allowed(&job, true));
+    job["fileRemovedAfterExtraction"] = json!(true);
+    assert!(!ui.shell_file_allowed(&job, false));
+    job["fileRemovedAfterExtraction"] = json!(false);
+    ui.managed.selected = Some(json!({"id":"remote"}));
+    assert!(!ui.shell_file_allowed(&job, true));
+    assert!(!ui.shell_file_allowed(&job, false));
+}
+
+#[test]
 fn old_connection_cannot_replace_jobs_or_reenable_local_permissions() {
     let mut d = Desktop::default();
     let first = d.managed.epoch;

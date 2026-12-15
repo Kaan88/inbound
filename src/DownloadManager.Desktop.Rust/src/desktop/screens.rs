@@ -346,6 +346,36 @@ impl Desktop {
     }
 
     fn issue(&mut self, page: Page, req: Request) {
+        if page == Tools
+            && let Some(source) = self.screens.tools.take_review()
+        {
+            if self.online
+                && self.supports("remote")
+                && self.provider_configured != Some(false)
+                && self.jobs.iter().any(|j| {
+                    j["id"] == source["id"]
+                        && j["url"] == source["url"]
+                        && j["destinationDirectory"] == source["destinationDirectory"]
+                        && j["state"] == source["state"]
+                        && j["addressHidden"] != true
+                        && j["isRemote"] != true
+                        && j["remoteSource"].is_null()
+                        && j["torrent"].is_null()
+                })
+            {
+                self.open_add(source["url"].as_str());
+                if self
+                    .add
+                    .as_mut()
+                    .is_some_and(|add| add.redownload_destination(&source))
+                {
+                    return;
+                }
+                self.add = None;
+            }
+            self.notice = "Cannot review this download. Refresh and check its address.".into();
+            return;
+        }
         if page == Options && !self.screens.options.visible() {
             self.screens.local_options = None;
             self.resume_intake();
@@ -589,7 +619,7 @@ impl Desktop {
         let push = match page {
             Queue => matches!(kind, "job.event" | "jobs.snapshot"),
             Options => matches!(kind, "settings.changed" | "extensions.seen"),
-            Properties => kind == "settings.changed",
+            Properties => matches!(kind, "settings.changed" | "groups.changed"),
             Sites => matches!(kind, "sites.changed" | "sites.transfer.changed"),
             Provider => matches!(
                 kind,
@@ -837,16 +867,22 @@ impl Desktop {
                     })
                     .cloned()
                     .collect();
-                (
-                    Tools,
-                    self.screens.tools.open(
-                        id,
-                        &self.hello,
-                        &self.settings,
-                        &selected,
-                        &self.list.groups,
-                    ),
-                )
+                let request = self.screens.tools.open(
+                    id,
+                    &self.hello,
+                    &self.settings,
+                    &selected,
+                    &self.list.groups,
+                    self.list.selected_row_count(),
+                );
+                if id == "redownload"
+                    && self.supports("remote")
+                    && self.provider_configured != Some(false)
+                    && let [job] = selected.as_slice()
+                {
+                    self.screens.tools.offer_routes(job);
+                }
+                (Tools, request)
             }
             "options" => {
                 self.screens.options.open(
@@ -867,22 +903,20 @@ impl Desktop {
                     .open(id, &self.hello, &self.settings, &self.jobs),
             ),
             "properties" | "inspector.properties" | "inspector.refreshUrl" | "completion" => {
-                let Some(job) = self
-                    .jobs
-                    .iter()
-                    .find(|j| j["id"].as_str() == self.detail_id())
-                else {
+                let Some(target) = self.detail_id() else {
                     return true;
                 };
-                (
-                    Properties,
-                    self.screens.properties.open_for(
-                        id.trim_start_matches("inspector."),
-                        job,
-                        &self.settings,
-                        &self.hello,
-                    ),
-                )
+                let Some(job) = self.jobs.iter().find(|j| j["id"] == target) else {
+                    return true;
+                };
+                let request = self.screens.properties.open_for(
+                    id.trim_start_matches("inspector."),
+                    job,
+                    &self.settings,
+                    &self.hello,
+                );
+                self.screens.properties.set_groups(&self.list.groups);
+                (Properties, request)
             }
             _ if id.starts_with("refreshUrl:") => {
                 let Some(job) = self.jobs.iter().find(|j| j["id"] == &id[11..]) else {
@@ -1093,6 +1127,31 @@ fn file_input(kind: &str, body: &Value) -> bool {
         s.get(..8)
             .is_some_and(|v| v.eq_ignore_ascii_case("magnet:?"))
     })
+}
+
+#[test]
+fn redownload_review_rechecks_the_original_link_before_opening_add() {
+    let mut d = Desktop::default();
+    d.online = true;
+    d.active = "all".into();
+    d.hello = json!({"capabilities":["jobs","remote"],"hostKind":"windows"});
+    d.provider_configured = Some(true);
+    d.settings = json!({});
+    d.jobs.push(
+        json!({"id":"a","url":"https://example.org/test.zip","state":"completed",
+        "destinationDirectory":"C:/original","fileName":"test.zip"}),
+    );
+    d.list.selected.insert("a".into());
+    d.list.focus = Some("a".into());
+    d.command("redownload");
+    d.jobs[0]["url"] = json!("https://example.org/changed.zip");
+    d.command("jt.routes");
+    assert!(d.add.is_none());
+    d.command("redownload");
+    d.command("jt.routes");
+    assert!(d.add_text_matches("https://example.org/changed.zip"));
+    assert!(d.add.as_mut().unwrap().action("add.next").is_none());
+    assert!(d.pending.is_empty());
 }
 
 #[test]

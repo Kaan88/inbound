@@ -64,6 +64,7 @@ pub struct Properties {
     package: Option<Package>,
     scope: Scope,
     settings: Value,
+    groups: Vec<Value>,
     form: Form,
     description: TextArea,
     description_menu_bar: crate::menu_bar::MenuBar,
@@ -95,6 +96,7 @@ impl Default for Properties {
             package: None,
             scope: Scope::default(),
             settings: Value::Null,
+            groups: vec![],
             form: Form::default(),
             description: TextArea::new().tab_key(TabKey::MoveFocus),
             description_menu_bar: Default::default(),
@@ -294,6 +296,10 @@ impl Properties {
             job: job.clone(),
             scope: Scope::new(hello, settings),
             settings: settings.clone(),
+            groups: settings["downloadGroups"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default(),
             ..Self::default()
         };
         self.focus = match page {
@@ -607,7 +613,15 @@ impl Properties {
         None
     }
 
+    pub(crate) fn set_groups(&mut self, groups: &[Value]) {
+        self.groups = groups.to_vec();
+    }
+
     pub fn reply(&mut self, kind: &str, body: &Value) {
+        if kind == "groups.changed" {
+            self.set_groups(body.as_array().map(Vec::as_slice).unwrap_or_default());
+            return;
+        }
         if kind == "settings.changed" && self.page == Page::Complete && body["revision"].is_number()
         {
             self.settings = body.clone();
@@ -1113,16 +1127,11 @@ impl Properties {
             if queue.is_empty() { "None" } else { queue }.into(),
         ));
         if provider(j) {
-            if let Some(group) = self.settings["downloadGroups"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .find(|g| {
-                    g["jobIds"]
-                        .as_array()
-                        .is_some_and(|ids| ids.contains(&j["id"]))
-                })
-            {
+            if let Some(group) = self.groups.iter().find(|g| {
+                g["jobIds"]
+                    .as_array()
+                    .is_some_and(|ids| ids.contains(&j["id"]))
+            }) {
                 rows.push(("Package", text(group, "name").into()));
             }
         } else if !text(j, "source").is_empty() {
@@ -1725,6 +1734,20 @@ impl Properties {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn package_push_updates_provider_facts_without_replacing_a_draft() {
+        let mut d = Properties::default();
+        d.open("properties", &json!({"id":"a","isRemote":true}), &json!({}));
+        d.description.set_text("unsaved");
+        d.set_groups(&[json!({"name":"first","jobIds":["a"]})]);
+        assert!(d.info().contains(&("Package", "first".into())));
+        d.reply("groups.changed", &json!([{"name":"second","jobIds":["a"]}]));
+        assert!(d.info().contains(&("Package", "second".into())));
+        d.reply("groups.changed", &json!([]));
+        assert!(!d.info().iter().any(|(k, _)| *k == "Package"));
+        assert_eq!(d.description.text(), "unsaved");
+    }
 
     #[test]
     fn first_editor_gesture_survives_focus_until_blur() {

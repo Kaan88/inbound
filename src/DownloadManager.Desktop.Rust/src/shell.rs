@@ -928,7 +928,10 @@ impl Chrome<'_, '_> {
         }
         let rates = [("↓", s.download, self.text), ("↑", s.upload, self.upload)];
         let mut labels = Vec::new();
-        let mut width = 86.;
+        // Each rate already includes its trailing gap. The fixed portion is
+        // two padded edges, the plot, its trailing gap and the chevron.
+        const SPARK_BASE: f32 = 2. * 9. + 48. + 8. + 6.375;
+        let mut width = SPARK_BASE;
         for (arrow, rate, color) in rates {
             if rate.is_empty() {
                 continue;
@@ -946,7 +949,7 @@ impl Chrome<'_, '_> {
         if labels.len() == 2 {
             let down = labels[0].1.max(67.125 + 8.);
             let up = labels[1].1.max(54.328125 + 8.);
-            let reserved = 86.375 + down + up;
+            let reserved = SPARK_BASE + down + up;
             if reserved <= end - x {
                 labels[0].1 = down;
                 width = reserved;
@@ -975,7 +978,7 @@ impl Chrome<'_, '_> {
                 cy,
                 if enabled { self.text } else { self.muted },
             );
-            x = (spark.right() + 10.).floor();
+            x = spark.right() + 10.;
         }
         let mut counts = Vec::new();
         for (key, name) in [

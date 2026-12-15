@@ -428,6 +428,7 @@ impl Desktop {
                 .collect();
             self.list.reconcile_filtered(&self.jobs, &self.filtered);
         }
+        self.sync_package_target();
         self.refresh_inline_files();
     }
 
@@ -710,6 +711,36 @@ impl Desktop {
             self.list.package = None;
             self.details();
         }
+        self.sync_package_target();
+    }
+    fn sync_package_target(&mut self) {
+        if self.list.package.is_none() || self.detail_id().is_some() {
+            return;
+        }
+        let members = self
+            .list
+            .groups
+            .iter()
+            .find(|g| g["id"].as_str() == self.list.package.as_deref())
+            .and_then(|g| g["jobIds"].as_array());
+        let by_id: std::collections::HashMap<_, _> = self
+            .jobs
+            .iter()
+            .filter_map(|j| Some((j["id"].as_str()?, j)))
+            .collect();
+        let mut jobs = members
+            .into_iter()
+            .flatten()
+            .filter_map(|id| by_id.get(id.as_str()?).copied());
+        let id = jobs
+            .clone()
+            .find(|j| j["state"] == "downloading")
+            .or_else(|| jobs.next());
+        self.inspector.selected_file = id
+            .and_then(|j| j["id"].as_str())
+            .unwrap_or_default()
+            .to_owned();
+        self.inspector.segments = Value::Null;
     }
     /// Set local release data for a manual preview, independently of the Host.
     pub fn preview_release(&mut self, version: &str, catalog: Value) -> bool {
@@ -1532,9 +1563,24 @@ impl Desktop {
             .map(|(_, s)| s.clone())
             .unwrap_or_default()
     }
+    fn shell_file_allowed(&self, job: &Value, open: bool) -> bool {
+        self.online
+            && !self.managed.remote()
+            && self.hello["hostKind"] == "windows"
+            && job["fileRemovedAfterExtraction"] != true
+            && (!open || job["state"] == "completed")
+    }
+
     fn detail_id(&self) -> Option<&str> {
-        if self.list.package.is_some() {
-            Some(&self.inspector.selected_file)
+        if let Some(package) = &self.list.package {
+            let id = self.inspector.selected_file.as_str();
+            (self.list.groups.iter().any(|g| {
+                g["id"] == *package
+                    && g["jobIds"]
+                        .as_array()
+                        .is_some_and(|ids| ids.iter().any(|v| v == id))
+            }) && self.jobs.iter().any(|j| j["id"] == id))
+            .then_some(id)
         } else {
             self.list.focus.as_deref()
         }
@@ -1898,6 +1944,14 @@ impl Desktop {
                         _ => "job.open",
                     };
                     if let Some(job) = self.detail_id().map(str::to_owned) {
+                        if matches!(id, "open" | "inspector.folder")
+                            && !self
+                                .jobs
+                                .iter()
+                                .any(|j| j["id"] == job && self.shell_file_allowed(j, id == "open"))
+                        {
+                            return;
+                        }
                         self.send(kind, json!({"jobId":job}), false);
                     }
                 }
@@ -2049,10 +2103,10 @@ impl Desktop {
         let job_action = |id: &str| match id {
             "torrent.openJob" => one.is_some_and(crate::intake::opens_as_torrent),
             "catalog.show" => catalog,
-            "open" => one.is_some_and(|j| {
-                j["state"] == "completed" && j["fileRemovedAfterExtraction"] != true
-            }),
-            "inspector.folder" | "properties" => one.is_some(),
+            "open" | "inspector.folder" => {
+                one.is_some_and(|j| self.shell_file_allowed(j, id == "open"))
+            }
+            "properties" => one.is_some(),
             "inspector.retry" => one.is_some_and(|j| j["state"] == "failed"),
             "inspector.refreshUrl" => one.is_some_and(|j| {
                 j["torrent"].is_null() && j["isRemote"] != true && j["remoteSource"].is_null()
@@ -2094,7 +2148,27 @@ impl Desktop {
         let can_exit = !self.pending_write() && !self.browser.running();
         let queue_control = self.can_control_queue();
         let some = self.online && !self.list.selected.is_empty();
-        let single = some && one.is_some();
+        let single = some && one.is_some_and(|j| j["torrent"].is_null());
+        let can_group = some
+            && (2..=1000).contains(&self.list.selected.len())
+            && self.list.selected_row_count() >= 2
+            && !self
+                .jobs
+                .iter()
+                .filter(selected)
+                .any(|j| !j["torrent"].is_null());
+        let can_move = single
+            && guarded_move
+            && one.is_some_and(|j| {
+                j["state"] == "completed" && j["fileRemovedAfterExtraction"] != true
+            });
+        let can_redownload = single
+            && one.is_some_and(|j| {
+                matches!(
+                    j["state"].as_str(),
+                    Some("completed" | "failed" | "cancelled")
+                )
+            });
         let enabled = |id: &str| {
             matches!(
                 id,
@@ -2118,12 +2192,13 @@ impl Desktop {
                 || cleanup && id == "clean-orphans"
                 || archive_file && id == "archive.file"
                 || archive_file && some && id == "archive.selected"
-                || single && (id == "redownload" || id == "moveRename" && guarded_move)
+                || can_redownload && id == "redownload"
+                || can_move && id == "moveRename"
+                || can_group && id == "group"
                 || some
                     && matches!(
                         id,
-                        "group"
-                            | "ungroup"
+                        "ungroup"
                             | "renamePackage"
                             | "changeCategory"
                             | "priority"
@@ -2319,6 +2394,15 @@ impl Desktop {
             self.inspector.can_start_seeding =
                 self.supports("torrents") && self.settings["torrentsEnabled"] == true;
             self.inspector.pointer = Some(self.pointer);
+            self.inspector.folder_disabled = if package.is_some() {
+                let target = self.detail_id();
+                !self
+                    .jobs
+                    .iter()
+                    .any(|j| j["id"].as_str() == target && self.shell_file_allowed(j, false))
+            } else {
+                !self.shell_file_allowed(job, false)
+            };
             if self.online {
                 inspector::draw(p, self.pane, &mut self.inspector, job, self.dark, &mut hit);
             } else {
