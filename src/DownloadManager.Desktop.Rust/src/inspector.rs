@@ -21,6 +21,8 @@ pub struct Inspector {
     pub pointer: Option<(f32, f32)>,
     pub child_view: bool,
     pub folder_disabled: bool,
+    pub(crate) float_disabled: bool,
+    pub(crate) queue_name: Option<String>,
     pub(crate) waiting_note: Option<String>,
     /// Set when the Host offers torrents and settings enable them.
     pub can_start_seeding: bool,
@@ -912,7 +914,10 @@ pub fn draw(
     } else {
         0.
     };
-    let floating = cfg!(windows) && !package;
+    let floating = cfg!(windows)
+        && !package
+        && !state.float_disabled
+        && (tor || state.tab != 0 || status != "downloading");
     crate::shell::heading(
         d.p,
         Rect::new(
@@ -1115,7 +1120,13 @@ fn metrics(
 
 fn graph(d: &mut Dock<'_, '_>, r: Rect, s: &Inspector, job: &Value, package: bool) -> f32 {
     let tor = !package && job["torrent"].is_object();
-    let h = if package { 81. } else { 85. };
+    let h = if package {
+        81.
+    } else if !tor && job["state"] == "downloading" {
+        118.
+    } else {
+        85.
+    };
     d.p.frame(Rect::new(r.x, r.y, r.w, h), 8., d.card, d.line);
     let caption = r.y + 9.;
     let caption = if !tor && !package {
@@ -1132,7 +1143,7 @@ fn graph(d: &mut Dock<'_, '_>, r: Rect, s: &Inspector, job: &Value, package: boo
         } else if tor {
             "60s Swarm Speed"
         } else {
-            "60s download speed"
+            "Transfer speed · 60 s"
         },
         d.muted,
     );
@@ -1216,6 +1227,10 @@ fn segment_bar(d: &mut Dock<'_, '_>, r: Rect, segments: &[Value], job: &Value) {
     crate::charts::segments(d.p, r, total, &ranges, d.dark);
 }
 
+// Includes the ring, speed, received bytes and ETA. The desktop uses the
+// same extent to invalidate progress without repainting the history plot.
+pub(crate) const HTTP_PROGRESS_HEIGHT: f32 = 100.;
+
 fn overview(
     d: &mut Dock<'_, '_>,
     mut r: Rect,
@@ -1284,6 +1299,34 @@ fn overview(
                 time,
             ],
         );
+    } else if status == "downloading" {
+        let ring = Rect::new(r.x, r.y, 88., 88.);
+        if let Some(fraction) = progress(j) {
+            crate::charts::ring(d.p, ring, fraction, tone, d.dark);
+        } else {
+            d.p.ring(ring.cx(), ring.cy(), 36., 6., d.line, 1.);
+            d.center(ring, Semibold, 14., "—", d.muted);
+        }
+        let line = |offset, h| Rect::new(r.x + 100., r.y + offset, r.w - 100., h);
+        d.text(line(5., 17.), Semibold, 12., "Downloading", tone);
+        d.text(line(24., 27.), Semibold, 19., &rate, d.ink);
+        let total = size(&j["totalBytes"]);
+        let received = size(&j["receivedBytes"]);
+        let bytes = if total == "-" {
+            format!("{received} received")
+        } else {
+            format!("{received} of {total}")
+        };
+        d.text(line(52., 16.), Ui, 12., &bytes, d.muted);
+        if time.1 != "-" {
+            d.text(
+                line(69., 16.),
+                Ui,
+                12.,
+                &format!("{} left", time.1),
+                d.muted,
+            );
+        }
     } else {
         let n = s.active_connections(j) as f64;
         metrics(
@@ -1308,7 +1351,12 @@ fn overview(
             ],
         );
     }
-    r.y += 129.;
+    let live_http = !tor && status == "downloading";
+    r.y += if live_http {
+        HTTP_PROGRESS_HEIGHT
+    } else {
+        129.
+    };
     r.y = graph(d, r, s, j, false);
     if tor {
         let hash = string(&t["infoHash"]);
@@ -1368,11 +1416,23 @@ fn overview(
             Rect::new(r.x, label_y, r.w, 16.),
             Ui,
             12.,
-            "Segments",
+            if live_http { "Connections" } else { "Segments" },
             d.muted,
         );
+        if live_http {
+            let active = s.active_connections(j);
+            d.right(
+                Rect::new(r.x, label_y, r.w, 16.),
+                Ui,
+                &format!("{active} open"),
+                d.ink,
+            );
+        }
         segment_bar(d, Rect::new(r.x, r.y + 27., r.w, 10.), seg, j);
         r.y += 48.;
+        if let Some(name) = s.queue_name.as_deref() {
+            r.y = d.prop(r, "Queue", name, Ui);
+        }
         r.y = d.prop(r, "Origin", &origin_line(j, s.active_connections(j)), Ui);
         r.y = d.prop(r, "Saved to", string(&j["destinationDirectory"]), Mono);
         r.y = d.prop(
@@ -1385,6 +1445,32 @@ fn overview(
             },
             Ui,
         ) + 6.;
+        if live_http {
+            let width = (r.w - 8.) / 2.;
+            let float = cfg!(windows) && !s.float_disabled;
+            let pause = j["canPause"] == true;
+            if pause {
+                d.button(
+                    Rect::new(r.x, r.y, if float { width } else { r.w }, 30.),
+                    "Pause",
+                    "inspector.stop",
+                    0,
+                );
+            }
+            if float {
+                let w = if pause { width } else { r.w };
+                d.button(
+                    Rect::new(r.right() - w, r.y, w, 30.),
+                    "Pop out",
+                    "inspector.float",
+                    0,
+                );
+            }
+            if float || pause {
+                r.y += 38.;
+            }
+            return d.http_actions(r, j, false, &["inspector.stop", "inspector.resume"], false);
+        }
         d.http_actions(r, j, failed, &handled, primary_taken)
     }
 }
@@ -2971,16 +3057,20 @@ mod tests {
             );
             hits
         };
-        // Coordinates from main-http.json, translated 1180px to the left.
+        // The live overview puts Pause and Pop out together above file actions.
         let hits = render(420., 550., true);
         assert_eq!(hits["inspector.popout"], Rect::new(377., 58., 29., 26.));
         assert_eq!(hits["inspector.tab:0"].y, 102.);
         assert!(!hits.contains_key("inspector.resume"));
-        assert_eq!(hits["inspector.stop"].y, 485.);
+        let pause = hits["inspector.stop"];
+        let float = hits["inspector.float"];
+        assert_eq!(pause.y, float.y);
+        assert!(pause.right() < float.x);
+        assert_eq!(pause.w, float.w);
         let delete = hits["inspector.delete"];
-        assert_eq!((delete.x, delete.y), (15., 519.));
+        assert!(delete.y > pause.bottom());
         let wide = render(440., 550., false);
-        assert_eq!(wide["inspector.delete"].y, wide["inspector.stop"].y);
+        assert!(wide["inspector.delete"].y > wide["inspector.stop"].bottom());
         let clipped = render(420., 450., true);
         assert_eq!(clipped["inspector.stop"].bottom(), 496.);
         assert!(!clipped.contains_key("inspector.delete"));

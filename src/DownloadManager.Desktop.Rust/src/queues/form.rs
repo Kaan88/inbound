@@ -150,7 +150,9 @@ pub(super) fn normalize(settings: &mut Value, saved: &Value) -> Result<(), &'sta
         });
         if s["startDate"].is_null()
             && text(&s["days"]).trim().is_empty()
-            && old.is_none_or(|previous| !previous["startDate"].is_null() || previous["kind"] != "daily")
+            && old.is_none_or(|previous| {
+                !previous["startDate"].is_null() || previous["kind"] != "daily"
+            })
         {
             s["days"] = json!(DAYS.join(","));
         }

@@ -324,6 +324,7 @@ mod window {
     }
 
     struct Probe {
+        full_redraw: bool,
         require_focus: bool,
         ui: Desktop,
         mica: bool,
@@ -439,8 +440,17 @@ mod window {
                             })
                         })
                         .collect();
-                    self.ui.apply(Update::Events(events));
-                    cx.request_redraw_all();
+                    let update = Update::Events(events);
+                    let damage = if self.full_redraw {
+                        None
+                    } else {
+                        self.ui.progress_damage(&update)
+                    };
+                    self.ui.apply(update);
+                    match damage {
+                        Some(rect) => cx.request_redraw(rect),
+                        None => cx.request_redraw_all(),
+                    }
                     if n < TICKS {
                         cx.wake_at(self.interval.start + PERIOD * n);
                     }
@@ -516,6 +526,7 @@ mod window {
         let complete = Rc::new(Cell::new(false));
         let mica_confirmed = Rc::new(Cell::new(false));
         let probe = Probe {
+            full_redraw: std::env::args_os().any(|a| a == "--full-redraw"),
             require_focus: foreground && mica,
             ui,
             mica,

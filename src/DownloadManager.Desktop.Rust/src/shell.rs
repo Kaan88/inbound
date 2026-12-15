@@ -641,10 +641,10 @@ impl Chrome<'_, '_> {
                     || s.count(key).unwrap_or(0) > 0
             });
         let rows =
-            12 + if compact || s.queues.is_empty() {
+            12 + if compact {
                 0
             } else {
-                1 + s.queues.len()
+                1 + s.queues.len() + usize::from(!s.categories.is_empty())
             } + s.remotes.len()
                 + if open("all") { s.categories.len() } else { 0 }
                 + if open("unf") { 3 } else { 0 }
@@ -693,7 +693,28 @@ impl Chrome<'_, '_> {
         let mut row = |id: &str, icon: &str, label: &str, remote: Option<&Remote<'_>>| {
             let rect = Rect::new(r.x + 6., y, r.w - 13., 26.);
             y += 27.;
-            let group = !compact && matches!(id, "all" | "tor" | "unf");
+            let group = !compact && matches!(id, "tor" | "unf");
+            if id == "categories" {
+                register("fold:all", rect);
+                let top = rect.y.max(r.y);
+                let h = rect.bottom().min(r.bottom()) - top;
+                if h > 0. {
+                    self.target(Rect::new(rect.x, top, rect.w, h), "fold:all");
+                    self.rail_heading(rect.x + 8., rect.cy() + 2., label);
+                    self.p.icon(
+                        if open("all") {
+                            glyph::DOWN
+                        } else {
+                            glyph::RIGHT
+                        },
+                        11.,
+                        rect.right() - 12.,
+                        rect.cy(),
+                        self.muted,
+                    );
+                }
+                return;
+            }
             let action = format!("nav:{id}");
             if !id.is_empty() {
                 register(&action, rect);
@@ -858,11 +879,6 @@ impl Chrome<'_, '_> {
             );
         };
         row("all", glyph::DOWNLOAD, "All Downloads", None);
-        if open("all") {
-            for name in s.categories {
-                row(&format!("cat:{name}"), "", name, None);
-            }
-        }
         row("unf", glyph::HALF, "Unfinished", None);
         if open("unf") {
             for name in ["Active", "Queued", "Failed"] {
@@ -878,7 +894,6 @@ impl Chrome<'_, '_> {
         }
         row("extractions", glyph::BOX, "Extractions", None);
         row("pwd", glyph::LOCK, "Needs password", None);
-        row("queues", MENU, "Queues", None);
         if !compact {
             row("", "", "TORBOX", None);
         }
@@ -897,10 +912,19 @@ impl Chrome<'_, '_> {
             row(&format!("remote:{}", item.id), "", item.name, Some(item));
         }
         row("sites-transfers", TORRENT, "Transfers", None);
-        if !compact && !s.queues.is_empty() {
+        if !compact {
             row("", "", "QUEUES", None);
             for (_, key, name) in s.queues {
                 row(key, glyph::CLOCK, name, None);
+            }
+        }
+        row("queues", MENU, "Manage live queues", None);
+        if !compact && !s.categories.is_empty() {
+            row("categories", "", "CATEGORIES", None);
+            if open("all") {
+                for name in s.categories {
+                    row(&format!("cat:{name}"), "", name, None);
+                }
             }
         }
         self.p.restore(clip);

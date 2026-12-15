@@ -1,0 +1,206 @@
+use super::*;
+
+impl Desktop {
+    // Input can arrive between a Host event and the next frame. Retire the
+    // previous list geometry, including inline actions, before accepting it.
+    pub(super) fn retire_row_hits(&mut self) {
+        if !self.shell_input() {
+            return;
+        }
+        let Some(&(view, _)) = self.hits.iter().find(|(_, id)| id == "list:blank") else {
+            return;
+        };
+        self.hits.retain(|(r, id)| {
+            if !view.contains(r.cx(), r.cy()) {
+                return true;
+            }
+            if self.pressed.as_ref() == Some(id) && id != "list:blank" {
+                self.pressed = None;
+            }
+            false
+        });
+    }
+
+    /// Compute damage against the last layout before applying the event batch.
+    /// The host unions this with pending input, animations and resize damage.
+    pub fn progress_damage(&self, update: &Update) -> Option<Rect> {
+        let Update::Events(events) = update else {
+            return None;
+        };
+        if events.is_empty()
+            || !self.online
+            || !self.shell_input()
+            || self.active != "all"
+            || !self.query.is_empty()
+            || self.graph
+            || self.list.sort.is_some()
+            || !self.list.groups.is_empty()
+            || !self.notice.is_empty()
+            || self.undo.is_some()
+            || self.jobs.iter().any(|j| j["torrent"].is_object())
+        {
+            return None;
+        }
+        let mut unknown_size = false;
+        let mut bottom = 0_f32;
+        for event in events {
+            let payload = &event["payload"];
+            if event["type"] != "job.event"
+                || !matches!(payload["eventType"].as_str(), Some("updated" | "progress"))
+            {
+                return None;
+            }
+            let job = &payload["job"];
+            let id = job["id"].as_str()?;
+            let old = self.jobs.iter().find(|j| j["id"] == id)?.as_object()?;
+            let new = job.as_object()?;
+            // A rate change affects the status bar too. Unknown fields,
+            // additions and removals must always take the full redraw path.
+            if job["state"] != "downloading"
+                || old.len() != new.len()
+                || old.iter().any(|(key, value)| match new.get(key) {
+                    None => true,
+                    Some(other) => {
+                        !matches!(
+                            key.as_str(),
+                            "receivedBytes" | "progress" | "estimatedRemaining" | "updatedAt"
+                        ) && value != other
+                    }
+                })
+            {
+                return None;
+            }
+            unknown_size |= job["totalBytes"].as_u64().unwrap_or(0) == 0;
+            for (rect, key) in &self.hits {
+                if key.strip_prefix("row:") == Some(id) {
+                    bottom = bottom.max(rect.bottom());
+                }
+            }
+        }
+        let view = self.hits.iter().find(|(_, id)| id == "list:blank")?.0;
+        let mut left = view.right();
+        for (rect, id) in &self.hits {
+            // A partially scrolled column may expose only its resize grip.
+            if let Some(col) = id
+                .strip_prefix("sort:")
+                .or_else(|| id.strip_prefix("list:resize:"))
+                && (matches!(col, "status" | "eta" | "lastTry") || (unknown_size && col == "size"))
+            {
+                left = left.min(rect.x);
+            }
+        }
+        let mut r = Rect::new(left, view.y, view.right() - left, (bottom - view.y).max(0.));
+        if self.pane.w > 0. {
+            let top = r.y.min(self.pane.y);
+            let pane_bottom = if self.inspector.tab == 0
+                && self.list.selected.len() == 1
+                && let Some((tab, _)) = self.hits.iter().find(|(_, k)| k == "inspector.tab:0")
+            {
+                // Overview starts 12 DIP below tabs. Scrolling can only
+                // move it upward. Segment and history replies redraw fully.
+                (tab.bottom() + 12. + crate::inspector::HTTP_PROGRESS_HEIGHT)
+                    .min(self.pane.bottom())
+            } else {
+                self.pane.bottom()
+            };
+            r = Rect::new(
+                left.min(self.pane.x),
+                top,
+                self.pane.right() - left.min(self.pane.x),
+                r.bottom().max(pane_bottom) - top,
+            );
+        }
+        (r.w > 0.).then(|| r.inset(-2.))
+    }
+}
+
+#[test]
+fn removed_rows_and_shifted_neighbors_cannot_be_clicked_before_repaint() {
+    let mut ui = Desktop::default();
+    ui.apply(Update::Ready {
+        hello: json!({}),
+        snapshot: json!({"jobs":[{"id":"a"},{"id":"b"}],"settings":{}}),
+    });
+    let mut gfx = mdshared_ui::gfx::Gfx::new();
+    let mut image = mdshared_text::Bitmap::new(1300, 800);
+    let mut draw = |ui: &mut Desktop| {
+        ui.draw(
+            &mut Painter::new(&mut image, &mut gfx, 1.),
+            Rect::new(0., 0., 1300., 800.),
+        )
+    };
+    draw(&mut ui);
+    let first = ui.hits.iter().find(|(_, id)| id == "row:a").unwrap().0;
+    ui.pressed = Some("row:a".into());
+    ui.apply(Update::Events(vec![
+        json!({"type":"job.event","payload":{"eventType":"removed","job":{"id":"a"}}}),
+    ]));
+    assert!(ui.pressed.is_none());
+    assert!(!ui.hits.iter().any(|(_, id)| focus::row(id)));
+    assert!(ui.hits.iter().any(|(_, id)| id == "menu"));
+    draw(&mut ui);
+    assert_eq!(ui.target(first.cx(), first.cy()), "row:b");
+}
+
+#[test]
+fn clipped_http_progress_matches_full_draw_and_structural_updates_fall_back() {
+    let mut ui = Desktop::default();
+    let job = json!({"id":"a","fileName":"a.zip","state":"downloading","receivedBytes":1,
+        "totalBytes":100,"progress":0.01,"bytesPerSecond":5,"estimatedRemaining":"00:00:20"});
+    ui.apply(Update::Ready {
+        hello: json!({}),
+        snapshot: json!({"jobs":[job,{"id":"other","fileName":"b.zip","state":"paused","canResume":true}],"settings":{}}),
+    });
+    ui.select("a");
+    let event = |j: &Value| {
+        Update::Events(vec![
+            json!({"type":"job.event","payload":{"eventType":"progress","job":j}}),
+        ])
+    };
+    let mut gfx = mdshared_ui::gfx::Gfx::new();
+    let bounds = Rect::new(0., 0., 1300., 800.);
+    for (scale, hidden) in [(1.5, false), (1., true), (1., false), (1.5, true)] {
+        ui.hide_inspector = hidden;
+        let mut image = mdshared_text::Bitmap::new((1300. * scale) as u32, (800. * scale) as u32);
+        ui.draw(&mut Painter::new(&mut image, &mut gfx, scale), bounds);
+        let mut next = job.clone();
+        if !hidden {
+            next["receivedBytes"] = json!(80);
+            next["progress"] = json!(0.8);
+            next["estimatedRemaining"] = json!("00:00:04");
+        }
+        let damage = ui.progress_damage(&event(&next)).unwrap();
+        assert!(damage.w < bounds.w && damage.h < bounds.h / 2.);
+        let before = image.pixels.clone();
+        ui.apply(event(&next));
+        let mut p = Painter::new(&mut image, &mut gfx, scale);
+        p.clip(damage);
+        ui.draw(&mut p, bounds);
+        let clipped_hits = ui.hits.clone();
+        assert!(image.pixels != before);
+        let mut full = mdshared_text::Bitmap::new(image.width, image.height);
+        ui.draw(&mut Painter::new(&mut full, &mut gfx, scale), bounds);
+        assert_eq!(clipped_hits, ui.hits);
+        assert_eq!(
+            image
+                .pixels
+                .iter()
+                .zip(&full.pixels)
+                .filter(|(a, b)| a != b)
+                .count(),
+            0
+        );
+        for (key, value) in [
+            ("bytesPerSecond", json!(50)),
+            ("state", json!("paused")),
+            ("fileName", json!("b.zip")),
+        ] {
+            let mut change = next.clone();
+            change[key] = value;
+            assert!(ui.progress_damage(&event(&change)).is_none());
+        }
+        ui.list.sort = Some("status");
+        assert!(ui.progress_damage(&event(&next)).is_none());
+        ui.list.sort = None;
+    }
+}

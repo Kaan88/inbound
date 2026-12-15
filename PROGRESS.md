@@ -1,5 +1,34 @@
 # Progress - session handoff
 
+## 2026-12-16 - Partial redraw and active HTTP inspector
+
+Windows 11 VM, focused, 150%, 2400×1500, 500 jobs, five advancing at
+2 Hz, three five-second active intervals per mode. Millions of cycles per
+update (median/worst), including presentation for Rust:
+
+| Run | UI thread | Process |
+| --- | ---: | ---: |
+| `window40.exe --ignored --foreground --frost --require-150` | 9.612/9.805 | 9.638/9.805 |
+| Same binary with `--full-redraw` | 34.534/35.518 | 34.534/35.518 |
+| WinUI comparison, `--graph-off` | 13.289/16.313 | 83.345/158.329 |
+| WinUI comparison, expanded graph | 30.485/33.503 | 141.775/236.507 |
+
+Local captures `artifacts/desktop-parity/{clip40,whole40,win38b,win39}.png`.
+Rust active CPU milliseconds unavailable. Rust uses simulated events,
+WinUI includes pipe traffic. The 72% reduction against full Rust applies to
+steady-rate HTTP progress with the graph closed. Changed rates, sorting,
+groups, torrents and other unrecognized changes use full redraw. Rust idle
+UI cycles per five seconds were 157,570/184,914 (clipped run). Physical
+wakes, tearing, graph-on performance and installed CPU remain open.
+
+`desktop::damage` compares pixels and hits to full renders at 100% and
+150%, Inspector open and hidden, and tests removal before repaint.
+Independent review found no confirmed stale pixels; checked that recovery
+cards cannot precede metrics while downloading. Compared `main38.png`
+with `ref38.png`: queues precede categories; live HTTP shows a progress
+ring, speed, byte totals, ETA, graph, Pause and Pop out. Full design
+matching still open, including tabs, action rows and chart styling.
+
 ## 2026-12-16 - Scheduler and queue editor (G24)
 
 36 queue unit tests and four rendered `scheduler_acceptance` tests passed.

@@ -2,6 +2,9 @@
 
 ## Current objectives (2026-12-16)
 
+Steady HTTP progress now beats the graph-off WinUI UI-cycle baseline
+in the VM. Keep active CPU time, variable rates and physical checks open.
+
 Scheduler acceptance now includes concurrent settings changes during file
 moves. Installed editing and visual acceptance remain open (G24).
 

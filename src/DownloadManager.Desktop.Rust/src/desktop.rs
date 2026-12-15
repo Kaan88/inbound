@@ -1,4 +1,5 @@
 mod completion;
+mod damage;
 mod focus;
 mod graph;
 mod lifecycle;
@@ -1339,6 +1340,7 @@ impl Desktop {
                 }
             }
             Update::Events(events) => {
+                let mut membership_changed = false;
                 for mut msg in events {
                     let kind = msg["type"].take();
                     let payload = &mut msg["payload"];
@@ -1372,6 +1374,7 @@ impl Desktop {
                             if payload["eventType"] == "removed" {
                                 if let Some(i) = pos {
                                     self.jobs.remove(i);
+                                    membership_changed = true;
                                 }
                             } else if let Some(i) = pos {
                                 if job["torrent"]["hasMetadata"] == true
@@ -1386,6 +1389,7 @@ impl Desktop {
                                 }
                             } else {
                                 self.jobs.insert(0, job);
+                                membership_changed = true;
                             }
                         }
                         Some("settings.changed") => {
@@ -1436,6 +1440,9 @@ impl Desktop {
                 }
                 if let Some(add) = &mut self.add {
                     add.update_jobs(&self.jobs);
+                }
+                if membership_changed {
+                    self.retire_row_hits();
                 }
                 self.refresh();
             }
@@ -2700,6 +2707,11 @@ impl Desktop {
                 pane.w += extra;
             }
             self.pane = pane;
+            self.inspector.float_disabled = self.list.selected.len() != 1 || package.is_some();
+            self.inspector.queue_name = job["queueId"]
+                .as_i64()
+                .filter(|_| job["isQueued"] == true)
+                .and_then(|id| self.list.queue_names.get(&id).cloned());
             self.inspector.global_completion = self.settings["showCompletionDialog"].as_bool();
             self.inspector.child_view =
                 self.return_group.as_ref().is_some_and(|(group, key, _)| {
@@ -3051,6 +3063,7 @@ impl host::App for Desktop {
         }
         self.overlay.invalidate_glass();
         self.managed.ui.invalidate_glass();
+        let damage = self.progress_damage(&update);
         self.apply(update);
         #[cfg(windows)]
         self.sync_mini(cx);
@@ -3061,7 +3074,10 @@ impl host::App for Desktop {
         }
         self.dispatch_activation();
         self.finishes.schedule(cx);
-        cx.request_redraw_all();
+        match damage {
+            Some(r) if self.shell_input() => cx.request_redraw(r),
+            _ => cx.request_redraw_all(),
+        }
     }
     fn timer_fired(&mut self, cx: &mut Cx<'_, Update>, name: &str) {
         if name == undo::TIMER {

@@ -92,7 +92,12 @@ fn render(q: &mut Queues, dark: bool) -> HashMap<String, Rect> {
         &mut |r, id| {
             assert!(id.starts_with("queue."), "unexpected hit id {id}");
             assert!(
-                r.w > 0. && r.h > 0. && r.x >= 0. && r.y >= 0. && r.right() <= BOUNDS.w && r.bottom() <= BOUNDS.h,
+                r.w > 0.
+                    && r.h > 0.
+                    && r.x >= 0.
+                    && r.y >= 0.
+                    && r.right() <= BOUNDS.w
+                    && r.bottom() <= BOUNDS.h,
                 "hit target {id} outside bounds: {r:?}"
             );
             hits.insert(id.to_owned(), r);
@@ -114,7 +119,12 @@ fn click(q: &mut Queues, dark: bool, id: &str) -> Option<(String, Value)> {
 #[test]
 fn visibly_exercisable_scheduler_workflow_covers_schedule_actions_limits_and_dirty_guard() {
     let mut q = Queues::default();
-    q.open("scheduler", &full_hello(false), &base_settings(), &sample_jobs());
+    q.open(
+        "scheduler",
+        &full_hello(false),
+        &base_settings(),
+        &sample_jobs(),
+    );
     assert!(q.visible());
 
     // Empty schedule state exposes + New schedule; Apply stays disabled while clean.
@@ -152,7 +162,10 @@ fn visibly_exercisable_scheduler_workflow_covers_schedule_actions_limits_and_dir
     assert!(bottom.contains_key("queue.check:shutdownWhenDone"));
     assert!(bottom.contains_key("queue.allow"));
     assert!(bottom.contains_key("queue.retry"));
-    assert!(!bottom.contains_key("queue.mode"), "mode must stay disabled until shutdownWhenDone is checked");
+    assert!(
+        !bottom.contains_key("queue.mode"),
+        "mode must stay disabled until shutdownWhenDone is checked"
+    );
 
     // Check finish-file (opens completing download) + shutdown -> enables mode & force.
     click(&mut q, true, "queue.check:openFileWhenDone");
@@ -219,7 +232,10 @@ fn readonly_scheduler_cycles_schedules_and_blocks_writes() {
     let mut q = Queues::default();
     q.open("scheduler", &readonly_hello, &settings, &sample_jobs());
     let hits = render(&mut q, false);
-    assert!(hits.contains_key("queue.cycle"), "read-only Scheduler must allow cycling schedules");
+    assert!(
+        hits.contains_key("queue.cycle"),
+        "read-only Scheduler must allow cycling schedules"
+    );
     assert!(!hits.contains_key("queue.newSchedule"));
     assert!(!hits.contains_key("queue.removeSchedule"));
     assert!(!hits.contains_key("queue.save"));
@@ -229,7 +245,12 @@ fn readonly_scheduler_cycles_schedules_and_blocks_writes() {
 #[test]
 fn files_tab_exercises_visible_reorder_membership_review_and_partial_failure() {
     let mut q = Queues::default();
-    q.open("scheduler", &full_hello(false), &base_settings(), &sample_jobs());
+    q.open(
+        "scheduler",
+        &full_hello(false),
+        &base_settings(),
+        &sample_jobs(),
+    );
     click(&mut q, true, "queue.tab:files");
 
     // Reorder JOB_A below JOB_B and stage moving JOB_A to Night.
@@ -250,7 +271,10 @@ fn files_tab_exercises_visible_reorder_membership_review_and_partial_failure() {
     assert_eq!(req["expectedSourceQueueGeneration"], Q_MAIN);
     assert_eq!(req["expectedDestinationQueueGeneration"], Q_NIGHT);
 
-    q.reply("job.actionResult", &json!({"ok": false, "error": "Destination replaced"}));
+    q.reply(
+        "job.actionResult",
+        &json!({"ok": false, "error": "Destination replaced"}),
+    );
     assert!(q.take_command().is_none());
     // After rejected move, Move is disabled until destination is re-chosen explicitly.
     let after_fail = render(&mut q, true);
@@ -262,8 +286,12 @@ fn files_tab_exercises_visible_reorder_membership_review_and_partial_failure() {
         "job.event",
         &json!({"job": {"id": JOB_D, "fileName": "delta.iso", "state": "queued", "queueId": 1, "isQueued": true, "priority": 0}}),
     );
-    assert!(click(&mut q, true, "queue.save").is_none(), "first Apply must require reviewing changed membership");
-    let (kind, reorder) = click(&mut q, true, "queue.save").expect("second Apply after review sends reorderfiles");
+    assert!(
+        click(&mut q, true, "queue.save").is_none(),
+        "first Apply must require reviewing changed membership"
+    );
+    let (kind, reorder) =
+        click(&mut q, true, "queue.save").expect("second Apply after review sends reorderfiles");
     assert_eq!(kind, "queue.action");
     assert_eq!(reorder["action"], "reorderfiles");
     assert_eq!(reorder["expectedQueueGeneration"], Q_MAIN);
@@ -273,20 +301,17 @@ fn files_tab_exercises_visible_reorder_membership_review_and_partial_failure() {
 #[test]
 fn queues_dialog_exercises_list_edit_delete_and_desktop_entry() {
     let mut settings = base_settings();
-    settings["queues"]
-        .as_array_mut()
-        .unwrap()
-        .push(json!({
-            "id": 3,
-            "generation": Q_EXTRA,
-            "order": 2,
-            "name": "Extra",
-            "isRunning": false,
-            "maxConcurrentDownloads": 1,
-            "quotaEnabled": false,
-            "quotaBytes": 209715200,
-            "quotaWindowHours": 5
-        }));
+    settings["queues"].as_array_mut().unwrap().push(json!({
+        "id": 3,
+        "generation": Q_EXTRA,
+        "order": 2,
+        "name": "Extra",
+        "isRunning": false,
+        "maxConcurrentDownloads": 1,
+        "quotaEnabled": false,
+        "quotaBytes": 209715200,
+        "quotaWindowHours": 5
+    }));
 
     // Verify Desktop opens Scheduler visibly and paints a changed frame over the main shell.
     let mut ui = Desktop::default();
@@ -307,13 +332,19 @@ fn queues_dialog_exercises_list_edit_delete_and_desktop_entry() {
         &mut Painter::new(&mut sched_bmp, &mut gfx, 1.),
         Rect::new(0., 0., 1280., 840.),
     );
-    assert!(base_bmp.pixels != sched_bmp.pixels, "opening Scheduler must visibly render the modal");
+    assert!(
+        base_bmp.pixels != sched_bmp.pixels,
+        "opening Scheduler must visibly render the modal"
+    );
 
     // Exercise Queues list: default queue cannot be deleted; non-default freezes source & destination generations.
     let mut q = Queues::default();
     q.open("queues", &full_hello(false), &settings, &sample_jobs());
     let hits = render(&mut q, false);
-    assert!(!hits.contains_key("queue.delete:0"), "default queue delete must be disabled");
+    assert!(
+        !hits.contains_key("queue.delete:0"),
+        "default queue delete must be disabled"
+    );
     assert!(hits.contains_key("queue.delete:1"));
     assert!(hits.contains_key("queue.start:1"));
     assert!(hits.contains_key("queue.stop:0"));
