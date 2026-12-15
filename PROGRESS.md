@@ -1,5 +1,13 @@
 # Progress - session handoff
 
+## 2026-12-16 - G34 name editors
+
+New folder suggests the first available numbered name among loaded entries.
+Rename selects the stem for files and the full folder name. All ten
+sites::mutation tests passed, including Unicode, dotfiles and compound
+extensions. ICU4X reported missing Chinese/Japanese segmentation data;
+the Unicode selection assertions passed. Installed acceptance pending.
+
 ## 2026-12-16 - Inspector history repaint
 
 Use the visible history card for changed per-job samples, skip off-clip

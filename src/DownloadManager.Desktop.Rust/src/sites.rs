@@ -1216,10 +1216,10 @@ impl Sites {
             "up"=>self.browse(path.rsplit_once('/').map(|(p,_)|if p.is_empty(){"/"}else{p}).unwrap_or("/"),false),
             "more" if !self.remote.listing.is_empty()&&self.remote.total>self.remote.items.len()=>self.push("sites.browse",json!({"id":site,"path":path,"offset":self.remote.items.len(),"limit":500,"listing":self.remote.listing})),
             "star"=>self.push("sites.star",json!({"id":site,"path":path,"starred":!rows(&self.site,"stars").iter().any(|v|v==&path)})),
-            "mkdir" if has(&self.site,"newFolder")=>self.single(Dialog::Mkdir,"name","New folder",""),
+            "mkdir" if has(&self.site,"newFolder")=>self.start_mkdir(),
             "rename" if self.remote.picked.len()==1=>{
                 if let Some(v)=self.remote.selection().first(){
-                    self.single(Dialog::Rename,"newName","Rename to",name(v));
+                    self.start_rename(v);
                     self.target=json!({"id":site,"path":path,"name":name(v)})
                 }
             }

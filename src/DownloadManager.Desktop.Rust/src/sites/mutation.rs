@@ -19,6 +19,38 @@ fn name_problem(value: &str) -> Option<&'static str> {
 }
 
 impl Sites {
+    pub(super) fn start_mkdir(&mut self) {
+        // Like ShownNames, include every loaded row, even filtered-out files.
+        let taken: std::collections::HashSet<_> = self
+            .remote
+            .items
+            .iter()
+            .map(|item| name(item).to_ascii_lowercase())
+            .collect();
+        let mut suggestion = "New folder".to_owned();
+        let mut number = 2;
+        while taken.contains(&suggestion.to_ascii_lowercase()) {
+            suggestion = format!("New folder ({number})");
+            number += 1;
+        }
+        self.single(Dialog::Mkdir, "name", "New folder", &suggestion);
+        self.fields[0].field.field_mut().select_all();
+    }
+
+    pub(super) fn start_rename(&mut self, item: &Value) {
+        self.single(Dialog::Rename, "newName", "Rename to", name(item));
+        let field = self.fields[0].field.field_mut();
+        field.select_all();
+        if !folder(item)
+            && let Some((base, ext)) = name(item).rsplit_once('.')
+            && !base.is_empty()
+        {
+            for _ in 0..=ext.chars().count() {
+                field.key(mdshared_ui::textfield::EditKey::Left, false, true);
+            }
+        }
+    }
+
     fn reviewed_types_match(&self, items: &[Value]) -> bool {
         // Check the frozen selection, not the possibly changed grid focus.
         let mut reviewed = std::collections::HashMap::with_capacity(items.len());
@@ -199,6 +231,51 @@ mod tests {
             "{id} missing: {rendered:?}"
         );
         s.action(id)
+    }
+
+    #[test]
+    fn mkdir_selects_first_free_suggestion_across_files_and_folders() {
+        for (names, expected) in [
+            (vec![], "New folder"),
+            (vec!["NEW FOLDER"], "New folder (2)"),
+            (
+                vec!["new Folder", "NEW FOLDER (2)", "New folder (4)"],
+                "New folder (3)",
+            ),
+        ] {
+            let mut s = selected_file();
+            s.site["capabilities"] = json!(["newFolder"]);
+            for (i, name) in names.iter().enumerate() {
+                s.remote.items.push(json!({"name":name,"isFolder":i == 1}));
+            }
+            assert!(click(&mut s, "sites.mkdir").is_none());
+            assert_eq!(s.value("name"), expected);
+            assert_eq!(
+                s.fields[s.focus].field.field_mut().selected_text(),
+                expected
+            );
+            let (_, body) = click(&mut s, "sites.submit").unwrap();
+            assert_eq!(body["name"], expected);
+        }
+    }
+
+    #[test]
+    fn typing_in_rename_preserves_only_the_last_file_extension() {
+        for (name, folder, expected) in [
+            ("資料.tar.文書", false, "new.文書"),
+            (".env", false, "new"),
+            (".env.local", false, "new.local"),
+            ("report.", false, "new."),
+            ("docs.2026", true, "new"),
+            ("README", false, "new"),
+        ] {
+            let mut s = selected_file();
+            s.remote.items[0] = json!({"name":name,"isFolder":folder});
+            assert!(click(&mut s, "sites.rename").is_none());
+            hits(&mut s);
+            s.fields[s.focus].field.field_mut().insert("new");
+            assert_eq!(s.value("newName"), expected, "{name}");
+        }
     }
 
     #[test]
