@@ -1,4 +1,4 @@
-//! Aggregate history. The shell owns expansion; call `draw` only when expanded.
+//! Aggregate history. The shell owns expansion and the collapsed summary.
 //! Request on connect, expand and once per active second (including the final
 //! stop). No idle timer: the Host backfills silent seconds on the next read.
 use crate::{charts, list};
@@ -389,9 +389,28 @@ impl Graph {
                 plot.x + plot.w * i as f32 / slots as f32
             }
         };
+        // The shared chart suppresses all-zero upload series. For a running
+        // torrent, recorded zeros are meaningful. Paint only measured runs,
+        // underneath downloads so coincident idle lines stay blue as in WinUI.
+        if self.live_upload.is_some() && !series.iter().any(|&(_, up)| up > 0.) {
+            let y = plot.bottom() - 1.;
+            let mut start = 0;
+            for run in series.chunk_by(|a, b| a.1.is_finite() == b.1.is_finite()) {
+                if run[0].1.is_finite() {
+                    let x = x_at(start);
+                    if run.len() == 1 {
+                        p.rbox(Rect::new(x - 2.5, y - 2.5, 5., 5.), 2.5, orange);
+                    } else {
+                        let end = x_at(start + run.len() - 1);
+                        p.fill(Rect::new(x, y - 1., end - x, 2.), orange);
+                    }
+                }
+                start += run.len();
+            }
+        }
         charts::speed_history(p, chart, &series, self.interval, top, None, false, dark);
         let mark = |p: &mut Painter<'_>, x: f32, (down, up): (f64, f64)| {
-            for (v, color) in [(down, accent), (up, orange)] {
+            for (v, color) in [(up, orange), (down, accent)] {
                 if v.is_finite() {
                     let y = plot.bottom() - 1. - (v / top) as f32 * (plot.h - 2.);
                     p.rbox(Rect::new(x - 2.5, y - 2.5, 5., 5.), 2.5, color);
@@ -415,6 +434,10 @@ impl Graph {
         remaining
     }
 }
+
+#[cfg(test)]
+#[path = "graph_render_tests.rs"]
+mod graph_render_tests;
 
 #[cfg(test)]
 mod tests {

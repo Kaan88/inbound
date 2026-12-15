@@ -26,9 +26,17 @@ try
     paths.EnsureCreated();
     var downloads = root.CreateSubdirectory("downloads");
     var settings = new JsonSettingsStore(paths);
-    var installed = args is ["--installed-qa", ..];
+    var uploadCheck = args is ["--upload-check"];
+    var installed = uploadCheck || args is ["--installed-qa", ..];
     await settings.SaveAsync(new AppSettings { DefaultDownloadDirectory = downloads.FullName, TorrentsEnabled = installed });
-    await using var supervisor = installed ? new TorrentWorkerSupervisor(() => new FakeTorrentEngine(),
+    FakeTorrentEngine? worker = null;
+    FakeTorrentEngine CreateWorker()
+    {
+        var next = new FakeTorrentEngine();
+        Volatile.Write(ref worker, next);
+        return next;
+    }
+    await using var supervisor = installed ? new TorrentWorkerSupervisor(CreateWorker,
         new TorrentSupervisorOptions()) : null;
     await using var http = await TestServerHost.StartAsync();
     var mock = http.TorBox;
@@ -89,7 +97,12 @@ try
             {
                 if (installed)
                 {
-                    try { await InstalledQaAsync(args, downloads, service, remote, mock, item, selected, account); }
+                    using var upload = new UploadFixture(dispatcher, () => Volatile.Read(ref worker), downloads.FullName);
+                    try
+                    {
+                        if (uploadCheck) await upload.StartAsync();
+                        else await InstalledQaAsync(args, downloads, service, remote, mock, item, selected, account, upload);
+                    }
                     catch (Exception e)
                     {
                         Console.Error.WriteLine($"FAIL: {e.Message}");
@@ -132,7 +145,7 @@ finally
 }
 
 static async Task InstalledQaAsync(string[] args, DirectoryInfo downloads, DownloadManagerService service, RemoteJobCoordinator remote,
-    MockTorBox mock, MockTorBoxItem item, MockTorBoxFile selected, RemoteAccountStore account)
+    MockTorBox mock, MockTorBoxItem item, MockTorBoxFile selected, RemoteAccountStore account, UploadFixture upload)
 {
     if (args is not ["--installed-qa", { Length: 64 } expected])
         throw new ArgumentException("--installed-qa <expected Rust SHA256>");
@@ -166,6 +179,7 @@ static async Task InstalledQaAsync(string[] args, DirectoryInfo downloads, Downl
             throw new InvalidOperationException($"Unexpected UI path: {actual}");
         Console.WriteLine($"PID={ui.Id} EXE={actual} SHA256={sha}");
         Console.WriteLine($"PIPE={PipeNames.HostPipe()} DOWNLOADS={downloads.FullName}");
+        Console.WriteLine("For upload QA: type upload on an empty fixture, inspect the graph, then quit.");
         Console.WriteLine("Select only Contract/second.bin in TorBox. Commands: rotate (before any job), tick, verify, finish (after remote deletion), quit. For selection QA instead: waiting (empty list).");
         var path = Path.Combine(downloads.FullName, "Contract", "second.bin");
         Guid? accepted = null;
@@ -174,12 +188,17 @@ static async Task InstalledQaAsync(string[] args, DirectoryInfo downloads, Downl
         {
             if (ui.HasExited) throw new InvalidOperationException("Installed UI exited.");
             var jobs = remote.List();
-            if (command == "waiting")
+            if (command is "waiting" or "upload")
             {
                 var snapshot = service.GetSnapshot();
                 if (jobs.Count != 0 || snapshot.Jobs.Count != 0 || accepted is not null)
                 {
                     Console.WriteLine("NOT READY: expected an empty fixture.");
+                    continue;
+                }
+                if (command == "upload")
+                {
+                    await upload.StartAsync();
                     continue;
                 }
                 var queue = snapshot.Settings.Queues.Single(q => q.Id == snapshot.Settings.DefaultQueueId);
@@ -230,7 +249,7 @@ static async Task InstalledQaAsync(string[] args, DirectoryInfo downloads, Downl
             }
             if (command is not ("verify" or "finish"))
             {
-                Console.WriteLine("Expected waiting, rotate, tick, verify, finish or quit.");
+                Console.WriteLine("Expected upload, waiting, rotate, tick, verify, finish or quit.");
                 continue;
             }
             if (!File.Exists(path))
@@ -257,7 +276,7 @@ static async Task InstalledQaAsync(string[] args, DirectoryInfo downloads, Downl
             Console.WriteLine("PASS mock deleted once; local payload retained and rechecked.");
             return;
         }
-        Environment.ExitCode = 1;
+        if (!upload.Verified) Environment.ExitCode = 1;
     }
     finally
     {
