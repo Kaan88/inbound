@@ -1,0 +1,1084 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; form-action 'none'; base-uri 'none'">
+<title>Inbound Download Manager · Usability preview</title>
+<style>
+:root {
+  color-scheme:dark;
+  --ink:#ededf0; --quiet:#b1b5bf; --dim:#9198a5; --accent:#79c4ff; --blue:#4fa9fa; --onBlue:#071e30;
+  --good:#76d5ac; --warn:#f3c475; --bad:#ff9993; --violet:#ba9bf8; --up:#eaa871;
+  --page:#191a1c; --bar:#222326; --panel:#202125; --field:#191b1f; --tile:#2a2c30;
+  --line:#ffffff15; --fine:#ffffff0c; --edge:#ffffff24; --hover:#ffffff0e; --pressed:#ffffff18;
+  --selected:#2b3d51; --shade:#0c0e1269; --glass:#2c2e33ef; --frost:#303238df;
+  --mica:linear-gradient(115deg,#252932 0%,#212328 47%,#26262d 99%);
+  --shadow:0 10px 32px #0005,0 2px 7px #0003;
+  --rail:clamp(172px,14vw,202px); --details:clamp(296px,24vw,376px); --row:36px;
+}
+:root.light {
+  color-scheme:light;
+  --ink:#202228; --quiet:#545d69; --dim:#646e7b; --accent:#0965b8; --blue:#116dc3; --onBlue:#fff;
+  --good:#137451; --warn:#8e5600; --bad:#b12c2c; --violet:#7446b7; --up:#b45b16;
+  --page:#fff; --bar:#f7f8fa; --panel:#f6f7f9; --field:#fefeff; --tile:#fff;
+  --line:#1e304618; --fine:#1e30460e; --edge:#1e304628; --hover:#17304a0b; --pressed:#17304a18;
+  --selected:#dfedfc; --shade:#14213944; --glass:#fcfdffef; --frost:#f8fbffed;
+  --mica:linear-gradient(115deg,#e8eff8,#f1f3f6 47%,#ecebf5);
+  --shadow:0 12px 36px #0d1b3226,0 1px 5px #0d1b3214;
+}
+* { box-sizing:border-box; scrollbar-color:var(--edge) transparent; scrollbar-width:thin }
+body {
+  margin:0; height:100dvh; overflow:hidden; color:var(--ink); user-select:none;
+  background:radial-gradient(ellipse at 14% 125%,#2777ac 0,transparent 64%),linear-gradient(145deg,#0e213e,#293656 64%,#32354a);
+  font:13px/1.4 "Segoe UI Variable Text","Segoe UI",sans-serif; font-variant-numeric:tabular-nums;
+}
+[hidden] { display:none!important }
+button,input,select,textarea { font:inherit; color:inherit; outline:none; margin:0; min-width:0; accent-color:var(--accent) }
+button {
+  display:inline-flex; align-items:center; justify-content:center; gap:7px; height:30px; padding:0 10px;
+  border:1px solid transparent; border-radius:5px; white-space:nowrap; background:transparent; cursor:default;
+  transition:background-color .13s,color .13s,border-color .13s;
+}
+button.frame,select { background:var(--tile); border-color:var(--line); border-bottom-color:var(--edge) }
+button:not(:disabled):hover { background-color:var(--hover) }
+button.frame:not(:disabled):hover { background-color:color-mix(in srgb,var(--tile),var(--ink) 6%) }
+button:not(:disabled):active { background-color:var(--pressed) }
+button:disabled { opacity:.44 }
+button.primary { background:var(--accent); color:var(--onBlue); font-weight:600; padding:0 15px }
+button.primary:not(:disabled):hover { background:color-mix(in srgb,var(--accent),white 14%) }
+button.primary:not(:disabled):active { background:var(--blue) }
+button.on { background:var(--selected); color:var(--accent) }
+body.keys :focus-visible { outline:1.5px solid var(--accent); outline-offset:-2px }
+.icon { width:16px; height:16px; flex:none; fill:none; stroke:currentColor; stroke-width:1.55; stroke-linecap:round; stroke-linejoin:round }
+.sm { width:13px; height:13px } .square { width:31px; padding:0; flex:none }
+.inline { display:flex; align-items:center; gap:8px; min-width:0 }
+.grow { flex:1; min-width:0 }
+.clip { white-space:nowrap; text-overflow:ellipsis; overflow:hidden; min-width:0 }
+.muted,small { color:var(--quiet) } small { font-size:12px }
+.hint { color:var(--dim); font-size:11.5px }
+.blue { color:var(--accent) } .green { color:var(--good) } .amber { color:var(--warn) }
+.red { color:var(--bad) } .purple { color:var(--violet) }
+.sep { height:19px; width:1px; background:var(--line); margin:0 3px }
+.k { padding:1px 5px; font-size:10.5px; color:var(--quiet); border:1px solid var(--line); background:var(--hover); height:19px; border-radius:4px }
+strong,h1,h2,h3 { font-weight:600; margin:0 } h2 { font-size:15px }
+#app { height:100%; background:var(--mica); display:flex; flex-direction:column; position:relative; overflow:hidden }
+#app.windowed { margin:3vh 3vw; height:94vh; border-radius:10px; box-shadow:var(--shadow); border:1px solid var(--edge) }
+header { height:34px; flex:none; display:flex; align-items:center; font-size:12px; padding-left:13px }
+.logo { height:21px; width:21px; margin-right:9px }
+header .preview { margin-left:12px; padding-left:12px; border-left:1px solid var(--edge); color:var(--dim); font-size:11.5px }
+header button { border-radius:0; width:46px; height:100% }
+header button:last-child:hover { background:#c42b1c; color:white }
+header #tips { width:auto; color:var(--quiet); font-size:12px; margin-right:10px }
+#toolbar { min-height:49px; padding:6px 11px 10px; gap:8px; border-bottom:1px solid var(--line); flex:none }
+#toolbar button { font-size:12.5px; height:31px }
+#toolbar #add { font-size:13px }
+#find { flex:1; max-width:490px; height:32px; border-radius:18px; padding:0 8px 0 12px; background:var(--field); border:1px solid var(--line); color:var(--quiet) }
+#find:focus-within { border-bottom-color:var(--accent) }
+#search { padding:0; background:transparent; border:0; color:var(--ink); width:100%; outline:none }
+#search::placeholder { color:var(--dim) }
+#toolbar .k { height:20px; font-size:11px }
+.split { display:flex; gap:0; flex:none }
+#queue { min-width:108px; border-radius:5px 0 0 5px; justify-content:flex-start }
+#pickQueue { width:29px; border-radius:0 5px 5px 0; border-left:0; padding:0 }
+#limit { min-width:131px }
+#inspectorButton { min-width:94px }
+.host { display:flex; align-items:center; gap:7px; padding:0 7px; font-size:12.5px; white-space:nowrap }
+.dot { width:6px; height:6px; border-radius:50%; background:currentColor; flex:none; display:inline-block }
+#strip { padding:0 10px; height:40px; background:var(--bar); border-bottom:1px solid var(--line); flex:none; gap:5px }
+#strip button { height:27px; font-size:12.3px; padding:0 9px }
+#strip .chip { border-radius:14px; color:var(--quiet); border-color:var(--line); gap:6px }
+#strip .chip[aria-pressed=true] { background:var(--selected); color:var(--ink); border-color:color-mix(in srgb,var(--accent) 42%,transparent) }
+#strip .chip.attn { color:var(--warn) }
+.count { font-size:11.5px; color:var(--quiet) }
+#selection { color:var(--quiet); font-size:12px; margin-right:4px }
+#workspace { display:flex; flex:1; min-height:0; position:relative }
+nav { width:var(--rail); overflow:auto; flex:none; padding:6px 7px; background:#80808003; border-right:1px solid var(--line) }
+nav h3,.eyebrow { font-size:11px; letter-spacing:.055em; text-transform:uppercase; color:var(--dim); padding:11px 9px 5px }
+nav h3:first-child { padding-top:5px }
+nav button { height:30px; padding:0 9px; width:100%; position:relative; font-size:12.5px; gap:10px }
+nav .icon { color:var(--quiet) }
+nav button[aria-pressed=true] { background:var(--selected) }
+nav button[aria-pressed=true] .icon { color:var(--accent) }
+nav button[aria-pressed=true]::before,tr.selected td:first-child::before {
+  position:absolute; content:""; width:3px; top:6px; bottom:6px; left:0; border-radius:5px; background:var(--accent)
+}
+nav button .clip { text-align:left; flex:1 }
+nav .dot { margin:0 5px }
+nav .legend { margin-left:auto }
+main { flex:1; min-width:0; overflow:auto; background:var(--page); container-type:inline-size }
+table { width:100%; min-width:553px; border-collapse:separate; border-spacing:0; table-layout:fixed; font-size:12.5px }
+thead { position:sticky; top:0; z-index:2; background:var(--panel) }
+th { height:30px; padding:0; font-size:12px; color:var(--quiet); font-weight:400; border-bottom:1px solid var(--line) }
+th button { width:100%; justify-content:flex-start; height:29px; padding:0 10px; gap:2px; border-radius:0 }
+th:first-child button { padding-left:15px }
+th:not(:first-child) button:before { content:""; height:13px; width:1px; background:var(--line); position:absolute; left:0 }
+th button { position:relative }
+th.num button { justify-content:flex-end }
+th.num .icon { order:-1 }
+.size { width:85px } .status { width:185px } .eta { width:84px } .rate { width:102px }
+.tools { width:69px } .queueCol { width:90px } .desc { width:16% }
+tr { transition:background-color 110ms }
+tbody tr:hover { background:var(--hover) }
+tbody tr.selected { background:var(--selected) }
+td { padding:0 10px; position:relative; height:var(--row); border-bottom:1px solid var(--fine); white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+td:first-child { padding-left:14px } .num { text-align:right }
+td.num,td.queueCol,td.desc { color:var(--quiet) }
+.file { width:18px; height:21px; flex:none; vertical-align:middle }
+.filename { gap:9px }
+.status button { display:flex; width:100%; justify-content:flex-start; text-align:left; padding:0; gap:6px; height:22px; font-size:12px; border-radius:3px }
+.status button:hover { text-decoration:underline; text-underline-offset:3px }
+.status .line,.status button { line-height:17px }
+.status .line { gap:6px; font-size:12px }
+.meter { height:3px; background:var(--line); border-radius:2px; margin-top:3px; overflow:hidden }
+.meter i { display:block; height:100%; background:currentColor; border-radius:inherit; transition:width .6s linear }
+.status .meter { color:var(--blue) } .status .meter.idle { color:var(--dim) }
+.tools { padding:0 6px 0 0 }
+.actions { justify-content:flex-end; gap:1px; opacity:0; transition:opacity .14s }
+.actions button { width:28px; height:27px; padding:0; color:var(--quiet) }
+.actions button:hover { color:var(--ink); background:var(--pressed) }
+tr:hover .actions,tr.selected .actions,tr:focus-within .actions { opacity:1 }
+@media (hover:none) { .actions { opacity:1 } }
+@container (width < 1080px) { .desc { display:none } }
+@container (width < 872px) { .queueCol { display:none } }
+@container (width < 766px) {
+  .size { width:75px } .status { width:150px } .eta { width:70px } .rate { width:90px } .tools { width:64px }
+  td,th button { padding:0 7px } td:first-child { padding-left:10px } .filename { gap:6px }
+}
+@container (width < 640px) { .size { display:none } .status { width:138px } }
+.blank { padding:45px 12px; text-align:center; color:var(--quiet) }
+.blank button { margin:12px auto }
+#inspector { width:var(--details); flex:none; background:var(--panel); border-left:1px solid var(--line); overflow:auto }
+.inspectTitle { padding:11px 10px 11px 15px; border-bottom:1px solid var(--line); gap:6px }
+.inspectTitle .file { width:25px; height:29px; margin-right:4px }
+.inspectTitle strong { display:block; font-size:13.5px }
+.inspectTitle .square { width:24px; height:25px }
+.inspectBody { padding:15px 16px }
+.overview { gap:15px; justify-content:flex-start; margin-bottom:17px }
+.ring { position:relative; width:80px; height:80px; flex:none; display:grid; place-items:center; font-size:18px; font-weight:600 }
+.ring svg { position:absolute; inset:0; width:100%; height:100%; transform:rotate(-90deg) }
+.ring circle { fill:none; stroke-width:6 }
+.arc { stroke:var(--blue); stroke-linecap:round; transition:stroke-dasharray .5s linear }
+.overview .grow { display:grid; gap:3px; font-size:12px }
+.overview .value { font-size:18px; font-weight:600; letter-spacing:-.02em }
+.inspectBody h3 { font-size:12.5px; margin:14px 0 7px }
+.chart { height:92px; position:relative; margin:6px 0; border-bottom:1px solid var(--line); cursor:crosshair }
+canvas { display:block; width:100%; height:100% }
+.chart output { position:absolute; top:3px; background:var(--tile); box-shadow:var(--shadow); font-size:11px; padding:3px 5px; border-radius:4px; pointer-events:none }
+.segments { display:flex; gap:2px; height:9px; border-radius:2px; overflow:hidden; margin:4px 0 8px }
+.segments i { flex:1; background:var(--line) } .segments i.hit { background:var(--blue) }
+.facts { font-size:12px; margin:14px 0; padding:9px 0; border-block:1px solid var(--line) }
+.facts div { display:flex; gap:10px; justify-content:space-between; padding:4px 0 }
+.facts span { color:var(--quiet); flex:none }
+.facts b { font-weight:400; text-align:right; user-select:text; overflow-wrap:anywhere }
+.inspectBody .buttons { gap:6px }
+.buttons button { flex:1; padding:0 6px; font-size:12px }
+.reason { padding:10px 11px; border:1px solid var(--line); border-radius:6px; background:var(--hover); font-size:12.5px; margin:10px 0 14px }
+.reason p { margin:4px 0 8px; color:var(--quiet); line-height:1.5 }
+.reason strong { display:block; overflow-wrap:anywhere }
+.reason button { height:28px; font-size:12px }
+#graphPanel { height:134px; padding:7px 15px 8px; background:var(--panel); border-top:1px solid var(--line) }
+#graphPanel .chart { height:85px }
+#graphPanel button { height:24px; font-size:12px }
+footer { height:31px; flex:none; padding:0 12px; background:var(--bar); border-top:1px solid var(--line); color:var(--quiet); font-size:12px }
+footer button { height:26px; font-size:12px; padding:0 6px }
+footer canvas { width:107px; height:21px }
+#down { min-width:90px } #up { min-width:81px; color:var(--up) }
+/* Drop panels meet the command that opened them, with a continuous outside edge. */
+.joined { position:relative; z-index:15; border-radius:5px 5px 0 0!important; background:var(--glass)!important; border:1px solid var(--edge)!important; border-bottom-color:transparent!important }
+.joined::after { content:""; position:absolute; height:3px; bottom:-2px; left:0; right:0; background:var(--glass) }
+#menu,#mini,#toast,dialog {
+  position:fixed; border:1px solid var(--edge); color:var(--ink); box-shadow:var(--shadow);
+  background:var(--glass); backdrop-filter:blur(26px) saturate(145%); border-radius:9px; padding:5px;
+}
+#menu { z-index:14; min-width:235px; max-height:75vh; overflow:auto; background:var(--frost) }
+#menu.left { border-top-left-radius:0 } #menu.right { border-top-right-radius:0 }
+#menu button,.command { width:100%; height:34px; justify-content:flex-start; font-size:12.5px; gap:9px }
+#menu button:hover,.command:hover { background:var(--pressed) }
+#menu .hint,.command .hint { margin-left:auto; padding-left:12px }
+#menu .eyebrow { padding-top:6px }
+hr { margin:5px 6px; height:1px; background:var(--line); border:0 }
+dialog { margin:auto; padding:0; width:min(492px,95vw); max-height:91vh; background:var(--panel); font-size:13px }
+dialog[open],#menu:not([hidden]),#toast:not([hidden]),#mini:not([hidden]) { animation:show .14s ease-out }
+dialog::backdrop { background:var(--shade) }
+@keyframes show { from { opacity:.3; transform:translateY(-2px) } }
+.pad { padding:19px 21px }
+dialog h2 { font-size:18px }
+dialog h2.inline { margin-bottom:14px }
+dialog p { margin:8px 0 12px; line-height:1.55; color:var(--quiet); overflow-wrap:anywhere }
+dialog .foot { position:sticky; bottom:0; display:flex; gap:8px; align-items:center; justify-content:flex-end; padding:13px 20px; background:var(--bar); border-top:1px solid var(--line) }
+dialog .foot button { min-width:96px }
+dialog label { font-size:12.5px; display:block; margin:10px 0 5px }
+.input,select,textarea { border:1px solid var(--edge); background:var(--field); padding:6px 9px; width:100%; border-radius:5px; font-size:13px; user-select:text }
+.input:focus,textarea:focus { border-bottom-color:var(--accent) }
+textarea { resize:vertical; height:37px; max-height:130px; min-height:37px; display:block; line-height:20px }
+select { height:32px; padding:3px 7px }
+.link { color:var(--accent); padding:0 3px; font-size:12px }
+.link:hover { text-decoration:underline }
+dialog.wide { width:min(565px,95vw) }
+.batch { max-height:185px; overflow:auto; margin-top:8px; background:var(--field); border:1px solid var(--line); border-radius:6px }
+.batch .inline { padding:5px 8px; border-bottom:1px solid var(--fine); font-size:12px }
+.batch select { width:103px; height:27px; font-size:12px }
+.batch .hint { display:block }
+.batch input { width:14px; height:14px; flex:none }
+#budget { margin-top:12px; font-size:12px }
+.guide { display:grid; grid-template-columns:100px 1fr; font-size:12.5px; gap:12px }
+.guide span { color:var(--quiet) }
+#mini { width:min(328px,95vw); padding:9px 12px 12px; bottom:50px; right:24px; z-index:10; background:var(--frost) }
+#mini.pin { z-index:12; border-color:color-mix(in srgb,var(--accent) 28%,var(--edge)) }
+#drag { cursor:move; touch-action:none; height:25px; font-size:12px; gap:4px }
+#drag button { width:25px; height:24px; padding:0 }
+#mini .meter { height:5px; margin:8px 0 }
+#mini h3 { font-size:13px; padding-top:7px }
+#mini .miniStats { gap:6px; font-size:12px }
+#miniAction { font-size:12px; height:26px; padding:0 8px }
+#desktop { position:absolute; inset:0; display:grid; place-content:center }
+#desktop button { height:39px; padding:0 20px }
+#toast { bottom:43px; left:50%; transform:translateX(-50%); z-index:18; display:flex; align-items:center; padding:9px 12px; gap:10px; animation:none!important; min-width:250px; max-width:90vw }
+#toast { pointer-events:none }
+#toast button { height:25px; pointer-events:auto }
+body:has(#graphPanel:not([hidden])) #toast { bottom:177px }
+@media (max-height:760px) {
+  :root { --row:34px }
+  nav button { height:27px } nav h3 { padding-top:8px }
+  .inspectBody { padding:12px 14px } .overview { margin-bottom:10px }
+  .inspectBody h3 { margin-top:9px } .chart { height:75px }
+  .facts { margin:10px 0; padding:6px 0 } .facts div { padding:3px 0 }
+}
+@media (max-width:1160px) {
+  :root { --rail:161px; --details:286px }
+  #inspectorButton span,.host .label { display:none }
+  #inspectorButton { min-width:32px; padding:0 6px }
+  #toolbar { gap:6px } #toolbar .host { padding:0 3px }
+  #strip button { padding:0 7px }
+  #selection { display:none }
+}
+@media (max-width:1050px) {
+  #inspector { position:absolute; right:0; top:0; bottom:0; width:316px; z-index:4; box-shadow:var(--shadow) }
+  #strip .chip .count,.host,#toolbar .sep,#toolbar .stretch { display:none }
+  #find { max-width:none }
+}
+@media (max-width:890px) {
+  :root { --rail:52px }
+  nav .clip,nav .count,nav h3,.optional,#selection,footer .summary { display:none }
+  nav button { height:33px }
+  #limit { min-width:0 } #limit .label { display:none }
+  #strip .chip { padding:0 6px }
+}
+@media (max-width:720px) {
+  #toolbar { flex-wrap:wrap } #find { min-width:145px } #find .k,header .preview,#strip .extra,footer canvas,nav { display:none }
+  #strip { overflow-x:auto; overflow-y:hidden } #strip button { flex:none }
+  footer { overflow:auto; white-space:nowrap } #inspector { width:min(316px,100%) }
+}
+@media (prefers-reduced-motion:reduce) { *,*::before,*::after { transition:none!important; animation:none!important } }
+body.still *,body.still *::before,body.still *::after { transition:none!important; animation:none!important }
+</style>
+</head>
+<body>
+<div id="desktop" hidden><button class="frame" data-act="restore"><span data-icon="window"></span>Restore Inbound</button></div>
+<div id="app">
+  <header>
+    <svg class="logo" viewBox="0 0 28 28" aria-hidden="true">
+      <path fill="#5293fa" d="M2 16h6l3 4h6l3-4h6v7q0 3-3 3H5q-3 0-3-3Z"/>
+      <path fill="#70dcff" d="m3 2 23 6-12 10-2-6z"/><path fill="#2465ce" d="m12 12 14-4-11 6-1 4z"/>
+      <path fill="#fff" d="M3 2 26 8 12 12 20 8z"/>
+    </svg>
+    Inbound Download Manager <span class="preview">Offline preview</span>
+    <span class="grow"></span>
+    <button id="tips" data-act="tips"><span data-icon="help"></span>Quick tour</button>
+    <button title="Minimize to the simulated desktop" data-act="min"><span data-icon="minus"></span></button>
+    <button title="Toggle window size" data-act="max"><span data-icon="window"></span></button>
+    <button title="Hide Inbound · transfers continue" data-act="min"><span data-icon="x"></span></button>
+  </header>
+  <div id="toolbar" class="inline">
+    <button data-act="mainMenu" id="menuButton" class="square" title="Main menu" aria-haspopup="true"><span data-icon="menu"></span></button>
+    <button data-act="add" id="add" class="primary" title="Smart Add (Ctrl+N)"><span data-icon="plus"></span>Add</button>
+    <div id="find" class="inline"><span data-icon="search"></span>
+      <input id="search" type="search" placeholder="Search downloads or paste a link" autocomplete="off" aria-label="Search downloads or paste a link">
+      <button class="k" data-act="palette" title="Find a command">Ctrl+K</button>
+    </div>
+    <div class="split">
+      <button class="frame" id="queue" data-act="toggleQueue"></button>
+      <button class="frame" id="pickQueue" data-act="queues" aria-haspopup="true" title="Choose a queue"><span data-icon="down"></span></button>
+    </div>
+    <span class="grow stretch"></span>
+    <button id="limit" class="frame" data-act="limits" aria-haspopup="true" title="Speed limit and meeting mode"></button>
+    <span class="sep"></span>
+    <button id="inspectorButton" data-act="inspector" title="Toggle Inspector (I)"></button>
+    <button id="appearance" class="square" data-act="appearance" aria-haspopup="true" title="Appearance"><span data-icon="settings"></span></button>
+    <div class="host" title="Connected to this PC · simulated host"><span data-icon="pc"></span><span class="label">This PC</span><i class="dot green"></i></div>
+  </div>
+  <div id="strip" class="inline"></div>
+  <div id="workspace">
+    <nav aria-label="Workspace"></nav>
+    <main>
+      <table aria-label="Downloads"><thead></thead><tbody></tbody></table>
+      <div id="empty" class="blank" hidden></div>
+    </main>
+    <aside id="inspector" aria-label="Inspector"></aside>
+  </div>
+  <section id="graphPanel" hidden>
+    <div class="inline"><strong>Transfer speed</strong><span class="blue">↓ Download</span><span style="color:var(--up)">↑ Upload</span>
+      <span class="grow"></span><button data-act="period" data-value="60" class="on">1 min</button><button data-act="period" data-value="300">5 min</button>
+      <button data-act="graph" title="Collapse speed graph"><span data-icon="down"></span></button>
+    </div>
+    <div class="chart"><canvas id="history"></canvas><output hidden></output></div>
+  </section>
+  <footer class="inline">
+    <span id="total"></span><span class="summary" id="summary"></span><span class="grow"></span>
+    <button id="speed" data-act="graph" title="Expand transfer history (G)"><canvas id="spark"></canvas><span id="down" class="blue"></span><span id="up"></span><span id="expand"></span></button>
+    <i class="sep optional"></i><span class="optional" id="space"></span>
+  </footer>
+</div>
+<section id="mini" class="pin" hidden aria-label="Floating progress">
+  <div class="inline" id="drag">
+    <span data-icon="grip"></span><span class="grow muted" id="pinLabel">Always on top</span>
+    <button id="pin" data-act="pin" class="on" title="Toggle always on top" aria-pressed="true"><span data-icon="pin"></span></button>
+    <button data-act="locate" title="Show this download in Inbound"><span data-icon="window"></span></button>
+    <button data-act="closeMini" title="Close progress"><span data-icon="x"></span></button>
+  </div>
+  <h3 class="clip" id="miniTitle"></h3>
+  <div class="meter blue"><i id="miniBar"></i></div>
+  <div class="inline miniStats"><strong id="miniPct"></strong><span id="miniRate" class="blue"></span><span id="miniETA" class="muted grow clip"></span><button id="miniAction" class="frame" data-act="miniAction"></button></div>
+</section>
+<div id="menu" hidden></div>
+<div id="toast" role="status" hidden></div>
+<dialog id="dialog" aria-labelledby="title"></dialog>
+<script>
+"use strict";
+const $ = s => document.querySelector(s), $$ = s => [...document.querySelectorAll(s)];
+const html = (s, text) => { $(s).innerHTML = text };
+const set = (s, text) => { const n=$(s); if(n && n.textContent!==text) n.textContent=text };
+const esc = s => String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const paths = {
+  menu:"M3 5h18M3 12h18M3 19h18", plus:"M12 4v16M4 12h16", search:"M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0Zm-2 5 6 6",
+  down:"m6 9 6 6 6-6", up:"m6 15 6-6 6 6", right:"m9 6 6 6-6 6", minus:"M4 12h16", x:"M5 5l14 14M5 19 19 5",
+  window:"M4 4h16v16H4z", pc:"M3 4h18v13H3zM12 17v4M7 21h10", split:"M3 4h18v16H3zM14 4v16",
+  pop:"M13 4h7v7m0-7-10 10M10 5H4v15h15v-6", pin:"M14 3l7 7-3 1-5 5-1 4-8-8 4-1 5-5zM8 16l-6 6",
+  grip:"M8 5h.1M8 12h.1M8 19h.1M15 5h.1M15 12h.1M15 19h.1", stop:"M6 6h12v12H6z", pause:"M8 5v14M16 5v14",
+  play:"M7 4v16l12-8z", check:"m4 12 5 5L20 6", tick:"M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0ZM8 12l3 3 5-6",
+  warn:"M12 3 2 20h20zM12 9v4m0 3v.4", lock:"M5 10h14v11H5zM8 10V7a4 4 0 1 1 8 0v3M12 14v3",
+  clock:"M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0ZM12 6v6l4 2", queue:"M3 5h18M3 12h13M3 19h8",
+  download:"M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4", arrow:"M12 3v17m-6-6 6 6 6-6", upload:"M12 21V4m-6 6 6-6 6 6",
+  cloud:"M6 18a4 4 0 1 1 0-8 6 6 0 0 1 12-1 4.5 4.5 0 1 1 0 9z", archive:"M3 4h18v5H3zM5 9v11h14V9M10 13h4",
+  folder:"M3 5h7l2 3h9v12H3zM3 10h18", transfer:"M3 7h17l-4-4m5 14H4l4 4", link:"M9 14l6-6m-5 0 3-3a5 5 0 0 1 7 7l-3 3m-3 1-3 3a5 5 0 0 1-7-7l3-3",
+  speed:"M3 18a10 10 0 1 1 18 0H3ZM12 15l5-6M6 14H5m14 0h-1M12 7v1", help:"M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0ZM9 9a3 3 0 1 1 4 3q-1 .5-1 2m0 3h.1",
+  settings:"M3 6h3m4 0h11M3 12h11m4 0h3M3 18h5m4 0h9M10 6a2 2 0 1 1-4 0 2 2 0 1 1 4 0ZM18 12a2 2 0 1 1-4 0 2 2 0 1 1 4 0ZM12 18a2 2 0 1 1-4 0 2 2 0 1 1 4 0Z",
+  chart:"M2 17l5-6 4 3 6-10 5 6", next:"M5 5h14M12 20V9m-5 5 5-5 5 5", remove:"M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7",
+  movie:"M3 4h18v16H3zM8 4v16M16 4v16M3 9h5m8 0h5M3 15h5m8 0h5", music:"M9 17V6l11-3v12M9 17a3 3 0 1 1-6 0 3 3 0 1 1 6 0Zm11-2a3 3 0 1 1-6 0 3 3 0 1 1 6 0Z",
+  file:"M5 3h9l5 5v13H5zM14 3v5h5M8 12h8m-8 4h6", sun:"M17 12a5 5 0 1 1-10 0 5 5 0 1 1 10 0ZM12 1v3m0 16v3M1 12h3m16 0h3M4 4l2 2m12 12 2 2M4 20l2-2M18 6l2-2",
+  circle:"M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0Z", reset:"M4 10a8 8 0 1 1 1 7M4 4v6h6"
+};
+const icon=(k,cls="")=>`<svg aria-hidden="true" viewBox="0 0 24 24" class="icon ${cls}"><path d="${paths[k]}"/></svg>`;
+$$("[data-icon]").forEach(e=>e.outerHTML=icon(e.dataset.icon));
+const types={
+  zip:["#e9b65a","M8 2h2v2H8v2h2v2H8v2h2v2H8v2h3v4H7v-4h1"],
+  iso:["#72bcfa","M14 14a5 5 0 1 1-10 0 5 5 0 1 1 10 0ZM9 13v2"],
+  video:["#b19af7","M7 10v8l6-4z"], audio:["#ec8bb0","M9 16v-6l4-1M9 16a2 2 0 1 1-4 0 2 2 0 1 1 4 0Z"],
+  pdf:["#f78780","M4 17q5-5 5-9 0 7 5 8-6-2-10 1Z"], app:["#69c1e9","M4 10h10v8H4zM4 12h10"],
+  file:["#88c8ac","M5 10h8m-8 3h8m-8 3h6"]
+};
+function kind(name) {
+  const ext=name.split(".").pop().toLowerCase();
+  return ({zip:"zip",rar:"zip","7z":"zip",gz:"zip",iso:"iso",mp4:"video",mkv:"video",mov:"video",exe:"app",msi:"app",flac:"audio",wav:"audio",mp3:"audio",pdf:"pdf"})[ext]||"file";
+}
+function file(j) {
+  const [color,d]=types[kind(j.name)];
+  return `<svg class="file" viewBox="0 0 19 22" aria-hidden="true"><path fill="${color}" d="M2 1h9l6 6v13q0 1-1 1H2q-1 0-1-1V2q0-1 1-1Z"/><path fill="#fff" opacity=".53" d="M11 1v6h6z"/><path stroke="#102139" stroke-width="1.35" opacity=".82" fill="none" d="${d}"/></svg>`;
+}
+const queues={ Main:{running:true,max:2}, Overnight:{running:false,max:2}, Studio:{running:true,max:1} };
+const data=[
+  ["Alpine light · 4K master.mov",18720,64.2,"active","Main",12.6,"Video","Direct"],
+  ["Studio textures Vol. 03.zip",8256,38.6,"active","Studio",6.8,"Compressed","TorBox"],
+  ["Northwind Linux 26.1.iso",6144,21.4,"active","Main",4.2,"Programs","Torrent"],
+  ["Field recordings.7z",1760,100,"password","Studio",0,"Compressed","Direct"],
+  ["Coastal survey · aerials.zip",5120,72,"expired","Main",8.5,"Compressed","Direct"],
+  ["Mountain trails · Part 2.mp4",4520,0,"queued","Main",7.1,"Video","Direct"],
+  ["Atlas offline maps.zip",11920,0,"queued","Overnight",8.3,"Compressed","Direct"],
+  ["Mixdown · Session 08.wav",855,46.5,"paused","Studio",3.2,"Music","Direct"],
+  ["Design resources 2026.zip",3160,0,"queued","Main",4.9,"Compressed","TorBox"],
+  ["Northern skies.mkv",9856,0,"queued","Overnight",9,"Video","Torrent"],
+  ["Wildlife ambience.flac",183,100,"done","Studio",0,"Music","Direct"],
+  ["Print handbook.pdf",38,100,"done","Main",0,"Documents","Direct"],
+  ["Lumen Editor 5.4 x64.exe",264,100,"done","Main",0,"Programs","Direct"],
+  ["Coastline plates · 01.zip",928,100,"done","Main",0,"Compressed","Direct"],
+  ["River delta · map.pdf",54,100,"done","Main",0,"Documents","Direct"],
+  ["Gallery stills.zip",1840,100,"done","Studio",0,"Compressed","TorBox"]
+];
+let jobs=data.map(([name,size,pct,state,q,base,category,route],i)=>({id:i+1,name,size,pct,state,q,base,category,route,order:i+1,folder:"D:\\Downloads\\"+category}));
+let nextId=jobs.length+1, selected=1, currentQueue="Main", view="All", sortKey="", direction=1;
+let inspected=innerWidth>1050, floating=null, graph=false, period=60, cap=0, until=0, oldCap=0, elapsed=0, free=64210;
+let quiet=false, anchor=null, toastTimer, undoAction=null, draft=null;
+const dialog=$("#dialog"),menu=$("#menu"),mini=$("#mini"),media=matchMedia("(prefers-reduced-motion: reduce)");
+const row=id=>jobs.find(j=>j.id===Number(id)), active=j=>j.state==="active", attention=j=>["password","expired"].includes(j.state);
+const done=j=>j.state==="done"||j.state==="password";
+const waiting=q=>jobs.filter(j=>j.q===q && j.state==="queued").sort((a,b)=>a.order-b.order);
+const running=q=>jobs.filter(j=>j.q===q && active(j));
+const size=mb=>mb>=1024?(mb/1024).toFixed(2)+" GB":Math.round(mb)+" MB";
+const pct=j=>Math.floor(j.pct)+"%";
+const rate=v=>v>=1?v.toFixed(1)+" MB/s":v>0?Math.round(v*1024)+" KB/s":"0 MB/s";
+function duration(s) {
+  if(!Number.isFinite(s)) return "—";
+  s=Math.ceil(s); const m=Math.floor(s/60);
+  return m>=60?Math.floor(m/60)+"h "+m%60+"m":m?m+"m "+String(s%60).padStart(2,"0")+"s":s+"s";
+}
+const eta=j=>active(j)?duration((1-j.pct/100)*j.size/j.speed):"—";
+const stateName={active:"Downloading",password:"Password needed",expired:"Link expired",queued:"Queued",paused:"Paused",done:"Completed"};
+const actionName=j=>({active:"Pause",paused:"Resume",queued:"Queue details",password:"Enter password",expired:"Refresh URL",done:"Show folder"})[j.state];
+const actionIcon=j=>({active:"pause",paused:"play",queued:"clock",password:"lock",expired:"link",done:"folder"})[j.state];
+const category=name=>({video:"Video",audio:"Music",app:"Programs",iso:"Programs",zip:"Compressed",pdf:"Documents",file:"Documents"})[kind(name)];
+function matches(j,v) {
+  return v==="All" || (v==="Active"&&active(j)) || (v==="Queued"&&j.state==="queued") ||
+    (v==="Needs attention"&&attention(j)) || (v==="Unfinished"&&!done(j)) || (v==="Completed"&&done(j)) ||
+    (v==="Torrents"&&j.route==="Torrent") || (v==="Extractions"&&(j.extracted||j.state==="password")) ||
+    j.q===v || j.route===v || j.category===v;
+}
+function visible() {
+  const query=$("#search").value.trim().toLowerCase();
+  const result=jobs.filter(j=>matches(j,view)&&[j.name,j.q,j.route,j.category,stateName[j.state]].join(" ").toLowerCase().includes(query));
+  if(sortKey) {
+    const value=j=>({name:j.name,size:j.size,status:stateName[j.state],eta:(100-j.pct)*j.size/(j.speed||1e-8),rate:j.speed,queueCol:j.q,desc:j.route})[sortKey];
+    result.sort((a,b)=>direction*(typeof value(a)==="number"?value(a)-value(b):value(a).localeCompare(value(b))));
+  }
+  return result;
+}
+const act=(action,label,cls="",value="")=>`<button class="${cls}" data-act="${action}" data-value="${esc(value)}">${label}</button>`;
+const ib=(action,k,title,id="")=>`<button class="square" data-act="${action}" data-value="${id}" title="${esc(title)}" aria-label="${esc(title)}">${icon(k)}</button>`;
+function navButton(v,k,label=v) {
+  const count=jobs.filter(j=>matches(j,v)).length;
+  const graphic=k?icon(k):`<i class="dot ${queues[v].running?"green":"muted"}"></i>`;
+  return `<button data-act="view" data-value="${v}" aria-pressed="${view===v}" title="${label}${!k?(queues[v].running?" · Running":" · Stopped"):""}">${graphic}<span class="clip">${label}</span><span class="count">${count}</span></button>`;
+}
+function controls() {
+  const j=row(selected),q=queues[currentQueue],label=q.running?"Stop":"Start";
+  html("#queue",icon(q.running?"stop":"play",q.running?"blue":"green")+label+" "+currentQueue);
+  $("#queue").title=label+" the "+currentQueue+" queue · "+running(currentQueue).length+" active, "+waiting(currentQueue).length+" waiting";
+  html("#inspectorButton",icon("split")+"<span>Inspector</span>");
+  $("#inspectorButton").classList.toggle("on",inspected);
+  $("#inspectorButton").setAttribute("aria-pressed",inspected);
+  const chips=["All","Active","Queued","Needs attention"].map(v=>`<button class="chip ${v==="Needs attention"?"attn":""} ${v==="Queued"?"extra":""}" data-act="view" data-value="${v}" aria-pressed="${v===view}">${v==="Needs attention"?icon("warn","sm"):""}${v}<span class="count">${jobs.filter(j=>matches(j,v)).length}</span></button>`).join("");
+  html("#strip",chips+`<span class="grow"></span>`+(j?`<span id="selection">1 selected</span><i class="sep"></i>`+
+    act("job",icon(actionIcon(j))+actionName(j),"",j.id)+act("pop",icon("pop")+"Pop out","",j.id)+
+    (j.state==="done"?ib("remove","remove","Remove from list",j.id):""):""));
+  html("nav",`<h3>Workspace</h3>`+navButton("All","download","All downloads")+navButton("Unfinished","clock")+navButton("Completed","tick")+
+    navButton("Torrents","transfer")+navButton("Extractions","archive")+navButton("TorBox","cloud","From TorBox")+
+    `<h3>Queues</h3>`+Object.keys(queues).map(q=>navButton(q)).join("")+
+    `<h3>Categories</h3>`+[["Compressed","archive"],["Documents","file"],["Music","music"],["Programs","window"],["Video","movie"]].map(([v,k])=>navButton(v,k)).join(""));
+  showLimit();
+}
+function showLimit() {
+  const text=until?`Meeting · ${Math.max(1,Math.ceil((until-Date.now())/60000))} min`:`Limit: ${cap?cap+" MB/s":"Unlimited"}`;
+  if($("#limit").textContent!==text) html("#limit",icon(until?"clock":"speed",until?"blue":"")+`<span class="label">${text}</span>`+icon("down","sm"));
+}
+function status(j) {
+  const line=(k,text,cls)=>`<div class="inline line ${cls}">${icon(k,"sm")}<span class="clip">${text}</span></div>`;
+  if(attention(j)||j.state==="queued") {
+    const queued=j.state==="queued";
+    const text=queued?(queues[j.q].running?"Queued · #"+(waiting(j.q).indexOf(j)+1):"Queue stopped"):stateName[j.state];
+    return `<button data-act="job" data-value="${j.id}" class="${queued?"muted":j.state==="password"?"amber":"red"}" title="${queued?"Why is this waiting?":actionName(j)}">${icon(actionIcon(j),"sm")}<span class="clip">${text}</span>${icon("right","sm")}</button>`;
+  }
+  if(j.state==="done") return line("tick",j.extracted?"Extracted":"Completed","green");
+  return `<div class="inline line ${active(j)?"blue":"muted"}">${icon(active(j)?"arrow":"pause","sm")}${stateName[j.state]}<span class="grow"></span><span data-pct>${pct(j)}</span></div><div class="meter ${active(j)?"":"idle"}"><i style="width:${j.pct}%"></i></div>`;
+}
+function table(list) {
+  const cols={name:"File name",size:"Size",status:"Status",eta:"Time left",rate:"Speed",queueCol:"Queue",desc:"Source"};
+  html("thead","<tr>"+Object.entries(cols).map(([k,v])=>`<th class="${k} ${["size","eta","rate"].includes(k)?"num":""}">${act("sort",v+(sortKey===k?icon(direction===1?"up":"down","sm"):""),"",k)}</th>`).join("")+`<th class="tools" aria-label="Actions"></th></tr>`);
+  html("tbody",list.map(j=>`<tr tabindex="${selected===j.id?0:-1}" data-id="${j.id}" aria-selected="${selected===j.id}" class="${selected===j.id?"selected":""}">
+    <td><div class="inline filename" title="${esc(j.name)} · ${j.q} · ${j.route}">${file(j)}<span class="clip">${esc(j.name)}</span></div></td>
+    <td class="size num">${size(j.size)}</td><td class="status">${status(j)}</td>
+    <td class="eta num">${eta(j)}</td><td class="rate num">${active(j)?rate(j.speed):"—"}</td>
+    <td class="queueCol">${j.q}</td><td class="desc">${j.route}</td>
+    <td class="tools"><div class="inline actions">${ib("job",actionIcon(j),actionName(j),j.id)}${ib("pop","pop","Pop out progress",j.id)}</div></td>
+  </tr>`).join(""));
+  $("#empty").hidden=!!list.length;
+  if(!list.length) html("#empty",`<div>${view==="Needs attention"&&!$("#search").value?"Everything’s resolved.":"No downloads match this view."}</div>`+act("view","Show all downloads","frame","All"));
+}
+function describeWait(j) {
+  const w=waiting(j.q),n=w.indexOf(j), q=queues[j.q];
+  if(!q.running) return `<strong>${j.q} is stopped</strong><p>Position ${n+1} of ${w.length}. Start the queue to run up to ${q.max} downloads at once.</p>`+act("startQueue",icon("play")+"Start "+j.q,"frame",j.q);
+  return `<strong>${j.q} · ${n===0?"Next in line":"Position "+(n+1)+" of "+w.length}</strong><p>All ${q.max} slot${q.max===1?" is":"s are"} busy. ${n?esc(w[0].name)+" is next.":"Starts when a slot opens."}</p>`+
+    (n?act("next",icon("next")+"Download next","frame",j.id):act("view","Show "+j.q+" queue","frame",j.q));
+}
+function recovery(j) {
+  if(j.state==="queued") return describeWait(j);
+  if(j.state==="password") return `<strong class="amber">Archive password needed</strong><p>Download complete. Unlock the archive to extract its contents.</p>`+act("job","Enter password…","frame",j.id);
+  if(j.state==="expired") return `<strong class="red">Download link expired</strong><p>${size(j.size*j.pct/100)} saved. Refresh the link to check whether the source still matches.</p>`+act("job","Refresh URL…","frame",j.id);
+  return "";
+}
+function details() {
+  const panel=$("#inspector"),j=row(selected);
+  panel.hidden=!inspected;
+  if(!inspected) { panel.innerHTML=""; return }
+  if(!j) { panel.innerHTML=`<div class="inspectTitle inline"><strong class="grow">Inspector</strong>${ib("inspector","x","Close Inspector")}</div><div class="blank">Select a download to see details.</div>`; return }
+  const reason=recovery(j),torrent=j.route==="Torrent", title=torrent?"Torrent":j.route==="TorBox"?"TorBox download":"HTTP download";
+  panel.innerHTML=`<div class="inline inspectTitle">${file(j)}<div class="grow"><strong class="clip" title="${esc(j.name)}">${esc(j.name)}</strong><small>${title}</small></div>${ib("pop","pop","Pop out progress",j.id)}${ib("inspector","x","Close Inspector")}</div>
+  <div class="inspectBody">
+    <div class="inline overview">
+      <div class="ring"><svg viewBox="0 0 80 80"><circle cx="40" cy="40" r="35" stroke="var(--line)"/><circle class="arc" cx="40" cy="40" r="35" pathLength="100" style="stroke:${done(j)?"var(--good)":"var(--blue)"};stroke-dasharray:${j.pct} 100"/></svg><span id="ringText">${pct(j)}</span></div>
+      <div class="grow"><span class="${active(j)?"blue":done(j)?"green":"muted"}">${j.extracted?"Extracted":stateName[j.state]}</span><span class="value" id="detailRate"></span><span class="muted" id="detailSize"></span></div>
+    </div>
+    ${reason?`<div class="reason">${reason}</div>`:""}
+    ${active(j)||j.state==="paused"?`
+      <div class="inline"><strong>Transfer speed</strong><span class="grow"></span><small id="detailETA"></small></div>
+      <div class="chart"><canvas id="jobChart"></canvas><output hidden></output></div>
+      <div class="inline hint"><span>60s ago</span><span class="grow"></span><span>Now</span></div>
+      <h3 class="inline">${torrent?"Pieces":"Connections"}<span class="grow"></span><small>${active(j)?torrent?"18 peers":"8 open":"Paused"}</small></h3>
+      <div class="segments"></div><div class="hint">${torrent?"Peer download · sequential off":"8 segments · resume supported"}</div>`:""}
+    <div class="facts">
+      <div><span>Queue</span><b>${j.q}</b></div><div><span>Source</span><b>${torrent?"Torrent swarm":j.route==="TorBox"?"TorBox":"media.example"}</b></div>
+      <div><span>Save to</span><b>${esc(j.folder)}</b></div>
+    </div>
+    <div class="inline buttons">${reason?"":act("job",icon(actionIcon(j))+actionName(j),"frame",j.id)}${act("pop",icon("pop")+"Pop out","frame",j.id)}
+    ${j.state==="done"?ib("remove","remove","Remove from list",j.id):""}</div>
+  </div>`;
+  updateDetails();
+}
+function updateDetails() {
+  const j=row(selected); if(!j||!$("#ringText")) return;
+  set("#ringText",pct(j)); $(".arc").style.strokeDasharray=j.pct+" 100";
+  set("#detailRate",active(j)?rate(j.speed):size(j.size*j.pct/100));
+  set("#detailSize",active(j)?`${size(j.size*j.pct/100)} of ${size(j.size)}`:`of ${size(j.size)}`);
+  set("#detailETA",active(j)?eta(j)+" left":"—");
+  const bar=$(".segments");
+  if(bar&&bar.dataset.pct!==pct(j)) {
+    bar.dataset.pct=pct(j);
+    bar.innerHTML=Array.from({length:48},(_,i)=>`<i class="${(i%6)*8+Math.floor(i/6)<j.pct*.48?"hit":""}"></i>`).join("");
+  }
+}
+function render() {
+  const list=visible(),focus=document.activeElement,hadFocus=focus?.closest("tbody");
+  if(!list.some(j=>j.id===selected)) selected=list[0]?.id;
+  controls(); table(list); details(); updateMini();
+  set("#total",list.length===jobs.length?`${jobs.length} downloads`:`${list.length} of ${jobs.length} downloads`);
+  set("#summary",`·  ${jobs.filter(active).length} active  ·  ${jobs.filter(j=>j.state==="queued").length} queued`);
+  if(hadFocus) $("tr.selected")?.focus({preventScroll:true});
+  stats(); paint();
+}
+function select(id,focus=false) {
+  selected=Number(id);
+  $$("tbody tr").forEach(tr=>{
+    const on=Number(tr.dataset.id)===selected;
+    tr.classList.toggle("selected",on); tr.tabIndex=on?0:-1; tr.setAttribute("aria-selected",on);
+  });
+  controls(); details(); paint();
+  if(focus) $("tr.selected")?.focus({preventScroll:true});
+}
+function go(v,id) {
+  view=v; $("#search").value=""; selected=id;
+  if(queues[v]) currentQueue=v;
+  render(); $("main").scrollTop=0;
+  if(id) $("tr.selected")?.scrollIntoView({block:"nearest"});
+}
+
+// A synthetic one-second Host feed. The chart interpolates between samples;
+// no table rows, focus targets or menus are replaced on an ordinary tick.
+let lastSample=performance.now(),totalRate=0,totalUp=0,frame=0;
+const series=[], graphs=new Map();
+function sample(t) {
+  const record={down:0,up:0};
+  for(const j of jobs) {
+    const variation=1+.105*Math.sin(t*.42+j.id)+.17*Math.sin(t*.16+j.id*.55)+.055*Math.sin(t*2.2+j.id);
+    record[j.id]=active(j)?j.base*variation:0;
+    if(t<0) record[j.id]*=t<-43?.54:t<-26?.83:1;
+    record.down+=record[j.id];
+    if(j.route==="Torrent"&&active(j)) record.up+=.68+.28*Math.sin(t*.24);
+  }
+  if(cap&&record.down>cap) {
+    for(const j of jobs) record[j.id]*=cap/record.down;
+    record.down=cap;
+  }
+  for(const j of jobs) j.speed=record[j.id];
+  totalRate=record.down; totalUp=record.up;
+  return record;
+}
+function stats() {
+  set("#down","↓ "+rate(totalRate)); set("#up","↑ "+rate(totalUp)); set("#space","D: "+size(free)+" free");
+  set("#expand",graph?"⌄":"⌃");
+}
+function draw(canvas,shift) {
+  const w=canvas.clientWidth,h=canvas.clientHeight;
+  if(!w||!h) return;
+  const resolution=window.devicePixelRatio||1;
+  const small=canvas.id==="spark", job=canvas.id==="jobChart",key=job?selected:"down",range=canvas.id==="history"?period:60;
+  const ctx=canvas.getContext("2d"),n=series.length-1,begin=n-range;
+  const cache=graphs.get(canvas);
+  if(!cache||cache.w!==w||cache.h!==h||cache.n!==elapsed||cache.range!==range||cache.key!==key||cache.latest!==series[n]||cache.resolution!==resolution) {
+    canvas.width=Math.round(w*resolution); canvas.height=Math.round(h*resolution);
+    ctx.setTransform(resolution,0,0,resolution,0,0);
+    const css=getComputedStyle(document.documentElement),get=k=>css.getPropertyValue(k).trim();
+    const max=Math.max(1,...series.slice(begin-1).map(s=>s[key]||0));
+    const scale=Math.ceil(max*1.15/(max>9?5:1))*(max>9?5:1);
+    const step=w/range,curves=[];
+    for(const k of job?[key]:["down","up"]) {
+      const path=new Path2D(),color=get(k==="up"?"--up":"--blue");
+      let prevX=-step,prevY=0;
+      for(let i=begin-1;i<=n;i++) {
+        const x=(i-begin)*step,y=h-2-(series[i][k]||0)/scale*(h-5);
+        if(i===begin-1) path.moveTo(x,y);
+        else path.bezierCurveTo((x+prevX)/2,prevY,(x+prevX)/2,y,x,y);
+        prevX=x; prevY=y;
+      }
+      const area=new Path2D(path); area.lineTo(w,h); area.lineTo(-step,h); area.closePath();
+      const tint=ctx.createLinearGradient(0,0,0,h);
+      tint.addColorStop(0,color+"50"); tint.addColorStop(1,color+"06");
+      curves.push({path,color,area,tint});
+    }
+    graphs.set(canvas,{w,h,n:elapsed,key,range,latest:series[n],scale,step,curves,line:get("--line"),dim:get("--dim"),resolution});
+  }
+  const {scale,step,curves,line,dim}=graphs.get(canvas);
+  ctx.clearRect(0,0,w,h);
+  if(!small) {
+    ctx.strokeStyle=line; ctx.lineWidth=1;
+    for(const y of [1,h*.34,h*.67]) {
+      ctx.beginPath(); ctx.moveTo(0,Math.floor(y)+.5); ctx.lineTo(w,Math.floor(y)+.5); ctx.stroke();
+    }
+  }
+  ctx.save(); ctx.translate(shift*step,0);
+  for(const c of curves) {
+    ctx.fillStyle=c.tint; ctx.fill(c.area); ctx.strokeStyle=c.color; ctx.lineWidth=small?1.25:1.7; ctx.stroke(c.path);
+  }
+  ctx.restore();
+  if(!small) {
+    ctx.fillStyle=dim; ctx.font="11px Segoe UI, sans-serif"; ctx.fillText(scale+" MB/s",3,13);
+    const out=canvas.nextElementSibling;
+    if(canvas.dataset.x!==undefined) {
+      const x=Number(canvas.dataset.x),i=Math.max(begin-1,Math.min(n,begin+Math.round(x/step-shift)));
+      ctx.fillRect(x,0,1,h); out.hidden=false;
+      out.textContent=`${n-i}s ago · ${rate(series[i][key]||0)}`;
+      out.style.left=Math.min(w-out.offsetWidth-3,x+6)+"px";
+    } else out.hidden=true;
+  }
+}
+function paint() {
+  if(document.hidden||$("#app").hidden||!series.length) return;
+  const motion=!media.matches&&!quiet;
+  const shift=motion?Math.max(0,1-(performance.now()-lastSample)/1000):0;
+  for(const c of graphs.keys()) if(!c.isConnected) graphs.delete(c);
+  for(const c of $$("canvas")) if(c.clientWidth) draw(c,shift);
+  if(motion&&shift>0&&!frame&&totalRate>0) frame=requestAnimationFrame(()=>{frame=0; paint()});
+}
+document.addEventListener("pointermove",e=>{
+  if(e.target.matches(".chart canvas")) { e.target.dataset.x=e.offsetX; paint() }
+});
+document.addEventListener("pointerout",e=>{
+  if(e.target.matches(".chart canvas")) { delete e.target.dataset.x; paint() }
+});
+function schedule() {
+  for(const [q,settings] of Object.entries(queues)) {
+    if(!settings.running) continue;
+    for(const j of waiting(q).slice(0,Math.max(0,settings.max-running(q).length))) j.state="active";
+  }
+}
+function refresh() {
+  schedule(); series[series.length-1]=sample(elapsed); render();
+}
+function tick() {
+  if(until&&Date.now()>=until) { cap=oldCap; until=0; toast("Meeting ended · previous speed limit restored.") }
+  let finished=false;
+  for(const j of jobs.filter(active)) {
+    const delta=Math.min(j.speed,j.size*(1-j.pct/100));
+    j.pct=Math.min(100,j.pct+delta/j.size*100); free=Math.max(0,free-delta);
+    if(j.pct>=99.99999) { j.pct=100; j.state="done"; finished=true }
+  }
+  if(finished) schedule();
+  series.shift(); series.push(sample(++elapsed)); lastSample=performance.now();
+  if(finished) render();
+  else if(!document.hidden) {
+    showLimit();
+    for(const tr of $$("tbody tr")) {
+      const j=row(tr.dataset.id); if(!j||!active(j)) continue;
+      tr.querySelector(".rate").textContent=rate(j.speed); tr.querySelector(".eta").textContent=eta(j);
+      tr.querySelector("[data-pct]").textContent=pct(j); tr.querySelector(".meter i").style.width=j.pct+"%";
+    }
+    updateDetails(); updateMini(); stats(); paint();
+  }
+}
+function toast(text,action=null,label="Undo") {
+  clearTimeout(toastTimer); undoAction=action;
+  html("#toast",`<span class="grow">${esc(text)}</span>`+(action?act("undo",label,"link"):"")+ib("dismiss","x","Dismiss"));
+  $("#toast").hidden=false; toastTimer=setTimeout(dismiss,action?9500:4200);
+}
+function dismiss() { $("#toast").hidden=true; undoAction=null; clearTimeout(toastTimer) }
+function toggleQueue(q) {
+  currentQueue=q;
+  const group=queues[q],count=running(q).length;
+  if(group.running) {
+    for(const j of running(q)) { j.state="paused"; j.byQueue=true }
+  } else {
+    for(const j of jobs.filter(j=>j.q===q&&j.byQueue)) { j.state="queued"; j.byQueue=false }
+  }
+  group.running=!group.running;
+  refresh();
+  toast(group.running?`${q} started · ${running(q).length} active`:`${q} stopped · ${count} paused`,()=>toggleQueue(q),group.running?"Stop":"Start");
+}
+function next(j) {
+  if(j?.state!=="queued") return;
+  const prev=j.order; j.order=Math.min(...waiting(j.q).map(x=>x.order))-1;
+  render();
+  toast("Next in "+j.q+": "+j.name,()=>{
+    if(j.state!=="queued") return toast("Already downloading.");
+    j.order=prev; render();
+  });
+}
+function remove(j) {
+  if(j?.state!=="done") return;
+  const index=jobs.indexOf(j); jobs.splice(index,1);
+  if(floating===j.id) closeMini();
+  render();
+  toast("Removed from list. File kept on disk.",()=>{jobs.splice(index,0,j); go("All",j.id)});
+}
+function jobAction(j) {
+  if(!j) return;
+  if(j.state==="active") { j.state="paused"; j.byQueue=false; refresh(); return }
+  if(j.state==="paused") {
+    if(!queues[j.q].running) {
+      sheet("Queue stopped",`<p>Start ${j.q} to resume ${esc(j.name)} and other downloads in this queue.</p>`,act("startAndResume","Start "+j.q,"primary",j.id)); return;
+    }
+    j.state="queued"; j.order=Math.min(...waiting(j.q).map(x=>x.order))-1; refresh();
+    if(!active(j)) toast("All slots busy · next in "+j.q+".");
+    return;
+  }
+  if(j.state==="queued") { inspected=true; if(!visible().includes(j)) go("All",j.id); else select(j.id); return }
+  if(j.state==="done") {
+    sheet("Show in folder",`<p>Simulated Explorer · ${esc(j.folder)}</p><div class="inline reason">${file(j)}<strong class="clip">${esc(j.name)}</strong><span class="grow"></span>${size(j.size)}</div>`,null,"Close");
+    return;
+  }
+  const password=j.state==="password";
+  sheet(password?"Archive password":"Refresh download link",`<div class="inline">${file(j)}<strong class="clip">${esc(j.name)}</strong></div>`+
+    (password?`<p>The download is complete. Extract to ${esc(j.folder)} without downloading again.</p>
+      <label for="demoKey">Demo password only</label><div class="inline"><input class="input grow" id="demoKey" readonly placeholder="Use the sample below">${act("sampleKey","Use sample","frame")}</div>
+      <small>Simulated unlock. No password is collected.</small>`:
+      `<p>The original link expired. Keep the ${size(j.size*j.pct/100)} already downloaded if the replacement matches.</p>
+      <div class="reason"><strong class="green">Sample replacement verified</strong><p>media.example · same size and file validator · supports resume</p></div>`),
+    `<button class="primary" id="recover" data-act="recover" data-value="${j.id}" ${password?"disabled":""}>${password?"Extract":"Use link & resume"}</button>`);
+}
+function recover(j) {
+  dialog.close();
+  if(j.state==="password") { j.extracted=true; j.state="done"; toast("Extracted · original archive kept.") }
+  else {
+    j.order=Math.min(0,...waiting(j.q).map(x=>x.order))-1; j.state="queued"; schedule();
+    toast("Link refreshed · "+(active(j)?"resumed at ":"queued at ")+pct(j)+".");
+  }
+  refresh();
+}
+function updateMini() {
+  const j=row(floating); if(!j||mini.hidden) return;
+  set("#miniTitle",j.name); $("#miniTitle").title=j.name;
+  $("#miniBar").style.width=j.pct+"%"; set("#miniPct",pct(j));
+  set("#miniRate",active(j)?rate(j.speed):"");
+  set("#miniETA",active(j)?eta(j)+" left":stateName[j.state]);
+  set("#miniAction",actionName(j));
+}
+function pop(j) {
+  if(!j) return;
+  floating=j.id; mini.hidden=false; updateMini();
+  if(!mini.classList.contains("pin")) pin();
+}
+function closeMini() { floating=null; mini.hidden=true }
+function pin() {
+  const pinned=mini.classList.toggle("pin");
+  $("#pin").classList.toggle("on",pinned); $("#pin").setAttribute("aria-pressed",pinned);
+  set("#pinLabel",pinned?"Always on top":"Hide with Inbound");
+  if(!pinned&&$("#app").hidden) mini.hidden=true;
+}
+function minimize(hide) {
+  $("#app").hidden=hide; $("#desktop").hidden=!hide;
+  mini.hidden=!floating||(hide&&!mini.classList.contains("pin"));
+  if(!hide) { updateMini(); paint() }
+}
+let drag=null;
+$("#drag").onpointerdown=e=>{
+  if(e.button||e.target.closest("button")) return;
+  const r=mini.getBoundingClientRect();
+  drag={x:e.clientX-r.left,y:e.clientY-r.top}; $("#drag").setPointerCapture(e.pointerId);
+};
+function placeMini(left,top) {
+  mini.style.left=Math.max(0,Math.min(left,innerWidth-mini.offsetWidth))+"px";
+  mini.style.top=Math.max(0,Math.min(top,innerHeight-mini.offsetHeight))+"px";
+  mini.style.right="auto"; mini.style.bottom="auto";
+}
+$("#drag").onpointermove=e=>{ if(drag) placeMini(e.clientX-drag.x,e.clientY-drag.y) };
+$("#drag").onlostpointercapture=()=>drag=null;
+function sheet(title,body,primary=null,cancel="Cancel",wide=false) {
+  closeMenu(); dismiss(); dialog.classList.toggle("wide",wide);
+  dialog.innerHTML=`<div class="pad"><h2 id="title" class="inline">${esc(title)}</h2>${body}</div><div class="foot">${primary||""}<button class="frame" autofocus data-act="cancel">${cancel}</button></div>`;
+  if(!dialog.open) dialog.showModal();
+}
+function closeMenu(returnFocus=false) {
+  menu.hidden=true; anchor?.classList.remove("joined"); anchor?.setAttribute("aria-expanded","false");
+  if(returnFocus) anchor?.focus(); anchor=null;
+}
+const item=(action,k,label,hint="",value="")=>act(action,icon(k)+esc(label)+`<span class="hint">${esc(hint)}</span>`,"",value);
+const heading=s=>`<div class="eyebrow">${s}</div>`;
+function dropdown(button,content) {
+  if(anchor===button) return closeMenu(true);
+  closeMenu(); anchor=button; menu.innerHTML=content; menu.hidden=false;
+  const r=button.getBoundingClientRect(),right=r.left+menu.offsetWidth>innerWidth-12;
+  menu.className=right?"right":"left"; menu.style.top=(r.bottom-1)+"px";
+  menu.style.left=Math.max(0,right?r.right-menu.offsetWidth:r.left)+"px";
+  button.classList.add("joined"); button.setAttribute("aria-expanded","true");
+  if(document.body.classList.contains("keys")) menu.querySelector("button").focus();
+}
+function menuFor(which,b) {
+  if(which==="queues") return dropdown(b,heading("Control a queue")+Object.keys(queues).map(q=>item("pick",q===currentQueue?"check":"queue",q,
+    queues[q].running?`${running(q).length} active · ${waiting(q).length} waiting`:`Stopped · ${waiting(q).length} waiting`,q)).join("")+
+    `<hr>`+item("view","right","Show "+currentQueue+" downloads","",currentQueue));
+  if(which==="limits") return dropdown(b,heading("Download speed")+[0,5,10,20].map(n=>item("limit",!until&&n===cap?"check":"speed",n?n+" MB/s":"Unlimited","",n)).join("")+
+    `<hr>`+(until?item("endCap","reset","End meeting mode",oldCap?oldCap+" MB/s":"Unlimited"):item("meeting","clock","Meeting mode","2 MB/s · 15 min")));
+  if(which==="appearance") return dropdown(b,heading("Appearance")+item("theme","sun",document.documentElement.classList.contains("light")?"Use dark theme":"Use light theme")+
+    item("motion",media.matches||quiet?"check":"circle","Reduce motion",media.matches?"System":"")+item("graph",graph?"check":"chart","Speed graph","G"));
+  dropdown(b,item("add","plus","Smart Add","Ctrl+N")+item("palette","search","Find a command","Ctrl+K")+`<hr>`+
+    item("inspector","split","Toggle Inspector","I")+item("graph","chart","Speed graph","G")+item("view","warn","Needs attention","","Needs attention")+
+    `<hr>`+item("tips","help","Quick tour","?")+item("reset","reset","Reset preview"));
+}
+function palette() {
+  sheet("Find a command",`<input class="input" id="cmd" placeholder="Type a command…" aria-label="Find a command"><div id="commands" style="margin-top:10px"></div>`,null,"Close");
+  const commands=[
+    ["add","plus","Smart Add","Ctrl+N"],["view","warn","Needs attention","","Needs attention"],["inspector","split","Toggle Inspector","I"],
+    ...(row(selected)?[["pop","pop","Pop out selected download","P",selected]]:[]),
+    ...Object.keys(queues).map(q=>["toggleQueue",queues[q].running?"stop":"play",(queues[q].running?"Stop ":"Start ")+q+" queue","",q]),
+    [until?"endCap":"meeting","clock",until?"End meeting mode":"Meeting mode · 2 MB/s for 15 min"],["graph","chart","Toggle speed graph","G"],
+    ["theme","sun","Switch theme"],["tips","help","Quick tour","?"]
+  ];
+  const input=$("#cmd");
+  input.oninput=()=>{
+    html("#commands",commands.filter(c=>c[2].toLowerCase().includes(input.value.toLowerCase())).map(c=>item(...c)).join("")||"<p>No matching commands.</p>");
+    $$("#commands button").forEach(b=>b.classList.add("command"));
+  };
+  input.onkeydown=e=>{if(e.key==="Enter") {e.preventDefault(); $("#commands button")?.click()}};
+  input.oninput(); input.focus();
+}
+function guide() {
+  sheet("Quick tour",`<div class="guide">
+    <strong>Queues</strong><span>Stop Main beside search. Use its arrow to choose Overnight, then start it. The list stays put.</span>
+    <strong>Waiting</strong><span>Click Queued · #2, then Download next. Undo in the message at the bottom.</span>
+    <strong>Recovery</strong><span>Choose Needs attention. Click Password needed → Use sample → Extract, or refresh an expired link.</span>
+    <strong>Pop out · P</strong><span>Drag the compact window, select another row, then minimize Inbound. The pin keeps the original transfer visible.</span>
+    <strong>Smart Add</strong><span>Try Sample batch to compare routes, skip a duplicate and check remaining space.</span>
+    <strong>Speed limit</strong><span>Meeting mode caps downloads for 15 minutes and restores the previous limit.</span>
+    <strong>Keyboard</strong><span>Ctrl+K commands · Ctrl+F search · ↑ ↓ select · Space pause or resume · I Inspector · G graph</span>
+  </div><p>Everything runs in memory. Transfers, windows and file operations are simulated. Reset from the main menu.</p>`,null,"Got it",true);
+}
+
+// Smart Add intentionally works from filenames alone. No clipboard read,
+// metadata requests, provider lookups or storage of submitted addresses.
+const sampleBatch="https://media.example/Coastline%20plates%20%C2%B7%20[01-03].zip\nhttps://files.example/Studio-reel.mp4";
+const options=(items,current)=>items.map(s=>`<option ${s===current?"selected":""}>${esc(s)}</option>`).join("");
+const routes=["This PC","TorBox"];
+function smartAdd(prefill="") {
+  sheet("Smart Add",`<div class="inline"><label for="links" class="grow">Link or list of links</label>${act("sample","Sample link","link")}${act("batch","Sample batch","link")}</div>
+    <textarea id="links" rows="1" autocomplete="off" spellcheck="false" placeholder="https://media.example/film.mp4"></textarea>
+    <div class="hint" style="margin-top:5px">Offline simulation · one link per line or a range like [01-05]</div>
+    <div id="review"></div>
+    <div class="inline"><div class="grow"><label for="addQ">Queue</label><select id="addQ">${options(Object.keys(queues),currentQueue)}</select></div>
+    <div class="grow"><label for="route">Route</label><select id="route">${options(routes,"This PC")}</select></div></div>
+    <div class="inline" style="margin-top:9px"><span class="grow muted" id="destination"></span>${act("more","More options "+icon("down","sm"),"link")}</div>
+    <div id="moreOptions" hidden><label for="folder">Save to</label><select id="folder">${options(["By category","D:\\Downloads","D:\\Studio\\Incoming"],"By category")}</select>
+    <label class="inline"><input type="checkbox" id="paused"> Add paused</label></div>
+    <div id="budget" aria-live="polite"></div>`, `<button id="submit" class="primary" data-act="submit" disabled>Add</button>`,"Cancel",true);
+  const input=$("#links"); input.value=prefill;
+  input.oninput=parseLinks;
+  $("#route").onchange=()=>{
+    for(const d of draft) d.route=$("#route").value;
+    $$(".batch select").forEach(s=>s.value=$("#route").value); budget();
+  };
+  $("#addQ").onchange=$("#folder").onchange=$("#paused").onchange=budget;
+  parseLinks(); input.focus();
+}
+function parseLinks() {
+  const input=$("#links"),lines=input.value.split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
+  const baseRoute=$("#route").value||"This PC";
+  const seen=new Set(jobs.map(j=>j.name.toLowerCase()));
+  draft=[];
+  let issue="";
+  for(const l of lines) {
+    const m=l.match(/\[(\d+)-(\d+)\]/),lo=m?Number(m[1]):0,hi=m?Number(m[2]):0;
+    if(!Number.isSafeInteger(hi)||lo>hi||hi-lo+draft.length>=50) { issue="Use an ascending range with up to 50 links in total."; break }
+    for(let i=lo;i<=hi;i++) {
+      const url=m?l.replace(m[0],String(i).padStart(m[1].length,"0")):l;
+      let name="",route=baseRoute;
+      try {
+        const u=new URL(url);
+        if(!["https:","http:"].includes(u.protocol)||u.username||u.password) throw Error();
+        name=decodeURIComponent(u.pathname.split("/").at(-1));
+        if(!name||/[\\/:*?"<>|\x00-\x1f]/.test(name)) throw Error();
+        if(u.hostname==="files.example") route="TorBox";
+      } catch { issue="Use a sample HTTP or HTTPS link with a filename."; break }
+      const duplicate=seen.has(name.toLowerCase());
+      seen.add(name.toLowerCase());
+      const mb=({video:3264,zip:928,iso:6144,audio:218,app:196,pdf:42,file:128})[kind(name)];
+      draft.push({name,route,duplicate,checked:!duplicate,size:mb});
+    }
+    if(issue) break;
+  }
+  input.style.height=lines.length>1?"64px":"37px";
+  if(issue) draft=[];
+  const multiple=draft.length>1;
+  html("#review",issue?`<p class="amber">${issue}</p>`:draft.length&& (multiple||draft[0].duplicate)?
+    `<div class="batch">${draft.map((d,i)=>`<div class="inline">
+      <input type="checkbox" data-index="${i}" aria-label="Include ${esc(d.name)}" ${d.checked?"checked":""} ${d.duplicate?"disabled":""}>
+      ${file(d)}<div class="grow clip" title="${esc(d.name)}">${esc(d.name)}${d.duplicate?`<span class="hint amber">Same name · skipped</span>`:""}</div>
+      <small>${size(d.size)}</small><select data-index="${i}" aria-label="Route for ${esc(d.name)}" ${d.duplicate?"disabled":""}>${options(routes,d.route)}</select></div>`).join("")}</div>`:"");
+  $("#route").parentElement.querySelector("label").textContent=multiple?"Set all routes":"Route";
+  $("#review").onchange=e=>{
+    const d=draft[e.target.dataset.index];
+    if(e.target.type==="checkbox") d.checked=e.target.checked; else d.route=e.target.value;
+    budget();
+  };
+  budget();
+}
+function budget() {
+  const picks=draft.filter(d=>d.checked),count=picks.length,volume=picks.reduce((n,d)=>n+d.size,0);
+  if(count) {
+    const mixed=picks.some(d=>d.route!==picks[0].route);
+    html("#route",(mixed?'<option value="" selected disabled>Mixed</option>':"")+options(routes,mixed?"":picks[0].route));
+  }
+  const folder=$("#folder").value,q=$("#addQ").value,paused=$("#paused").checked;
+  const target=folder==="By category"?"D:\\Downloads\\"+(count===1?category(picks[0].name):"By category"):folder;
+  set("#destination",target);
+  const skipped=draft.filter(d=>d.duplicate).length;
+  const reserved=jobs.reduce((sum,j)=>sum+j.size*(1-j.pct/100),0);
+  const after=free-reserved-volume;
+  const noRoom=after<0;
+  html("#budget",count?`<div class="inline"><strong>${count} selected · ${size(volume)}</strong><span class="grow"></span><span class="${noRoom?"red":"muted"}">${noRoom?size(-after)+" short":size(after)+" left on D:"}</span></div>
+    <div class="meter ${noRoom?"red":"blue"}"><i style="width:${Math.min(100,100*(volume+reserved)/free)}%"></i></div>
+    <div class="hint" style="margin-top:5px">Sample estimate includes unfinished downloads${skipped?" · "+skipped+" same-name skipped":""}.</div>
+    ${!paused&&!queues[q].running?`<div class="amber">${q} is stopped. New downloads will wait.</div>`:""}`:"");
+  $("#submit").disabled=!count||noRoom;
+  set("#submit",!count?"Add":(paused?"Add paused":"Add to "+q)+(count>1?` (${count})`:""));
+}
+function submit() {
+  budget(); if($("#submit").disabled) return;
+  const q=$("#addQ").value,folder=$("#folder").value,paused=$("#paused").checked;
+  const additions=draft.filter(d=>d.checked).map(d=>{
+    const cat=category(d.name),id=nextId++;
+    return {id,name:d.name,route:d.route==="TorBox"?"TorBox":"Direct",size:d.size,pct:0,state:paused?"paused":"queued",q,base:6.2,category:cat,order:id,folder:folder==="By category"?"D:\\Downloads\\"+cat:folder};
+  });
+  jobs.unshift(...additions); currentQueue=q; sortKey=""; dialog.close();
+  schedule(); series[series.length-1]=sample(elapsed); go("All",additions[0].id);
+  toast(`${additions.length} added to ${q} · ${paused?"paused":queues[q].running?"queue running":"waiting for start"}`);
+}
+function command(action,value,b) {
+  const j=row(value||selected);
+  switch(action) {
+    case "mainMenu": case "queues": case "limits": case "appearance": return menuFor(action,b);
+    case "pick": currentQueue=value; controls(); break;
+    case "toggleQueue": toggleQueue(value||currentQueue); break;
+    case "startQueue": if(dialog.open) dialog.close(); if(!queues[value].running) toggleQueue(value); break;
+    case "startAndResume": dialog.close(); j.byQueue=true; toggleQueue(j.q); break;
+    case "next": next(j); break;
+    case "job": jobAction(j); break;
+    case "remove": remove(j); break;
+    case "sampleKey": $("#demoKey").value="••••••••"; $("#recover").disabled=false; $("#recover").focus(); break;
+    case "recover": recover(j); break;
+    case "view": go(value); break;
+    case "sort":
+      if(sortKey===value&&direction===-1) { sortKey=""; direction=1 }
+      else { direction=sortKey===value?-1:1; sortKey=value }
+      render(); break;
+    case "inspector": inspected=!inspected; controls(); details(); paint(); break;
+    case "pop": pop(j); break;
+    case "pin": pin(); break;
+    case "closeMini": closeMini(); break;
+    case "locate": minimize(false); go("All",floating); break;
+    case "miniAction": {
+      const f=row(floating);
+      if(f?.state==="queued") minimize(false);
+      jobAction(f); break;
+    }
+    case "min": minimize(true); break;
+    case "restore": minimize(false); break;
+    case "max": $("#app").classList.toggle("windowed"); paint(); break;
+    case "graph": graph=!graph; $("#graphPanel").hidden=!graph; $("#speed").title=graph?"Collapse transfer history (G)":"Expand transfer history (G)"; stats(); paint(); break;
+    case "period": period=Number(value); $$("[data-act=period]").forEach(el=>el.classList.toggle("on",el===b)); paint(); break;
+    case "theme": document.documentElement.classList.toggle("light"); graphs.clear(); paint(); break;
+    case "motion": quiet=!quiet; document.body.classList.toggle("still",quiet); paint(); break;
+    case "meeting": oldCap=cap; cap=2; until=Date.now()+15*60000; refresh(); toast("2 MB/s for 15 minutes · previous limit restores automatically.",()=>command("endCap"),"End now"); break;
+    case "endCap": if(until) { cap=oldCap; until=0; refresh(); toast("Previous limit restored.") } break;
+    case "limit": until=0; cap=Number(value); dismiss(); refresh(); break;
+    case "add": smartAdd(); break;
+    case "sample": case "batch":
+      $("#links").value=action==="batch"?sampleBatch:"https://media.example/Harbor%20study.mp4"; parseLinks(); break;
+    case "more": $("#moreOptions").hidden=!$("#moreOptions").hidden; b.innerHTML="More options "+icon($("#moreOptions").hidden?"down":"up","sm"); break;
+    case "submit": submit(); break;
+    case "cancel": dialog.close(); break;
+    case "palette": palette(); break;
+    case "tips": guide(); break;
+    case "reset": location.reload(); break;
+    case "dismiss": dismiss(); break;
+    case "undo": { const fn=undoAction; dismiss(); fn?.(); break }
+  }
+}
+document.addEventListener("pointerdown",e=>{
+  document.body.classList.remove("keys");
+  if(!menu.hidden&&!menu.contains(e.target)&&!anchor?.contains(e.target)) closeMenu();
+});
+document.addEventListener("click",e=>{
+  const b=e.target.closest("[data-act]");
+  if(b) {
+    if(menu.contains(b)) closeMenu(true);
+    if(b.closest("#commands")) dialog.close();
+    command(b.dataset.act,b.dataset.value,b); return;
+  }
+  const tr=e.target.closest("tr[data-id]");
+  if(tr) select(tr.dataset.id,true);
+});
+document.addEventListener("dblclick",e=>{
+  if(!e.target.closest("button")&&e.target.closest("tr[data-id]")) pop(row(selected));
+});
+$("#search").oninput=()=>{render(); $("main").scrollTop=0};
+$("#search").onpaste=e=>{
+  const text=e.clipboardData.getData("text/plain");
+  if(/^https?:\/\//i.test(text.trim())) {e.preventDefault(); smartAdd(text.trim())}
+};
+document.addEventListener("keydown",e=>{
+  if(e.isComposing) return;
+  const key=e.key.toLowerCase(),control=e.ctrlKey||e.metaKey;
+  if(key==="tab"||key.startsWith("arrow")) document.body.classList.add("keys");
+  if(dialog.open) return;
+  if(!menu.hidden) {
+    if(key==="escape") { e.preventDefault(); closeMenu(true); return }
+    if(key==="tab") {closeMenu(true); return}
+    if(["arrowdown","arrowup"].includes(key)) {
+      e.preventDefault();
+      const choices=$$("#menu button"),idx=choices.indexOf(document.activeElement),step=key==="arrowdown"?1:-1;
+      choices[(idx+step+choices.length)%choices.length].focus(); return;
+    }
+    if(key==="enter"||key===" ") return;
+    closeMenu();
+  }
+  if($("#app").hidden) return;
+  if(control&&["f","k","n"].includes(key)) {
+    e.preventDefault();
+    if(key==="f") { $("#search").focus(); $("#search").select() }
+    else command(key==="k"?"palette":"add");
+    return;
+  }
+  if(e.target===$("#search")) {
+    if(key==="escape") { e.preventDefault(); $("#search").value=""; render(); $("#search").blur() }
+    if(key==="enter"&&/^https?:\/\//i.test($("#search").value)) smartAdd($("#search").value);
+    if(key==="arrowdown") { e.preventDefault(); $("tr.selected")?.focus() }
+    return;
+  }
+  if(control||e.altKey) return;
+  if(key==="escape"&&floating) closeMini();
+  if(["g","i","p","?"].includes(key)) { e.preventDefault(); command(({g:"graph",i:"inspector",p:"pop","?":"tips"})[key]); return }
+  if(e.target.closest("button")) return;
+  if(["arrowdown","arrowup"].includes(key)) {
+    const list=$$("tbody tr"),idx=list.indexOf($("tr.selected"));
+    const tr=list[Math.max(0,Math.min(list.length-1,idx+(key==="arrowdown"?1:-1)))];
+    if(tr) { e.preventDefault(); select(tr.dataset.id,true); tr.scrollIntoView({block:"nearest"}) }
+  }
+  if(key===" "||key==="enter") {e.preventDefault(); jobAction(row(selected))}
+});
+window.addEventListener("resize",()=>{
+  closeMenu(); if(!mini.hidden) placeMini(mini.offsetLeft,mini.offsetTop); paint();
+});
+document.addEventListener("visibilitychange",()=>{ if(!document.hidden) paint() });
+media.addEventListener("change",paint);
+for(let i=-301;i<=0;i++) series.push(sample(i));
+render();
+setInterval(tick,1000);
+</script>
+</body>
+</html>
