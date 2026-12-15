@@ -1,4 +1,5 @@
 use super::*;
+use mdshared_ui::glyph;
 
 fn size(n: u64) -> String {
     let mut v = n as f64;
@@ -124,13 +125,8 @@ impl Form<'_, '_> {
             (r.w - 34.).max(0.),
         );
         if !id.is_empty() {
-            self.p.text_center(
-                Face::Semibold,
-                13.,
-                Rect::new(r.x + r.w - 17., r.y, 16., r.h),
-                "⌄",
-                self.pal.text,
-            );
+            self.p
+                .icon(glyph::DOWN, 14., r.right() - 9., r.cy(), self.pal.text);
             self.target(r, id);
         }
     }
@@ -156,13 +152,11 @@ impl Form<'_, '_> {
         let b = Rect::new(r.x, r.cy() - 6.5, 13., 13.);
         if on {
             self.p.rbox(b, 2., [0, 117, 255]);
-            self.p.text_center(
-                Face::Semibold,
-                12.,
-                b,
-                if mixed { "–" } else { "✓" },
-                [255; 3],
-            );
+            if mixed {
+                self.p.fill(Rect::new(b.x + 3., b.y + 6., 7., 1.), [255; 3]);
+            } else {
+                self.p.icon(glyph::CHECK, 14., b.cx(), b.cy(), [255; 3]);
+            }
         } else {
             self.p.frame(
                 b,
@@ -193,9 +187,9 @@ impl Form<'_, '_> {
                 },
             );
             e.area = Area::new(
-                Rect::new(r.x + 10., r.y + 8., r.w - 20., r.h - 16.),
-                Face::Mono,
-                12.,
+                Rect::new(r.x + 11., r.y + 8., r.w - 22., r.h - 16.),
+                Face::Ui,
+                13.,
                 self.p.scale,
             );
             // A newly pasted tracker URL must not be painted even for the
@@ -358,7 +352,7 @@ impl Form<'_, '_> {
         );
         let mut end = right - 89.;
         if !g.cache.is_empty() {
-            let width = self.p.measure(Face::Ui, 11., &g.cache) + 18.;
+            let width = self.p.measure(Face::Ui, 11., &g.cache) + 21.;
             self.chip(
                 Rect::new(end - width, y + 2., width, 21.),
                 &g.cache,
@@ -435,22 +429,26 @@ impl Form<'_, '_> {
         }
         let tree = Rect::new(x, y + 58., r.w, tree_height(g) as f32);
         self.p.frame(tree, 8., self.pal.page, self.pal.line);
-        self.link(Rect::new(x + 8., tree.y + 5., 20., 22.), &id("expand"), "⌄");
+        let toggle = Rect::new(x + 4., tree.y + 5., 20., 22.);
+        self.p
+            .icon(glyph::DOWN, 12., toggle.cx(), toggle.cy(), self.pal.text);
+        self.target(toggle, &id("expand"));
         self.check(
             Rect::new(x + 30., tree.y + 5., r.w - 40., 22.),
             &group,
             g.chosen(),
             !g.all(),
         );
-        self.p.text(
-            Face::Ui,
-            12.,
-            x + 55.,
-            tree.y + 16.,
-            "▰",
+        let folder = Rect::new(x + 57., tree.y + 12., 12., 11.);
+        self.p
+            .rbox(Rect::new(folder.x, folder.y, 6., 4.), 1., self.pal.folder);
+        self.p.rbox(
+            Rect::new(folder.x, folder.y + 1., 12., 10.),
+            1.,
             self.pal.folder,
-            16.,
         );
+        self.p
+            .fill(Rect::new(folder.x, folder.y + 3., 12., 2.), [255, 223, 140]);
         self.p.text(
             Face::Ui,
             12.,
@@ -477,12 +475,21 @@ impl Form<'_, '_> {
                 item.selected(),
                 false,
             );
+            let paper = if self.pal.dark {
+                [226, 219, 237]
+            } else {
+                self.pal.muted
+            };
             self.p
-                .text(Face::Ui, 12., x + 61., top + 10.5, "▤", self.pal.muted, 15.);
+                .rbox(Rect::new(x + 63., top + 5., 9., 12.), 1., paper);
+            for offset in [10., 13.] {
+                self.p
+                    .fill(Rect::new(x + 65., top + offset, 5., 1.), self.pal.page);
+            }
             self.p.text(
                 Face::Ui,
                 12.,
-                x + 78.,
+                x + 79.,
                 top + 10.5,
                 &item.name,
                 if item.enabled {
@@ -496,14 +503,17 @@ impl Form<'_, '_> {
                 self.right(Rect::new(right - 150., top, 77., 21.), &size(bytes))
             }
             let chip = Rect::new(right - 65., top, 56., 21.);
-            self.chip(
+            self.p.frame(chip, 10., self.pal.page, self.pal.line);
+            self.p.text_center(
+                Face::Ui,
+                11.,
                 chip,
                 if g.provider && item.selected() {
                     "Wanted"
                 } else {
                     PRIORITIES[item.priority]
                 },
-                false,
+                self.pal.muted,
             );
             if !g.provider {
                 self.target(chip, &format!("intake.priority.{i}.{j}"))
@@ -564,6 +574,8 @@ impl Intake {
             y + 28.,
             if self.cleanup_sent {
                 "Completed .torrent download"
+            } else if review == Review::ProviderRemoval {
+                "Add to TorBox and remove the original?"
             } else if review == Review::Cleanup {
                 "Remove the completed .torrent download?"
             } else if review == Review::Send {
@@ -588,7 +600,7 @@ impl Intake {
         let server = self.managed.as_deref().unwrap_or("This PC");
         let fits = ui.p.measure(Face::Semibold, 15., server) <= w - 40.;
         ui.p.text(Face::Semibold, 15., x, y + 92., server, pal.text, w - 40.);
-        if review == Review::Cleanup {
+        if matches!(review, Review::Cleanup | Review::ProviderRemoval) {
             let Some((_, path)) = &self.source_job else {
                 return;
             };
@@ -624,23 +636,44 @@ impl Intake {
                 );
                 return;
             }
-            ui.label(
-                line(158., 22.),
-                "This removes the completed download and deletes its .torrent file.",
-            );
-            ui.label(
-                line(184., 22.),
-                "The listed torrent and its downloaded files stay.",
-            );
-            ui.label(
-                line(210., 22.),
-                "If the torrent is no longer listed, nothing will be added or removed.",
-            );
+            let provider = review == Review::ProviderRemoval;
+            if provider {
+                ui.label(line(158., 22.), "Send this torrent to TorBox.");
+                ui.label(
+                    line(184., 22.),
+                    "After acceptance, remove the completed download",
+                );
+                ui.label(
+                    line(210., 22.),
+                    "and delete its original .torrent file from this PC.",
+                );
+            } else {
+                ui.label(
+                    line(158., 22.),
+                    "This removes the completed download and deletes its .torrent file.",
+                );
+                ui.label(
+                    line(184., 22.),
+                    "The listed torrent and its downloaded files stay.",
+                );
+                ui.label(
+                    line(210., 22.),
+                    "If the torrent is no longer listed, nothing will be added or removed.",
+                );
+            }
             if fits && self.review_problem(review).is_none() && h >= 310. && w >= 455. {
                 ui.button(
                     Rect::new(x + w - 310., y + h - 51., 164., 32.),
-                    "intake.remove-copy",
-                    "Remove copy",
+                    if provider {
+                        "intake.add-remove"
+                    } else {
+                        "intake.remove-copy"
+                    },
+                    if provider {
+                        "Add and delete"
+                    } else {
+                        "Remove copy"
+                    },
                     false,
                 );
             } else {
@@ -652,7 +685,7 @@ impl Intake {
             ui.button(
                 Rect::new(x + w - 136., y + h - 51., 96., 32.),
                 "intake.keep",
-                "Keep copy",
+                if provider { "Back" } else { "Keep copy" },
                 true,
             );
             return;
@@ -831,10 +864,10 @@ impl Intake {
         let rect = |left, top, width, height| Rect::new(x + left, y + top, width, height);
         let line = |top, height| rect(0., top, w, height);
         let clip = ui.p.clip(bounds);
-        for spread in [42., 32., 23., 15., 8., 2.] {
+        for spread in [52., 38., 26., 16., 9., 3.] {
             let mut shadow = panel.inset(-spread);
             shadow.y += 20.;
-            ui.p.rbox_a(shadow, 10. + spread, [0; 3], 0.10);
+            ui.p.rbox_a(shadow, 10. + spread, [0; 3], 0.05);
         }
         ui.p.frame(panel, 10., pal.popup, pal.popup_line);
         ui.p.fill(rect(-18., 55., width - 2., 1.), pal.line);
@@ -852,7 +885,7 @@ impl Intake {
             w - 190.,
         );
         let close = rect(w - 30., 15., 30., 26.);
-        ui.p.text_center(Face::Ui, 18., close, "×", pal.text);
+        ui.p.icon(glyph::CLOSE, 15., close.cx(), close.cy(), pal.text);
         ui.target(close, "intake.cancel");
         if let Some(name) = &self.managed {
             ui.label(rect(188., 15., w - 326., 26.), &format!("Server: {name}"));
@@ -995,7 +1028,19 @@ impl Intake {
                         "Completed download",
                     ),
                 );
-                let note = if self.groups.first().is_some_and(|g| g.provider) {
+                let note = if self.finished {
+                    self.notice.as_str()
+                } else if matches!(self.pending, Some((PROVIDER, _))) {
+                    "Waiting for TorBox. Closing won't undo the request."
+                } else if self
+                    .groups
+                    .first()
+                    .is_some_and(|g| g.source_token.is_some())
+                {
+                    "Adding to TorBox requests deletion of the original .torrent file. Review before sending."
+                } else if matches!(self.pending, Some((CLASSIFY, _))) {
+                    "Checking the completed download…"
+                } else if self.groups.first().is_some_and(|g| g.provider) {
                     "Adding to TorBox leaves the original download and its .torrent file in place."
                 } else if self.listed_source().is_some() {
                     "This torrent is already listed. You can remove the completed .torrent copy separately."
@@ -1213,6 +1258,8 @@ impl Intake {
                 ("intake.provider", "Check TorBox".into())
             } else if more {
                 ("intake.next", "Continue".into())
+            } else if n > 0 && self.groups.iter().any(|g| g.source_token.is_some()) {
+                ("intake.add", "Review…".into())
             } else {
                 (
                     if n > 0 && !self.expired() {
@@ -1233,12 +1280,12 @@ impl Intake {
             status_w -= add_w + 8.;
         }
         ui.label(rect(0., foot + 8., status_w, 40.), status);
-        ui.p.frame(
+        ui.p.rbox(
             cancel.inset(-4.),
             10.,
-            pal.bar,
             if dark { DARK.accent } else { pal.accent },
         );
+        ui.p.rbox(cancel.inset(-2.), 8., pal.bar);
         ui.button(
             cancel,
             "intake.cancel",

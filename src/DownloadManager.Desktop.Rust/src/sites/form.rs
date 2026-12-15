@@ -470,9 +470,61 @@ impl Sites {
         if !self.visible {
             return false;
         }
+        if matches!(
+            event,
+            Event::Press { .. } | Event::Focus(false) | Event::PressLost { .. }
+        ) || self.modal()
+        {
+            self.recycle.list_focus = false;
+        }
         if self.navigation_event(cx, event) || self.preview_key(event) {
+            if matches!(event, Event::Key(_) | Event::Text(_)) {
+                self.recycle.list_focus = false;
+            }
             cx.request_redraw_all();
             return true;
+        }
+        // A selection survives clicks in the other pane. Only a press in the
+        // This PC list gives Delete a target; hovering over it is not focus.
+        if !self.modal()
+            && self.pending.is_none()
+            && self.two
+            && !self.has_second()
+            && self.local_allowed()
+            && self.local.ready
+        {
+            match event {
+                Event::Press {
+                    button: mdshared_ui::host::Button::Left,
+                    x,
+                    y,
+                    ..
+                } => {
+                    let pane = self.regions[1];
+                    self.recycle.list_focus =
+                        pane.contains(*x, *y) && *y >= pane.y + 113. && *y < pane.bottom() - 32.;
+                }
+                Event::Key(k) if k.name == Some(KeyName::Tab) => self.recycle.list_focus = false,
+                Event::Key(k)
+                    if k.name == Some(KeyName::Delete)
+                        && self.recycle.list_focus
+                        && !k.repeat
+                        && !k.mods.ctrl
+                        && !k.mods.alt
+                        && self.caret.is_none()
+                        && self.fields.is_empty()
+                        && self.can_delete_local() =>
+                {
+                    self.recycle_action(if k.mods.shift {
+                        "localPermanent"
+                    } else {
+                        "localDelete"
+                    });
+                    cx.request_redraw_all();
+                    return true;
+                }
+                _ => {}
+            }
         }
         if let Event::PointerMove { x, y } = event {
             self.pointer = (*x, *y)

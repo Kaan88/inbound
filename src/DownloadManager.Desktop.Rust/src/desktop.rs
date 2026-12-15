@@ -504,6 +504,19 @@ impl Desktop {
             add.set_links(text);
         }
     }
+    pub fn add_text_matches(&self, expected: &str) -> bool {
+        self.add
+            .as_ref()
+            .is_some_and(|add| add.input_text() == expected)
+    }
+    pub fn set_sites_local_listing(&mut self, body: &Value) {
+        assert!(self.client.is_none());
+        self.screens.sites.prefill_local(body);
+    }
+    pub fn set_sites_field(&mut self, key: &str, value: &str) {
+        assert!(self.client.is_none());
+        self.screens.sites.prefill_form(key, value);
+    }
     pub fn search(&mut self, text: &str) {
         self.query = text.to_owned();
         self.refresh();

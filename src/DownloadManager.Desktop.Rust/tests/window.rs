@@ -1,5 +1,6 @@
 //! `cargo test --release --test window -- --ignored` (add `--frost` to request Mica).
 //! Add `--foreground` to allow normal activation; Mica requires focus.
+//! With both flags, every active interval must show focused Mica draws and DWM confirmation.
 //! Custom harness: winit on Windows requires the process main thread.
 
 #[cfg(not(windows))]
@@ -25,10 +26,14 @@ mod window {
     use inbound_desktop::{desktop::Desktop, ipc::Update};
     use mdshared_app::backdrop::Backdrop;
     use mdshared_ui::{
-        gfx::{Painter, Rect},
+        appearance::Scheme,
+        chrome::{self, WinButton},
+        frost,
+        gfx::{Face, Painter, Rect},
         host::{self, Cx, Event, Presented},
-        theme,
+        platform,
     };
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use serde_json::{Value, json};
     use std::{
         cell::Cell,
@@ -36,7 +41,7 @@ mod window {
         time::{Duration, Instant},
     };
     use windows_sys::Win32::{
-        Foundation::{BOOL, FILETIME, HANDLE},
+        Foundation::{BOOL, FILETIME, HANDLE, HWND},
         System::Threading::{GetCurrentProcess, GetCurrentThread, GetProcessTimes, GetThreadTimes},
     };
 
@@ -45,6 +50,63 @@ mod window {
     const ROUNDS: u32 = 3;
     const MIB: u64 = 1024 * 1024;
     const TOTAL: u64 = 10 * 1024 * MIB;
+
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn GetDpiForWindow(hwnd: HWND) -> u32;
+        fn GetForegroundWindow() -> HWND;
+    }
+
+    #[link(name = "dwmapi")]
+    unsafe extern "system" {
+        fn DwmIsCompositionEnabled(enabled: *mut BOOL) -> i32;
+        fn DwmGetWindowAttribute(
+            hwnd: HWND,
+            attribute: u32,
+            value: *mut std::ffi::c_void,
+            size: u32,
+        ) -> i32;
+    }
+
+    // Keep registry and compositor queries outside the timed draw path.
+    fn report_display(cx: &Cx<'_, ()>) -> bool {
+        const DWMWA_SYSTEMBACKDROP_TYPE: u32 = 38;
+        const DWMSBT_MAINWINDOW: u32 = 2;
+        let RawWindowHandle::Win32(handle) = cx.window().window_handle().unwrap().as_raw() else {
+            panic!("expected a Win32 window");
+        };
+        let hwnd = handle.hwnd.get() as HWND;
+        let mut composition: BOOL = 0;
+        let mut backdrop = 0u32;
+        // SAFETY: the window lives throughout this callback; both outputs are writable DWORDs.
+        let (dpi, foreground, composition_hr, backdrop_hr) = unsafe {
+            (
+                GetDpiForWindow(hwnd),
+                GetForegroundWindow() == hwnd,
+                DwmIsCompositionEnabled(&mut composition),
+                DwmGetWindowAttribute(
+                    hwnd,
+                    DWMWA_SYSTEMBACKDROP_TYPE,
+                    (&raw mut backdrop).cast(),
+                    size_of::<u32>() as u32,
+                ),
+            )
+        };
+        let available = platform::backdrop_available();
+        eprintln!(
+            "window_dpi={dpi} focused={} winit_focus={} foreground={foreground} \
+             high_contrast={} backdrop_available={available} composition={composition} \
+             composition_hr={composition_hr:#010x} backdrop={backdrop} backdrop_hr={backdrop_hr:#010x}",
+            cx.focused(),
+            cx.window().has_focus(),
+            cx.high_contrast(),
+        );
+        foreground
+            && composition_hr >= 0
+            && composition != 0
+            && backdrop_hr >= 0
+            && backdrop == DWMSBT_MAINWINDOW
+    }
 
     fn job(i: u32, tick: u32) -> Value {
         let active = i <= 5;
@@ -128,6 +190,7 @@ mod window {
 
     #[derive(Default, Clone, Copy)]
     struct Sample {
+        mica_confirmed: bool,
         process: Duration,
         thread: Duration,
         process_cycles: u64,
@@ -173,6 +236,7 @@ mod window {
         presents: u32,
         repeats: u32,
         frosted: u32,
+        focused_frosted: u32,
         wakes: u32,
         other_events: u32,
     }
@@ -218,7 +282,8 @@ mod window {
                 "{round}/{ROUNDS} {phase}: wall={elapsed:.3?} process_cpu={} \
                  ui_cpu={} ui_one_core={percent} process_cycles={process_cycles} \
                  ui_cycles={thread_cycles} draws={} presents={} repeats={} \
-                 Event::Wake={} other_events={} frosted_draws={} scale={} dpi={:.1} logical={:?}",
+                 Event::Wake={} other_events={} frosted_draws={} focused_frosted_draws={} \
+                 scale={} dpi={:.1} logical={:?}",
                 time_text(process, active),
                 time_text(thread, active),
                 c.draws,
@@ -227,10 +292,12 @@ mod window {
                 c.wakes,
                 c.other_events,
                 c.frosted,
+                c.focused_frosted,
                 cx.scale(),
                 cx.scale() * 96.,
                 cx.size()
             );
+            let foreground_mica = report_display(cx);
             if active {
                 eprintln!(
                     "UI/update including present: CPU={} cycles={}",
@@ -241,6 +308,7 @@ mod window {
                 assert!(c.presents >= TICKS, "missed active presentations");
             }
             Sample {
+                mica_confirmed: foreground_mica && c.focused_frosted > 0,
                 process,
                 thread,
                 process_cycles,
@@ -257,18 +325,18 @@ mod window {
         idle: Rounds,
         active: Rounds,
         complete: Rc<Cell<bool>>,
+        mica_confirmed: Rc<Cell<bool>>,
     }
 
     impl host::App for Probe {
         type Message = ();
 
         fn start(&mut self, cx: &mut Cx<'_, ()>) {
+            if std::env::args_os().any(|a| a == "--foreground") {
+                cx.window().focus_window();
+            }
             if self.mica {
-                let mut palette = theme::DARK;
-                palette.title = [32; 3];
-                palette.pane = palette.title;
-                palette.bar = palette.title;
-                cx.set_backdrop(Backdrop::Mica, &palette);
+                cx.set_backdrop(Backdrop::Mica, &Scheme::Dark.palette());
             }
             cx.timer_at("settled", Instant::now() + Duration::from_secs(2));
         }
@@ -282,6 +350,8 @@ mod window {
                         if self.round == ROUNDS {
                             summary(self.idle, false);
                             summary(self.active, true);
+                            self.mica_confirmed
+                                .set(self.active.iter().all(|sample| sample.mica_confirmed));
                             self.complete.set(true);
                             cx.exit();
                             return;
@@ -330,11 +400,33 @@ mod window {
         fn draw(&mut self, cx: &mut Cx<'_, ()>, p: &mut Painter<'_>, _: Rect) {
             let (w, h) = cx.size();
             assert!(w >= 196. + 740., "too narrow for the docked inspector");
-            self.ui.draw(p, Rect::new(0., 0., w, h));
+            let pal = Scheme::Dark.palette();
+            let top = chrome::win_button_rect(w, 0).h;
+            self.ui.draw(p, Rect::new(0., top, w, h - top));
+            let title = Rect::new(0., 0., w, top);
+            p.fill(title, frost::key_colour(&pal));
+            p.text(Face::Ui, 12., 12., top / 2., cx.title(), pal.text, w - 156.);
+            for (i, kind) in [WinButton::Close, WinButton::Max, WinButton::Min]
+                .into_iter()
+                .enumerate()
+            {
+                chrome::draw_win_button(
+                    p,
+                    &pal,
+                    kind,
+                    chrome::win_button_rect(w, i),
+                    cx.maximized(),
+                    false,
+                    false,
+                );
+            }
+            cx.frost(p, title);
             self.interval.counts.draws += 1;
             if cx.frosted() {
                 self.interval.counts.frosted += 1;
-                cx.frost(p, Rect::new(0., 0., w, 46.));
+                if cx.focused() && cx.window().has_focus() {
+                    self.interval.counts.focused_frosted += 1;
+                }
             }
         }
 
@@ -366,6 +458,7 @@ mod window {
         });
         ui.select(jobs[0]["id"].as_str().unwrap());
         let complete = Rc::new(Cell::new(false));
+        let mica_confirmed = Rc::new(Cell::new(false));
         let probe = Probe {
             ui,
             mica,
@@ -374,6 +467,7 @@ mod window {
             idle: Rounds::default(),
             active: Rounds::default(),
             complete: complete.clone(),
+            mica_confirmed: mica_confirmed.clone(),
         };
         let config = host::Config::new("Inbound synthetic window test")
             .size(1600., 1000.)
@@ -384,5 +478,11 @@ mod window {
         );
         host::run(config, probe).expect("test window event loop");
         assert!(complete.get(), "test window exited early");
+        if foreground && mica {
+            assert!(
+                mica_confirmed.get(),
+                "foreground Mica requires focused frosted draws and DWM backdrop=2 in every active interval"
+            );
+        }
     }
 }

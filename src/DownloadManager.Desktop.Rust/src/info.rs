@@ -195,18 +195,21 @@ impl Info {
         }
         let c = Colors::new(dark);
         let stats = self.page == Page::Statistics;
+        let help = matches!(self.page, Page::About | Page::News);
+        let inset = if help { 19. } else { 18. };
+        let header = if help { 56. } else { 52. };
         let w = (bounds.w * 0.94).min(if stats { 650. } else { 540. });
         let clip = p.clip(bounds);
         p.fill_a(bounds, [0; 3], if dark { 0.54 } else { 0.28 });
         hit(bounds, "info.close");
-        if w < 100. || bounds.h < 120. {
+        if w < 100. || bounds.h * 0.92 <= header + 56. {
             p.restore(clip);
             return;
         }
         let mut layout = Layout {
             p,
             c: &c,
-            w: w - 36.,
+            w: w - 2. * inset,
             y: 16.,
             parts: vec![],
         };
@@ -244,7 +247,7 @@ impl Info {
         }
         let height = layout.y + 4.;
         let parts = layout.parts;
-        let h = (height + 108.).min(bounds.h * 0.92);
+        let h = (height + header + 56.).min(bounds.h * 0.92);
         let r = Rect::new(
             bounds.x + (bounds.w - w) * 0.5,
             bounds.y + (bounds.h - h) * 0.5,
@@ -254,11 +257,12 @@ impl Info {
         hit(r, "info.body");
         p.shadow(r, 10., dark);
         p.frame(r, 10., c.popup, c.edge);
-        p.text(Semibold, 16., r.x + 18., r.y + 26., &title, c.text, w - 68.);
-        let close = Rect::new(r.right() - 48., r.y + 11., 30., 30.);
-        p.text_center(Ui, 16., close, "×", c.text);
+        let mid = r.y + header / 2.;
+        p.text(Semibold, 16., r.x + inset, mid, &title, c.text, w - 68.);
+        let close = Rect::new(r.right() - inset - 30., mid - 15., 30., 30.);
+        p.text_center(Ui, 16., close, if help { "✕" } else { "×" }, c.text);
         hit(close, "info.close");
-        let view = Rect::new(r.x + 18., r.y + 52., w - 36., h - 108.);
+        let view = Rect::new(r.x + inset, r.y + header, w - 2. * inset, h - header - 56.);
         p.fill(Rect::new(r.x + 1., view.y - 1., w - 2., 1.), c.line);
         self.max_scroll = (height - view.h).max(0.);
         self.offset = self.offset.min(self.max_scroll);
@@ -325,7 +329,8 @@ impl Info {
         } else {
             "OK"
         };
-        let button = Rect::new(r.right() - 110., footer.y + 13., 92., 30.);
+        let button_w = if help { 45. } else { 92. };
+        let button = Rect::new(r.right() - inset - button_w, footer.y + 13., button_w, 30.);
         p.frame(
             button,
             5.,
@@ -334,7 +339,7 @@ impl Info {
         );
         p.text_center(
             Semibold,
-            13.,
+            if help { 12.5 } else { 13. },
             button,
             label,
             if stats { c.text } else { c.on },
@@ -506,58 +511,79 @@ impl Layout<'_, '_> {
         self.y += 35.;
     }
     fn paragraph(&mut self, s: &str, color: Rgb) {
-        self.indented(0., s, color);
-    }
-    fn indented(&mut self, x: f32, s: &str, color: Rgb) {
-        let width = (self.w - x).max(1.);
         let height = self
             .p
-            .paragraph_height_wrapped(Ui, 12., width, s, Wrap::Anywhere);
+            .paragraph_height_wrapped(Ui, 12., self.w, s, Wrap::Anywhere);
         self.parts.push((
-            Rect::new(x, self.y, width, height),
+            Rect::new(0., self.y, self.w, height),
             Part::Paragraph(color, s.into()),
         ));
         self.y += height + 12.;
     }
-    fn link(&mut self, x: f32, label: &str, id: &'static str) {
+    // Keep the mockup's line boxes while letting the toolkit choose word breaks.
+    fn small(&mut self, s: &str, color: Rgb, line_height: f32, gap: f32) {
+        for line in self
+            .p
+            .paragraph_lines_wrapped(Ui, 12., self.w, s, color, Wrap::Anywhere)
+        {
+            self.text(
+                Rect::new(0., self.y, self.w, line_height),
+                Ui,
+                12.,
+                color,
+                s[line.range].trim_end(),
+            );
+            self.y += line_height;
+        }
+        self.y += gap;
+    }
+    fn link(&mut self, label: &str, id: &'static str) {
         let r = Rect::new(
-            x,
+            0.,
             self.y,
-            (self.w - x).min(self.p.measure(Ui, 12., label) + 6.),
-            20.,
+            self.w.min(self.p.measure(Ui, 12., label) + 6.),
+            16.,
         );
         self.text(r, Ui, 12., self.c.accent, label);
         self.parts.push((r, Part::Hit(id)));
-        self.y += 32.;
+        self.y += 28.;
     }
     fn about(&mut self) {
-        let x = if self.w >= 290. {
-            self.parts.push((
-                Rect::new(0., self.y, 64., 64.),
-                Part::Box(14., self.c.accent, self.c.accent),
-            ));
-            self.text(
-                Rect::new(19., self.y, 42., 64.),
-                Semibold,
-                30.,
-                self.c.on,
-                "↓",
-            );
-            80.
-        } else {
-            0.
-        };
+        self.parts.push((
+            Rect::new(0., self.y, 64., 64.),
+            Part::Box(14., self.c.accent, self.c.accent),
+        ));
+        let arrow_x = (64. - self.p.measure(Ui, 30., "⬇")) / 2.;
         self.text(
-            Rect::new(x, self.y, self.w - x, 18.),
+            Rect::new(arrow_x, self.y, 64., 64.),
+            Ui,
+            30.,
+            self.c.on,
+            "⬇",
+        );
+        self.y += 80.;
+        self.text(
+            Rect::new(0., self.y, self.w, 17.),
             Semibold,
             13.,
             self.c.text,
             "Inbound Download Manager",
         );
-        self.y += 26.;
-        self.indented(x, &format!("Version {}", version()), self.c.text);
-        self.indented(x,"Downloads files for you, in parts at once where the server allows, and picks up where it left off after a lost connection or a restart. Downloads keep going in the background while this window is closed, and the browser extension hands the browser’s downloads to it.",self.c.muted);
-        self.link(x, "Third-party notices", "info.notices");
+        self.y += 25.;
+        self.small(&format!("Version {}", version()), self.c.text, 16., 8.);
+        self.small(
+            "Downloads files for you, in parts at once where the server allows, and picks up where it left off after a lost connection or a restart. Downloads keep going in the background while this window is closed, and the browser extension hands the browser's downloads to it.",
+            self.c.muted,
+            18.,
+            8.,
+        );
+        self.small(
+            "If something goes wrong, Help › Open Diagnostics Folder has the logs.",
+            self.c.muted,
+            16.,
+            8.,
+        );
+        self.link("Third-party notices", "info.notices");
     }
     fn extensions(&mut self, status: &Value) {
         self.paragraph("The extension sends downloads you start in your browser to Inbound. Get it for each browser you use.",self.c.muted);
@@ -746,7 +772,7 @@ impl Layout<'_, '_> {
     }
     fn news(&mut self, info: &Info) {
         if let Some(d) = info.news["date"].as_str() {
-            self.paragraph(&format!("Released {}", date(d)), self.c.muted);
+            self.small(&format!("Released {}", date(d)), self.c.muted, 16., 12.);
         }
         let mut other = vec![];
         let mut shown = false;
@@ -759,11 +785,18 @@ impl Layout<'_, '_> {
                 match place(item, info) {
                     Some("") => {
                         if first {
-                            self.heading(section["title"].as_str().unwrap_or("Changes"));
+                            self.text(
+                                Rect::new(0., self.y, self.w, 17.),
+                                Semibold,
+                                13.,
+                                self.c.text,
+                                section["title"].as_str().unwrap_or("Changes"),
+                            );
+                            self.y += 29.;
                             first = false;
                         }
                         shown = true;
-                        self.paragraph(&format!("• {text}"), self.c.text);
+                        self.small(&format!("• {text}"), self.c.text, 16., 12.);
                     }
                     Some(tag) => other.push((tag, text)),
                     None => {}
@@ -771,7 +804,12 @@ impl Layout<'_, '_> {
             }
         }
         if !shown {
-            self.paragraph("No desktop changes to show for this version.", self.c.muted);
+            self.small(
+                "No desktop changes to show for this version.",
+                self.c.muted,
+                16.,
+                12.,
+            );
         }
         if !other.is_empty() {
             let r = Rect::new(0., self.y, self.w, 32.);
@@ -797,7 +835,7 @@ impl Layout<'_, '_> {
                 places.join(" and ")
             );
             self.text(
-                Rect::new(10., self.y, self.w - 20., 32.),
+                Rect::new(11., self.y, self.w - 22., 32.),
                 Ui,
                 12.,
                 self.c.text,
@@ -807,11 +845,11 @@ impl Layout<'_, '_> {
             self.y += 44.;
             if info.expanded {
                 for (_, text) in other {
-                    self.paragraph(&format!("• {text}"), self.c.text);
+                    self.small(&format!("• {text}"), self.c.text, 16., 12.);
                 }
             }
         }
-        self.link(0., "Full release notes", "info.releases");
+        self.link("Full release notes", "info.releases");
     }
 }
 

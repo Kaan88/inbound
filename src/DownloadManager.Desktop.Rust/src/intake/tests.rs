@@ -79,6 +79,109 @@ fn refused_or_uncertain_cleanup_never_falls_back_to_an_add_or_remove() {
 }
 
 #[test]
+fn provider_removal_needs_specific_consent_and_never_replays() {
+    for (reply, expected) in [
+        (json!({"ok":true,"sourceRemoved":true}), "file removed"),
+        (
+            json!({"ok":true,"existing":true,"sourceRemoved":false}),
+            "file kept",
+        ),
+        (json!({"ok":true}), "Check the original"),
+        (json!({"ok":false}), "Check the original"),
+        (Value::Null, "Unconfirmed"),
+    ] {
+        let mut s = Intake::default();
+        let mut job = completed();
+        job["finalFilePath"] = json!(r"C:\private\one.torrent");
+        let jobs = std::slice::from_ref(&job);
+        let (kind, mut body) = s
+            .open_as_torrent(&job, &json!({"torrentRoute":"provider"}), &hello())
+            .unwrap();
+        assert_eq!(kind, CLASSIFY);
+        assert_eq!(s.resolve_job_input(jobs, &kind, &mut body), Ok(true));
+        assert_eq!(
+            body,
+            json!({"fromJobId":job["id"],"text":job["finalFilePath"],"withFiles":true})
+        );
+        s.reply(
+            "remote.classifyResult",
+            &json!({"ok":true,"kind":"torrentFile","sourceToken":"00aBcD"}),
+        );
+        assert!(s.action("intake.add-remove").is_none());
+        assert!(s.action("intake.add").is_none());
+        assert!(s.review == Some(Review::ProviderRemoval));
+        for id in [
+            "intake.next",
+            "intake.add",
+            "intake.confirm",
+            "intake.remove-copy",
+            "intake.keep",
+        ] {
+            assert!(s.action(id).is_none());
+        }
+        assert!(s.review.is_none() && s.pending.is_none());
+        assert!(s.action("intake.add").is_none());
+        let (kind, mut body) = s.action("intake.add-remove").unwrap();
+        assert_eq!(kind, PROVIDER);
+        assert_eq!(
+            s.resolve_job_input(&[completed()], &kind, &mut body),
+            Err(())
+        );
+        assert_eq!(s.resolve_job_input(jobs, &kind, &mut body), Ok(true));
+        assert_eq!(body["fromJobId"], job["id"]);
+        assert_eq!(body["input"], job["finalFilePath"]);
+        assert_eq!(body["sourceToken"], "00aBcD");
+        assert!(s.action("intake.add-remove").is_none());
+        s.reply("remote.addResult", &reply);
+        assert!(s.notice.contains(expected), "{}", s.notice);
+        assert!(s.groups[0].source_token.is_none());
+        for id in [
+            "intake.next",
+            "intake.add",
+            "intake.add-remove",
+            "intake.read",
+        ] {
+            assert!(s.action(id).is_none());
+        }
+    }
+}
+
+#[test]
+fn reinspection_discards_provider_token_and_legacy_add_is_path_only() {
+    let mut s = Intake::default();
+    let job = completed();
+    s.open_as_torrent(&job, &json!({"torrentRoute":"provider"}), &hello());
+    s.reply(
+        CLASSIFY,
+        &json!({"ok":true,"kind":"torrentFile","sourceToken":"abcd"}),
+    );
+    assert_eq!(s.action("intake.route.0").unwrap().0, INSPECT);
+    assert!(s.groups[0].source_token.is_none());
+    s.reply(INSPECT, &Value::Null);
+    assert_eq!(s.action("intake.route.0").unwrap().0, CLASSIFY);
+    s.reply(
+        CLASSIFY,
+        &json!({"ok":true,"kind":"torrentFile","sourceToken":"abcd"}),
+    );
+    assert_eq!(s.action("intake.read").unwrap().0, CLASSIFY);
+    assert!(s.groups[0].source_token.is_none());
+    s.reply(
+        CLASSIFY,
+        &json!({"ok":true,"kind":"torrentFile","sourceToken":"not hex"}),
+    );
+    assert!(s.action("intake.add").is_none());
+    assert_eq!(s.action("intake.read").unwrap().0, CLASSIFY);
+    s.reply(CLASSIFY, &json!({"ok":true,"kind":"torrentFile"}));
+    let (kind, mut body) = s.action("intake.add").unwrap();
+    assert_eq!(
+        s.resolve_job_input(std::slice::from_ref(&job), &kind, &mut body),
+        Ok(true)
+    );
+    assert_eq!(body["input"], job["finalFilePath"]);
+    assert!(body.get("sourceToken").is_none() && body.get("fromJobId").is_none());
+}
+
+#[test]
 fn provider_success_keeps_the_source_even_for_existing_items() {
     for existing in [true, false] {
         let mut s = Intake::default();
@@ -220,11 +323,24 @@ fn managed_row_is_not_a_local_upload_and_route_changes_need_consent() {
     assert!(s.action("intake.next").is_none());
     let (kind, mut body) = s.action("intake.confirm").unwrap();
     assert_eq!(kind, CLASSIFY);
-    assert_eq!(s.resolve_job_input(&[job], &kind, &mut body), Ok(true));
+    assert_eq!(
+        s.resolve_job_input(std::slice::from_ref(&job), &kind, &mut body),
+        Ok(true)
+    );
     assert_eq!(body["text"], path);
-    s.reply(CLASSIFY, &json!({"ok":true,"kind":"torrentFile"}));
+    assert!(body.get("fromJobId").is_none());
+    s.reply(
+        CLASSIFY,
+        &json!({"ok":true,"kind":"torrentFile","sourceToken":"abcd"}),
+    );
     s.action(&format!("intake.show.{LISTED}"));
     assert!(s.take_show_job().is_none());
+    let (kind, mut body) = s.action("intake.add").unwrap();
+    assert_eq!(s.resolve_job_input(&[job], &kind, &mut body), Ok(true));
+    assert_eq!(body["input"], path);
+    assert!(body.get("fromJobId").is_none() && body.get("sourceToken").is_none());
+    s.reply(PROVIDER, &json!({"ok":true}));
+    assert!(s.notice.contains("file kept"));
     s.action("intake.cancel");
     assert!(s.open("torrent-add", path, &settings(), &server).is_none());
     assert!(s.action("intake.confirm").is_none());

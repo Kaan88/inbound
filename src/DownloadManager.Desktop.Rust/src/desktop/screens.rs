@@ -349,7 +349,7 @@ impl Desktop {
             None
         };
         let slow = kind.starts_with("remote.")
-            || kind.starts_with("sites.")
+            || (kind.starts_with("sites.") && kind != "sites.device.close")
             || matches!(
                 kind.as_str(),
                 "host.pickFolder" | "torrent.inspect" | "job.refreshUrl"
@@ -378,6 +378,9 @@ impl Desktop {
         if self.online
             && let Some(id) = self.send(wire, body, slow || file)
         {
+            if page == Sites && kind == "sites.device.read" {
+                self.screens.sites.track_read(&id);
+            }
             if file {
                 self.pending.insert(id.clone(), (kind.clone(), None));
             }
@@ -408,6 +411,11 @@ impl Desktop {
         }
         let body = &msg["payload"];
         let mut kind = msg["type"].as_str().unwrap_or("error");
+        // Cancellation retires the slow read and closes on the other lane.
+        // Its late chunk must never consume the close or another transfer.
+        if page == Sites && command == "sites.device.read" && !self.screens.sites.current_read(id) {
+            return true;
+        }
         if page == Sites && command == "sites.here" {
             self.screens.sites.here_reply(kind, body);
             let req = self.screens.next(page);

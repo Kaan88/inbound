@@ -30,6 +30,8 @@ From `src/DownloadManager.Desktop.Rust`, use the release tests for Phase 0:
 ```powershell
 cargo test --locked --release --test render offscreen_redraw_500 -- --ignored --nocapture
 cargo test --locked --release --test window -- --ignored --foreground --frost
+cargo test --locked --test interactive -- --native-input
+cargo test --locked --lib shell_folder_copy_and_cancel -- --ignored
 cargo test --locked --release --test interactive -- --manual
 ```
 
@@ -37,11 +39,15 @@ cargo test --locked --release --test interactive -- --manual
    32 seconds. Record scale, frosted draws, idle wakes, active presents,
    median/worst cycles and any tearing. A flat run does not verify Mica.
    `Event::Wake` is an application callback, not an OS wake counter.
-2. **Input:** the manual test skips desktop startup and IPC. Ctrl+N opens
+2. **Input:** `--native-input` posts key and character messages to the isolated
+   fixture HWND and checks the editor after ABC and Backspace. This does not
+   verify physical key translation or IME. The manual test skips desktop startup and IPC. Ctrl+N opens
    Smart Add. In the links box and a single-line field, compose CJK text
    and a dead-key accent at 100% and 150%. Verify candidate placement at
    the caret, commit once, cancel, and check repaint across monitors.
-3. **Drag:** dismiss Add. Drag `Inbound-drag-test.txt` to an empty
+3. **Drag:** the Shell test exercises the production file data object against a
+   disposable Windows folder drop target (cancel, copy and byte checks).
+   For the full mouse interaction, dismiss Add. Drag `Inbound-drag-test.txt` to an empty
    Explorer folder. The copy should contain `Inbound Explorer drag test`.
    Start another drag and cancel with Esc. Verify hover, click, scrolling
    and Ctrl+K still respond. Closing the window checks that the test

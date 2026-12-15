@@ -20,6 +20,30 @@ stuck remote preview: immutable raw state now preserves request identity
 and the test reads the returned text. Extension worker: 406 tests passed,
 typecheck and Chrome/Firefox builds passed; store links not opened live.
 
+### Alternative B Windows checks and Remote files, 2026-12-15
+
+Rust `cargo test --locked --lib --tests`: 404 unit, 1 pipe, 3 contract
+and 47 render tests passed. `cargo fmt --check` passed. Added guarded
+managed-device send/receive, single-file drop review, local free space,
+local Recycle and separate permanent deletion, and provider cleanup consent.
+The Shell recycle sink has isolated rejection tests; no live recycle was
+attempted. Its path-based callback cannot eliminate every replacement race.
+After `be577147` the device opener rechecks the listing after acquiring
+rclone. Both `AFileGoesToAndFromTheDevice` integration cases passed with
+a changed-size replacement refused. Equal metadata is not a content hash.
+
+`compare.py --all`: 92/92 synthetic comparisons, >30 median 3.710%,
+worst 5.522% (`main-columns`). Managed Options includes four component
+captures with separate synthetic local status. See [commands](tools/DesktopParity/README.md).
+`--native-input` passed on the isolated 96-DPI window using posted key and
+character messages. The opt-in Shell folder test passed (cancel, copy, both
+files byte-checked). Neither exercises physical typing or mouse dragging.
+The foreground Mica probe **failed**: DWM backdrop 2, no focus and zero
+frosted frames. Across three five-second idle/active pairs with 500 jobs,
+idle had zero application wakes/draws, active 10 presents each, UI CPU/update
+14.062/15.625 ms median/worst in the final *unfocused* run. Focused 150%,
+tearing, IME and Explorer mouse acceptance still need interactive checks.
+
 ### Managed device and provider safeguards, 2026-12-15
 
 `sites.device.readOpen` can check a reviewed listing, unique filename, size,

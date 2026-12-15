@@ -42,15 +42,12 @@ impl Canvas<'_, '_> {
             || id.starts_with("confirm-");
         let (fill, ink) = if !enabled {
             (self.win, self.muted)
+        } else if active && danger {
+            ([196, 43, 28], [255; 3])
+        } else if active && self.dark {
+            ([74, 163, 240], [11, 26, 36])
         } else if active {
-            (
-                if danger {
-                    [181, 34, 47]
-                } else {
-                    [30, 108, 194]
-                },
-                [255; 3],
-            )
+            ([31, 111, 197], [255; 3])
         } else {
             (self.card, if danger { self.err } else { self.ink })
         };
@@ -62,11 +59,12 @@ impl Canvas<'_, '_> {
         );
         let clip = self.p.clip(r.inset(1.));
         let size = match id {
-            "reload" => 12.,
             "close" => 13.,
+            _ if r.h == 26. => 12.,
             _ => 11.5,
         };
-        self.p.text_center(Ui, size, r, s, ink);
+        self.p
+            .text_center(if active { Semibold } else { Ui }, size, r, s, ink);
         self.p.restore(clip);
         if enabled {
             (self.hit)(r, &format!("provider.{id}"))
@@ -79,14 +77,21 @@ impl Canvas<'_, '_> {
         self.p.restore(clip);
     }
     fn editor(&mut self, r: Rect, e: &mut Editor, id: &str, hint: &str, focus: bool) -> Rect {
+        let catalog = matches!(id, "provider.query" | "provider.destination");
         self.p.frame(
             r,
-            4.,
-            self.page,
+            if catalog { 6. } else { 4. },
+            if catalog && self.dark {
+                [29; 3]
+            } else {
+                self.page
+            },
             if focus { self.accent } else { self.line },
         );
         let (pad, size) = if id == "provider.search" {
             (11., 13.)
+        } else if catalog {
+            (11., 12.)
         } else {
             (7., 12.)
         };
@@ -187,8 +192,18 @@ fn limits(host: &Value) -> String {
     }
     parts.join(" · ")
 }
-fn day(s: &str) -> &str {
-    s.get(..10).unwrap_or(s)
+fn added(s: &str) -> String {
+    let months = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let month = s
+        .get(5..7)
+        .and_then(|v| v.parse::<usize>().ok())
+        .and_then(|m| months.get(m.checked_sub(1)?));
+    match (month, s.get(8..10), s.get(..4)) {
+        (Some(month), Some(day), Some(year)) => format!("{month} {day} {year}"),
+        _ => s.to_owned(),
+    }
 }
 
 impl Provider {
@@ -751,6 +766,10 @@ impl Provider {
         )
     }
     fn draw_page(&mut self, c: &mut Canvas<'_, '_>, b: Rect) {
+        if c.dark {
+            c.line = [56; 3];
+            c.card = [41; 3];
+        }
         c.p.fill(b, c.win);
         let x = b.x + 14.;
         let y = b.y + 10.;
@@ -758,9 +777,9 @@ impl Provider {
         let w = right - x;
         let free = self.pending.is_empty() && !self.unsupported;
         let narrow = w < 690.;
-        let controls_y = y + if narrow { 46. } else { 6. };
-        let tabs_y = controls_y + 37.;
-        c.title(rect(x, y, w, 22.), "☁  My TorBox", 16.);
+        let controls_y = y + if narrow { 46. } else { 8. };
+        let tabs_y = controls_y + 35.;
+        c.title(rect(x, y + 2., w, 22.), "☁ My TorBox", 16.);
         let plan = text(&self.account, "plan");
         let total: usize = self.pages.iter().map(|p| p.rows.len()).sum();
         let summary = if plan.is_empty() {
@@ -775,7 +794,7 @@ impl Provider {
         );
         let query_w = 200f32.min(w - 307.);
         let caret = c.editor(
-            rect(right - 298. - query_w, controls_y, query_w, 27.),
+            rect(right - 300. - query_w, controls_y, query_w, 26.),
             &mut self.fields[QUERY],
             "provider.query",
             "Filter My TorBox…",
@@ -785,14 +804,14 @@ impl Provider {
             self.caret = Some(caret)
         }
         c.button(
-            rect(right - 288., controls_y, 76., 27.),
+            rect(right - 290., controls_y, 75., 26.),
             "refresh",
             "↻ Refresh",
             free,
             false,
         );
         c.button(
-            rect(right - 204., controls_y, 80., 27.),
+            rect(right - 205., controls_y, 79., 26.),
             "check",
             "Check now",
             free && self.jobs.iter().any(checkable),
@@ -804,7 +823,7 @@ impl Provider {
             format!("Hosters ({}/{})", self.up(), self.hosts.len())
         };
         c.button(
-            rect(right - 116., controls_y, 116., 27.),
+            rect(right - 116., controls_y, 116., 26.),
             "hosters",
             &host_label,
             free,
@@ -822,31 +841,48 @@ impl Provider {
             } else {
                 tab.to_string()
             };
-            let width = [102., 144., 92.][i] * (w - 201.).clamp(180., 338.) / 338.;
+            let face = if i == self.tab { Semibold } else { Ui };
+            let width =
+                c.p.measure(face, 12., &label)
+                    .ceil()
+                    .min((w - 215.).max(90.) * [0.29, 0.46, 0.25][i]);
             let r = rect(left, tabs_y, width, 30.);
             c.p.text_center(
-                Semibold,
+                face,
                 12.,
                 r,
                 &label,
-                if i == self.tab { c.accent } else { c.muted },
+                if i == self.tab { c.ink } else { c.muted },
             );
             if i == self.tab {
-                c.p.fill(rect(left + 6., tabs_y + 29., width - 12., 2.), c.accent)
+                c.p.fill(rect(left, tabs_y + 30., width, 1.), c.accent)
             }
             if free {
                 (c.hit)(r, &format!("provider.tab:{i}"))
             }
-            left += width;
+            left += width + 14.;
         }
+        let mut left = right - 181.;
         for (i, label) in ["All", "Cached", "On list"].iter().enumerate() {
-            c.button(
-                rect(right - 195. + i as f32 * 67., tabs_y + 1., 61., 24.),
-                &format!("filter:{i}"),
+            let r = rect(left, tabs_y + 2., [38., 63., 56.][i], 25.);
+            let on = self.filter == i;
+            c.p.frame(
+                r,
+                12.5,
+                if on { c.sel } else { c.win },
+                if on { c.accent } else { c.line },
+            );
+            c.p.text_center(
+                if on { Semibold } else { Ui },
+                12.,
+                r,
                 label,
-                free,
-                self.filter == i,
-            )
+                if on { c.ink } else { c.muted },
+            );
+            if free {
+                (c.hit)(r, &format!("provider.filter:{i}"));
+            }
+            left = r.right() + 12.;
         }
         c.p.fill(rect(b.x, tabs_y + 31., b.w, 1.), c.line);
         let y = tabs_y + 42.;
@@ -870,14 +906,18 @@ impl Provider {
     }
     fn table(&mut self, c: &mut Canvas<'_, '_>, r: Rect, free: bool) {
         c.p.frame(r, 8., c.page, c.line);
+        let clip = c.p.clip(rect(r.x, r.y, r.w, 29.));
+        c.p.frame(r, 8., c.win, c.line);
+        c.p.restore(clip);
         let widths = self.table.widths(r.w);
         self.header = Some(rect(r.x, r.y, r.w, 29.));
-        let mut x = r.x + 2.;
+        let mut x = r.x + 1.;
         for (i, name) in HEADINGS.iter().enumerate() {
             if widths[i] == 0. {
                 continue;
             }
-            let header = rect(x, r.y + 1., widths[i], 28.);
+            let width = widths[i] + if i == 0 && widths[6] > 0. { 9. } else { 0. };
+            let header = rect(x, r.y + 1., width.min(r.right() - x - 1.), 28.);
             let arrow = match self.table.sort {
                 Some((k, d)) if k == i => {
                     if d {
@@ -891,22 +931,43 @@ impl Provider {
             let tool = if i == 0 { 26. } else { 0. };
             if i == 0 {
                 c.button(
-                    rect(x + 2., r.y + 4., 22., 21.),
+                    rect(header.right() - 28., r.y + 4., 22., 21.),
                     "columns",
                     "☷",
                     free,
                     false,
                 );
             }
-            let sort = rect(x + tool, header.y, header.w - tool - 4., header.h);
-            c.title(sort.inset(4.), &format!("{name}{arrow}"), 11.);
-            c.p.fill(rect(header.right() - 1., r.y + 6., 1., 17.), c.line);
+            let sort = rect(x, header.y, header.w - tool - 4., header.h);
+            let label = format!("{name}{arrow}");
+            let clip = c.p.clip(sort);
+            if matches!(i, 3 | 4) {
+                c.p.text_right(
+                    Semibold,
+                    12.,
+                    header.right() - 8.,
+                    header.cy(),
+                    &label,
+                    c.muted,
+                );
+            } else {
+                c.p.text(
+                    Semibold,
+                    12.,
+                    x + 8.,
+                    header.cy(),
+                    &label,
+                    c.muted,
+                    sort.w - 8.,
+                );
+            }
+            c.p.restore(clip);
             if free {
                 self.grips
                     .push((rect(header.right() - 4., header.y, 8., header.h), i));
                 (c.hit)(sort, &format!("provider.sort:{i}"))
             }
-            x += widths[i];
+            x = header.right();
         }
         c.p.fill(rect(r.x + 1., r.y + 29., r.w - 2., 1.), c.line);
         let rows = self.visible_rows();
@@ -919,7 +980,7 @@ impl Provider {
         let step = if widths[2] == 0. && self.table.visible(2) {
             46.
         } else {
-            29.
+            31.
         };
         let page = &mut self.pages[self.tab];
         if std::mem::take(&mut page.reveal)
@@ -937,6 +998,15 @@ impl Provider {
             rows.len() as f32 * step,
         );
         let page = &self.pages[self.tab];
+        let today = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()
+            .map(|t| (t.as_secs() / 86400) as i64);
+        let scroll_pad = if rows.len() as f32 * step > view.h {
+            5.
+        } else {
+            0.
+        };
         let clip = c.p.clip(view);
         if rows.is_empty() {
             let empty = if !page.rows.is_empty() {
@@ -966,19 +1036,20 @@ impl Provider {
                 c.err
             } else if progress.as_ref().is_some_and(|p| p.completed) {
                 c.ok
-            } else if job.is_some_and(on_list) {
+            } else if job.is_some_and(on_list) && state != "Cached on TorBox" {
                 c.accent
             } else if item["stage"] == "ready" {
                 c.muted
             } else {
                 c.warn
             };
-            let area = rect(view.x, y, view.w - 5., step);
+            let area = rect(view.x, y, view.w - scroll_pad, step);
             if page.selected == Some(i) {
                 c.p.fill(area, c.sel)
             }
-            let mut x = area.x + 5.;
-            let line = if step > 29. { 23. } else { step };
+            c.p.fill_a(rect(area.x, area.bottom() - 1., area.w, 1.), [128; 3], 0.07);
+            let mut x = area.x + 8.;
+            let line = if step > 31. { 23. } else { step };
             let label = progress.as_ref().map_or("On list", |p| p.tag.as_str());
             let tag = if !job.is_some_and(on_list) {
                 0.
@@ -989,22 +1060,26 @@ impl Provider {
             };
             c.label(rect(x, y, widths[0] - 10. - tag, line), row.name(), c.ink);
             if tag > 0. {
+                let name_width =
+                    c.p.measure(Ui, 12., row.name())
+                        .min((widths[0] - tag - 10.).max(0.));
                 c.chip(
-                    rect(
-                        x + widths[0] - tag - 6.,
-                        y + (line - 17.) / 2.,
-                        tag - 4.,
-                        17.,
-                    ),
+                    rect(x + name_width + 4., y + (line - 17.) / 2., tag - 4., 17.),
                     label,
-                    tone,
+                    if progress.is_some() { tone } else { c.accent },
                 )
             }
-            if step > 29. {
+            if step > 31. {
                 c.label(rect(x, y + 21., area.w - 8., 21.), state, tone)
             }
-            x += widths[0];
+            x += widths[0] + if widths[6] > 0. { 9. } else { 0. };
             let size = bytes(&item["size"]);
+            let created = added(text(item, "createdAt"));
+            let expiry = text(item, "expiresAt");
+            let expires = match (crate::list::timestamp(expiry), today) {
+                (Some(t), Some(day)) => format!("{} d", (t / 86400.).floor() as i64 - day),
+                _ => expiry.to_owned(),
+            };
             let files = item["fileCount"]
                 .as_u64()
                 .map(|n| n.to_string())
@@ -1014,19 +1089,32 @@ impl Provider {
                 state,
                 &size,
                 &files,
-                day(text(item, "createdAt")),
-                day(text(item, "expiresAt")),
+                &created,
+                &expires,
             ]
             .iter()
             .enumerate()
             {
                 let width = widths[k + 1];
                 if width > 0. {
-                    c.label(
-                        rect(x, y, width - 6., step),
-                        value,
-                        if k == 1 { tone } else { c.muted },
-                    );
+                    if matches!(k, 2 | 3) {
+                        let clip = c.p.clip(rect(x - 6., y, width, step));
+                        c.p.text_right(
+                            Ui,
+                            12.,
+                            x + width - 16.,
+                            y + step / 2.,
+                            value,
+                            if k == 2 { c.ink } else { c.muted },
+                        );
+                        c.p.restore(clip);
+                    } else {
+                        c.label(
+                            rect(x, y, width - 10., step),
+                            value,
+                            if k == 1 { tone } else { c.muted },
+                        );
+                    }
                     x += width
                 }
             }
@@ -1053,9 +1141,10 @@ impl Provider {
         }
         c.p.restore(clip);
         if page.more {
-            let width = (r.w - 8.).min(168.);
+            c.p.fill(rect(r.x + 1., r.bottom() - 42., r.w - 2., 1.), c.line);
+            let width = (r.w - 8.).min(134.);
             c.button(
-                rect(r.x + (r.w - width) / 2., r.bottom() - 34., width, 27.),
+                rect(r.x + (r.w - width) / 2., r.bottom() - 34., width, 26.),
                 "more",
                 &format!("Load more ({} shown)", rows.len()),
                 free,
@@ -1076,39 +1165,65 @@ impl Provider {
         let can = free && !failed(&row.item);
         let chosen = row.tree.chosen().len();
         let selectable = free && row.tree.selectable > 0;
-        c.title(rect(r.x, r.y, r.w - 135., 24.), row.name(), 13.);
-        c.chip(
-            rect(r.right() - 130., r.y + 2., 130., 20.),
-            state,
-            if failed(&row.item) || progress.as_ref().is_some_and(|p| p.failed) {
-                c.err
-            } else if progress.as_ref().is_some_and(|p| p.completed) {
-                c.ok
-            } else {
-                c.accent
-            },
-        );
+        let badge_w = (c.p.measure(Ui, 11., state).ceil() + 18.).min(r.w * 0.5);
+        let badge = rect(r.right() - badge_w, r.y, badge_w, 21.);
+        c.title(rect(r.x, r.y, r.w - badge_w - 8., 21.), row.name(), 13.);
+        if state == "Cached on TorBox" {
+            c.p.rbox(
+                badge,
+                10.5,
+                if c.dark {
+                    [74, 163, 240]
+                } else {
+                    [31, 111, 197]
+                },
+            );
+            c.p.text_center(
+                Ui,
+                11.,
+                badge,
+                state,
+                if c.dark { [11, 26, 36] } else { [255; 3] },
+            );
+        } else {
+            c.chip(
+                badge,
+                state,
+                if failed(&row.item) || progress.as_ref().is_some_and(|p| p.failed) {
+                    c.err
+                } else if progress.as_ref().is_some_and(|p| p.completed) {
+                    c.ok
+                } else {
+                    c.accent
+                },
+            );
+        }
         c.button(
-            rect(r.x, r.y + 31., 70., 26.),
+            rect(r.x, r.y + 30., 69., 26.),
             "all",
             "Select all",
             selectable,
             false,
         );
         c.button(
-            rect(r.x + 76., r.y + 31., 81., 26.),
+            rect(r.x + 77., r.y + 30., 83., 26.),
             "none",
             "Select none",
             selectable,
             false,
         );
+        let selection = format!(
+            "{chosen}/{} files · {}",
+            row.tree.selectable,
+            selected_bytes(&row.tree)
+        );
+        let summary = match (row.item["fileCount"].as_u64(), row.item["size"].as_u64()) {
+            (Some(count), Some(_)) => format!("{count} files · {}", bytes(&row.item["size"])),
+            _ => selection.clone(),
+        };
         c.label(
-            rect(r.x + 165., r.y + 31., r.w - 165., 26.),
-            &format!(
-                "{chosen}/{} files · {}",
-                row.tree.nodes.iter().filter(|n| !n.folder).count(),
-                selected_bytes(&row.tree)
-            ),
+            rect(r.x + 168., r.y + 30., r.w - 168., 26.),
+            &summary,
             c.muted,
         );
         let problem = if failed(&row.item) {
@@ -1127,9 +1242,9 @@ impl Provider {
             );
             89.
         } else {
-            66.
+            65.
         };
-        let footer = r.bottom() - 98.;
+        let footer = r.bottom() - 120.;
         let tree = rect(r.x, r.y + top, r.w, footer - r.y - top - 9.);
         c.p.frame(tree, 8., c.page, c.line);
         if row.tree.nodes.is_empty() {
@@ -1143,7 +1258,7 @@ impl Provider {
             c.label(tree.inset(10.), message, c.muted)
         }
         let locked = self.locked().is_some();
-        let field = rect(r.x, footer, r.w - 118., 28.);
+        let field = rect(r.x, footer, r.w - 118., 26.);
         if locked {
             c.p.frame(field, 4., c.page, c.line);
             c.label(field.inset(5.), self.destination(), c.muted)
@@ -1160,7 +1275,7 @@ impl Provider {
             }
         }
         c.button(
-            rect(field.right() + 6., footer, 76., 28.),
+            rect(field.right() + 8., footer, 72., 26.),
             "browse",
             "Browse…",
             free && !locked && !self.server,
@@ -1168,9 +1283,9 @@ impl Provider {
         );
         let cycle = !locked && !self.folders.is_empty();
         c.button(
-            rect(r.right() - 30., footer, 30., 28.),
+            rect(r.right() - 30., footer, 30., 26.),
             if cycle { "folder" } else { "space" },
-            if cycle { "▾" } else { "↻" },
+            if cycle { "★" } else { "↻" },
             free,
             false,
         );
@@ -1200,38 +1315,36 @@ impl Provider {
         if free && !self.destination().is_empty() {
             (c.hit)(hint_area, "provider.space")
         }
-        let y = r.bottom() - 31.;
-        let k = (r.w - 12.) / 348.;
+        let y = r.bottom() - 60.;
+        if summary != selection {
+            c.label(rect(r.x, y + 34., r.w - 150., 26.), &selection, c.muted);
+        }
         c.button(
-            rect(r.x, y, 125. * k, 30.),
+            rect(r.x, y, 138., 26.),
             "selected",
-            if k < 0.9 {
-                "Selected"
-            } else {
-                "↓ Download selected"
-            },
+            "↓ Download selected",
             can && chosen > 0,
             true,
         );
         c.button(
-            rect(r.x + 125. * k + 6., y, 86. * k, 30.),
+            rect(r.x + 146., y, 89., 26.),
             "download",
-            if k < 0.9 { "All files" } else { "Download all" },
+            "Download all",
             can,
             false,
         );
         c.button(
-            rect(r.right() - 137. * k, y, 137. * k, 30.),
+            rect(r.right() - 142., y + 34., 142., 26.),
             "delete",
             "Delete from TorBox…",
             free,
-            false,
+            true,
         );
-        self.tree_rect = Some(tree.inset(5.));
+        self.tree_rect = Some(tree.inset(9.));
         if let Some(i) = self.current().selected {
             draw_tree(
                 c,
-                tree.inset(5.),
+                tree.inset(9.),
                 &mut self.pages[self.tab].rows[i].tree,
                 free,
             )
@@ -1248,6 +1361,11 @@ fn selected_bytes(tree: &Tree) -> String {
 }
 fn draw_tree(c: &mut Canvas<'_, '_>, r: Rect, tree: &mut Tree, free: bool) {
     let visible = tree.visible();
+    let indent = if tree.nodes.iter().any(|n| n.folder) {
+        17.
+    } else {
+        7.
+    };
     c.scroll_bar(r, &mut tree.scroll, visible.len() as f32 * 25.);
     let clip = c.p.clip(r);
     for (line, i) in visible
@@ -1270,32 +1388,50 @@ fn draw_tree(c: &mut Canvas<'_, '_>, r: Rect, tree: &mut Tree, free: bool) {
             }
         }
         let (chosen, total) = tree.counts(i);
-        let mark = if chosen == 0 {
-            "☐"
-        } else if chosen == total {
-            "☑"
+        let mark = rect(x + indent, y + 6., 13., 13.);
+        if chosen == 0 {
+            c.p.frame(
+                mark,
+                2.,
+                if total > 0 { [255; 3] } else { c.card },
+                [145; 3],
+            );
         } else {
-            "⊟"
-        };
-        c.title(rect(x + 17., y, 19., 25.), mark, 14.);
+            c.p.rbox(mark, 2., [0, 117, 255]);
+            c.p.text_center(
+                Semibold,
+                12.,
+                mark,
+                if chosen == total { "✓" } else { "−" },
+                [255; 3],
+            );
+        }
         let label = if n.note.is_empty() {
             n.name.clone()
         } else {
             format!("{} · {}", n.note, n.name)
         };
-        c.label(
-            rect(x + 37., y, r.right() - x - 108., 25.),
+        let start = x + indent + 23.;
+        c.p.text(
+            Ui,
+            13.,
+            start,
+            y + 12.5,
             &label,
             if total > 0 { c.ink } else { c.muted },
+            (r.right() - start - 71.).max(0.),
         );
-        c.label(
-            rect(r.right() - 66., y, 61., 25.),
+        c.p.text_right(
+            Ui,
+            12.,
+            r.right() - 3.,
+            y + 12.5,
             &bytes(&Value::from(n.size)),
             c.muted,
         );
         if free && total > 0 {
             (c.hit)(
-                rect(x + 16., top, r.right() - x - 16., h),
+                rect(mark.x - 1., top, r.right() - mark.x + 1., h),
                 &format!("provider.tick:{i}"),
             )
         }

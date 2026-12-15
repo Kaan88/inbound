@@ -9,10 +9,16 @@ use mdshared_ui::{
 use serde_json::json;
 use std::{fs, path::PathBuf};
 
-struct Probe(Desktop);
+use std::time::{Duration, Instant};
+struct Probe(Desktop, bool);
 impl App for Probe {
     type Message = Update;
     fn start(&mut self, cx: &mut Cx<'_, Update>) {
+        if self.1 {
+            cx.window().focus_window();
+            self.0.command("add");
+            cx.timer_at("probe-input", Instant::now() + Duration::from_millis(400));
+        }
         eprintln!(
             "Isolated test window, scale {}. Ctrl+N opens Smart Add.",
             cx.scale()
@@ -23,6 +29,11 @@ impl App for Probe {
             Event::Scale(s) => eprintln!("Scale changed to {s}"),
             Event::Preedit(Some(_)) => eprintln!("Composition in progress at scale {}", cx.scale()),
             Event::Text(_) => eprintln!("Text event at scale {}", cx.scale()),
+            Event::Key(k) if self.1 => eprintln!(
+                "Key event, text={}, focused={}",
+                k.text.is_some(),
+                cx.focused()
+            ),
             _ => {}
         }
         self.0.event(cx, e);
@@ -31,6 +42,57 @@ impl App for Probe {
         App::draw(&mut self.0, cx, p, r);
     }
     fn timer_fired(&mut self, cx: &mut Cx<'_, Update>, name: &str) {
+        if name == "probe-input" && self.1 {
+            use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+            let RawWindowHandle::Win32(window) = cx.window().window_handle().unwrap().as_raw()
+            else {
+                unreachable!()
+            };
+            #[link(name = "user32")]
+            unsafe extern "system" {
+                fn PostMessageW(hwnd: isize, message: u32, key: usize, data: isize) -> i32;
+            }
+            // Only this fixture HWND. No global input, clipboard, user profile or real Host.
+            for (key, scan) in [(0x41, 0x1e), (0x42, 0x30), (0x43, 0x2e), (8, 14)] {
+                for (message, flags) in [(0x100, 0), (0x102, 0), (0x101, 0xc0000000u32)] {
+                    let value = if message == 0x102 && key != 8 {
+                        key + 32
+                    } else {
+                        key
+                    };
+                    assert_ne!(
+                        unsafe {
+                            PostMessageW(
+                                window.hwnd.get(),
+                                message,
+                                value,
+                                (flags | (scan << 16) | 1) as isize,
+                            )
+                        },
+                        0
+                    );
+                }
+            }
+            cx.timer_at("probe-check", Instant::now() + Duration::from_millis(600));
+            return;
+        }
+        if name == "probe-check" && self.1 {
+            if !(self.0.add_text_matches("ab") || self.0.add_text_matches("AB")) {
+                eprintln!(
+                    "Smart Add did not receive ABC followed by Backspace. focused={}",
+                    cx.focused()
+                );
+                cx.exit();
+                return;
+            }
+            VERIFIED.store(true, std::sync::atomic::Ordering::Release);
+            eprintln!(
+                "Smart Add: native key messages, text insertion and Backspace verified at scale {}",
+                cx.scale()
+            );
+            cx.exit();
+            return;
+        }
         self.0.timer_fired(cx, name)
     }
     fn accessibility(&mut self, cx: &mut Cx<'_, Update>, tree: &mut Tree) -> NodeId {
@@ -38,6 +100,7 @@ impl App for Probe {
     }
 }
 
+static VERIFIED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 struct Fixture(PathBuf);
 impl Drop for Fixture {
     fn drop(&mut self) {
@@ -47,7 +110,8 @@ impl Drop for Fixture {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    if !std::env::args_os().any(|a| a == "--manual") {
+    let automatic = std::env::args_os().any(|a| a == "--native-input");
+    if !automatic && !std::env::args_os().any(|a| a == "--manual") {
         println!("interactive ... ignored (requires --manual)");
         return Ok(());
     }
@@ -72,8 +136,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .size(1050., 700.)
             .min_size(700., 560.)
             .dark(true),
-        Probe(ui),
+        Probe(ui, automatic),
     )?;
     assert_eq!(fs::read(path)?, contents);
+    assert!(!automatic || VERIFIED.load(std::sync::atomic::Ordering::Acquire));
     Ok(())
 }

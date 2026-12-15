@@ -16,10 +16,14 @@ use std::{
 };
 mod activity;
 mod compare;
+mod device;
+mod device_read;
+mod device_write;
 mod drops;
 mod form;
 mod local_navigation;
 mod mutation;
+mod recycle;
 mod second;
 mod setup;
 mod sync;
@@ -216,6 +220,7 @@ fn size(n: i64) -> String {
 
 #[derive(Default)]
 struct Pane {
+    space: Option<(u64, u64)>,
     path: String,
     items: Vec<Value>,
     picked: BTreeSet<usize>,
@@ -317,6 +322,8 @@ struct Editor {
 }
 #[derive(Default)]
 pub struct Sites {
+    device: Option<device::Transfer>,
+    recycle: recycle::Recycle,
     activity: activity::Activity,
     drops: drops::Drops,
     nav: view::navigation::Navigation,
@@ -369,11 +376,20 @@ impl Sites {
     pub fn visible(&self) -> bool {
         self.visible
     }
+    pub(crate) fn prefill_local(&mut self, listing: &Value) {
+        assert!(self.local_allowed());
+        self.host_folder(listing);
+    }
+    pub(crate) fn prefill_form(&mut self, key: &str, value: &str) {
+        assert!(self.dialog == Dialog::Form);
+        self.set_field(key, value);
+    }
     pub fn local_pending(&self) -> bool {
         self.local_rx.is_some()
             || self.local_follow_pending()
             || self.preview_pending()
             || self.drop_pending()
+            || self.recycle_pending()
     }
     pub fn modal(&self) -> bool {
         self.dialog != Dialog::None
@@ -393,6 +409,8 @@ impl Sites {
         has(&self.hello, "sites") && self.status["enabled"] != false
     }
     fn reset_dialog(&mut self) {
+        self.device = None;
+        self.cancel_recycle_review();
         self.oauth = Default::default();
         self.setup = setup::Setup::default();
         self.preview = None;
@@ -452,7 +470,8 @@ impl Sites {
                 Some((text(&b["site"], "host").to_owned(), num(&b["site"], "port")));
         }
         let safe = match k.as_str() {
-            "sites.save" | "sites.testDraft" | "sites.openOnce" | "sites.signIn" => Value::Null,
+            "sites.save" | "sites.testDraft" | "sites.openOnce" | "sites.signIn"
+            | "sites.device.write" => Value::Null,
             _ => b.clone(),
         };
         self.pending = Some((k.clone(), safe));
@@ -629,6 +648,10 @@ impl Sites {
         let Some((k, req)) = self.pending.take() else {
             return;
         };
+        if k.starts_with("sites.device.") {
+            self.device_reply(kind, body);
+            return;
+        }
         if k == "obsolete"
             || !self.enabled()
                 && !matches!(
@@ -749,6 +772,7 @@ impl Sites {
                     self.notice = "The listing changed. Refresh to continue.".into();
                     return;
                 }
+                self.site["deviceCreateLimitBytes"] = body["deviceCreateLimitBytes"].clone();
                 self.navigation_loaded(body);
                 if offset == 0 {
                     self.follow_local();
@@ -874,7 +898,7 @@ impl Sites {
         if !self.visible || !has(&self.hello, "sites") {
             return None;
         }
-        if self.activity_action(id) {
+        if self.device_action(id) || self.recycle_action(id) || self.activity_action(id) {
             return self.next_command();
         }
         if id == "cancel" && self.dialog == Dialog::SignIn {
@@ -900,6 +924,8 @@ impl Sites {
                     self.visible = false
                 } else {
                     self.cancel_local_follow();
+                    self.cancel_recycle_review();
+                    self.local.picked.clear();
                     self.local_rx = None;
                     self.site = Value::Null
                 }

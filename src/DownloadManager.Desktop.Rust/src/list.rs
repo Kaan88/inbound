@@ -1446,7 +1446,6 @@ pub fn draw(
         let grip = edge.max(view.x);
         let end = r.right().min(view.right());
         if end > grip {
-            p.fill(Rect::new(edge + 3., r.y + 5., 1., HEADER - 10.), line);
             hit(
                 Rect::new(grip, r.y, end - grip, header.h),
                 &format!("list:resize:{}", col.key),

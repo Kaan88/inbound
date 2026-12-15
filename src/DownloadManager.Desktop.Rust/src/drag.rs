@@ -93,6 +93,14 @@ unsafe extern "system" fn dispatch(
     unsafe { DefSubclassProc(hwnd, msg, w, l) }
 }
 
+fn shell_data(path: &str) -> Result<IDataObject> {
+    // SAFETY: both callers hold an initialized apartment for the data lifetime.
+    unsafe {
+        let item: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(path), None)?;
+        item.BindToHandler(None, &BHID_DataObject)
+    }
+}
+
 fn perform(hwnd: HWND, path: &str) -> Result<()> {
     if !std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file()) {
         return Ok(());
@@ -108,13 +116,65 @@ fn perform(hwnd: HWND, path: &str) -> Result<()> {
             }
         }
         let _apartment = Apartment;
-        let item: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(path), None)?;
-        let data: IDataObject = item.BindToHandler(None, &BHID_DataObject)?;
+        let data = shell_data(path)?;
         if GetAsyncKeyState(VK_LBUTTON.0 as i32) < 0 {
             SHDoDragDrop(Some(hwnd), &data, None, DROPEFFECT_COPY | DROPEFFECT_LINK)?;
         }
         Ok(())
     }
+}
+
+#[test]
+#[ignore = "invokes the Windows Shell drop target on a disposable directory"]
+fn shell_folder_copy_and_cancel() -> Result<()> {
+    use std::fs;
+    use windows::Win32::{
+        Foundation::POINTL,
+        System::{
+            Ole::IDropTarget,
+            SystemServices::{MK_CONTROL, MK_LBUTTON},
+        },
+        UI::Shell::BHID_SFUIObject,
+    };
+    let root = std::env::temp_dir().join(format!("inbound-ole-{}", uuid::Uuid::new_v4()));
+    fs::create_dir(&root).unwrap();
+    let folder = root.join("target");
+    fs::create_dir(&folder).unwrap();
+    let source = root.join("Inbound-drag-test.txt");
+    let copy = folder.join("Inbound-drag-test.txt");
+    let bytes = b"Inbound Explorer drag test\r\n";
+    fs::write(&source, bytes).unwrap();
+    // SAFETY: all COM values are scoped to this STA. No global mouse or clipboard input.
+    unsafe {
+        OleInitialize(None)?;
+        struct Apartment;
+        impl Drop for Apartment {
+            fn drop(&mut self) {
+                unsafe { OleUninitialize() }
+            }
+        }
+        let _apartment = Apartment;
+        let data = shell_data(source.to_str().unwrap())?;
+        let item: IShellItem =
+            SHCreateItemFromParsingName(&HSTRING::from(folder.as_os_str()), None)?;
+        let target: IDropTarget = item.BindToHandler(None, &BHID_SFUIObject)?;
+        let point = POINTL::default();
+        let mut effect = DROPEFFECT_COPY;
+        target.DragEnter(&data, MK_CONTROL | MK_LBUTTON, point, &mut effect)?;
+        target.DragLeave()?;
+        assert!(!copy.exists());
+        effect = DROPEFFECT_COPY;
+        target.DragEnter(&data, MK_CONTROL | MK_LBUTTON, point, &mut effect)?;
+        target.Drop(&data, MK_CONTROL, point, &mut effect)?;
+        assert_eq!(effect, DROPEFFECT_COPY);
+    }
+    assert_eq!(fs::read(&source).unwrap(), bytes);
+    assert_eq!(fs::read(&copy).unwrap(), bytes);
+    fs::remove_file(copy).unwrap();
+    fs::remove_file(source).unwrap();
+    fs::remove_dir(folder).unwrap();
+    fs::remove_dir(root).unwrap();
+    Ok(())
 }
 
 #[test]

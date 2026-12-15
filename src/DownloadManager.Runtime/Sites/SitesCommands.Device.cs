@@ -184,8 +184,10 @@ public sealed partial class SitesCommands
             }
             else
             {
-                if (request.Listing is not null && (!_config.Enabled
-                    || (await _sites.GetAsync(site.Id, cancellationToken).ConfigureAwait(false))?.Revision != site.Revision))
+                var parent = remotePath[..remotePath.LastIndexOf('/')];
+                if (request.Listing is { } listing && (!_config.Enabled
+                    || (await _sites.GetAsync(site.Id, cancellationToken).ConfigureAwait(false))?.Revision != site.Revision
+                    || CachedListing(site.Id, parent.Length == 0 ? "/" : parent, listing)?.SiteRevision != site.Revision))
                 {
                     lease.Dispose();
                     return new SiteDeviceStreamDto { Problem = SiteProblems.ListingChanged, Message = "The remote changed. Review the file again." };

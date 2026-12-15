@@ -11,7 +11,9 @@ All 92 desktop reference states now have synthetic comparisons and the
 opt-in Rust preview stages alongside the C# Host. Continue
 closing visual differences and the flow matrix; acceptance is still open.
 Account isolation for Remote files now has synthetic rclone coverage.
-Verify live input, display and Explorer behavior in the isolated harness.
+The isolated HWND editor and Windows Shell folder target passed synthetic
+input and copy/cancel checks. Verify physical IME, focused Mica at 150%,
+tearing, mouse drag and live Recycle behavior before closing acceptance.
 
 ## Earlier Android objective (historical)
 

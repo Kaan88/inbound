@@ -89,6 +89,20 @@ fn enumerate(path: String) -> Result<Pane, String> {
         ..Pane::default()
     };
     let dir = std::fs::read_dir(&pane.path).map_err(|_| "Cannot read that folder.")?;
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+        let wide: Vec<_> = pane.path.encode_utf16().chain([0]).collect();
+        let (mut free, mut total) = (0, 0);
+        // The local enumeration worker measures the selected volume once.
+        if unsafe {
+            GetDiskFreeSpaceExW(wide.as_ptr(), &mut free, &mut total, std::ptr::null_mut())
+        } != 0
+            && total > 0
+        {
+            pane.space = Some((free, total));
+        }
+    }
     for entry in dir {
         let entry = entry.map_err(|_| "Cannot read the whole folder.")?;
         let Ok(n) = entry.file_name().into_string() else {
@@ -107,7 +121,11 @@ fn enumerate(path: String) -> Result<Pane, String> {
             .ok()
             .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
             .map(|t| utc(t.as_secs() as i64));
-        pane.items.push(json!({"name":n,"isFolder":meta.is_dir(),"path":entry.path(),"size":meta.len(),"modified":modified}));
+        let path = entry.path();
+        pane.items.push(json!({
+            "name":n, "isFolder":meta.is_dir(), "path":path, "size":meta.len(),
+            "modified":modified, "localId":recycle::stamp(&path)
+        }));
         if pane.items.len() >= 20000 {
             pane.total = 20001;
             break;
@@ -217,6 +235,7 @@ impl Sites {
         self.cancel_local_follow();
         let path = path.to_owned();
         let (tx, rx) = mpsc::channel();
+        self.recycle.list_focus = false;
         self.local = Pane::default();
         self.local_rx = Some(rx);
         std::thread::spawn(move || {
@@ -224,6 +243,9 @@ impl Sites {
         });
     }
     pub(super) fn poll_local(&mut self) -> bool {
+        if self.poll_recycle() {
+            return true;
+        }
         if self.has_second() || !self.local_allowed() {
             self.cancel_local_follow();
             self.local_rx = None;
@@ -249,6 +271,10 @@ impl Sites {
     }
     pub(super) fn host_folder(&mut self, b: &Value) {
         self.local = Pane {
+            space: b["freeBytes"]
+                .as_u64()
+                .zip(b["totalBytes"].as_u64())
+                .filter(|(_, total)| *total > 0),
             path: text(b, "path").into(),
             listing: text(b, "parent").into(),
             ready: true,

@@ -3,7 +3,7 @@ use super::*;
 use std::{fs, path::PathBuf};
 
 const WRONG_HOST: &str =
-    "Explorer files are on this PC, not on the managed Host. Switch to this PC to upload them.";
+    "This managed destination cannot guarantee an upload without replacing existing files.";
 const STALE: &str = "The remote folder changed or is not ready. Drop again after it loads.";
 const INVALID: &str = "Drag files or folders from a single folder on this PC.";
 const ROOT: &str = "A whole drive or share can't be uploaded. Drag a folder on it.";
@@ -162,11 +162,11 @@ impl Sites {
         if self.modal() || self.drop_pending() {
             return;
         }
-        if managed || self.managed() {
+        if managed != self.managed() || (managed && self.device_limit() == 0) {
             self.notice = WRONG_HOST.into();
             return;
         }
-        if !online || !self.local_allowed() {
+        if !online || (!managed && !self.local_allowed()) {
             self.notice = "Connect to the Windows Host on this PC to upload Explorer files.".into();
             return;
         }
@@ -200,6 +200,14 @@ impl Sites {
         } else {
             None
         };
+        if managed {
+            if child.is_some() {
+                self.notice = "Open the destination folder before uploading from this PC.".into();
+            } else {
+                self.review_device_files(paths);
+            }
+            return;
+        }
         let (tx, rx) = mpsc::channel();
         let paths = paths.to_vec();
         std::thread::spawn(move || {

@@ -1,5 +1,8 @@
 use super::*;
 
+#[path = "sites_local.rs"]
+mod local;
+
 const BACKUP: &str = "backup-2026.tar.zst";
 const SIZE: i64 = 19_756_849_562;
 
@@ -158,7 +161,7 @@ fn home_tracks_running_batches_and_address_cancellation() {
     ui.broadcast("sites.status", json!({"enabled":true,"rclone":"running"}));
     ui.broadcast("sites.listResult", remotes());
     ui.broadcast("sites.transfer.listResult", transfers());
-    canvas.capture(&mut ui, "sites-home");
+    canvas.capture(&mut ui, "sites-home--managed");
     let home = canvas.bitmap.pixels.clone();
     ui.command("sites.address");
     canvas.draw(&mut ui);
@@ -174,14 +177,8 @@ fn home_tracks_running_batches_and_address_cancellation() {
     assert!(canvas.bitmap.pixels != home, "stale running batch count");
 }
 
-#[test]
-fn add_remote_kind_form_and_back() {
-    let mut ui = workspace();
-    let mut canvas = Canvas::new(1.);
-    ui.command("sites-add");
-    ui.broadcast("sites.status", json!({"enabled":true,"rclone":"running"}));
-    canvas.draw(&mut ui);
-    ui.broadcast("sites.kindsResult", json!({"kinds":[
+fn kinds() -> Value {
+    json!({"kinds":[
         {"kind":"sftp","title":"SFTP","defaultPort":22,"authMethods":["password","key"],
          "fields":["host","port","user","password","key"]},
         {"kind":"ftp","title":"FTP","defaultPort":21,"fields":["host","port","tls","user","password"]},
@@ -191,8 +188,18 @@ fn add_remote_kind_form_and_back() {
         {"kind":"onedrive","title":"OneDrive","fields":["signIn"]},
         {"kind":"dropbox","title":"Dropbox","fields":["signIn"]},
         {"kind":"b2","title":"Backblaze B2","fields":["user","password"]}
-    ]}));
-    canvas.capture_dialog(&mut ui, "sites-add");
+    ]})
+}
+
+#[test]
+fn add_remote_kind_form_and_back() {
+    let mut ui = workspace();
+    let mut canvas = Canvas::new(1.);
+    ui.command("sites-add");
+    ui.broadcast("sites.status", json!({"enabled":true,"rclone":"running"}));
+    canvas.draw(&mut ui);
+    ui.broadcast("sites.kindsResult", kinds());
+    canvas.capture_dialog(&mut ui, "sites-add--managed");
     let kinds = canvas.dialog_content();
     ui.command("sites.kind:0");
     canvas.draw(&mut ui);
@@ -209,7 +216,7 @@ fn add_remote_kind_form_and_back() {
     canvas.draw(&mut ui);
     let testing = canvas.dialog_content();
     ui.broadcast("sites.result", json!({"ok":true,"itemCount":6}));
-    canvas.capture(&mut ui, "sites-add-form");
+    canvas.capture(&mut ui, "sites-add-form--managed");
     assert!(canvas.dialog_content() != testing, "Test reply ignored");
     ui.command("sites.back");
     canvas.draw(&mut ui);
@@ -223,7 +230,7 @@ fn add_remote_kind_form_and_back() {
 fn two_panes_and_transfer_updates() {
     let mut ui = browser();
     let mut canvas = Canvas::new(1.);
-    canvas.capture(&mut ui, "sites-twopane");
+    canvas.capture(&mut ui, "sites-twopane--managed");
     let panes = canvas.dialog_content();
     ui.command("sites.one");
     canvas.draw(&mut ui);
@@ -236,7 +243,7 @@ fn two_panes_and_transfer_updates() {
     );
     ui.command("sites.transfers");
     ui.broadcast("sites.transfer.listResult", transfers());
-    canvas.capture(&mut ui, "sites-transfers");
+    canvas.capture(&mut ui, "sites-transfers--managed");
     let expanded = canvas.bitmap.pixels.clone();
     let mut progress = transfers();
     progress["transfers"][0]["filesDone"] = json!(2);
@@ -259,7 +266,7 @@ fn transfer_history_tabs_ignore_off_tab_row_changes() {
     let active = canvas.bitmap.pixels.clone();
 
     ui.command("sites.tab:failed");
-    canvas.capture(&mut ui, "sites-transfers--failed");
+    canvas.capture(&mut ui, "sites-transfers--managed-failed");
     let failed = canvas.bitmap.pixels.clone();
     assert!(failed != active, "failed tab did not open");
     let mut changed = transfers();
@@ -281,7 +288,7 @@ fn transfer_history_tabs_ignore_off_tab_row_changes() {
 
     ui.broadcast("sites.transfer.changed", transfers());
     ui.command("sites.tab:done");
-    canvas.capture(&mut ui, "sites-transfers--done");
+    canvas.capture(&mut ui, "sites-transfers--managed-done");
     let done = canvas.bitmap.pixels.clone();
     assert!(done != failed && done != active, "Done did not open");
     ui.broadcast("sites.transfer.changed", changed.clone());
@@ -306,10 +313,10 @@ fn diff_and_newer_filter_both_listings_and_keep_original_row_ids() {
     canvas.draw(&mut ui);
     let all = canvas.dialog_content();
     ui.command("sites.filter:diff");
-    canvas.capture_dialog(&mut ui, "sites-twopane--diff");
+    canvas.capture_dialog(&mut ui, "sites-twopane--managed-diff");
     let diff = canvas.dialog_content();
     ui.command("sites.filter:newer");
-    canvas.capture_dialog(&mut ui, "sites-twopane--newer");
+    canvas.capture_dialog(&mut ui, "sites-twopane--managed-newer");
     let newer = canvas.dialog_content();
     assert!(newer != all, "Newer showed all rows");
     // The backup is now the first visible row in both panes, but its DTO index is still 1.
@@ -349,7 +356,7 @@ fn conflicting_download_can_be_declined() {
     let skip = canvas.dialog_content();
     assert!(skip != panes, "download did not open conflict review");
     ui.command("sites.replace");
-    canvas.capture_dialog(&mut ui, "sites-conflict");
+    canvas.capture_dialog(&mut ui, "sites-conflict--managed");
     ui.command("sites.cancel");
     canvas.draw(&mut ui);
     assert!(
@@ -385,7 +392,7 @@ fn delete_requires_a_complete_count_and_can_be_cancelled() {
         "sites.countResult",
         json!({"ok":true,"missing":0,"files":1,"folders":0,"bytes":SIZE}),
     );
-    canvas.capture_dialog(&mut ui, "confirm-remote-delete");
+    canvas.capture_dialog(&mut ui, "confirm-remote-delete--managed");
     assert!(
         canvas.dialog_content() != panes,
         "no confirmation for the verified selection"
@@ -408,6 +415,19 @@ fn delete_requires_a_complete_count_and_can_be_cancelled() {
     );
 }
 
+// The HTML fingerprint placeholders have no matching public key. Use the same
+// two algorithms with verifiable public fixture blobs for both trust dialogs.
+fn ssh_probe() -> Value {
+    json!({
+        "ok":true,"keys":[
+            {"type":"ssh-ed25519","entry":"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINDxRID8XFIjkgIjtqAl/qyZJTP/p3x/pT9RrPUFebO6",
+             "fingerprint":"SHA256:C6bBiC9Vzr9QZtNlbgJ0d3eOboon8RfIQC6dAnnmnLw"},
+            {"type":"ecdsa-sha2-nistp256","entry":"ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBA8NeJxAOl6ZbeatMc7256PINAb0I+ZeOfU/DElum3jET+CNsuHq2YY3iW612TWcLCzti12Mdkl2JMe6eN8Y1L8=",
+             "fingerprint":"SHA256:ri+Wm6QhE0X8yCuQpNiznpeiP4/X8fL6bBee67kIlyk"}
+        ]
+    })
+}
+
 #[test]
 fn browse_failures_open_endpoint_specific_reviews() {
     let mut canvas = Canvas::new(1.);
@@ -416,15 +436,8 @@ fn browse_failures_open_endpoint_specific_reviews() {
             "oracle",
             "hostKeyNotAccepted",
             "sites.probeResult",
-            json!({
-                "ok":true,"keys":[
-                    {"type":"ssh-ed25519","entry":"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINDxRID8XFIjkgIjtqAl/qyZJTP/p3x/pT9RrPUFebO6",
-                     "fingerprint":"SHA256:C6bBiC9Vzr9QZtNlbgJ0d3eOboon8RfIQC6dAnnmnLw"},
-                    {"type":"ecdsa-sha2-nistp256","entry":"ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBA8NeJxAOl6ZbeatMc7256PINAb0I+ZeOfU/DElum3jET+CNsuHq2YY3iW612TWcLCzti12Mdkl2JMe6eN8Y1L8=",
-                     "fingerprint":"SHA256:ri+Wm6QhE0X8yCuQpNiznpeiP4/X8fL6bBee67kIlyk"}
-                ]
-            }),
-            "sites-ssh-key",
+            ssh_probe(),
+            "sites-ssh-key--managed",
         ),
         (
             "notes",
@@ -438,7 +451,7 @@ fn browse_failures_open_endpoint_specific_reviews() {
                     "fingerprint":"3C:62:94:2F:32:B6:52:C2:77:86:68:40:92:FF:91:C3:50:6E:7B:64:26:ED:91:6B:CC:B2:8A:D3:2A:5C:80:FD"
                 }
             }),
-            "sites-tls",
+            "sites-tls--managed",
         ),
         (
             "drive",
@@ -494,7 +507,7 @@ fn browse_failures_open_endpoint_specific_reviews() {
 #[test]
 fn local_oauth_waits_for_the_browser_and_cancels_on_dismiss() {
     use inbound_desktop::sites::Sites;
-    const ADDRESS: &str = "http://127.0.0.1:53682/auth?state=LocalFixture_1234567890";
+    const ADDRESS: &str = "http://127.0.0.1:53682/auth?state=Qf3k9LxB2mZ7vTnYpR4sWg";
     const SESSION: &str = "0123456789abcdef0123456789abcdef";
     let mut sites = Sites::default();
     let hello = json!({"hostKind":"windows","capabilities":["sites"]});

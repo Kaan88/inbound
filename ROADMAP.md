@@ -17,8 +17,9 @@ reference states. The opt-in Rust preview publish has passed with the
 existing Host launch filename. Live display, managed-server, layout, activation and
 workflow acceptance remain open in the [matrix](docs/plans/mdshared-port-antigravity/parity-gaps.md).
 G11–20 intake, provider and inspector actions and G30–36 Remote files
-have further native coverage (see [progress](PROGRESS.md)). Managed Explorer
-uploads, local Recycle and full visual acceptance remain open.
+have further native coverage (see [progress](PROGRESS.md)). Conditional
+managed S3 uploads, guarded device reads and local Recycle have automated
+coverage. Actual Explorer gestures, Recycle Bin and visual acceptance remain open.
 
 ## UI audit 2026-12-07 fixes (F01 desktop/web/extension, F02, F04, F05 web)
 

@@ -60,6 +60,20 @@ fn listing() -> Sites {
 }
 
 #[test]
+fn returning_home_retires_local_delete_actions() {
+    let mut s = listing();
+    s.two = true;
+    s.local.ready = true;
+    s.local.items = vec![json!({"name":"test","localId":"fixture"})];
+    s.local.picked.insert(0);
+    assert!(s.can_delete_local());
+    s.action("sites.cancel");
+    assert!(s.id().is_empty());
+    assert!(s.local.picked.is_empty());
+    assert!(!s.can_delete_local());
+}
+
+#[test]
 fn sidebar_never_browses_a_retargeted_id_or_reopens_from_a_late_list() {
     let mut replacement = server();
     replacement["host"] = json!("other.example");

@@ -60,6 +60,11 @@ public sealed partial class SiteTransfersEndToEndTests
         }
 
         Assert.Equal(big, got.ToArray());
+        await File.WriteAllBytesAsync(Path.Combine(Served, "pub", "device.bin"), [1, 2, 3]);
+        var replaced = await Call<SiteDeviceStreamDto>(commands, SitesMessageTypes.DeviceReadOpen,
+            new SiteDeviceOpenRequest { Id = id, Path = "/pub/device.bin", Listing = browse.Listing });
+        Assert.Equal(SiteProblems.ListingChanged, replaced.Problem);
+        Assert.Null(replaced.StreamId);
         // Ended streams are gone.
         Assert.False((await Call<SiteDeviceChunkDto>(commands, SitesMessageTypes.DeviceRead, new SiteDeviceChunkRequest { StreamId = read.StreamId! })).Ok);
         Assert.False((await Call<SiteDeviceStreamDto>(commands, SitesMessageTypes.DeviceReadOpen, new SiteDeviceOpenRequest { Id = id, Path = "/pub/missing.bin" })).Ok);

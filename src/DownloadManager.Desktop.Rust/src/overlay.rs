@@ -831,13 +831,20 @@ impl Overlay {
                 p.text_center(Ui, 10.5, key, &row.hint, fade(c.muted));
                 right -= kw + 4.;
             }
+            // Native 12.5 px glyphs have less edge coverage than the browser's.
+            // Compensate for both active and locked labels without changing metrics.
+            let label_ink = match (columns && dark, row.active) {
+                (true, true) => [239; 3],
+                (true, false) => [155; 3],
+                _ => fade(c.text),
+            };
             p.text(
                 Ui,
                 if palette { 13. } else { 12.5 },
                 left,
                 r.cy(),
                 &row.label,
-                fade(c.text),
+                label_ink,
                 (right - left).max(0.),
             );
         }

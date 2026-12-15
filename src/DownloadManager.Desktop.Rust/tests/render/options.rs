@@ -1,5 +1,6 @@
 use super::Canvas;
 use super::*;
+use inbound_desktop::options::Options;
 
 // Indexed by navigation command, including the server's default page at index 2.
 const LOCAL: [&str; 13] = [
@@ -103,15 +104,20 @@ fn host(jobs: &[Value], server: bool) -> (Value, Value) {
     (hello, snapshot)
 }
 
-fn options_workspace(managed: bool) -> Desktop {
-    let jobs = main_jobs();
-    let mut ui = Desktop::default();
-    ui.dark = true;
-    let (hello, mut snapshot) = host(&jobs, false);
+fn pc_host(jobs: &[Value], managed: bool) -> (Value, Value) {
+    let (hello, mut snapshot) = host(jobs, false);
     if managed {
         snapshot["settings"]["theme"] = json!("System");
         snapshot["settings"]["eventSoundFiles"]["failed"] = json!("@system");
     }
+    (hello, snapshot)
+}
+
+fn options_workspace(managed: bool) -> Desktop {
+    let jobs = main_jobs();
+    let mut ui = Desktop::default();
+    ui.dark = true;
+    let (hello, snapshot) = pc_host(&jobs, managed);
     ui.apply(Update::Ready { hello, snapshot });
     if managed {
         let (hello, snapshot) = host(&jobs, true);
@@ -122,6 +128,28 @@ fn options_workspace(managed: bool) -> Desktop {
     history(&mut ui, &jobs[1]);
     http_details(&mut ui, &jobs[1]);
     ui
+}
+
+fn local_status(request: &str) -> (&'static str, Value) {
+    match request {
+        "webui.get" => (
+            "webui.status",
+            json!({
+                "enabled":true,"hasPassword":true,"state":"running","port":8080,
+                "localOnly":true,"firewall":"missing","alsoReachableAs":["nas"],
+                "addresses":["http://192.168.1.20:8080","http://nas:8080"]
+            }),
+        ),
+        "sites.get" => (
+            "sites.status",
+            json!({
+                "enabled":true,"rclone":"running","rcloneVersion":"1.69.1","rcloneInstalled":"1.69.1",
+                "rcloneSource":"downloaded","autoUpdateRclone":true,"maxTransfers":4,
+                "rcloneUpdate":{"version":"1.69.3","state":"available"}
+            }),
+        ),
+        _ => panic!("unexpected local request: {request}"),
+    }
 }
 
 // Replay only reads requested by page navigation. Never supply a key or password.
@@ -142,16 +170,10 @@ fn reply(ui: &mut Desktop, managed: bool, page: usize) {
                 "conflictPolicy":"rename","deleteArchives":false,"savedPasswords":0},
             "tool":{"found":true,"message":"7-Zip 24.08 is ready."}
         })),
-        (false, 11) | (true, 5) => ui.broadcast("webui.status", json!({
-            "enabled":true,"hasPassword":true,"state":"running","port":8080,
-            "localOnly":true,"firewall":"missing","alsoReachableAs":["nas"],
-            "addresses":["http://192.168.1.20:8080","http://nas:8080"]
-        })),
-        (false, 12) | (true, 6) => ui.broadcast("sites.status", json!({
-            "enabled":true,"rclone":"running","rcloneVersion":"1.69.1","rcloneInstalled":"1.69.1",
-            "rcloneSource":"downloaded","autoUpdateRclone":true,
-            "rcloneUpdate":{"version":"1.69.3","state":"available"}
-        })),
+        (false, 11 | 12) => {
+            let (kind, body) = local_status(if page == 11 { "webui.get" } else { "sites.get" });
+            ui.broadcast(kind, body);
+        }
         _ => return,
     }
     ui.command("dismiss");
@@ -185,7 +207,11 @@ fn pages(managed: bool, scenes: &[&str], initial: usize) {
         ui.command(&format!("options.page:{page}"));
         reply(&mut ui, managed, page);
         canvas.draw(&mut ui);
-        canvas.save(scene);
+        // A server snapshot alone exercises the disconnected local-page guard.
+        // Capture those pages below with the separate PC connection attached.
+        if !managed || (2..=4).contains(&page) {
+            canvas.save(scene);
+        }
         let body = form(&canvas);
         assert!(
             body != shell && !forms.contains(&body),
@@ -213,6 +239,39 @@ fn local_pages() {
 #[test]
 fn managed_pages() {
     pages(true, &SERVER, 2);
+    let mut ui = options_workspace(true);
+    let mut canvas = Canvas::new(1.);
+    let jobs = main_jobs();
+    let (server, remote) = host(&jobs, true);
+    let (pc, local) = pc_host(&jobs, true);
+    let mut dialog = Options::default();
+    dialog.open(&server, &remote["settings"], true);
+    dialog.attach_local(&pc, &local["settings"]);
+    for (page, control) in [
+        (0, "options.toggle:launchAtStartup"),
+        (1, "options.toggle:playCompletionSound"),
+        (5, "options.webToggle"),
+        (6, "options.sitesInstall"),
+    ] {
+        let scene = SERVER[page];
+        let request = dialog.action(&format!("options.page:{page}"));
+        assert_eq!(request.is_some(), page >= 5, "{scene}");
+        if let Some((kind, _)) = request {
+            assert!(dialog.command_is_local(), "{scene} requested server status");
+            let (reply, body) = local_status(&kind);
+            dialog.reply(reply, &body);
+        }
+        canvas.draw(&mut ui);
+        let mut painter = Painter::new(&mut canvas.bitmap, &mut canvas.gfx, 1.);
+        let bounds = Rect::new(0., 46., 1600., 926.);
+        painter.fill_a(bounds, [0; 3], 0.54);
+        let mut active = false;
+        dialog.draw(&mut painter, bounds, true, &mut |_, id| {
+            active |= id == control
+        });
+        assert!(active, "{scene} missing enabled {control}");
+        canvas.save(scene);
+    }
 }
 
 #[test]

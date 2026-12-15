@@ -368,6 +368,15 @@ fn container_packages_skip_unsupported_entries() {
 #[test]
 fn mixed_torrent_routes_and_file_choices() {
     let mut ui = client();
+    let jobs = main_jobs();
+    ui.filter("tor");
+    ui.select(jobs[0]["id"].as_str().unwrap());
+    history(&mut ui, &jobs[0]);
+    ui.broadcast(
+        "settings.changed",
+        json!({"torrentsEnabled":true,"lastDestinationDirectory":DEST,
+        "favoriteFolders":[{"path":DEST}],"queues":[{"id":1,"name":"Main queue"}]}),
+    );
     let mut canvas = Canvas::new(1.);
     canvas.draw(&mut ui);
     let hash = "847ade80641d57b5cd77da6640b90f14408aa7d8";
@@ -388,12 +397,14 @@ fn mixed_torrent_routes_and_file_choices() {
     );
     ui.command("intake.expand.1");
     ui.command("intake.route.0");
+    let files = steel_files();
+    let ordered = [0, 1, 3, 5, 7, 2, 4, 6, 8].map(|i| files[i].clone());
     ui.broadcast(
         "remote.classifyResult",
         json!({"ok":true,"provider":"torbox","kind":"magnet","name":STEEL,
-            "cached":true,"files":steel_files()}),
+            "cached":true,"files":ordered}),
     );
-    ui.command("intake.row.0.7");
+    ui.command("intake.row.0.4");
     canvas.capture_dialog(&mut ui, "torrent-add");
     let mixed = canvas.dialog_content();
     ui.command("intake.row.0.0");

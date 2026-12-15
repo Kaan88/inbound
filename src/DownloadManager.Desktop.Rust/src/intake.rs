@@ -203,6 +203,8 @@ impl Row {
 }
 #[derive(Default)]
 struct Group {
+    // Bound to this classification; re-reading or changing route replaces the group.
+    source_token: Option<String>,
     listed: Option<Uuid>,
     input: String,
     name: String,
@@ -407,6 +409,7 @@ impl Default for Editors {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Review {
     Cleanup,
+    ProviderRemoval,
     Inspect,
     Preview,
     Route(usize),
@@ -417,6 +420,7 @@ enum Review {
 pub struct Intake {
     cleanup_sent: bool,
     source_job: Option<(Uuid, String)>,
+    local_windows: bool,
     show_job: Option<String>,
     visible: bool,
     managed: Option<String>,
@@ -466,7 +470,7 @@ impl Intake {
     }
     fn review_inputs(&self, review: Review) -> Vec<&str> {
         match review {
-            Review::Cleanup => vec![JOB_FILE],
+            Review::Cleanup | Review::ProviderRemoval => vec![JOB_FILE],
             Review::Preview | Review::Send => vec![&self.path],
             Review::Route(i) => vec![&self.groups[i].input],
             Review::Inspect => self.groups.iter().map(|g| g.input.as_str()).collect(),
@@ -486,7 +490,7 @@ impl Intake {
         None
     }
     fn begin(&mut self, review: Review) -> Option<Request> {
-        if self.managed.is_some() || review == Review::Cleanup {
+        if self.managed.is_some() || matches!(review, Review::Cleanup | Review::ProviderRemoval) {
             self.review = Some(review);
             self.scroll = 0;
             self.editors.caret = None;
@@ -499,6 +503,16 @@ impl Intake {
     // substitute upload references before forwarding *any* local file path.
     fn release(&mut self, review: Review) -> Option<Request> {
         match review {
+            Review::ProviderRemoval => {
+                let [g] = self.groups.as_slice() else {
+                    return None;
+                };
+                if !g.provider || !g.chosen() || g.source_token.is_none() {
+                    return None;
+                }
+                let (_, body) = g.add(self.common());
+                self.request(PROVIDER, 0, body)
+            }
             Review::Cleanup => {
                 self.listed_source()?;
                 self.cleanup_sent = true;
@@ -688,7 +702,26 @@ impl Intake {
         self.pending = None;
         match command {
             INSPECT => self.groups[i].inspect(body),
-            CLASSIFY => self.groups[i].classify(body),
+            CLASSIFY => {
+                let g = &mut self.groups[i];
+                g.source_token = None;
+                g.classify(body);
+                if self.local_windows && self.source_job.is_some() && g.enabled {
+                    if body["kind"] != "torrentFile" {
+                        g.enabled = false;
+                        g.status = "Expected a completed torrent file.".into();
+                    } else if !body["sourceToken"].is_null() {
+                        g.source_token = body["sourceToken"]
+                            .as_str()
+                            .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_hexdigit()))
+                            .map(str::to_owned);
+                        if g.source_token.is_none() {
+                            g.enabled = false;
+                            g.status = "Invalid source token. Inspect the file again.".into();
+                        }
+                    }
+                }
+            }
             PREVIEW => self.preview(body),
             IMPORT => self.outcomes(body),
             FOLDER => {
@@ -737,9 +770,23 @@ impl Intake {
                     }
                 }
                 .into();
-                if command == PROVIDER && self.source_job.is_some() && body["ok"] == true {
-                    g.status
-                        .push_str(" · Original download and .torrent file kept.");
+                if command == PROVIDER && self.source_job.is_some() {
+                    let guarded = g.source_token.take().is_some();
+                    let source = match (guarded, body["sourceRemoved"].as_bool()) {
+                        (true, Some(true)) => "Original download and .torrent file removed.",
+                        (false, _) | (_, Some(false)) => {
+                            "Original download and .torrent file kept."
+                        }
+                        (true, None) => {
+                            "Cleanup incomplete. Check the original download and .torrent file."
+                        }
+                    };
+                    g.status = match body["ok"].as_bool() {
+                        Some(true) => format!("{} · {source}", g.status),
+                        Some(false) => format!("Not added · {source}"),
+                        None => "Unconfirmed. Check the download list and original .torrent file."
+                            .into(),
+                    };
                 }
                 if self.writes.is_empty() {
                     self.finished = true;
@@ -819,7 +866,20 @@ impl Intake {
                 body["fromJobId"] = json!(id.to_string());
                 body[key] = json!("");
             }
-            CLASSIFY | PROVIDER => body[key] = json!(path),
+            CLASSIFY | PROVIDER => {
+                if body.get("fromJobId").is_some() || body.get("sourceToken").is_some() {
+                    return Err(());
+                }
+                if self.local_windows {
+                    if kind == CLASSIFY {
+                        body["fromJobId"] = json!(id.to_string());
+                    } else if let Some(token) = &self.groups[0].source_token {
+                        body["fromJobId"] = json!(id.to_string());
+                        body["sourceToken"] = json!(token);
+                    }
+                }
+                body[key] = json!(path);
+            }
             _ => return Err(()),
         }
         Ok(true)
@@ -895,6 +955,7 @@ impl Intake {
         let default = index(&settings["defaultQueueId"]).unwrap_or_default();
         *self = Self {
             visible: true,
+            local_windows: hello["hostKind"] == "windows" && hello["managed"] != true,
             managed: (hello["managed"] == true).then(|| text(&hello["serverName"]).to_owned()),
             uploads: has("uploads"),
             container: id == "container-import",
@@ -1069,14 +1130,14 @@ impl Intake {
             return None;
         }
         if let Some(review) = self.review {
-            if review == Review::Cleanup && id == "intake.keep" {
+            if matches!(review, Review::Cleanup | Review::ProviderRemoval) && id == "intake.keep" {
                 self.review = None;
                 return None;
             }
-            let confirm = if review == Review::Cleanup {
-                "intake.remove-copy"
-            } else {
-                "intake.confirm"
+            let confirm = match review {
+                Review::Cleanup => "intake.remove-copy",
+                Review::ProviderRemoval => "intake.add-remove",
+                _ => "intake.confirm",
             };
             if id != confirm || self.review_problem(review).is_some() {
                 return None;
@@ -1203,6 +1264,9 @@ impl Intake {
                     body["entryIds"] = json!(ids);
                     body["approveUncached"] = json!(true);
                     return self.request(IMPORT, 0, body);
+                }
+                if self.groups.iter().any(|g| g.source_token.is_some()) {
+                    return self.begin(Review::ProviderRemoval);
                 }
                 self.writes = (0..self.groups.len())
                     .filter(|&i| self.groups[i].chosen())

@@ -1,7 +1,49 @@
 use super::*;
 
-// The name column takes the remaining space. Batch commands live at its
-// trailing edge so the numerical columns stay aligned across all three tabs.
+fn compact_size(bytes: i64) -> String {
+    size(bytes).replace(".0 ", " ")
+}
+
+fn progress_label(active: &str, progress: f32) -> String {
+    format!("{active} {:.1}%", progress * 100.).replace(".0%", "%")
+}
+
+fn active_ink(dark: bool, upload: bool) -> Rgb {
+    match (dark, upload) {
+        (true, false) => [109, 179, 242],
+        (true, true) => [240, 163, 94],
+        (false, false) => [27, 101, 180],
+        (false, true) => [179, 92, 0],
+    }
+}
+
+fn transfer_status(state: &str, pal: Palette) -> (String, Rgb) {
+    match state {
+        "failed" => (
+            "Failed".into(),
+            if pal.dark {
+                [245, 139, 139]
+            } else {
+                [179, 38, 30]
+            },
+        ),
+        "done" => (
+            "Completed".into(),
+            if pal.dark {
+                [93, 200, 121]
+            } else {
+                [27, 113, 48]
+            },
+        ),
+        "stopped" => ("Stopped".into(), pal.warn),
+        "waiting" => ("Waiting".into(), pal.muted),
+        "skipped" => ("Skipped".into(), pal.muted),
+        "canceled" => ("Canceled".into(), pal.muted),
+        other => (other.to_owned(), pal.muted),
+    }
+}
+
+// The name column takes the remaining space, even when commands are visible.
 fn column(row: Rect, i: usize) -> Rect {
     let widths = [row.w - 736., 80., 150., 80., 96., 330.];
     r(
@@ -16,14 +58,27 @@ impl Ui<'_, '_> {
     // Right-align commands and leave the remaining rectangle for text or tabs.
     pub(super) fn activity_buttons(
         &mut self,
-        mut b: Rect,
+        b: Rect,
         row: &str,
         arg: &str,
         actions: &[(&str, &str)],
     ) -> Rect {
+        self.draw_actions(b, row, arg, actions, false)
+    }
+
+    fn draw_actions(
+        &mut self,
+        mut b: Rect,
+        row: &str,
+        arg: &str,
+        actions: &[(&str, &str)],
+        inline: bool,
+    ) -> Rect {
         let widths: Vec<_> = actions
             .iter()
-            .map(|(_, label)| self.p.measure(Face::Ui, 12., label).ceil() + 19.)
+            .map(|(_, label)| {
+                self.p.measure(Face::Ui, 12., label).ceil() + if row == "bulk" { 28. } else { 19. }
+            })
             .collect();
         let scale = (b.w / widths.iter().sum::<f32>().max(1.)).clamp(0., 1.);
         for ((op, label), w) in actions.iter().zip(widths).rev() {
@@ -34,7 +89,17 @@ impl Ui<'_, '_> {
             };
             let width = w * scale;
             b.w -= width;
-            self.btn(r(b.right() + 4., b.y, width - 4., b.h), &id, label, false);
+            let gap = if row == "bulk" { 8. } else { 4. };
+            let button = r(b.right() + gap, b.y, width - gap, b.h);
+            if !inline {
+                self.btn(button, &id, label, false);
+            } else {
+                let clip = self.p.clip(button);
+                self.p
+                    .text_center(Face::Ui, 12., button, label, self.pal.muted);
+                self.p.restore(clip);
+                self.hit(button, &id);
+            }
         }
         b
     }
@@ -46,7 +111,12 @@ impl Ui<'_, '_> {
                 .measure(if on { Face::Semibold } else { Face::Ui }, 12., label)
                 + 22.
         });
-        let scale = ((b.w - 14.) / widths.iter().sum::<f32>()).clamp(0., 1.);
+        let gap = if buttons[0].0.starts_with("tab:") {
+            8.
+        } else {
+            6.
+        };
+        let scale = ((b.w - 2. * gap) / widths.iter().sum::<f32>()).clamp(0., 1.);
         let mut x = b.x;
         for ((id, label, on), width) in buttons.into_iter().zip(widths) {
             let chip = r(x, b.y, width * scale, b.h);
@@ -69,7 +139,7 @@ impl Ui<'_, '_> {
             );
             self.p.restore(clip);
             self.hit(chip, id);
-            x = chip.right() + 7.;
+            x = chip.right() + gap;
         }
     }
 
@@ -82,11 +152,16 @@ impl Ui<'_, '_> {
             }
             _ => (pal.field, pal.line, pal.muted),
         };
-        let width = (self.p.measure(Face::Ui, 11., label) + 18.).min(b.w);
+        let face = if label == "Newer" {
+            Face::Semibold
+        } else {
+            Face::Ui
+        };
+        let width = (self.p.measure(face, 11., label) + 18.).min(b.w);
         let chip = r(b.x + 2., b.cy() - 10.5, width, 21.);
         self.p.frame(chip, 10.5, fill, line);
         let clip = self.p.clip(chip);
-        self.p.text_center(Face::Ui, 11., chip, label, ink);
+        self.p.text_center(face, 11., chip, label, ink);
         self.p.restore(clip);
     }
 
@@ -114,12 +189,13 @@ impl Ui<'_, '_> {
         .enumerate()
         {
             let cell = column(b, i);
-            if matches!(i, 1 | 3 | 4) {
-                self.right_text(cell, label, pal.muted);
+            let x = if matches!(i, 1 | 3 | 4) {
+                cell.right() - self.p.measure(Face::Semibold, 12., label)
             } else {
-                self.p
-                    .text(Face::Ui, 12., cell.x, cell.cy(), label, pal.muted, cell.w);
-            }
+                cell.x
+            };
+            self.p
+                .text(Face::Semibold, 12., x, cell.cy(), label, pal.muted, cell.w);
         }
     }
 
@@ -132,32 +208,34 @@ impl Ui<'_, '_> {
             "upload" => ("Upload", "Uploading"),
             _ => ("Copy", "Copying"),
         };
-        let route = s.batch_route(t, false);
+        let route = s.batch_route(t, false).replace(" → ", " to ");
         let picked = rows(t, "picked")
             .first()
             .and_then(Value::as_str)
             .filter(|v| !v.is_empty());
-        let target = match picked {
-            Some(first) if num(t, "pickedCount") > 1 => {
-                format!("{first} and {} more", num(t, "pickedCount") - 1)
+        let files = num(t, "files");
+        let count = num(t, "pickedCount");
+        let caption = match picked {
+            None if verb == "Copy" => format!("Copy from {route}"),
+            _ if count > 1 && count == files && num(t, "folders") == 0 => {
+                format!("{verb} {files} files")
             }
-            Some(first) => first.to_owned(),
-            None if num(t, "files") > 1 => format!("{} files", num(t, "files")),
-            None => route.clone(),
+            _ if count > 1 => format!("{verb} {count} items"),
+            Some(first) if files > 1 => format!("{verb} {first} ({files} files)"),
+            Some(first) => format!("{verb} {first}"),
+            None if files > 1 => format!("{verb} {files} files"),
+            None => format!("{verb} {route}"),
         };
-        let actions = transfer::actions(t);
-        let mut title = column(b, 0);
-        title.w -= actions.len() as f32 * 65.;
-        let mut caption = format!("{verb} {target}");
-        if target != route {
-            caption.push_str(&format!("  ·  {route}"));
-        }
-        self.p.fill(r(b.x, b.bottom() - 1., b.w, 1.), pal.page);
+        let mut extra = s.activity_actions(t, None);
+        let fix = extra.iter().any(|(op, _)| *op == "fix");
+        extra.retain(|(op, _)| *op != "fix");
+        let title = column(b, 0);
+        self.transfer_rule(b);
         let arrow = if detail { "⌄" } else { "›" };
         self.p
-            .text(Face::Ui, 12., title.x + 3., b.cy(), arrow, pal.muted, 14.);
+            .text_center(Face::Ui, 10., r(title.x, b.y, 16., b.h), arrow, pal.muted);
         self.p.text(
-            Face::Semibold,
+            Face::Ui,
             12.,
             title.x + 19.,
             b.cy(),
@@ -165,17 +243,24 @@ impl Ui<'_, '_> {
             pal.text,
             title.w - 22.,
         );
-        self.hit(title, &format!("batch:get:{id}"));
-        for (j, (op, label)) in actions.into_iter().enumerate() {
+        // The entire row is a hover target, including the route. Register
+        // specific buttons last so they take precedence over expansion.
+        self.hit(b, &format!("batch:get:{id}"));
+        self.right_text(column(b, 1), &compact_size(num(t, "bytes")), pal.text);
+        let status = column(b, 2);
+        if fix {
+            let label = match text(t, "problem") {
+                "hostKeyChanged" => "Check the key",
+                "signInNeeded" => "Sign in",
+                _ => "Fix",
+            };
             self.btn(
-                r(title.right() + j as f32 * 65., b.y + 4., 61., 23.),
-                &format!("batch:{op}:{id}"),
+                r(status.x + 40., b.y + 5., status.w - 40., 21.),
+                &format!("batch:fix:{id}"),
                 label,
                 false,
             );
         }
-        self.right_text(column(b, 1), &size(num(t, "bytes")), pal.text);
-        let status = column(b, 2);
         let total = num(t, "bytes").saturating_sub(num(t, "bytesSetAside"));
         let moving = state == "running" && t["retryAt"].is_null();
         let progress = (num(t, "bytesDone") as f64 / total.max(1) as f64).clamp(0., 1.) as f32;
@@ -183,32 +268,15 @@ impl Ui<'_, '_> {
             "running" if !moving => ("Retrying".into(), pal.warn),
             "running" => {
                 let label = if total > 0 {
-                    format!("{active} {:.1}%", progress * 100.)
+                    progress_label(active, progress)
                 } else {
                     active.into()
                 };
-                (
-                    label,
-                    if verb == "Upload" && pal.dark {
-                        [255, 151, 66]
-                    } else {
-                        pal.accent
-                    },
-                )
+                (label, active_ink(pal.dark, verb == "Upload"))
             }
             "paused" if t["waitsForSchedule"] == true => ("Waiting for schedule".into(), pal.muted),
             "paused" => ("Paused".into(), pal.warn),
-            "failed" => (
-                "Failed".into(),
-                if pal.dark {
-                    [255, 128, 120]
-                } else {
-                    [196, 43, 28]
-                },
-            ),
-            "done" => ("Done".into(), pal.text),
-            "canceled" => ("Canceled".into(), pal.muted),
-            _ => (state.to_owned(), pal.muted),
+            _ => transfer_status(state, pal),
         };
         let bar = moving && total > 0;
         self.p.text(
@@ -222,9 +290,20 @@ impl Ui<'_, '_> {
         );
         if bar {
             let track = r(status.x, b.y + 22., status.w, 5.);
-            self.p.fill(track, pal.line);
-            self.p
-                .fill(r(track.x, track.y, track.w * progress, track.h), pal.accent);
+            self.p.rbox(track, 2.5, pal.line);
+            let clip = self
+                .p
+                .clip(r(track.x, track.y, track.w * progress, track.h));
+            self.p.rbox(
+                track,
+                2.5,
+                if pal.dark {
+                    [74, 163, 240]
+                } else {
+                    [31, 111, 197]
+                },
+            );
+            self.p.restore(clip);
         }
         if let Some(seconds) = t["secondsLeft"].as_u64() {
             let time = if seconds >= 3600 {
@@ -239,26 +318,50 @@ impl Ui<'_, '_> {
         if num(t, "speed") > 0 {
             self.right_text(
                 column(b, 4),
-                &format!("{}/s", size(num(t, "speed"))),
+                &format!("{}/s", compact_size(num(t, "speed"))),
                 pal.text,
             );
         }
-        let mut description = column(b, 5);
-        description.w = self
-            .activity_buttons(
-                r(description.x, b.y + 4., description.w, 23.),
-                "batch",
-                id,
-                &s.activity_actions(t, None),
-            )
-            .w;
+        let description = column(b, 5);
+        if self.active && b.contains(self.pointer.0, self.pointer.1) {
+            let mut actions = transfer::actions(t);
+            actions.append(&mut extra);
+            if !actions.is_empty() {
+                self.activity_buttons(
+                    r(description.x, b.y + 3., description.w, 25.),
+                    "batch",
+                    id,
+                    &actions,
+                );
+                return;
+            }
+        }
         let note = ["firstFailedError", "message", "retryReason"]
             .into_iter()
             .map(|k| text(t, k))
             .find(|v| !v.is_empty());
         let info = match note {
             Some(reason) => reason.to_owned(),
-            None => s.batch_route(t, true),
+            None => {
+                let mut route = if self.host.is_none() && !text(t, "localFolder").is_empty() {
+                    let local = text(t, "localFolder");
+                    let remote = text(t, "siteName");
+                    match text(t, "direction") {
+                        "download" => format!("{remote} to {local}"),
+                        "upload" => format!("{local} to {remote} {}", text(t, "remoteFolder")),
+                        _ => s.batch_route(t, true).replace(" → ", " to "),
+                    }
+                } else {
+                    s.batch_route(t, true).replace(" → ", " to ")
+                };
+                for (key, label) in [("filesSkipped", "skipped"), ("filesStopped", "stopped")] {
+                    let n = num(t, key);
+                    if n > 0 {
+                        route.push_str(&format!(" · {n} {label}"));
+                    }
+                }
+                route
+            }
         };
         if description.w < 10. {
             return;
@@ -269,6 +372,96 @@ impl Ui<'_, '_> {
             description.x,
             b.cy(),
             &info,
+            pal.muted,
+            description.w,
+        );
+    }
+
+    fn transfer_rule(&mut self, b: Rect) {
+        let ink = if self.pal.dark { [31; 3] } else { [246; 3] };
+        self.p.fill(r(b.x, b.bottom(), b.w, 1.), ink);
+    }
+
+    pub(super) fn transfer_file_row(
+        &mut self,
+        t: &Value,
+        f: &Value,
+        b: Rect,
+        index: usize,
+        actions: &[(&str, &str)],
+    ) {
+        let pal = self.pal;
+        let path = text(f, "path");
+        let name = column(b, 0);
+        let primary = actions
+            .first()
+            .is_some_and(|(op, _)| matches!(*op, "stopFile" | "startFile"));
+        let (controls, destinations) = actions.split_at(usize::from(primary));
+        let space = self.draw_actions(
+            r(name.x + 26., b.y + 4., name.w - 26., 23.),
+            "file",
+            &index.to_string(),
+            controls,
+            true,
+        );
+        self.transfer_rule(b);
+        self.p
+            .text(Face::Ui, 12., space.x, b.cy(), path, pal.muted, space.w);
+        self.right_text(column(b, 1), &compact_size(num(f, "size")), pal.muted);
+        let status = column(b, 2);
+        let (label, ink) = match text(f, "state") {
+            "running" => {
+                let active = match text(t, "direction") {
+                    "upload" => "Uploading",
+                    "download" => "Downloading",
+                    _ => "Copying",
+                };
+                let mut label = active.to_owned();
+                if let Some(m) = rows(t, "moving").iter().find(|m| text(m, "path") == path) {
+                    let total = num(m, "size");
+                    if total > 0 {
+                        label = progress_label(
+                            active,
+                            (num(m, "bytesDone") as f32 / total as f32).clamp(0., 1.),
+                        );
+                    }
+                    if num(m, "speed") > 0 {
+                        self.right_text(
+                            column(b, 4),
+                            &format!("{}/s", compact_size(num(m, "speed"))),
+                            pal.text,
+                        );
+                    }
+                }
+                (label, active_ink(pal.dark, t["direction"] == "upload"))
+            }
+            other => transfer_status(other, pal),
+        };
+        self.p
+            .text(Face::Ui, 12., status.x, b.cy(), &label, ink, status.w);
+        let mut description = column(b, 5);
+        if !destinations.is_empty() {
+            description.w = self
+                .draw_actions(
+                    r(description.x, b.y + 4., description.w, 23.),
+                    "file",
+                    &index.to_string(),
+                    destinations,
+                    true,
+                )
+                .w;
+        }
+        let mut note = text(f, "error").to_owned();
+        if note.is_empty() && !folder(f) && matches!(text(f, "state"), "running" | "done") {
+            let target = text(f, "target");
+            note = format!("Saved as {}", if target.is_empty() { path } else { target });
+        }
+        self.p.text(
+            Face::Ui,
+            12.,
+            description.x,
+            b.cy(),
+            &note,
             pal.muted,
             description.w,
         );

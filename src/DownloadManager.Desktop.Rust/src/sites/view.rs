@@ -27,6 +27,8 @@ struct Ui<'a, 'p> {
     hit: &'a mut dyn FnMut(Rect, &str),
     active: bool,
     host: Option<String>,
+    toolbar_bulk: &'static str,
+    pointer: (f32, f32),
 }
 fn r(x: f32, y: f32, w: f32, h: f32) -> Rect {
     Rect::new(x, y, w.max(0.), h.max(0.))
@@ -109,6 +111,8 @@ impl Sites {
             pal,
             hit,
             active: !self.modal() && self.pending.is_none(),
+            toolbar_bulk: "",
+            pointer: self.pointer,
             host: (self.managed() || self.hello["hostKind"] != "windows").then(|| self.machine()),
         };
         let b = bounds;
@@ -635,7 +639,9 @@ impl Ui<'_, '_> {
         self.btn(
             r(inner.right() - 222., footer, 93., 31.),
             "cancel",
-            if s.dialog == Dialog::Info {
+            if s.device.is_some() {
+                "Cancel"
+            } else if s.dialog == Dialog::Info {
                 "Close"
             } else {
                 "Cancel"
@@ -1429,27 +1435,51 @@ impl Ui<'_, '_> {
                 false,
             );
         }
-        let mut buttons = vec![
-            ("refresh", "Refresh", false),
-            ("path", "Go to…", false),
-            ("stars", "Starred", false),
-            (
-                if s.can_preview() { "preview" } else { "" },
-                "Preview",
-                false,
-            ),
-        ];
+        let mut buttons = vec![];
+        let remote_copy = has(&s.hello, "sitesRemoteCopy");
+        let picker = wide && s.two && remote_copy;
+        let mut tools = vec![("path", "Go to…", false), ("stars", "Starred", false)];
+        if s.can_preview() {
+            tools.push(("preview", "Preview", false));
+        }
         if !unsaved {
-            buttons.push(("test", "Test", false));
+            tools.push(("test", "Test", false));
+        }
+        if remote_copy && ready && n > 0 {
+            tools.push(("copy", "Copy to…", false));
+        }
+        if !wide {
+            buttons.push(("refresh", "Refresh", false));
+            buttons.append(&mut tools);
         }
         if has(&s.site, "newFolder") {
             buttons.push((if ready { "mkdir" } else { "" }, "New folder", false))
         }
         buttons.push((if ready && n == 1 { "rename" } else { "" }, "Rename", false));
-        buttons.push((if ready && n > 0 { "delete" } else { "" }, "Delete…", false));
-        if has(&s.hello, "sitesRemoteCopy") {
+        buttons.push((
+            if ready && n > 0 { "delete" } else { "" },
+            if wide {
+                "Delete on server"
+            } else {
+                "Delete…"
+            },
+            false,
+        ));
+        if wide {
+            buttons.push(("refresh", "↻ Refresh", false));
+        }
+        if wide && s.expanded {
+            let bulk = s.bulk_actions();
+            if bulk.iter().any(|(op, _)| *op == "pause") {
+                buttons.push(("bulk:pause", "Pause transfers", false));
+                self.toolbar_bulk = "pause";
+            } else if bulk.iter().any(|(op, _)| *op == "resume") {
+                buttons.push(("bulk:resume", "Resume transfers", false));
+                self.toolbar_bulk = "resume";
+            }
+        }
+        if remote_copy && !picker {
             buttons.push(("second", "Left pane…", second));
-            buttons.push((if ready && n > 0 { "copy" } else { "" }, "Copy to…", false))
         }
         if has(&s.site, "signIn") {
             buttons.push(if s.site["signingIn"] == true {
@@ -1462,7 +1492,21 @@ impl Ui<'_, '_> {
             buttons.push(("sync", "Sync…", false))
         }
         if s.local_allowed() {
-            buttons.push(("linkedSync", "Sync linked folder…", false));
+            buttons.push((
+                "linkedSync",
+                if wide {
+                    "Sync linked…"
+                } else {
+                    "Sync linked folder…"
+                },
+                false,
+            ));
+        }
+        if s.can_receive_device() {
+            buttons.push(("deviceRead", "Save to this PC…", false));
+        }
+        if s.device_limit() > 0 {
+            buttons.push(("deviceWrite", "Upload from this PC…", false));
         }
         let two = if (!s.managed() && s.local_allowed()) || has(&s.hello, "folders") {
             "two"
@@ -1500,7 +1544,11 @@ impl Ui<'_, '_> {
         let pane_y;
         if wide {
             let right = b.right() - 462.;
-            buttons.insert(0, (get, download.as_deref().unwrap_or("↓ Download"), n > 0));
+            buttons.insert(0, (get, download.as_deref().unwrap_or("↓ Download"), true));
+            if s.two && !second {
+                let upload = ready && s.local.ready && !s.local.picked.is_empty();
+                buttons.insert(1, (if upload { "upload" } else { "" }, "↑ Upload", false));
+            }
             buttons.push(("home", "‹ All remotes", false));
             let y = self.action_rows(b, &buttons, b.right() - right);
             pane_y = y + 41.;
@@ -1509,7 +1557,11 @@ impl Ui<'_, '_> {
                 .into_iter()
                 .enumerate()
             {
-                let rect = r(b.right() - 161. + 81. * i as f32, y, 80., 25.);
+                let rect = if i == 0 {
+                    r(b.right() - 161., y + 1., 75., 24.)
+                } else {
+                    r(b.right() - 86., y + 1., 86., 24.)
+                };
                 self.p
                     .frame(rect, 5., if on { pal.on } else { pal.pane }, pal.line);
                 self.p.text_center(
@@ -1571,12 +1623,45 @@ impl Ui<'_, '_> {
                 second,
                 local_star,
                 false,
-                &heading,
+                if picker { "" } else { &heading },
                 &comparison.local,
             );
+            if picker {
+                let select = r(
+                    l.x + 11.,
+                    y + 9.,
+                    (self.p.measure(Face::Ui, 12., &heading) + 36.).clamp(114., l.w - 140.),
+                    26.,
+                );
+                self.p.frame(select, 5., pal.field, pal.line);
+                self.label(
+                    r(select.x + 7., select.y, select.w - 30., select.h),
+                    &heading,
+                    pal.text,
+                );
+                self.label(r(select.right() - 19., select.y, 18., 26.), "⌄", pal.text);
+                self.hit(select, "second");
+            }
+            if local_star.is_some() && s.can_delete_local() {
+                let y = l.bottom() - 30.;
+                let width = (l.w - 88.).min(194.);
+                let x = l.right() - 81. - width;
+                self.btn(r(x, y, width * 0.36, 24.), "localDelete", "Recycle", false);
+                self.btn(
+                    r(x + width * 0.36 + 4., y, width * 0.64 - 4., 24.),
+                    "localPermanent",
+                    if width >= 186. {
+                        "Delete permanently"
+                    } else {
+                        "Delete forever"
+                    },
+                    false,
+                );
+            }
             x += w + 15.;
+            let middle = y + h / 2. - if local_star.is_some() { 17. } else { 0. };
             self.btn(
-                r(x, y + h / 2. - 30., 38., 26.),
+                r(x + 3., middle - 30., 32., 26.),
                 if second {
                     if s.can_between(true) { "toRight" } else { "" }
                 } else if ready && !s.local.picked.is_empty() {
@@ -1588,7 +1673,7 @@ impl Ui<'_, '_> {
                 false,
             );
             self.btn(
-                r(x, y + h / 2. + 4., 38., 26.),
+                r(x + 3., middle + 4., 32., 26.),
                 if second {
                     get
                 } else if ready && n > 0 {
@@ -1601,9 +1686,9 @@ impl Ui<'_, '_> {
             );
             if local_star.is_some() {
                 self.btn(
-                    r(x - 10., y + h / 2. + 38., 58., 26.),
+                    r(x - 4., middle + 38., 46., 26.),
                     if s.can_link_local() { "localLink" } else { "" },
-                    "Linked",
+                    if s.local_linked() { "Linked" } else { "Link" },
                     s.local_linked(),
                 );
             }
@@ -1627,29 +1712,47 @@ impl Ui<'_, '_> {
             second,
             Some(star),
             linked,
-            &title,
+            if wide { "" } else { &title },
             &comparison.remote,
         );
         s.draw_drop_rows(&comparison.remote);
         self.navigation(s, rr);
         if wide {
-            self.btn(
-                r(rr.right() - 183., y + 9., 88., 26.),
-                if unsaved { "keep" } else { "edit" },
-                if unsaved { "Remember" } else { "Edit remote" },
-                false,
+            tools.push(("remove", if unsaved { "Close" } else { "Forget…" }, false));
+            tools.push(if unsaved {
+                ("keep", "Remember", false)
+            } else {
+                ("edit", "Edit remote", false)
+            });
+            let mut edge = rr.right() - 11.;
+            for (id, label, _) in tools.into_iter().rev() {
+                let w = self.p.measure(Face::Ui, 12., label).ceil() + 16.;
+                edge -= w;
+                self.btn(r(edge, y + 9., w, 26.), id, label, false);
+                edge -= 5.;
+            }
+            let kind = kind_label(&s.site);
+            let available = (edge - rr.x - 16.).max(0.);
+            let kind_w = self.p.measure(Face::Ui, 11., &kind) + 22.;
+            let show_kind = available >= kind_w + 55.;
+            let width = if show_kind {
+                available - kind_w
+            } else {
+                available
+            };
+            self.p.text(
+                Face::Semibold,
+                13.,
+                rr.x + 11.,
+                y + 22.,
+                &title,
+                pal.text,
+                width,
             );
-            self.btn(
-                r(rr.right() - 90., y + 9., 80., 26.),
-                "remove",
-                if unsaved { "Close" } else { "Forget…" },
-                false,
-            );
-            let x = rr.x + 14. + self.p.measure(Face::Semibold, 13., &title).min(rr.w - 286.);
-            self.badge(
-                r(x, y + 5., rr.right() - 190. - x, 34.),
-                &kind_label(&s.site),
-            );
+            if show_kind {
+                let x = rr.x + 16. + self.p.measure(Face::Semibold, 13., &title).min(width);
+                self.badge(r(x, y + 5., kind_w, 34.), &kind);
+            }
             self.label(
                 r(rr.x + 161., rr.bottom() - 30., rr.w - 244., 25.),
                 &link,
@@ -1667,21 +1770,33 @@ impl Ui<'_, '_> {
         let mut x = b.x;
         let mut y = b.y + 5.;
         let mut slots = Vec::with_capacity(buttons.len());
-        for &(_, label, _) in buttons {
-            let w = (self.p.measure(Face::Ui, 12., label).ceil() + 16.).min(b.w);
+        for &(id, label, primary) in buttons {
+            let face = if primary || id == "delete" {
+                Face::Semibold
+            } else {
+                Face::Ui
+            };
+            let padding = if trailing > 0. { 20. } else { 16. };
+            let w = (self.p.measure(face, 12., label).ceil() + padding).min(b.w);
             if x > b.x && x + w > b.right() {
                 x = b.x;
                 y += 32.;
             }
             slots.push(r(x, y, w, 26.));
-            x += w + 5.;
+            x += w + 6.;
         }
         if trailing > 0. {
             if x + trailing > b.right() {
                 y += 32.;
             }
-            self.p
-                .fill(r(b.x - 10., b.y, b.w + 20., y + 31. - b.y), self.pal.pane);
+            self.p.fill(
+                r(b.x - 10., b.y, b.w + 20., y + 31. - b.y),
+                if self.pal.dark {
+                    [38; 3]
+                } else {
+                    self.pal.pane
+                },
+            );
             self.p
                 .fill(r(b.x - 10., y + 30., b.w + 20., 1.), self.pal.line);
         }
@@ -1690,6 +1805,24 @@ impl Ui<'_, '_> {
                 self.p.rbox(rect, 6., [196, 43, 28]);
                 self.p
                     .text_center(Face::Semibold, 12., rect, label, [255; 3]);
+                self.hit(rect, id);
+            } else if trailing > 0. && self.pal.dark {
+                let enabled = self.active && !id.is_empty();
+                let (face, ink) = if primary && enabled {
+                    self.p.rbox(rect, 6., [74, 163, 240]);
+                    (Face::Semibold, [11, 26, 36])
+                } else {
+                    self.p.frame(rect, 6., [41; 3], [56; 3]);
+                    (
+                        Face::Ui,
+                        if enabled {
+                            self.pal.text
+                        } else {
+                            self.pal.muted
+                        },
+                    )
+                };
+                self.p.text_center(face, 12., rect, label, ink);
                 self.hit(rect, id);
             } else {
                 self.btn(rect, id, label, primary);
@@ -1711,7 +1844,10 @@ impl Ui<'_, '_> {
         let pal = self.pal;
         let paper = if pal.dark { [24; 3] } else { pal.pane };
         self.p.frame(b, 8., paper, pal.line);
-        self.p.fill(r(b.x + 1., b.y + 1., b.w - 2., 83.), pal.pane);
+        self.p.fill(
+            r(b.x + 1., b.y + 1., b.w - 2., 83.),
+            if pal.dark { [41; 3] } else { pal.pane },
+        );
         for offset in [43., 84., 113.] {
             self.p
                 .fill(r(b.x + 1., b.y + offset, b.w - 2., 1.), pal.line);
@@ -1756,6 +1892,32 @@ impl Ui<'_, '_> {
             )
         } else {
             if desktop {
+                if let Some((free, total)) = pane.space
+                    && b.w >= 480.
+                {
+                    let gauge = r(b.right() - 196., b.y + 20., 64., 5.);
+                    self.p.fill(gauge, pal.line);
+                    self.p.fill(
+                        r(
+                            gauge.x,
+                            gauge.y,
+                            gauge.w * (1. - free.min(total) as f32 / total as f32),
+                            gauge.h,
+                        ),
+                        pal.accent,
+                    );
+                    let info = format!("{} free", size(free.min(i64::MAX as u64) as i64));
+                    let width = self.p.measure(Face::Ui, 12., &info);
+                    self.p.text(
+                        Face::Ui,
+                        12.,
+                        gauge.x - width - 8.,
+                        b.y + 22.,
+                        &info,
+                        pal.muted,
+                        width + 1.,
+                    );
+                }
                 self.btn(
                     r(b.right() - 117., b.y + 8., 73., 27.),
                     "localStars",
@@ -1816,14 +1978,16 @@ impl Ui<'_, '_> {
         let date_w = if b.w > 420. { 117. } else { 0. };
         let size_w = if b.w > 200. { 72. } else { 0. };
         let name_w = b.w - here_w - date_w - size_w - 14.;
+        // Keep Size beside Diff in both panes. The date still has a sortable
+        // column, between the flexible filename and right-aligned size.
         let cell = |i: usize, y: f32| {
-            let w = [name_w, size_w, date_w, here_w];
+            let w = [name_w, date_w, size_w, here_w];
             r(b.x + 7. + w[..i].iter().sum::<f32>(), y, w[i], 27.)
         };
         for (i, (key, label)) in [
             ("name", "Name"),
-            ("size", "Size"),
             ("modified", "Modified"),
+            ("size", "Size"),
             (
                 if linked { "here" } else { "" },
                 if local || second {
@@ -1848,7 +2012,7 @@ impl Ui<'_, '_> {
                 ""
             };
             if *key == "size" {
-                self.right_text(c.inset(4.), &format!("{label}{arrow}"), pal.muted);
+                self.right_text(c.inset(8.), &format!("{label}{arrow}"), pal.muted);
             } else {
                 self.label(c, &format!("{label}{arrow}"), pal.muted);
             }
@@ -1862,34 +2026,38 @@ impl Ui<'_, '_> {
         for (i, &(index, status)) in visible.iter().skip(pane.scroll).take(n).enumerate() {
             let v = &pane.items[index];
             let y = list.y + i as f32 * 31.;
-            self.p
-                .fill(r(list.x + 1., y + 30., list.w - 2., 1.), pal.page);
+            self.p.fill(
+                r(list.x + 1., y + 30., list.w - 2., 1.),
+                if pal.dark { [31; 3] } else { pal.page },
+            );
             let picked = pane.picked.contains(&index);
             let row = r(b.x + 3., y, b.w - 6., 28.);
             if picked {
                 self.p.rbox(row, 4., pal.on)
             }
             let c = cell(0, y);
-            let check = r(c.x + 2., y + 6., 15., 15.);
-            self.p.frame(
-                check,
-                3.,
-                if picked { pal.accent } else { pal.field },
-                pal.faint,
-            );
+            let check = r(c.x + 2., y + 7., 15., 15.);
             if picked {
+                self.p.rbox(check, 3., pal.accent);
                 self.p.text_center(Face::Ui, 11., check, "✓", pal.on_accent)
+            } else if pane.ready && row.contains(self.pointer.0, self.pointer.1) {
+                self.p.frame(check, 3., pal.field, pal.faint);
+            } else if folder(v) {
+                self.p.rbox(r(c.x + 2., y + 11., 13., 9.), 1., pal.folder);
+                self.p.rbox(r(c.x + 2., y + 9., 6., 4.), 1., pal.folder)
+            } else {
+                let icon = r(c.x + 4., y + 9., 9., 12.);
+                self.p
+                    .rbox(icon, 1., if pal.dark { [225, 219, 235] } else { pal.muted });
+                for dy in [5., 8.] {
+                    self.p.fill(r(icon.x + 2., icon.y + dy, 5., 1.), paper);
+                }
             }
-            if folder(v) {
-                self.p.rbox(r(c.x + 24., y + 9., 14., 11.), 2., pal.folder);
-                self.p.rbox(r(c.x + 24., y + 7., 7., 4.), 1., pal.folder)
-            }
-            let left = if folder(v) { 41. } else { 21. };
-            self.label(r(c.x + left, y, c.w - left, 27.), name(v), pal.text);
+            self.label(r(c.x + 19., y, c.w - 19., 30.), name(v), pal.text);
             if !folder(v) && size_w > 0. {
-                self.right_text(cell(1, y).inset(4.), &size(num(v, "size")), pal.text)
+                self.right_text(cell(2, y).inset(8.), &size(num(v, "size")), pal.text)
             }
-            self.label(cell(2, y), &date(v, "modified"), pal.muted);
+            self.label(cell(1, y), &date(v, "modified"), pal.muted);
             let status = if second {
                 match status {
                     "Local only" => "Left only",
@@ -1942,11 +2110,19 @@ impl Ui<'_, '_> {
         }
         self.scroll(list, visible.len(), pane.scroll, n);
         let y = b.bottom() - 30.;
-        self.label(
-            r(b.x + 6., y, (b.w - 80.).min(152.), 25.),
-            &format!("{} items · {} selected", pane.total, pane.picked.len()),
-            pal.muted,
-        );
+        let count_width = if desktop { b.w - 286. } else { b.w - 80. };
+        if count_width > 0. {
+            let count = if desktop && count_width < 135. {
+                format!("{} selected", pane.picked.len())
+            } else {
+                format!("{} items · {} selected", pane.total, pane.picked.len())
+            };
+            self.label(
+                r(b.x + 6., y, count_width.min(152.), 25.),
+                &count,
+                pal.muted,
+            );
+        }
         if !local && pane.total > pane.items.len() {
             self.btn(r(b.right() - 76., y, 69., 24.), "more", "More…", false)
         }
@@ -2039,15 +2215,19 @@ impl Ui<'_, '_> {
         let batches = s.filters.batches(&s.transfers);
         let tabs = batches.buttons();
         let mut bulk = s.bulk_actions();
-        bulk.retain(|(op, _)| match *op {
-            "pause" | "resume" => tabs[0].2,
-            "retry" => tabs[1].2,
-            "clear" => tabs[2].2,
-            _ => false,
+        bulk.retain(|(op, _)| {
+            *op != self.toolbar_bulk
+                && (b.w >= 720.
+                    || match *op {
+                        "pause" | "resume" => tabs[0].2,
+                        "retry" => tabs[1].2,
+                        "clear" => tabs[2].2,
+                        _ => false,
+                    })
         });
-        let strip = r(b.x + 10., b.y + 38., b.w - 20., 25.);
+        let strip = r(b.x + 10., b.y + 37., b.w - 20., 26.);
         let available = self.activity_buttons(strip, "bulk", "", &bulk);
-        self.chips(available, tabs);
+        self.chips(r(available.x, available.y + 1., available.w, 25.), tabs);
         let wide = b.w >= 1100.;
         let stacked = b.w < 720.;
         let step = if wide {
@@ -2125,26 +2305,30 @@ impl Ui<'_, '_> {
                         {
                             actions.insert(0, action);
                         }
-                        let buttons = r(
-                            b.x + 30.,
-                            y + if stacked { 39. } else { 3. },
-                            b.w - 41.,
-                            25.,
-                        );
-                        let space =
-                            self.activity_buttons(buttons, "file", &j.to_string(), &actions);
-                        let w = if stacked { buttons.w } else { space.w };
-                        self.label(
-                            r(b.x + 30., y, w, if stacked { 37. } else { step }),
-                            &format!(
-                                "{} · {} · {}  {}",
-                                text(f, "path"),
-                                size(num(f, "size")),
-                                text(f, "state"),
-                                text(f, "error")
-                            ),
-                            pal.muted,
-                        );
+                        if wide {
+                            self.transfer_file_row(t, f, r(b.x, y, b.w, step), j, &actions);
+                        } else {
+                            let buttons = r(
+                                b.x + 30.,
+                                y + if stacked { 39. } else { 3. },
+                                b.w - 41.,
+                                25.,
+                            );
+                            let space =
+                                self.activity_buttons(buttons, "file", &j.to_string(), &actions);
+                            let w = if stacked { buttons.w } else { space.w };
+                            self.label(
+                                r(b.x + 30., y, w, if stacked { 37. } else { step }),
+                                &format!(
+                                    "{} · {} · {}  {}",
+                                    text(f, "path"),
+                                    size(num(f, "size")),
+                                    text(f, "state"),
+                                    text(f, "error")
+                                ),
+                                pal.muted,
+                            );
+                        }
                     }
                     i += 1
                 }

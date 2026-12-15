@@ -1716,6 +1716,9 @@ impl Form<'_, '_> {
             .text(Face::Semibold, 14., r.x, r.cy(), label, self.pal.text, r.w);
     }
     fn hint(&mut self, label: &str) {
+        self.paragraph(label, self.pal.muted, 17.4);
+    }
+    fn paragraph(&mut self, label: &str, color: mdshared_ui::gfx::Rgb, line_height: f32) {
         if label.is_empty() {
             return;
         }
@@ -1723,16 +1726,9 @@ impl Form<'_, '_> {
         for word in label.split_whitespace() {
             if !line.is_empty() && self.p.measure(Face::Ui, 12., &format!("{line} {word}")) > self.w
             {
-                self.p.text(
-                    Face::Ui,
-                    12.,
-                    self.x,
-                    self.y + 8.,
-                    &line,
-                    self.pal.muted,
-                    self.w,
-                );
-                self.y += 17.4;
+                self.p
+                    .text(Face::Ui, 12., self.x, self.y + 8., &line, color, self.w);
+                self.y += line_height;
                 line.clear();
             }
             if !line.is_empty() {
@@ -1740,16 +1736,9 @@ impl Form<'_, '_> {
             }
             line.push_str(word);
         }
-        self.p.text(
-            Face::Ui,
-            12.,
-            self.x,
-            self.y + 8.,
-            &line,
-            self.pal.muted,
-            self.w,
-        );
-        self.y += 28.4;
+        self.p
+            .text(Face::Ui, 12., self.x, self.y + 8., &line, color, self.w);
+        self.y += line_height + 11.;
     }
     fn label(&mut self, label: &str) {
         if label.is_empty() {
@@ -2027,7 +2016,18 @@ impl Form<'_, '_> {
     }
     fn general(&mut self) {
         if self.state.managed {
-            self.hint(&format!("This PC's own choices. They are saved on this PC, whichever server you are managing. Switch to This PC for all of its options. These choices never change {}.",self.state.server()))
+            self.hint(&format!("This PC’s own choices. They are saved on this PC, whichever server the window shows, and never change {}.", self.state.server()));
+            let row = self.row(30.);
+            self.p.text(
+                Face::Ui,
+                13.,
+                row.x + 12.,
+                row.cy(),
+                "All of This PC’s options",
+                self.pal.text,
+                row.w - 12.,
+            );
+            self.hint("Switch to This PC to see its downloads and open its Options, including folders and connection settings.");
         }
         self.section("Startup");
         self.check("launchAtStartup", "Start Inbound when I sign in to Windows");
@@ -2153,7 +2153,7 @@ impl Form<'_, '_> {
         self.check("notifyOnCompletion", "Show a notification");
         if self.state.managed {
             self.hint(&format!(
-                "For {}, the notification is a line in this window's status bar. No sound plays.",
+                "For {}, the notification is a line in this window’s status bar, and no sound plays.",
                 self.state.server()
             ))
         } else {
@@ -2618,7 +2618,7 @@ impl Form<'_, '_> {
                 if mode == "wav" {
                     self.editor(rest, &k, "Select a WAV file")
                 } else {
-                    self.p.frame(rest, 5., self.pal.pane, self.pal.line);
+                    self.p.frame(rest, 5., self.pal.field, self.pal.line);
                     self.p.text(
                         Face::Ui,
                         12.,
@@ -2889,12 +2889,12 @@ impl Form<'_, '_> {
         if self.state.managed {
             self.hint(&format!("This PC's own web UI: a browser on another device can control this PC's downloads through it. It doesn't change {0}; {0}'s web UI is set on {0}.",self.state.server()));
         }
-        self.hint("A browser on another device opens an address below and signs in with the password. From there it can add, stop and delete downloads and change speed limits and queues, within the folders Inbound already uses. It can't run programs on this PC. Nothing runs while the box is off.");
+        self.paragraph("A browser on another device opens an address below and signs in with the password. From there it can add, stop and delete downloads and change speed limits and queues, within the folders Inbound already uses. It can’t run programs on this PC. Nothing runs while the box is off.", self.pal.muted, 16.);
         self.section("1. Password");
         self.enabled &= self.state.extra["web"].is_object();
         let ready = self.state.checked("$web.hasPassword");
         if ready {
-            self.hint("A password is set.")
+            self.paragraph("A password is set.", self.pal.text, 16.);
         }
         let width = self.w;
         self.w = width.min(320.);
@@ -2926,10 +2926,11 @@ impl Form<'_, '_> {
         if self.state.get("$web.state") == "running" {
             let port = text(&self.state.extra["runningPort"]);
             if self.state.checked("$web.localOnly") {
-                let muted = self.pal.muted;
-                self.pal.muted = self.pal.warn;
-                self.hint(&format!("On, at port {port}, but only this PC can reach it until Windows Firewall allows it."));
-                self.pal.muted = muted;
+                self.paragraph(
+                    &format!("On, at port {port}, but only this PC can reach it until Windows Firewall allows it."),
+                    self.pal.warn,
+                    16.,
+                );
             } else {
                 self.hint(&format!("On, at port {port}."));
             }
@@ -2971,10 +2972,7 @@ impl Form<'_, '_> {
         self.tick("sitesToggle", "Use Remote files", enabled, true, false);
         self.hint("Browse and move files on your own remotes (SFTP, FTP, WebDAV, S3 and cloud storage) through rclone. Off, nothing runs and rclone never starts.");
         self.section("rclone");
-        if enabled {
-            self.number("$sites.maxTransfers", "Transfers at once", "1–10");
-            self.actions(&[("sitesTransfers", "Save transfer limit", true)]);
-        }
+        let transfers_enabled = self.enabled && enabled;
         let version = self.state.display("$sites.rcloneVersion");
         let status = self.state.display("$sites.rclone");
         let update = self.state.display("$sites.rcloneUpdate.version");
@@ -2994,7 +2992,7 @@ impl Form<'_, '_> {
                     update.trim_start_matches('v')
                 ));
             }
-            self.hint(&message);
+            self.paragraph(&message, self.pal.text, 16.);
         } else if !status.is_empty() {
             self.hint(&format!("rclone {version} · {status}"))
         }
@@ -3023,7 +3021,7 @@ impl Form<'_, '_> {
             true,
             false,
         );
-        self.hint("rclone is free software under the MIT licence (rclone.org). Inbound downloads it from downloads.rclone.org and checks it before using it. A new release is installed a week after it comes out.");
+        self.hint("rclone is free software under the MIT licence (rclone.org). Inbound downloads it from downloads.rclone.org, about 32 MB, and checks it before using it. A new release is installed a week after it comes out.");
         let width = self.w;
         if width >= 380. {
             self.w -= 98.;
@@ -3052,6 +3050,12 @@ impl Form<'_, '_> {
         self.hint(
             "Everything on this page acts at once, so OK and Apply have nothing to save for it.",
         );
+        if enabled {
+            self.enabled = transfers_enabled;
+            self.section("Transfers");
+            self.number("$sites.maxTransfers", "Transfers at once", "1–10");
+            self.actions(&[("sitesTransfers", "Save transfer limit", true)]);
+        }
     }
     fn folders(&mut self) {
         let path = text(&self.state.folder_list["path"]);
