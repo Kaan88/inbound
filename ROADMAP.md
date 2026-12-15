@@ -1,5 +1,18 @@
 # Roadmap and executable work
 
+**Owner update, 2026-12-15 (supersedes earlier triage):** WinUI and Uno
+both retired; Android unpaused. Complete A3, A29, A18, A26, A33, A34 and
+A17 first, then start the authorized Alternative B Rust port, Phase 0.
+Coordinate toolkit overlap with `mdfile` before adding components.
+Continue through full Alternative B parity, including missing WinUI flows
+and near-pixel matching of the approved mockups.
+
+**Checkpoint:** seven fixes in `3b1239ee`. Rust Phase 0 partial:
+real Host transport/Runtime fixture and synthetic restart tests pass.
+F0.2 lacks a focused 150% Mica run, WinUI comparison and tearing check;
+F0.4 and F0.5 need live input and Explorer observations. F0.3 has
+tree-level checks only. See [verification](tools/DesktopParity/README.md).
+
 ## UI audit 2026-12-07 fixes (F01 desktop/web/extension, F02, F04, F05 web)
 
 Done 2026-12-10 on branch `ui-audit-fixes` (see PROGRESS). Android follow-ups F03 (reduced-motion tab cross-fade race) and F05 Android (predictive back ignores `Motion.Reduced`): **built 2026-12-12 on branch `android-motion-fixes`, merged into main 2026-12-12 after two Fable rounds; released in Android 0.1.5 (2026-12-13), checked on the owner's phone with "Remove animations" on** (see PROGRESS). Owner-decision proposals: F06 (settings search by task and scope) scrapped (owner, 2026-12-12); F07 (Android copy of read-only values): mockup `docs/plans/android-mockups/f-copy-values.html` approved (owner, 2026-12-12: "yep"), **built 2026-12-12 on branch `android-motion-fixes`, merged into main 2026-12-12; not in an Android release yet**; Mobile tests and a Fable code review only, the Android project not compiled here and not tried on a phone; F08 (first-use flow) scrapped (owner, 2026-12-12).
@@ -16,7 +29,7 @@ Triaged 2026-12-10 against the code (three read-only verifiers by surface, P1s a
 | --- | --- | --- |
 | A1 | Desktop Options save re-reads the connection after fetching settings, so a Host switch during that round trip sends the old PC's settings to the new Host | confirmed; no WinUI fix (owner, 2026-12-15: WinUI is retired), port requirement PR-01: the save keeps the connection it started with |
 | A2 | Desktop Host switch closes Options and drops unsaved changes without asking | confirmed; no WinUI fix (owner, 2026-12-15), port requirement PR-02: ask "Discard your changes?" as Scheduler does |
-| A3 | Web Host-switch links skip the app's unsaved-changes dialog (the browser's own prompt still shows) | confirmed, P2, one-line fix |
+| A3 | Web Host-switch links skip the app's unsaved-changes dialog (the browser's own prompt still shows) | Fixed in source; dirty Stay/Leave and focus verified in `webui/scripts/audit-web.mjs` |
 | A35 | Desktop "Open Options" from the torrents-off prompt opens General, not Torrents; a server's Options has no Torrents page, so the prompt's wording is wrong there | confirmed; WinUI fix not planned, port requirement (owner, 2026-12-15) |
 | A28 | Desktop package row fades in with animations off | confirmed; WinUI fix not planned, port requirement (owner, 2026-12-15) |
 | A16 | Esc doesn't close Progress Details, Scheduler, the server folder chooser or Update | confirmed; WinUI fix not planned, port requirement (owner, 2026-12-15) |
@@ -24,12 +37,12 @@ Triaged 2026-12-10 against the code (three read-only verifiers by surface, P1s a
 | A21 | Server-shown Extraction page doesn't name the server | confirmed; WinUI fix not planned, port requirement (owner, 2026-12-15) |
 | A4 | Add links / Add magnet titles don't name the server (Add URL's does) | confirmed; WinUI fix not planned, port requirement (owner, 2026-12-15) |
 | A15 | File > Delete shows Delete as its shortcut, but it works only while the list has focus | confirmed; the audit's global-shortcut fix is wrong (clashes with Remote files' Delete and text boxes; shortcuts on a closed menu crashed before); WinUI fix not planned, port requirement (owner, 2026-12-15) |
-| A29 | Web: four animations ignore reduced motion | confirmed |
-| A18 | Web: focus lost after a menu opens a dialog in four places (same bug as F04) | confirmed |
-| A26 | Web confirmations put Cancel first | confirmed: main button first, Cancel focused (owner's guideline), not a documented deviation |
-| A33 | Web uploads and Settings show raw "Failed to fetch" | confirmed |
-| A34 | Extension: three error states have no next step | confirmed, next extension release |
-| A17 | Extension timeout text "Your changes are not saved" can be false (a late save is picked up) | confirmed, soften wording, next extension release |
+| A29 | Web: four animations ignore reduced motion | Fixed; both preferences verified in `webui/scripts/audit-web.mjs` |
+| A18 | Web: focus lost after a menu opens a dialog in four places (same bug as F04) | Fixed; four paths verified in `webui/scripts/audit-dialogs.mjs` |
+| A26 | Web confirmations put Cancel first | Fixed; primary first, Cancel focused in `webui/scripts/audit-dialogs.mjs` |
+| A33 | Web uploads and Settings show raw "Failed to fetch" | Fixed; `webui/tests/network-failures.test.ts` and `webui/scripts/audit-web.mjs` |
+| A34 | Extension: three error states have no next step | Fixed in source; `extensions/chrome/tests/popup-render.test.cjs`, unreleased |
+| A17 | Extension timeout text "Your changes are not saved" can be false (a late save is picked up) | Fixed in source; `extensions/chrome/tests/options-settings.test.cjs`, unreleased |
 | A23, A12, A39, A19, A40 | × = Keep in browser by design; Add URL without queue mode matches desktop; desktop Remote files only talks to the local Host; one column-width source exists with a test; web sessions are already limited | dropped (wrong or against decisions) |
 | A37, A36, A7, A14 | duplicates of A15 and A3; F06 (scrapped 2026-12-12) and F07 (built 2026-12-12) | dropped |
 | A6, A9, A5, A31, A32, A30, A38, A10, A11, A13, A20, A24, A25, R2, R4 | overstated or minor; A10's focus-ring and expand-arrow claims need an accessibility inspector; A13 belongs to the deferred Linux work | not planned |

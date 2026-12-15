@@ -1,5 +1,57 @@
 # Progress - session handoff
 
+## Owner direction, 2026-12-15
+
+Both WinUI and Uno retired; Android unpaused. Seven web and extension
+audit fixes requested, then Rust desktop Phase 0 authorized. Delegate
+independent work and review the combined implementation before merge.
+At Rust kickoff check shared toolkit work with `mdfile` and verify in source.
+Owner requested the full port through near-pixel visual and feature parity.
+Audit worktree `fix/audit-2026-12-10`: guard dirty host switches, restore
+menu focus, focus Cancel after action-first ordering, respect reduced
+motion, explain network and extension errors and avoid claiming a timeout
+proves failure. All seven patched. `webui`: `npm test` 883 passed,
+`npm run check` zero errors/warnings. `node scripts/audit-web.mjs` (8)
+and `node scripts/audit-dialogs.mjs` (6) passed in dark Chromium with
+mocked APIs. Review found stale background-menu selection, uncertain
+write retry advice and Stay focus loss; fixed all three plus overlapping
+pairing requests, cleared on re-review. Browser QA also reproduced a
+stuck remote preview: immutable raw state now preserves request identity
+and the test reads the returned text. Extension worker: 406 tests passed,
+typecheck and Chrome/Firefox builds passed; store links not opened live.
+
+### Rust feasibility in progress
+
+`mdfile` coordination: pinned toolkit `53d40202`; verified PathBar, status
+tones and Painter ring/arc. `mdfile` owns marquee/table work. Reference
+runner `node tools/DesktopParity/capture-reference.mjs`: 92 dark 1600×1000
+states from the 52 scenes. [Parity matrix](docs/plans/mdshared-port-antigravity/parity-gaps.md).
+`src/DownloadManager.Desktop.Rust`: `cargo test --locked` passed 53 tests
+(46 unit, 3 pipe, 1 real C# transport/Runtime, 3 render). F0.1: both lanes
+check owner SID; synthetic 100 events/s and reconnect; the C# fixture
+adds a stopped job and restarts both pipes over the same Runtime. A full
+Host process restart is not demonstrated. Independent reviews flagged
+drag eligibility, lost replies, overlapping picker, batch scope, duplicate
+refresh, keyboard and IME issues. Added deadlines, bounded bulk dispatch,
+uncertain-add reconciliation and cancel-after-current; no merge signoff.
+F0.3 AccessKit tests only. F0.4/5 need live QA. The mdfile team retains
+shared OLE ownership; application adapter defers Shell drag to the pump.
+
+F0.2: isolated 500-row test, 5 active at 2 Hz, 3 × 5 s each idle/active,
+scale 1.0. Zero idle draws or toolkit wakes, 10 presentations per active
+interval; UI cycles/update median 17,621,909, worst 18,452,824. Mica
+requested, zero frosted frames. Active CPU time below counter resolution.
+Separate offscreen 150% run, 3 × 10 frames: mean draw elapsed per run
+median/worst 7.663/8.394 ms. Unpaced CPU/frame 7.813/7.891 ms over
+3 × 200 draws. No WinUI comparison or tearing verdict.
+
+Two synthetic dark client-area comparisons: `main-http` MAE 3.459,
+4.6745% pixels >30 channel error (initial 10.5832%); `main-torrent`
+2.483 / 3.01325%. Other 90 captures and real-data comparisons open.
+Only the feasibility subset of shell/list/inspector, direct HTTP Add,
+overlays and drag exists; no complete flow or parity claim. [Commands
+and remaining checks](tools/DesktopParity/README.md).
+
 ## WinUI retired (no fixes), Uno only necessary fixes; handoff for working alone, 2026-12-15 (docs only)
 
 Owner, 2026-12-15, asked whether the audit items are still needed with the WinUI/Uno replacement on the horizon, then: "yes, so no unnecessary fixes are done for winui or uno". Then, the same day: "I intend to retire winui completely. no fixes for it please." So WinUI gets no fixes at all (a serious problem found in it goes to the owner as a question); Uno keeps the "only necessary fixes" rule. ROADMAP "UI audit 2026-12-10" holds both. The next release fixes 7 findings: A3, A29, A18, A26, A33 in the web UI and A34, A17 in the extension. All 9 desktop findings (A1, A2, A35, A28, A16, R3, A21, A4, A15) are port requirements `PR-01` to `PR-09` in `docs/plans/mdshared-port-antigravity/inventory.md` section 8. Nothing is built yet.

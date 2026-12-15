@@ -3,6 +3,17 @@
 Read this first, then `GOAL.md`, `ROADMAP.md`, and `PROGRESS.md`, the
 authoritative tracking. Update them after every meaningful increment.
 
+## Current direction (owner, 2026-12-15)
+
+WinUI and Uno are both retired. Record findings as Rust port requirements
+instead of fixing either frontend. Android is unpaused. The Rust desktop
+port (Alternative B, starting with feasibility) is authorized after the
+seven web and extension audit fixes. This supersedes the solo handoff.
+At Rust kickoff coordinate shared toolkit needs with the `mdfile` OpenCode
+session. Check the actual toolkit source and reuse existing work.
+The full Alternative B port is requested. Match the approved mockup down
+to pixel-level detail and cross-check WinUI flows and features for omissions.
+
 ## Android work
 
 The Android app is an official part of Inbound (owner, 2026-11-23) and lives on `main`
@@ -233,6 +244,11 @@ dotnet test tests\DownloadManager.TorBox.LiveTests\DownloadManager.TorBox.LiveTe
 - Keep `PROGRESS.md` current at each checkpoint; commit coherent increments.
 
 ## Delegation and review
+
+Delegate work to subagents, parallelizing independent tasks. Keep the main
+chat light with brief updates, blockers and consolidated results.
+Before merging any implementation, the coordinating agent must review the
+combined diff and verification evidence and resolve blocking findings.
 
 Who does what (owner, 2026-11-22):
 

@@ -1,6 +1,14 @@
 # Goal — Build a private Windows download manager
 
-## Current Android objective
+## Current objectives (2026-12-15)
+
+Seven web and extension fixes landed on the audit branch (`3b1239ee`).
+Finish Alternative B Rust desktop feasibility (live display, input and
+Explorer gates still open), then carry the port through full visual and
+functional parity, filling any gaps against WinUI. Both WinUI and Uno are retired. Android is
+unpaused, with no new task assigned; latest release 0.1.5.
+
+## Earlier Android objective (historical)
 
 **Paused (owner, 2026-12-12: "leave android for now").** Android is an official part of Inbound and lives on `main` (owner, 2026-11-23). The Remote Files redesign (ANDROID.8, ANDROID.16) and ANDROID.9 (TorBox, torrents, archives) shipped in Android 0.1.1 (2026-11-22; 0.0.11 was never published); the latest release is 0.1.4 (2026-11-23). Open when the work resumes: ANDROID.8 P6 and M4, F03 and F05 (UI audit), F07, the ANDROID.14 acceptance deferrals and the separate production-upload scope. See the [handoff](docs/plans/android-parity-handoff.md) and [roadmap](ROADMAP.md#current-android-roadmap). Earlier objective (2026-11-21): Continue the Android downloader and paired-Host client from the completed 0.0.9 parity milestone. 0.0.9 was published and verified. On 2026-11-21 the owner rejected the Remote Files tab (look, design and usage do not match the mockups), so ANDROID.8 is reopened and comes first. The subsequent 0.0.10 Remote Files browse hotfix was signed, installed and checked on the owner's phone; public publication is not recorded. After the Remote Files redesign comes ANDROID.9 (TorBox, torrents and archives), after inventorying its separate working copy. Preserve the ANDROID.14 acceptance deferrals and separate production-upload scope. See the [current handoff](docs/plans/android-parity-handoff.md) and [roadmap](ROADMAP.md#current-android-roadmap).
 

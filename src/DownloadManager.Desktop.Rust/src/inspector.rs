@@ -1,0 +1,2064 @@
+//! Alternative B dock. The caller owns selection, IPC, editing and command dispatch.
+//! Reset Inspector on selection changes; only install replies for that selection.
+use mdshared_ui::gfx::{
+    Face::{self, Mono, Semibold, Ui},
+    Painter, Rect, Rgb, mix,
+};
+use mdshared_ui::glyph;
+use serde_json::Value;
+use std::borrow::Cow;
+
+#[derive(Default)]
+pub struct Inspector {
+    /// Zero based, in display order. Reset scroll when changing tabs.
+    pub tab: usize,
+    /// Raw current result or object keyed by segments, connections, files,
+    /// peers, trackers, pieces, options, history, jobs and archiveSets.
+    pub detail: Value,
+    /// `job.segments` reply payload: SegmentDto[], not an IPC envelope.
+    pub segments: Value,
+    /// `job.connections` reply payload: ConnectionTelemetryDto[].
+    pub connections: Value,
+    pub files: Value,
+    pub peers: Value,
+    pub trackers: Value,
+    pub pieces: Value,
+    pub options: Value,
+    /// `speed.history` reply payload: SpeedHistoryDto for the selected job.
+    pub history: Value,
+    /// Snapshot jobs for a DownloadGroupDto, or just its member JobDtos.
+    pub jobs: Value,
+    pub archive_sets: Value,
+    pub selected_file: String,
+    pub filter: String,
+    /// Last 60 one-second (download, upload) rates, oldest first.
+    pub samples: Vec<(f64, f64)>,
+    pub scroll: f32,
+    pub max_scroll: f32,
+}
+
+fn list(v: &Value) -> &[Value] {
+    v.as_array().map_or(&[], Vec::as_slice)
+}
+fn string(v: &Value) -> &str {
+    v.as_str().unwrap_or_default()
+}
+fn num(v: &Value) -> f64 {
+    v.as_f64().unwrap_or_default()
+}
+fn label(s: &str) -> String {
+    match s {
+        "" => "—".into(),
+        "paused" => "Stopped".into(),
+        "retryWaiting" => "Retrying".into(),
+        "notContacted" => "Not contacted".into(),
+        _ => {
+            let mut out = s.to_owned();
+            if let Some(first) = out.get_mut(..1) {
+                first.make_ascii_uppercase()
+            }
+            out
+        }
+    }
+}
+fn amount(mut n: f64) -> String {
+    for unit in ["B", "KB", "MB", "GB", "TB", "PB"] {
+        if n < 1024. || unit == "PB" {
+            let precision = if unit == "B" || n >= 100. {
+                0
+            } else if n >= 10. {
+                1
+            } else {
+                2
+            };
+            let value = format!("{n:.precision$}");
+            let value = if precision == 0 {
+                &value
+            } else {
+                value.trim_end_matches('0').trim_end_matches('.')
+            };
+            return format!("{value} {unit}");
+        }
+        n /= 1024.;
+    }
+    unreachable!()
+}
+fn size(v: &Value) -> String {
+    v.as_f64().map_or_else(|| "—".into(), amount)
+}
+fn speed(v: &Value) -> String {
+    v.as_f64().map_or_else(|| "—".into(), rate)
+}
+fn rate(mut n: f64) -> String {
+    if n < 1024. {
+        return format!("{:.0} B/s", n.trunc());
+    }
+    for unit in ["KB", "MB", "GB", "TB", "PB"] {
+        n /= 1024.;
+        if n < 1024. || unit == "PB" {
+            return format!("{n:.1} {unit}/s");
+        }
+    }
+    unreachable!()
+}
+fn duration(s: u64) -> String {
+    match s {
+        86400.. => format!("{}d {}h", s / 86400, s / 3600 % 24),
+        3600.. => format!("{}h {:02}m", s / 3600, s / 60 % 60),
+        60.. => format!("{}m {:02}s", s / 60, s % 60),
+        _ => format!("{s}s"),
+    }
+}
+fn eta(v: &Value) -> String {
+    // System.Text.Json TimeSpan: [d.]hh:mm:ss[.fffffff]
+    let parse = || {
+        let mut parts = string(v).split(':');
+        let h = parts.next()?;
+        let (d, h) = h.split_once('.').unwrap_or(("0", h));
+        let m = parts.next()?;
+        let s = parts.next()?.split('.').next()?;
+        Some(duration(
+            d.parse::<u32>().ok()? as u64 * 86400
+                + h.parse::<u8>().ok()? as u64 * 3600
+                + m.parse::<u8>().ok()? as u64 * 60
+                + s.parse::<u8>().ok()? as u64,
+        ))
+    };
+    parse().unwrap_or_else(|| "—".into())
+}
+fn percent(f: f64) -> String {
+    let n = if f >= 1. {
+        100.
+    } else {
+        (f.max(0.) * 1000.).round().min(999.) / 10.
+    };
+    format!("{n}%")
+}
+fn progress(j: &Value) -> Option<f64> {
+    if j["state"] == "completed" {
+        Some(1.)
+    } else {
+        j["progress"].as_f64().or_else(|| {
+            let total = num(&j["totalBytes"]);
+            (total > 0.).then(|| num(&j["receivedBytes"]) / total)
+        })
+    }
+}
+fn status_text(j: &Value, status: &str) -> String {
+    let t = &j["torrent"];
+    if t["awaitingFileChoice"] == true {
+        return "Choose files to download".into();
+    }
+    match status {
+        "downloading" if t.is_object() => {
+            let n = t["peers"].as_u64().unwrap_or_default();
+            let activity = if t["hasMetadata"] == false {
+                "Getting file list"
+            } else {
+                "Downloading"
+            };
+            format!("{activity} · {n} peer{}", if n == 1 { "" } else { "s" })
+        }
+        "downloading" | "checking" | "paused" => {
+            let name = label(status);
+            if let Some(f) = progress(j).filter(|&f| f > 0. && f < 1.) {
+                let separator = if status == "paused" { " · " } else { " " };
+                format!("{name}{separator}{}", percent(f))
+            } else {
+                name
+            }
+        }
+        "seeding" => format!("Seeding · {:.2}×", num(&t["ratio"])),
+        "failed" if j["failure"]["httpStatus"].is_number() => {
+            format!("Failed (HTTP {})", j["failure"]["httpStatus"])
+        }
+        _ => label(status),
+    }
+}
+fn origin(j: &Value) -> &str {
+    if j["addressHidden"] != true {
+        for key in ["url", "finalUrl", "pageUrl"] {
+            if let Some((_, rest)) = string(&j[key]).split_once("://") {
+                let host = rest
+                    .split(['/', '?', '#'])
+                    .next()
+                    .unwrap_or_default()
+                    .rsplit('@')
+                    .next()
+                    .unwrap_or_default();
+                if !host.is_empty() {
+                    return host;
+                }
+            }
+        }
+    }
+    string(&j["source"])
+}
+
+fn origin_line(j: &Value, active: u64) -> String {
+    let host = origin(j);
+    let requested = j["requestedConnections"].as_u64().unwrap_or_default();
+    if active > 0 && requested > 0 && !host.is_empty() {
+        format!("{host} · {active} of {requested} connections")
+    } else {
+        host.into()
+    }
+}
+
+impl Inspector {
+    /// Consume navigation hits locally. Other hits belong to the host window.
+    pub fn activate(&mut self, id: &str) -> bool {
+        if let Some(index) = id
+            .strip_prefix("inspector.tab:")
+            .and_then(|n| n.parse::<usize>().ok())
+            .filter(|&n| n < 6)
+        {
+            self.tab = index;
+            self.scroll = 0.;
+            self.max_scroll = 0.;
+        } else if let Some(file) = id.strip_prefix("inspector.file:") {
+            if self.selected_file != file {
+                self.selected_file = file.into();
+                self.segments = Value::Array(Vec::new());
+            }
+        } else {
+            return false;
+        }
+        true
+    }
+
+    fn data(&self, key: &str) -> &Value {
+        let raw = match key {
+            "connections" => &self.connections,
+            "segments" => &self.segments,
+            "files" => &self.files,
+            "peers" => &self.peers,
+            "trackers" => &self.trackers,
+            "pieces" => &self.pieces,
+            "options" => &self.options,
+            "jobs" => &self.jobs,
+            "archiveSets" => &self.archive_sets,
+            "history" => &self.history,
+            _ => &Value::Null,
+        };
+        let v = if raw.is_null() {
+            self.detail.get(key).unwrap_or(&self.detail)
+        } else {
+            raw
+        };
+        v.get(key).unwrap_or(v)
+    }
+    fn rows(&self, key: &str) -> &[Value] {
+        let v = self.data(key);
+        if v.is_array() && self.detail.is_array() && std::ptr::eq(v, &self.detail) {
+            let field = match key {
+                "segments" => "start",
+                "connections" if v[0].get("fileName").is_none() => "receivedBytes",
+                "jobs" => "fileName",
+                _ => return &[],
+            };
+            if v[0].get(field).is_none() {
+                return &[];
+            }
+        }
+        list(v)
+    }
+
+    fn active_connections(&self, j: &Value) -> u64 {
+        j["activeConnections"]
+            .as_u64()
+            .unwrap_or_else(|| self.rows("connections").len() as u64)
+    }
+
+    /// The total history returned by a pre-per-job Host must never be presented
+    /// as a single download. Keep the Host's upload indices aligned after slicing.
+    fn history_window(&self, job: &Value) -> (Cow<'_, [(f64, f64)]>, u32) {
+        if !self.samples.is_empty() {
+            return (
+                Cow::Borrowed(&self.samples[self.samples.len().saturating_sub(60)..]),
+                1,
+            );
+        }
+        let history = self.data("history");
+        let id = string(&job["id"]);
+        if id.is_empty() || !string(&history["jobId"]).eq_ignore_ascii_case(id) {
+            return (Cow::Borrowed(&[]), 1);
+        }
+        let interval = history["intervalSeconds"]
+            .as_u64()
+            .and_then(|v| u32::try_from(v).ok())
+            .unwrap_or(1)
+            .max(1);
+        let down = list(&history["bytesPerSecond"]);
+        let up = list(&history["uploadBytesPerSecond"]);
+        let start = down
+            .len()
+            .saturating_sub(60_u32.div_ceil(interval) as usize);
+        let points = down[start..]
+            .iter()
+            .enumerate()
+            .map(|(i, v)| (num(v), up.get(start + i).map_or(0., num)))
+            .collect();
+        (Cow::Owned(points), interval)
+    }
+}
+
+struct Dock<'a, 'b> {
+    p: &'a mut Painter<'b>,
+    hit: &'a mut dyn FnMut(Rect, &str),
+    view: Rect,
+    dark: bool,
+    bg: Rgb,
+    card: Rgb,
+    line: Rgb,
+    ink: Rgb,
+    muted: Rgb,
+    accent: Rgb,
+    ok: Rgb,
+    error: Rgb,
+    active: Rgb,
+    purple: Rgb,
+}
+impl Dock<'_, '_> {
+    fn tone(&self, status: &str) -> Rgb {
+        match status {
+            "completed" | "seeding" | "working" => self.ok,
+            "failed" | "error" => self.error,
+            "downloading" | "checking" | "connecting" | "repairing" => self.active,
+            "updating" | "queued" | "retryWaiting" => {
+                if self.dark {
+                    [224, 169, 62]
+                } else {
+                    [138, 90, 0]
+                }
+            }
+            _ => self.muted,
+        }
+    }
+    fn target(&mut self, r: Rect, id: &str) {
+        let top = r.y.max(self.view.y);
+        let bottom = r.bottom().min(self.view.bottom());
+        if bottom > top && !id.is_empty() {
+            (self.hit)(Rect::new(r.x, top, r.w, bottom - top), id)
+        }
+    }
+    fn text(&mut self, r: Rect, face: Face, sz: f32, s: &str, c: Rgb) {
+        if r.w > 0. {
+            self.p.text(face, sz, r.x, r.cy(), s, c, r.w);
+        }
+    }
+    fn center(&mut self, r: Rect, face: Face, sz: f32, s: &str, c: Rgb) {
+        let s = self.p.elide(face, sz, s, r.w.max(0.));
+        self.p.text_center(face, sz, r, &s, c);
+    }
+    fn button(&mut self, r: Rect, title: &str, id: &str, style: u8) {
+        let (bg, fg) = match style {
+            1 => (self.accent, if self.dark { [11, 26, 36] } else { [255; 3] }),
+            2 => ([196, 43, 28], [255; 3]),
+            _ => (self.card, self.ink),
+        };
+        self.p
+            .frame(r, 6., bg, if style == 0 { self.line } else { bg });
+        let fg = if id.is_empty() { mix(bg, fg, 0.42) } else { fg };
+        if title.is_empty() {
+            self.p.icon(glyph::DELETE, 13., r.cx(), r.cy(), fg);
+        } else {
+            self.center(r, if style == 0 { Ui } else { Semibold }, 12., title, fg)
+        }
+        self.target(r, id);
+    }
+    fn actions(&mut self, r: Rect, buttons: &[(&str, &str, u8)]) -> f32 {
+        let mut x = r.x;
+        let mut y = r.y;
+        for &(title, id, style) in buttons {
+            let w = (self
+                .p
+                .measure(if style == 0 { Ui } else { Semibold }, 12., title)
+                + 20.)
+                .max(28.4)
+                .min(r.w);
+            if x > r.x && x + w > r.right() {
+                x = r.x;
+                y += 34.;
+            }
+            self.button(Rect::new(x, y, w, 26.), title, id, style);
+            x += w + 8.;
+        }
+        y + 26.
+    }
+    fn http_actions(&mut self, r: Rect, j: &Value, failed: bool) -> f32 {
+        // The mockup's inline flex row wraps at the control boundary. Keep
+        // logical widths stable across DirectWrite and fallback font metrics.
+        let mut x = r.x;
+        let mut y = r.y;
+        let first = if failed {
+            ("Retry", "inspector.retry", 66.)
+        } else {
+            ("Resume", "inspector.resume", 80.36)
+        };
+        for (title, id, width) in [
+            first,
+            ("Stop", "inspector.stop", 60.03),
+            ("Open Folder", "inspector.folder", 106.52),
+            ("Properties…", "inspector.properties", 86.70),
+            ("", "inspector.delete", 28.39),
+        ] {
+            if x > r.x && x + width > r.right() {
+                x = r.x;
+                y += 34.;
+            }
+            let b = Rect::new(x, y, width, 26.);
+            if title.is_empty() {
+                self.button(b, title, id, 2);
+            } else if id == "inspector.properties" {
+                self.button(b, title, id, 0);
+            } else {
+                let primary = id == first.1;
+                let enabled = match id {
+                    "inspector.resume" => j["canResume"] == true,
+                    "inspector.stop" => j["canPause"] == true,
+                    _ => true,
+                };
+                let (bg, fg) = if primary {
+                    (self.accent, if self.dark { [11, 26, 36] } else { [255; 3] })
+                } else {
+                    (self.card, self.ink)
+                };
+                self.p
+                    .frame(b, 6., bg, if primary { bg } else { self.line });
+                let cx = x + 15.;
+                let cy = b.cy();
+                match id {
+                    "inspector.stop" => self.p.fill(Rect::new(cx - 2.5, cy - 3.5, 5., 7.), fg),
+                    "inspector.folder" => self.p.icon(
+                        glyph::FOLDER_OPEN,
+                        15.,
+                        cx + 2.,
+                        cy,
+                        if self.dark {
+                            [250, 198, 70]
+                        } else {
+                            [161, 103, 0]
+                        },
+                    ),
+                    _ => self
+                        .p
+                        .polygon(&[(cx - 4., cy - 5.), (cx + 5., cy), (cx - 4., cy + 5.)], fg),
+                }
+                let offset = if id == "inspector.folder" { 29. } else { 23. };
+                self.text(
+                    Rect::new(x + offset, y, width - offset - 2., 26.),
+                    if primary { Semibold } else { Ui },
+                    12.,
+                    title,
+                    fg,
+                );
+                if enabled {
+                    self.target(b, id)
+                }
+            }
+            x += width + 8.;
+        }
+        y + 26.
+    }
+    fn tabs(&mut self, r: Rect, titles: &[String], selected: usize) {
+        self.p
+            .fill(Rect::new(r.x, r.bottom() - 1., r.w, 1.), self.line);
+        let mut widths = Vec::new();
+        for (i, title) in titles.iter().enumerate() {
+            let on = i == selected;
+            let width = match title.as_str() {
+                "Overview" => {
+                    if on {
+                        53.375
+                    } else {
+                        50.016
+                    }
+                }
+                "Limits & Done" => {
+                    if on {
+                        80.672
+                    } else {
+                        74.703
+                    }
+                }
+                t if t.starts_with("Connections (") => {
+                    let extra = t.len().saturating_sub("Connections (0)".len());
+                    (if on { 90.672 } else { 84.719 }) + extra as f32 * 6.75
+                }
+                _ => self
+                    .p
+                    .measure(if on { Semibold } else { Ui }, 12., title)
+                    .ceil(),
+            };
+            widths.push(width);
+        }
+        let total = widths.iter().sum::<f32>();
+        let gaps = (titles.len() - 1) as f32;
+        let gap = ((r.w - total) / gaps).clamp(5., 14.);
+        let scale = ((r.w - gap * gaps) / total).min(1.);
+        let mut x = r.x;
+        for (i, title) in titles.iter().enumerate() {
+            let cell = Rect::new(x, r.y, widths[i] * scale, r.h);
+            let on = i == selected;
+            self.text(
+                Rect {
+                    y: cell.y - 1.5,
+                    w: cell.w + gap.min(6.),
+                    ..cell
+                },
+                if on { Semibold } else { Ui },
+                12.,
+                title,
+                if on { self.ink } else { self.muted },
+            );
+            if on {
+                self.p
+                    .fill(Rect::new(x, r.bottom() - 2., cell.w, 2.), self.accent)
+            }
+            self.target(cell, &format!("inspector.tab:{i}"));
+            x = cell.right() + gap;
+        }
+    }
+    fn prop(&mut self, r: Rect, key: &str, value: &str, face: Face) -> f32 {
+        self.text(Rect::new(r.x, r.y, 104., 16.), Ui, 12., key, self.muted);
+        let w = (r.w - 114.).max(1.);
+        if self.p.measure(face, 12., value) <= w {
+            self.text(
+                Rect::new(r.x + 114., r.y, w, 16.),
+                face,
+                12.,
+                value,
+                self.ink,
+            );
+            return r.y + 21.;
+        }
+        let h = self.p.paragraph_wrapped(
+            face,
+            12.,
+            r.x + 114.,
+            r.y,
+            w,
+            value,
+            self.ink,
+            mdshared_ui::gfx::Wrap::Anywhere,
+        );
+        r.y + h.max(16.) + 5.
+    }
+    fn bar(&mut self, r: Rect, f: f64) {
+        self.p.rbox(r, 3., self.line);
+        let w = r.w * f.clamp(0., 1.) as f32;
+        if w > 0. {
+            self.p.rbox(Rect::new(r.x, r.y, w, r.h), 3., self.accent);
+        }
+    }
+    fn field(&mut self, r: Rect, value: &str, hint: &str, id: &str) {
+        self.p
+            .frame(r, 5., if self.dark { [29; 3] } else { [255; 3] }, self.line);
+        let empty = value.is_empty();
+        self.text(
+            r.inset(7.),
+            Ui,
+            12.,
+            if empty { hint } else { value },
+            if empty { self.muted } else { self.ink },
+        );
+        self.target(r, id)
+    }
+    fn check(&mut self, r: Rect, checked: Option<bool>, radio: bool, id: &str) {
+        let b = Rect::new(r.x, r.cy() - 7., 14., 14.);
+        let on = checked == Some(true);
+        self.p.frame(
+            b,
+            if radio { 7. } else { 3. },
+            if on { self.accent } else { self.card },
+            if on { self.accent } else { self.muted },
+        );
+        if on && radio {
+            self.p.rbox(b.inset(4.), 3., self.bg)
+        } else if on {
+            self.p.icon(glyph::CHECK, 10., b.cx(), b.cy(), self.bg)
+        } else if checked.is_none() {
+            self.p
+                .fill(Rect::new(b.x + 3., b.cy() - 1., 8., 2.), self.muted)
+        }
+        self.target(r, id);
+    }
+}
+
+pub fn draw(
+    p: &mut Painter<'_>,
+    bounds: Rect,
+    state: &mut Inspector,
+    job: &Value,
+    dark: bool,
+    hit: &mut dyn FnMut(Rect, &str),
+) {
+    if bounds.w < 180. || bounds.h <= 0. {
+        return;
+    }
+    let color = |a: Rgb, b: Rgb| if dark { a } else { b };
+    let mut d = Dock {
+        p,
+        hit,
+        view: bounds,
+        dark,
+        bg: color([32; 3], [243; 3]),
+        card: color([41; 3], [255; 3]),
+        line: color([56; 3], [220; 3]),
+        ink: color([230; 3], [27; 3]),
+        muted: color([163; 3], [92; 3]),
+        accent: color([74, 163, 240], [31, 111, 197]),
+        ok: color([93, 200, 121], [27, 113, 48]),
+        error: color([245, 139, 139], [179, 38, 30]),
+        active: color([109, 179, 242], [27, 101, 180]),
+        purple: color([177, 128, 215], [124, 77, 189]),
+    };
+    let clip = d.p.clip(bounds);
+    d.p.fill(bounds, d.bg);
+    d.p.fill(Rect::new(bounds.x, bounds.y, 1., bounds.h), d.line);
+    let x = bounds.x + 15.;
+    let w = bounds.w - 29.;
+    let y = bounds.y + 12.;
+    let torrent = &job["torrent"];
+    let tor = torrent.is_object();
+    let package = job["jobIds"].is_array() || job["children"].is_array();
+    if state.tab
+        >= if package {
+            2
+        } else if tor {
+            6
+        } else {
+            3
+        }
+    {
+        state.tab = 0;
+    }
+    let kids = if package {
+        members(state, job)
+    } else {
+        Vec::new()
+    };
+    let done = kids.iter().filter(|j| j["state"] == "completed").count();
+    let count = kids.len().max(list(&job["jobIds"]).len());
+    let status = if package {
+        if count > 0 && done == count {
+            "completed"
+        } else if kids
+            .iter()
+            .any(|j| matches!(string(&j["state"]), "connecting" | "downloading"))
+        {
+            "downloading"
+        } else if kids.iter().any(|j| j["state"] == "failed") {
+            "failed"
+        } else if kids.iter().any(|j| j["state"] == "queued") {
+            "queued"
+        } else if kids.is_empty() {
+            ""
+        } else {
+            "paused"
+        }
+    } else if torrent["checking"] == true {
+        "checking"
+    } else if torrent["repairing"] == true {
+        "repairing"
+    } else if torrent["seeding"] == true {
+        "seeding"
+    } else {
+        string(&job["state"])
+    };
+    let tone = d.tone(status);
+    let name = if package {
+        string(&job["name"])
+    } else if tor && !string(&torrent["name"]).is_empty() {
+        string(&torrent["name"])
+    } else {
+        string(&job["fileName"])
+    };
+    let left = if package || tor {
+        d.p.icon(
+            if tor { glyph::LINK } else { glyph::BOX },
+            14.,
+            x + 7.,
+            y + 9.,
+            if tor { d.purple } else { d.ink },
+        );
+        20.
+    } else {
+        0.
+    };
+    let chip = if package {
+        d.p.measure(Semibold, 11., &label(status)) + 16.
+    } else {
+        0.
+    };
+    let title_h = if package {
+        21.
+    } else if tor {
+        18.
+    } else {
+        17.
+    };
+    let subtitle_y = y + title_h + 2.;
+    d.text(
+        Rect::new(x + left, y, w - left - chip - 39., title_h),
+        Semibold,
+        13.,
+        name,
+        d.ink,
+    );
+    let pop = Rect::new(x + w - 29., y, 29., 26.);
+    d.p.frame(pop, 6., d.card, d.line);
+    d.p.icon(glyph::OPEN_WITH, 12., pop.cx(), pop.cy(), d.ink);
+    d.target(pop, "inspector.popout");
+    if package {
+        let r = Rect::new(pop.x - 10. - chip, y, chip, 19.);
+        d.p.rbox(r, 9., mix(d.bg, tone, 0.15));
+        d.center(r, Semibold, 11., &label(status), tone);
+        d.text(
+            Rect::new(x, subtitle_y, w, 16.),
+            Ui,
+            12.,
+            &format!("{done} of {count} files complete"),
+            d.muted,
+        );
+    } else {
+        let prefix = format!(
+            "{} · {} · ",
+            if tor { "Torrent" } else { "HTTP" },
+            size(&job["totalBytes"])
+        );
+        let len = d.p.measure(Ui, 12., &prefix);
+        d.text(
+            Rect::new(x, subtitle_y, w - 40., 16.),
+            Ui,
+            12.,
+            &prefix,
+            d.muted,
+        );
+        let title = status_text(job, status);
+        d.text(
+            Rect::new(x + len, subtitle_y, w - len - 40., 16.),
+            Ui,
+            12.,
+            &title,
+            tone,
+        );
+    }
+    let mut top = subtitle_y + 25.;
+    d.p.fill(Rect::new(bounds.x, top - 1., bounds.w, 1.), d.line);
+    if !package {
+        let tabs = if tor {
+            let trackers = state
+                .data("trackers")
+                .as_array()
+                .map_or_else(|| "Trackers".into(), |a| format!("Trackers ({})", a.len()));
+            vec![
+                "Overview".into(),
+                format!("Files ({})", torrent["fileCount"]),
+                format!("Peers ({})", torrent["peers"]),
+                trackers,
+                "Pieces".into(),
+                "Options".into(),
+            ]
+        } else {
+            let n = state.active_connections(job);
+            vec![
+                "Overview".into(),
+                format!("Connections ({n})"),
+                "Limits & Done".into(),
+            ]
+        };
+        d.tabs(Rect::new(x, top, w, 29.), &tabs, state.tab);
+        top += 29.;
+    }
+    d.view = Rect::new(bounds.x, top, bounds.w, (bounds.bottom() - top).max(0.));
+    let body = d.p.clip(d.view);
+    let r = Rect::new(x, top + 12. - state.scroll.max(0.), w, d.view.h - 24.);
+    let end = if package {
+        package_body(&mut d, r, state, job, &kids, done, count)
+    } else if state.tab == 0 {
+        overview(&mut d, r, state, job, status, tone)
+    } else if tor {
+        torrent_body(&mut d, r, state, job)
+    } else if state.tab == 1 {
+        connections(&mut d, r, state, job)
+    } else {
+        limits(&mut d, r, job, false)
+    };
+    state.max_scroll = (end - r.y - r.h).max(0.);
+    state.scroll = state.scroll.clamp(0., state.max_scroll);
+    if state.max_scroll > 0. && d.view.h > 0. {
+        let h = (d.view.h * d.view.h / (d.view.h + state.max_scroll))
+            .max(20.)
+            .min(d.view.h);
+        d.p.rbox(
+            Rect::new(
+                bounds.right() - 6.,
+                top + (d.view.h - h) * state.scroll / state.max_scroll,
+                3.,
+                h,
+            ),
+            1.5,
+            d.muted,
+        );
+    }
+    d.p.restore(body);
+    d.p.restore(clip);
+}
+
+type Tile<'a> = (&'a str, String, String);
+fn metrics(
+    d: &mut Dock<'_, '_>,
+    r: Rect,
+    fraction: Option<f64>,
+    caption: &str,
+    color: Rgb,
+    tiles: [Tile<'_>; 4],
+) {
+    let ring = Rect::new(r.x, r.y + 15., 88., 88.);
+    if let Some(f) = fraction {
+        crate::charts::captioned_ring(d.p, ring, f, color, caption, d.dark);
+    } else {
+        d.p.ring(ring.cx(), ring.cy(), 36.35, 6.7, d.line, 1.);
+        d.center(
+            Rect::new(r.x, ring.cy() - 16., 88., 20.),
+            Semibold,
+            14.,
+            "—",
+            d.ink,
+        );
+        d.center(
+            Rect::new(r.x + 9., ring.cy() + 4., 70., 13.),
+            Ui,
+            9.5,
+            caption,
+            d.muted,
+        );
+    }
+    let w = (r.w - 108.) / 2.;
+    for (i, (key, value, suffix)) in tiles.iter().enumerate() {
+        let b = Rect::new(
+            r.x + 100. + (i % 2) as f32 * (w + 8.),
+            r.y + (i / 2) as f32 * 63.,
+            w,
+            55.,
+        );
+        d.p.frame(b, 7., d.card, d.line);
+        d.text(
+            Rect::new(b.x + 11., b.y + 9., w - 22., 15.),
+            Ui,
+            11.,
+            key,
+            d.muted,
+        );
+        let available = w - 22.;
+        let mut sz = 15.;
+        let mut sub = 11.5;
+        while sz > 11.
+            && d.p.measure(Semibold, sz, value) + d.p.measure(Ui, sub, suffix) > available
+        {
+            sz -= 0.5;
+            sub = (sub - 0.25).max(9.);
+        }
+        let len = d.p.measure(Semibold, sz, value);
+        d.text(
+            Rect::new(b.x + 11., b.y + 26., available, 20.),
+            Semibold,
+            sz,
+            value,
+            d.ink,
+        );
+        d.text(
+            Rect::new(b.x + 11. + len, b.y + 27., available - len, 20.),
+            Ui,
+            sub,
+            suffix,
+            d.muted,
+        );
+    }
+}
+
+fn graph(d: &mut Dock<'_, '_>, r: Rect, s: &Inspector, job: &Value, package: bool) -> f32 {
+    let tor = job["torrent"].is_object();
+    let h = if package { 81. } else { 85. };
+    d.p.frame(Rect::new(r.x, r.y, r.w, h), 8., d.card, d.line);
+    d.text(
+        Rect::new(r.x + 9., r.y + 9., r.w - 18., 16.),
+        Ui,
+        12.,
+        if package {
+            "Speed"
+        } else if tor {
+            "60s Swarm Speed"
+        } else {
+            "60s download speed"
+        },
+        d.muted,
+    );
+    if tor {
+        d.text(
+            Rect::new(r.right() - 114., r.y + 9., 61., 16.),
+            Ui,
+            12.,
+            "↓ Down",
+            d.active,
+        );
+        d.text(
+            Rect::new(r.right() - 46., r.y + 9., 38., 16.),
+            Ui,
+            12.,
+            "↑ Up",
+            if d.dark { [240, 163, 94] } else { [179, 92, 0] },
+        );
+    }
+    let (samples, interval) = s.history_window(job);
+    let chart = Rect::new(r.x + 9., r.y + 29., r.w - 18., h - 41.);
+    if samples.is_empty() {
+        d.center(chart, Ui, 12., "No speed history", d.muted)
+    } else {
+        let max = samples
+            .iter()
+            .fold(1_f64, |prev, (a, b)| prev.max(*a).max(*b));
+        crate::charts::speed_history(d.p, chart, &samples, interval, max, None, !tor, d.dark)
+    }
+    r.y + h + 11.
+}
+
+fn checkpoint_ranges(segments: &[Value]) -> Vec<crate::charts::SegmentRange> {
+    segments
+        .iter()
+        .filter_map(|v| {
+            Some(crate::charts::SegmentRange {
+                start: v["start"].as_u64()?,
+                end: v["end"].as_u64()?,
+                completed: v["completed"].as_u64()?,
+            })
+        })
+        .filter(|range| range.start <= range.end)
+        .collect()
+}
+
+fn segment_bar(d: &mut Dock<'_, '_>, r: Rect, segments: &[Value], job: &Value) {
+    let ranges = checkpoint_ranges(segments);
+    let total = job["totalBytes"].as_u64().unwrap_or_else(|| {
+        ranges
+            .iter()
+            .map(|v| v.end.saturating_add(1))
+            .max()
+            .unwrap_or_default()
+    });
+    crate::charts::segments(d.p, r, total, &ranges, d.dark);
+}
+
+fn overview(
+    d: &mut Dock<'_, '_>,
+    mut r: Rect,
+    s: &Inspector,
+    j: &Value,
+    status: &str,
+    tone: Rgb,
+) -> f32 {
+    let t = &j["torrent"];
+    let tor = t.is_object();
+    let failed = status == "failed";
+    if failed && !tor {
+        let msg = string(&j["failure"]["message"]);
+        let msg = if msg.is_empty() {
+            "Download failed"
+        } else {
+            msg
+        };
+        let h = (d.p.paragraph_height(Ui, 12., (r.w - 126.).max(1.), msg) + 20.).max(46.);
+        d.p.rbox(
+            Rect::new(r.x, r.y, r.w, h),
+            6.,
+            if d.dark {
+                [52, 32, 30]
+            } else {
+                [253, 241, 240]
+            },
+        );
+        d.p.paragraph(
+            Ui,
+            12.,
+            r.x + 10.,
+            r.y + 10.,
+            (r.w - 126.).max(1.),
+            msg,
+            d.ink,
+        );
+        d.button(
+            Rect::new(r.right() - 104., r.y + h / 2. - 13., 94., 26.),
+            "Refresh URL",
+            "inspector.refreshUrl",
+            1,
+        );
+        r.y += h + 11.;
+    }
+    let time = ("Time left", eta(&j["estimatedRemaining"]), String::new());
+    let rate = speed(&j["bytesPerSecond"]);
+    if tor {
+        let goal = if t["seedGoal"] == "ratio" {
+            format!(" / {:.2}", num(&t["seedGoalValue"]))
+        } else {
+            String::new()
+        };
+        let color = if status == "completed" || status == "seeding" {
+            d.ok
+        } else {
+            d.purple
+        };
+        metrics(
+            d,
+            r,
+            progress(j),
+            if status == "seeding" {
+                "seeding"
+            } else {
+                "torrent"
+            },
+            color,
+            [
+                ("Down / Up", rate, format!(" / {}", speed(&t["uploadRate"]))),
+                (
+                    "Peers",
+                    t["peers"].to_string(),
+                    format!(" ({} seeds)", t["seeds"]),
+                ),
+                ("Ratio", format!("{:.2}", num(&t["ratio"])), goal),
+                time,
+            ],
+        );
+    } else {
+        let n = s.active_connections(j) as f64;
+        metrics(
+            d,
+            r,
+            progress(j),
+            "http",
+            tone,
+            [
+                ("Speed", rate, String::new()),
+                time,
+                ("Size", size(&j["totalBytes"]), String::new()),
+                (
+                    "Connections",
+                    if n > 0. { n.to_string() } else { "—".into() },
+                    if n > 0. {
+                        " busy".into()
+                    } else {
+                        String::new()
+                    },
+                ),
+            ],
+        );
+    }
+    r.y += 129.;
+    r.y = graph(d, r, s, j, false);
+    if tor {
+        let hash = string(&t["infoHash"]);
+        let short = if hash.len() > 20 && hash.is_ascii() {
+            format!("{}…{}", &hash[..12], &hash[hash.len() - 5..])
+        } else {
+            hash.to_owned()
+        };
+        d.button(
+            Rect::new(r.right() - 51., r.y - 4., 51., 24.),
+            "Copy",
+            "inspector.copyHash",
+            0,
+        );
+        r.y = d.prop(Rect { w: r.w - 56., ..r }, "Info hash", &short, Mono);
+        r.y = d.prop(r, "Pieces", &piece_summary(s), Ui);
+        let goal = match string(&t["seedGoal"]) {
+            "ratio" => format!("Ratio ≥ {:.2}", num(&t["seedGoalValue"])),
+            "hours" => format!("{} hours", num(&t["seedGoalValue"])),
+            "never" => "Don't seed".into(),
+            _ => "Use global goal".into(),
+        };
+        r.y = d.prop(r, "Seeding goal", &goal, Ui);
+        r.y = d.prop(r, "Save to", string(&j["destinationDirectory"]), Mono) + 6.;
+        let action = if t["seeding"] == true {
+            ("Stop seeding", "inspector.stopSeeding", 0)
+        } else if j["canResume"] == true {
+            ("Resume", "inspector.resume", 0)
+        } else {
+            (
+                "Stop",
+                if j["canPause"] == true {
+                    "inspector.stop"
+                } else {
+                    ""
+                },
+                0,
+            )
+        };
+        d.actions(
+            r,
+            &[
+                ("Force recheck", "inspector.recheck", 0),
+                ("Copy magnet link", "inspector.magnet", 0),
+                action,
+                ("", "inspector.delete", 2),
+            ],
+        )
+    } else {
+        let seg = s.rows("segments");
+        d.text(Rect::new(r.x, r.y, r.w, 16.), Ui, 12., "Segments", d.muted);
+        segment_bar(d, Rect::new(r.x, r.y + 27., r.w, 10.), seg, j);
+        r.y += 48.;
+        r.y = d.prop(r, "Origin", &origin_line(j, s.active_connections(j)), Ui);
+        r.y = d.prop(r, "Saved to", string(&j["destinationDirectory"]), Mono);
+        r.y = d.prop(
+            r,
+            "Resume",
+            match j["resumeSupported"].as_bool() {
+                Some(true) => "Supported",
+                Some(false) => "Not supported",
+                None => "Unknown",
+            },
+            Ui,
+        ) + 6.;
+        d.http_actions(r, j, failed)
+    }
+}
+
+// Use the same measured columns for the header and every visible data row.
+fn table(
+    d: &mut Dock<'_, '_>,
+    r: Rect,
+    headers: &[(&str, f32)],
+    n: usize,
+    empty: &str,
+    mut row: impl FnMut(&mut Dock<'_, '_>, usize, Rect, &[Rect]),
+) -> f32 {
+    let height = 29. + 31. * n.max(1) as f32;
+    let mut x = r.x;
+    let mut cells = Vec::new();
+    for &(name, weight) in headers {
+        let w = r.w * weight;
+        d.text(
+            Rect::new(x + 7., r.y, w - 14., 28.),
+            Semibold,
+            12.,
+            name,
+            d.muted,
+        );
+        cells.push(Rect::new(x + 7., 0., w - 14., 31.));
+        x += w;
+    }
+    d.p.fill(Rect::new(r.x, r.y + 28., r.w, 1.), d.line);
+    let first = ((d.view.y - r.y - 29.) / 31.).floor().max(0.) as usize;
+    let last = ((d.view.bottom() - r.y - 29.) / 31.).ceil().max(0.) as usize;
+    for i in first..n.max(1).min(last) {
+        let band = Rect::new(r.x, r.y + 29. + 31. * i as f32, r.w, 31.);
+        d.p.fill(band, d.card);
+        d.p.fill(Rect::new(r.x, band.bottom() - 1., r.w, 1.), d.line);
+        for cell in &mut cells {
+            cell.y = band.y;
+        }
+        if n == 0 {
+            d.center(band, Ui, 12., empty, d.muted)
+        } else {
+            row(d, i, band, &cells)
+        }
+    }
+    r.y + height + 11.
+}
+
+// Telemetry counts bytes on this request, not the entire checkpoint.
+// The inclusive end can be omitted for a resumed, open-ended HTTP range.
+fn connection_progress(v: &Value, j: &Value) -> Option<f64> {
+    let start = v["rangeStart"].as_u64().unwrap_or_default();
+    let end = match v["rangeEnd"].as_u64() {
+        Some(last) => last.checked_add(1)?,
+        None => j["totalBytes"].as_u64()?,
+    };
+    let length = end.checked_sub(start)?;
+    let received = v["receivedBytes"].as_u64()?;
+    (length > 0).then(|| received.min(length) as f64 / length as f64)
+}
+
+fn connection_range(v: &Value, j: &Value) -> String {
+    if v["rangeStart"].is_null() && v["rangeEnd"].is_null() {
+        return "Full file".into();
+    }
+    let start = amount(num(&v["rangeStart"]));
+    let end = v["rangeEnd"]
+        .as_u64()
+        .and_then(|n| n.checked_add(1))
+        .or_else(|| j["totalBytes"].as_u64());
+    let Some(end) = end else {
+        return format!("{start}–");
+    };
+    let end = amount(end as f64);
+    if let (Some((a, u)), Some((_, v))) = (start.split_once(' '), end.split_once(' '))
+        && u == v
+    {
+        format!("{a}–{end}")
+    } else {
+        format!("{start}–{end}")
+    }
+}
+fn connections(d: &mut Dock<'_, '_>, r: Rect, s: &Inspector, j: &Value) -> f32 {
+    let rows = s.rows("connections");
+    let r = r.inset(1.);
+    let first = 28. / r.w;
+    let column = (1. - first) / 3.;
+    table(
+        d,
+        r,
+        &[
+            ("N", first),
+            ("Range", column),
+            ("Progress", column),
+            ("Speed", column),
+        ],
+        rows.len(),
+        "No connections",
+        |d, i, _, c| {
+            let v = &rows[i];
+            d.text(c[0], Ui, 12., &(i + 1).to_string(), d.ink);
+            d.text(c[1], Mono, 12., &connection_range(v, j), d.ink);
+            if let Some(frac) = connection_progress(v, j) {
+                d.bar(Rect::new(c[2].x, c[2].cy() - 2., c[2].w, 4.), frac);
+            } else {
+                d.text(c[2], Ui, 12., &size(&v["receivedBytes"]), d.muted)
+            }
+            let text = d.p.elide(Ui, 12., &speed(&v["bytesPerSecond"]), c[3].w);
+            d.p.text_right(Ui, 12., c[3].right() - 1., c[3].cy(), &text, d.ink);
+        },
+    )
+}
+
+fn limit(v: &Value) -> String {
+    if num(v) > 0. {
+        (num(v) / 1024.).to_string()
+    } else {
+        String::new()
+    }
+}
+fn limits(d: &mut Dock<'_, '_>, r: Rect, v: &Value, tor: bool) -> f32 {
+    let h = if tor { 303. } else { 136. };
+    d.p.frame(Rect::new(r.x, r.y, r.w, h), 8., d.card, d.line);
+    let mut a = Rect::new(r.x + 12., r.y + 12., r.w - 24., 18.);
+    d.text(
+        a,
+        Semibold,
+        13.,
+        if tor {
+            "Speed limits for this torrent"
+        } else {
+            "Speed limit for this download (KB/s)"
+        },
+        d.ink,
+    );
+    a.y += if tor { 26. } else { 25. };
+    a.h = 26.;
+    if tor {
+        for (key, name, id) in [
+            ("downloadLimit", "Download (KB/s):", "inspector.limit"),
+            ("uploadLimit", "Upload (KB/s):", "inspector.uploadLimit"),
+        ] {
+            d.text(a, Ui, 12., name, d.ink);
+            d.field(
+                Rect {
+                    x: a.x + 106.,
+                    w: a.w - 106.,
+                    ..a
+                },
+                &limit(&v[key]),
+                "Unlimited",
+                id,
+            );
+            a.y += 34.;
+        }
+        d.text(a, Semibold, 13., "Seeding goal", d.ink);
+        a.y += 28.;
+        for (key, title) in [
+            ("global", "Use the global goal"),
+            ("ratio", "Ratio ≥"),
+            ("hours", "Hours"),
+            ("never", "Don't seed"),
+        ] {
+            let on = v["seedGoal"] == key;
+            d.check(a, Some(on), true, &format!("inspector.goal:{key}"));
+            d.text(
+                Rect {
+                    x: a.x + 21.,
+                    w: a.w - 21.,
+                    ..a
+                },
+                Ui,
+                12.,
+                title,
+                d.ink,
+            );
+            if on && matches!(key, "ratio" | "hours") {
+                d.field(
+                    Rect {
+                        x: a.x + 80.,
+                        w: 70.,
+                        h: 23.,
+                        ..a
+                    },
+                    &v["seedGoalValue"].to_string(),
+                    "",
+                    "inspector.goalValue",
+                );
+            }
+            a.y += 25.;
+        }
+        d.check(a, v["sequential"].as_bool(), false, "inspector.sequential");
+        d.text(
+            Rect {
+                x: a.x + 21.,
+                w: a.w - 21.,
+                ..a
+            },
+            Ui,
+            12.,
+            "Download in order",
+            d.ink,
+        );
+        a.y += 30.;
+    } else {
+        d.field(
+            a,
+            &limit(&v["speedLimitBytesPerSecond"]),
+            "Unlimited",
+            if v["canChangeSpeedLimit"] == false {
+                ""
+            } else {
+                "inspector.limit"
+            },
+        );
+        a.y += 34.;
+    }
+    d.button(Rect { w: 53.34, ..a }, "Apply", "inspector.apply", 1);
+    if !tor {
+        a.y += 34.;
+        a.h = 19.;
+        a.x += 4.;
+        a.w -= 4.;
+        d.check(
+            a,
+            v["showCompletionDialog"].as_bool(),
+            false,
+            "inspector.completion",
+        );
+        d.text(
+            Rect {
+                x: a.x + 21.,
+                w: a.w - 21.,
+                ..a
+            },
+            Ui,
+            12.,
+            "Show the download-complete window for this download",
+            d.ink,
+        );
+    }
+    r.y + h
+}
+
+fn torrent_body(d: &mut Dock<'_, '_>, mut r: Rect, s: &Inspector, j: &Value) -> f32 {
+    match s.tab {
+        1 => {
+            let filter = s.filter.to_lowercase();
+            let files = s.rows("files");
+            let shown: Vec<_> = files
+                .iter()
+                .filter(|f| {
+                    filter.is_empty() || string(&f["path"]).to_lowercase().contains(&filter)
+                })
+                .collect();
+            d.field(
+                Rect {
+                    w: r.w - 176.,
+                    h: 26.,
+                    ..r
+                },
+                &s.filter,
+                &format!("Filter {} torrent files…", files.len()),
+                "inspector.filter",
+            );
+            d.button(
+                Rect::new(r.right() - 168., r.y, 74., 26.),
+                "Select all",
+                "inspector.selectAll",
+                0,
+            );
+            d.button(
+                Rect::new(r.right() - 86., r.y, 86., 26.),
+                "Select none",
+                "inspector.selectNone",
+                0,
+            );
+            r.y += 37.;
+            r.y = table(
+                d,
+                r,
+                &[
+                    ("", 0.07),
+                    ("Name", 0.52),
+                    ("Size", 0.2),
+                    ("Priority", 0.21),
+                ],
+                shown.len(),
+                if files.is_empty() {
+                    "No file details"
+                } else {
+                    "No matching files"
+                },
+                |d, i, _, c| {
+                    let file = shown[i];
+                    let id = &file["index"];
+                    let wanted = file["wanted"] == true;
+                    d.check(
+                        Rect { w: 18., ..c[0] },
+                        Some(wanted),
+                        false,
+                        &format!("inspector.wanted:{id}"),
+                    );
+                    d.text(c[1], Ui, 12., string(&file["path"]), d.ink);
+                    d.text(c[2], Ui, 12., &size(&file["size"]), d.muted);
+                    let priority = if !wanted {
+                        "skip"
+                    } else {
+                        file["priority"].as_str().unwrap_or("normal")
+                    };
+                    d.text(
+                        Rect {
+                            w: c[3].w - 12.,
+                            ..c[3]
+                        },
+                        Ui,
+                        12.,
+                        &label(priority),
+                        d.ink,
+                    );
+                    d.p.icon(glyph::DOWN, 10., c[3].right() - 5., c[3].cy(), d.muted);
+                    d.target(c[3], &format!("inspector.priority:{id}"));
+                },
+            );
+            r.y + d.p.paragraph(
+                Ui,
+                12.,
+                r.x,
+                r.y,
+                r.w,
+                "Skipped files may still receive boundary bytes from shared pieces.",
+                d.muted,
+            )
+        }
+        2 => {
+            let peers = s.rows("peers");
+            r.y = table(
+                d,
+                r,
+                &[
+                    ("Peer", 0.23),
+                    ("Client", 0.24),
+                    ("Flags", 0.18),
+                    ("Has", 0.13),
+                    ("Down", 0.22),
+                ],
+                peers.len(),
+                "No connected peers",
+                |d, i, _, c| {
+                    let peer = &peers[i];
+                    let addr = string(&peer["address"]);
+                    let protocol = if addr.contains(':') { "IPv6" } else { "IPv4" };
+                    let flags = list(&peer["flags"]);
+                    let transport = if flags.iter().any(|v| v == "utp") {
+                        "uTP"
+                    } else {
+                        "TCP"
+                    };
+                    let seed = if flags.iter().any(|v| v == "seed") {
+                        " seed"
+                    } else {
+                        ""
+                    };
+                    d.text(
+                        c[0],
+                        Ui,
+                        11.,
+                        &format!("Peer {} · {protocol}", i + 1),
+                        d.ink,
+                    );
+                    d.text(c[1], Ui, 12., string(&peer["client"]), d.muted);
+                    d.text(c[2], Ui, 11., &format!("{transport}{seed}"), d.muted);
+                    d.text(
+                        c[3],
+                        Ui,
+                        11.,
+                        &format!("{:.0}%", num(&peer["progress"]) * 100.),
+                        d.ink,
+                    );
+                    d.text(c[4], Ui, 11., &speed(&peer["downloadRate"]), d.ink);
+                },
+            );
+            r.y + d.p.paragraph(
+                Ui,
+                12.,
+                r.x,
+                r.y,
+                r.w,
+                "This PC’s public address is visible to the other peers in the swarm.",
+                d.muted,
+            )
+        }
+        3 => {
+            let trackers = s.rows("trackers");
+            let count = |state: &str| trackers.iter().filter(|v| v["status"] == state).count();
+            let summary = format!(
+                "{} working · {} updating · {} error",
+                count("working"),
+                count("updating"),
+                count("error")
+            );
+            d.text(
+                Rect {
+                    w: r.w - 112.,
+                    h: 26.,
+                    ..r
+                },
+                Ui,
+                12.,
+                &summary,
+                d.muted,
+            );
+            d.button(
+                Rect::new(r.right() - 104., r.y, 104., 26.),
+                "Announce now",
+                "inspector.announce",
+                1,
+            );
+            r.y += 37.;
+            table(
+                d,
+                r,
+                &[("Tracker", 0.63), ("Status", 0.23), ("Seeds", 0.14)],
+                trackers.len(),
+                "No trackers",
+                |d, i, _, c| {
+                    let tracker = &trackers[i];
+                    let status = string(&tracker["status"]);
+                    d.text(c[0], Ui, 12., string(&tracker["url"]), d.ink);
+                    d.text(c[1], Ui, 12., &label(status), d.tone(status));
+                    d.text(
+                        c[2],
+                        Ui,
+                        12.,
+                        &tracker["seeds"]
+                            .as_u64()
+                            .map_or_else(|| "—".into(), |n| n.to_string()),
+                        d.muted,
+                    );
+                },
+            )
+        }
+        4 => piece_map(d, r, s, j),
+        _ => {
+            let options = s.data("options");
+            limits(
+                d,
+                r,
+                if options.get("seedGoal").is_some() {
+                    options
+                } else {
+                    &j["torrent"]
+                },
+                true,
+            )
+        }
+    }
+}
+
+fn piece_summary(s: &Inspector) -> String {
+    let p = s.data("pieces");
+    let count = p["count"]
+        .as_u64()
+        .or_else(|| s.detail["pieceCount"].as_u64());
+    let length = if p["pieceLength"].is_number() {
+        &p["pieceLength"]
+    } else {
+        &s.detail["pieceLength"]
+    };
+    let have = p["have"]
+        .as_u64()
+        .map_or_else(|| "—".into(), |v| v.to_string());
+    count.map_or_else(
+        || "—".into(),
+        |n| format!("{have} / {n} · {}", size(length)),
+    )
+}
+
+// Piece zero is the high bit of byte zero. A base64 character therefore
+// describes six consecutive pieces, without allocating a decoded bitmap.
+fn piece_map(d: &mut Dock<'_, '_>, mut r: Rect, s: &Inspector, j: &Value) -> f32 {
+    let p = s.data("pieces");
+    d.text(Rect { h: 18., ..r }, Semibold, 13., "Piece map", d.ink);
+    d.p.text_right(Ui, 12., r.right(), r.y + 9., &piece_summary(s), d.muted);
+    r.y += 29.;
+    let count = p["count"].as_u64().unwrap_or(0) as usize;
+    let cols = count.min(60);
+    let mut have = [0usize; 60];
+    if count > 0 {
+        if let Some(data) = p["bitmap"].as_str() {
+            for (i, ch) in data.bytes().enumerate().take(count.div_ceil(6)) {
+                let bits = match ch {
+                    b'A'..=b'Z' => ch - b'A',
+                    b'a'..=b'z' => ch - b'a' + 26,
+                    b'0'..=b'9' => ch - b'0' + 52,
+                    b'+' => 62,
+                    b'/' => 63,
+                    _ => break,
+                };
+                for bit in 0..6 {
+                    let idx = i * 6 + bit;
+                    if idx < count && bits & (32 >> bit) != 0 {
+                        have[idx * cols / count] += 1
+                    }
+                }
+            }
+        } else {
+            for run in list(&p["ranges"]) {
+                let start = run[0].as_u64().unwrap_or(0) as usize;
+                let end = run[1].as_u64().unwrap_or(0) as usize;
+                if start >= count || end < start {
+                    continue;
+                }
+                for i in start * cols / count..=end.min(count - 1) * cols / count {
+                    let lo = (i * count).div_ceil(cols).max(start);
+                    let hi = ((i + 1) * count).div_ceil(cols).min(end.saturating_add(1));
+                    have[i] += hi.saturating_sub(lo);
+                }
+            }
+        }
+    }
+    d.p.rbox(Rect { h: 22., ..r }, 4., d.line);
+    for (i, &owned) in have[..cols].iter().enumerate() {
+        let width = r.w / cols as f32;
+        let total = ((i + 1) * count).div_ceil(cols) - (i * count).div_ceil(cols);
+        if owned > 0 {
+            d.p.fill(
+                Rect::new(r.x + i as f32 * width, r.y, width - 1., 22.),
+                mix(d.line, d.accent, owned as f32 / total as f32),
+            )
+        }
+    }
+    r.y += 33.;
+    if count == 0 || (p["bitmap"].is_null() && p["ranges"].is_null()) {
+        d.text(
+            Rect { h: 16., ..r },
+            Ui,
+            12.,
+            "Piece map unavailable",
+            d.muted,
+        );
+    } else {
+        d.text(Rect { h: 16., ..r }, Ui, 12., "■ Have", d.accent);
+        d.text(
+            Rect {
+                x: r.x + 60.,
+                h: 16.,
+                ..r
+            },
+            Ui,
+            12.,
+            "■ Missing",
+            d.muted,
+        );
+    }
+    r.y += 27.;
+    if j["torrent"]["checking"] == true || j["torrent"]["recheckPending"] == true {
+        d.text(
+            Rect { h: 20., ..r },
+            Ui,
+            12.,
+            if j["torrent"]["checking"] == true {
+                "Rechecking pieces on disk…"
+            } else {
+                "Recheck queued"
+            },
+            d.active,
+        );
+        r.y += 31.;
+    }
+    d.actions(
+        r,
+        &[
+            ("Force recheck", "inspector.recheck", 1),
+            ("Announce now", "inspector.announce", 0),
+        ],
+    )
+}
+
+fn members<'a>(s: &'a Inspector, group: &'a Value) -> Vec<&'a Value> {
+    if let Some(kids) = group["children"].as_array() {
+        return kids.iter().collect();
+    }
+    let jobs: std::collections::HashMap<_, _> = s
+        .rows("jobs")
+        .iter()
+        .map(|j| (string(&j["id"]), j))
+        .collect();
+    list(&group["jobIds"])
+        .iter()
+        .filter_map(|id| jobs.get(string(id)).copied())
+        .collect()
+}
+
+fn package_body(
+    d: &mut Dock<'_, '_>,
+    mut r: Rect,
+    s: &Inspector,
+    group: &Value,
+    kids: &[&Value],
+    done: usize,
+    count: usize,
+) -> f32 {
+    let bottom = r.y + r.h;
+    let sum = |key: &str| kids.iter().map(|j| num(&j[key])).sum::<f64>();
+    let total = sum("totalBytes");
+    let received = sum("receivedBytes");
+    let rate = sum("bytesPerSecond");
+    let known =
+        kids.len() == count && total > 0. && kids.iter().all(|j| j["totalBytes"].is_number());
+    let fraction = if done == count && count > 0 {
+        Some(1.)
+    } else if known {
+        Some(received / total)
+    } else {
+        None
+    };
+    let eta = if rate > 0. && known {
+        duration(((total - received) / rate).ceil() as u64)
+    } else {
+        "—".into()
+    };
+    let split = |title, value: String| {
+        let (n, unit) = value.split_once(' ').unwrap_or((&value, ""));
+        (title, n.to_string(), format!(" {unit}"))
+    };
+    let accent = d.accent;
+    metrics(
+        d,
+        r,
+        fraction,
+        &format!("{done} of {count} files"),
+        accent,
+        [
+            split("Downloaded", amount(received)),
+            split("Speed", format!("{}/s", amount(rate))),
+            ("Time left", eta, String::new()),
+            ("Files", done.to_string(), format!(" of {count} done")),
+        ],
+    );
+    r.y += 129.;
+    r.y = graph(d, r, s, group, true);
+    d.tabs(
+        Rect { h: 31., ..r },
+        &["Files".into(), "Extraction".into()],
+        s.tab.min(1),
+    );
+    r.y += 42.;
+    if s.tab == 0 {
+        d.text(
+            Rect { h: 18., ..r },
+            Semibold,
+            13.,
+            &format!("Files ({count})"),
+            d.ink,
+        );
+        r.y += 29.;
+        let selected = kids
+            .iter()
+            .copied()
+            .find(|j| string(&j["id"]) == s.selected_file)
+            .or_else(|| kids.first().copied());
+        r.y = table(
+            d,
+            r,
+            &[("File", 0.49), ("Status", 0.21), ("Size", 0.30)],
+            kids.len(),
+            "No package files",
+            |d, i, band, c| {
+                let j = kids[i];
+                if selected.is_some_and(|sel| sel["id"] == j["id"]) {
+                    d.p.fill(
+                        band,
+                        if d.dark {
+                            [51, 58, 72]
+                        } else {
+                            [220, 231, 246]
+                        },
+                    )
+                }
+                let id = string(&j["id"]);
+                d.target(band, &format!("inspector.file:{id}"));
+                let status = string(&j["state"]);
+                let f = progress(j).unwrap_or_default();
+                let partial = f > 0. && f < 1.;
+                d.p.icon(glyph::NEW_FILE, 12., c[0].x + 6., band.cy(), d.muted);
+                d.text(
+                    Rect {
+                        x: c[0].x + 18.,
+                        w: c[0].w - 18.,
+                        ..c[0]
+                    },
+                    Ui,
+                    12.,
+                    string(&j["fileName"]),
+                    d.ink,
+                );
+                if partial {
+                    d.bar(
+                        Rect::new(c[0].x + 18., band.bottom() - 5., c[0].w - 18., 3.),
+                        f,
+                    )
+                }
+                let status_text = if partial { percent(f) } else { label(status) };
+                d.text(c[1], Ui, 12., &status_text, d.tone(status));
+                let mut text = size(&j["totalBytes"]);
+                if partial {
+                    text = format!("{} / {text}", size(&j["receivedBytes"]))
+                }
+                d.text(c[2], Ui, 11., &text, d.muted);
+            },
+        );
+        if let Some(file) = selected {
+            let segments = s.rows("segments");
+            let bar = !segments.is_empty() && string(&file["id"]) == s.selected_file;
+            let h = if bar { 150. } else { 130. };
+            d.p.frame(Rect { h, ..r }, 8., d.card, d.line);
+            let mut row = Rect::new(r.x + 12., r.y + 12., r.w - 24., 16.);
+            d.text(row, Ui, 12., "Selected file", d.muted);
+            row.y += 22.;
+            d.text(row, Semibold, 12., string(&file["fileName"]), d.ink);
+            row.y += 22.;
+            row.y = d.prop(row, "Status", &label(string(&file["state"])), Ui);
+            row.y = d.prop(row, "Speed", &speed(&file["bytesPerSecond"]), Ui);
+            row.y = d.prop(
+                row,
+                "Connections",
+                &format!(
+                    "{} of {}",
+                    file["activeConnections"], file["requestedConnections"]
+                ),
+                Ui,
+            );
+            if bar {
+                segment_bar(d, Rect { h: 10., ..row }, segments, file)
+            }
+            r.y += h + 11.;
+        }
+    } else {
+        d.text(Rect { h: 16., ..r }, Ui, 12., "Archive password", d.ink);
+        r.y += 20.;
+        d.field(Rect { h: 30., ..r }, "", "", "inspector.password");
+        r.y += 41.;
+        r.y = d.actions(
+            r,
+            &[
+                ("Save password", "inspector.savePassword", 1),
+                ("Clear password", "inspector.clearPassword", 0),
+            ],
+        ) + 11.;
+        r.y+=d.p.paragraph(Ui,12.,r.x,r.y,r.w,"For extracting this package’s archives. It isn’t for the download or the site it came from. You can set it now, before the files have downloaded.",d.muted)+11.;
+        for set in s.rows("archiveSets") {
+            if set["packageId"] != group["id"]
+                && !list(&set["jobIds"])
+                    .iter()
+                    .any(|id| list(&group["jobIds"]).contains(id))
+            {
+                continue;
+            }
+            d.p.frame(Rect { h: 62., ..r }, 8., d.card, d.line);
+            let row = Rect::new(r.x + 12., r.y + 11., r.w - 24., 18.);
+            d.text(
+                row,
+                Ui,
+                12.,
+                &format!("{}: {}", string(&set["name"]), string(&set["stateText"])),
+                d.ink,
+            );
+            let note = if set["state"] == "waiting" && set["note"].is_null() {
+                "Extraction starts after the last part has downloaded."
+            } else {
+                string(&set["note"])
+            };
+            d.text(
+                Rect {
+                    y: row.y + 22.,
+                    ..row
+                },
+                Ui,
+                12.,
+                note,
+                d.muted,
+            );
+            r.y += 73.;
+        }
+    }
+    r.y = r.y.max(bottom - 60.);
+    let undo = !kids.is_empty()
+        && kids
+            .iter()
+            .all(|j| j["state"] == "cancelled" && j["cancelledByPackageId"] == group["id"]);
+    let can_resume = kids
+        .iter()
+        .any(|j| j["canResume"] == true && (undo || j["state"] != "cancelled"));
+    let can_stop = kids.iter().any(|j| j["canPause"] == true);
+    let can_cancel = kids
+        .iter()
+        .any(|j| j["isTerminal"] != true && j["state"] != "cancelled");
+    d.actions(
+        r,
+        &[
+            ("Delete", "inspector.delete", 2),
+            ("Open folder", "inspector.folder", 0),
+            (
+                "Stop all",
+                if can_stop { "inspector.stopAll" } else { "" },
+                0,
+            ),
+            (
+                "Resume all",
+                if can_resume {
+                    "inspector.resumeAll"
+                } else {
+                    ""
+                },
+                0,
+            ),
+            (
+                "Cancel package",
+                if can_cancel {
+                    "inspector.cancelPackage"
+                } else {
+                    ""
+                },
+                0,
+            ),
+        ],
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn speed_window_excludes_global_and_late_replies_and_keeps_bucket_alignment() {
+        let job = json!({"id":"a"});
+        let mut state = Inspector {
+            history: json!({"jobId":null,"bytesPerSecond":[123]}),
+            ..Default::default()
+        };
+        assert!(state.history_window(&job).0.is_empty());
+        state.history["jobId"] = json!("b");
+        assert!(state.history_window(&job).0.is_empty());
+        state.history = json!({"jobId":"a","intervalSeconds":20,
+            "bytesPerSecond":[1,2,3,4,5],"uploadBytesPerSecond":[6,7,8,9,10]});
+        let (window, interval) = state.history_window(&job);
+        assert_eq!(interval, 20);
+        assert_eq!(&*window, &[(3., 8.), (4., 9.), (5., 10.)]);
+        state.history = json!({"jobId":"a","bytesPerSecond":(0..61).collect::<Vec<_>>()});
+        let (window, interval) = state.history_window(&job);
+        assert_eq!(
+            (interval, window.len(), window[0], window[59]),
+            (1, 60, (1., 0.), (60., 0.))
+        );
+    }
+
+    #[test]
+    fn checkpoint_and_live_request_have_independent_offsets_and_progress() {
+        let mut state = Inspector {
+            segments: json!([{"start":100,"end":199,"completed":75,"fraction":0.75}]),
+            connections: json!([{"rangeStart":175,"rangeEnd":199,"receivedBytes":5,"bytesPerSecond":1024}]),
+            ..Default::default()
+        };
+        let job = json!({"totalBytes":200});
+        let ranges = checkpoint_ranges(state.rows("segments"));
+        assert_eq!(
+            (ranges[0].start, ranges[0].end, ranges[0].completed),
+            (100, 199, 75)
+        );
+        assert_eq!(
+            connection_progress(&state.rows("connections")[0], &job),
+            Some(0.2)
+        );
+        state.connections[0]["rangeEnd"] = Value::Null;
+        assert_eq!(connection_progress(&state.connections[0], &job), Some(0.2));
+        assert_eq!(
+            connection_progress(&state.connections[0], &Value::Null),
+            None
+        );
+        state.connections = json!([]);
+        assert!(state.rows("connections").is_empty());
+        assert_eq!(state.rows("segments").len(), 1);
+    }
+
+    #[test]
+    fn http_header_preserves_precision_and_uses_only_the_authority() {
+        let job = json!({"url":"https://user:pw@example.org/a?token=x","requestedConnections":8,
+            "receivedBytes":25,"totalBytes":1000,"bytesPerSecond":113.6*1048576.});
+        assert_eq!(origin_line(&job, 8), "example.org · 8 of 8 connections");
+        assert_eq!(status_text(&job, "downloading"), "Downloading 2.5%");
+        assert_eq!(speed(&job["bytesPerSecond"]), "113.6 MB/s");
+        assert_eq!(
+            status_text(&json!({"progress":0.99999}), "downloading"),
+            "Downloading 99.9%"
+        );
+        assert_eq!(
+            origin(&json!({"addressHidden":true,"url":"https://example.org","source":"browser"})),
+            "browser"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn main_http_actions_follow_reference_flow_and_clip_to_viewport() {
+        use mdshared_text::Bitmap;
+        use mdshared_ui::gfx::Gfx;
+        use std::collections::HashMap;
+        let mut bitmap = Bitmap::new(440, 600);
+        let mut gfx = Gfx::new();
+        let mut state = Inspector::default();
+        let j = json!({"state":"downloading","canPause":true,"canResume":false,"progress":0.025,
+            "url":"https://example.org/file","destinationDirectory":"C:\\Downloads"});
+        let mut render = |width, height, dark| {
+            let mut hits = HashMap::new();
+            draw(
+                &mut Painter::new(&mut bitmap, &mut gfx, 1.),
+                Rect::new(0., 46., width, height),
+                &mut state,
+                &j,
+                dark,
+                &mut |r, id| {
+                    hits.insert(id.to_owned(), r);
+                },
+            );
+            hits
+        };
+        // Coordinates from main-http.json, translated 1180px to the left.
+        let hits = render(420., 550., true);
+        assert_eq!(hits["inspector.popout"], Rect::new(377., 58., 29., 26.));
+        assert_eq!(hits["inspector.tab:0"].y, 102.);
+        assert!(!hits.contains_key("inspector.resume"));
+        assert_eq!(hits["inspector.stop"].y, 485.);
+        let delete = hits["inspector.delete"];
+        assert_eq!((delete.x, delete.y), (15., 519.));
+        let wide = render(440., 550., false);
+        assert_eq!(wide["inspector.delete"].y, wide["inspector.stop"].y);
+        let clipped = render(420., 450., true);
+        assert_eq!(clipped["inspector.stop"].bottom(), 496.);
+        assert!(!clipped.contains_key("inspector.delete"));
+    }
+}

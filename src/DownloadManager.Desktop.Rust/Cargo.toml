@@ -1,0 +1,39 @@
+[package]
+name = "inbound-desktop"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+mdshared-app = { git = "https://github.com/Kaan88/markdown-shared-rs.git", rev = "53d4020289d29d17d346aa65491009a43410076c" }
+mdshared-ui = { git = "https://github.com/Kaan88/markdown-shared-rs.git", rev = "53d4020289d29d17d346aa65491009a43410076c", features = ["host", "a11y"] }
+mdshared-text = { git = "https://github.com/Kaan88/markdown-shared-rs.git", rev = "53d4020289d29d17d346aa65491009a43410076c" }
+serde_json = "1"
+sha2 = "0.10"
+tokio = { version = "1", features = ["rt", "time", "sync", "macros", "io-util", "net"] }
+uuid = { version = "1", features = ["v4"] }
+
+[target.'cfg(windows)'.dependencies]
+raw-window-handle = "0.6.2"
+windows = { version = "=0.62.2", features = [
+    "Win32_Foundation", "Win32_System_Com", "Win32_System_Ole",
+    "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse",
+] }
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation", "Win32_Security", "Win32_Security_Authorization",
+    "Win32_System_Threading", "Win32_Storage_FileSystem", "Win32_System_Pipes",
+] }
+
+[dev-dependencies]
+png = "0.18"
+
+[profile.dev]
+debug = 0
+
+[[test]]
+name = "window"
+harness = false
+
+[[test]]
+name = "interactive"
+harness = false

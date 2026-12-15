@@ -1,0 +1,294 @@
+//! The UI receives snapshots, batches of broadcast envelopes and individual replies.
+//! Dropping a connection invalidates both command queues; never replay writes.
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::{
+    io,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+use tokio::{
+    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
+    sync::mpsc,
+    time::{sleep, timeout},
+};
+use uuid::Uuid;
+
+#[cfg(windows)]
+mod owner;
+
+pub enum Update {
+    Ready { hello: Value, snapshot: Value },
+    Events(Vec<Value>),
+    Reply(Value),
+    Offline,
+}
+
+pub fn local_pipe() -> io::Result<String> {
+    let var = |k| std::env::var(k).map_err(|_| io::ErrorKind::NotFound);
+    let mut name = format!("{}\\{}", var("USERDOMAIN")?, var("USERNAME")?);
+    if let (Ok(instance), Ok(data)) = (var("DOWNLOADMANAGER_INSTANCE"), var("DOWNLOADMANAGER_DATA"))
+    {
+        if !instance.trim().is_empty() && !data.trim().is_empty() {
+            name.push_str("\nInstance:");
+            name.push_str(instance.trim());
+        }
+    }
+    let hash = Sha256::digest(name.as_bytes());
+    Ok(format!(
+        r"\\.\pipe\DownloadManager-{:016x}",
+        u64::from_be_bytes(hash[..8].try_into().unwrap())
+    ))
+}
+
+const MAX: usize = 8 * 1024 * 1024;
+fn invalid() -> io::Error {
+    io::ErrorKind::InvalidData.into()
+}
+
+async fn read(r: &mut (impl AsyncRead + Unpin)) -> io::Result<Value> {
+    let len = r.read_u32_le().await? as usize;
+    if !(1..=MAX).contains(&len) {
+        return Err(invalid());
+    }
+    let mut buffer = vec![0; len];
+    r.read_exact(&mut buffer).await?;
+    let msg: Value = serde_json::from_slice(&buffer).map_err(|_| invalid())?;
+    if msg["v"] != 1 || !msg["type"].is_string() {
+        return Err(invalid());
+    }
+    Ok(msg)
+}
+
+async fn write(w: &mut (impl AsyncWrite + Unpin), msg: &Value) -> io::Result<()> {
+    let bytes = serde_json::to_vec(msg).map_err(|_| invalid())?;
+    if bytes.len() > MAX {
+        return Err(invalid());
+    }
+    w.write_u32_le(bytes.len() as u32).await?;
+    w.write_all(&bytes).await
+}
+
+type Queues = Arc<Mutex<Option<[mpsc::Sender<Value>; 2]>>>;
+pub struct Client {
+    queues: Queues,
+    _stop: tokio::sync::oneshot::Sender<()>,
+}
+
+fn request(kind: &str, payload: Value) -> Value {
+    json!({"v":1,"id":Uuid::new_v4().simple().to_string(),"type":kind,"payload":payload})
+}
+
+impl Client {
+    pub fn send(&self, kind: &str, payload: Value, slow: bool) -> Option<String> {
+        let msg = request(kind, payload);
+        let id = msg["id"].as_str()?.to_owned();
+        self.queues.lock().ok()?.as_ref()?[slow as usize]
+            .try_send(msg)
+            .ok()?;
+        Some(id)
+    }
+
+    #[cfg(windows)]
+    pub fn connect(path: String, notify: impl Fn(Update) + Send + Sync + 'static) -> Self {
+        let queues: Queues = Arc::default();
+        let shared = queues.clone();
+        let (stop, end) = tokio::sync::oneshot::channel();
+        std::thread::spawn(move || {
+            let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            else {
+                notify(Update::Offline);
+                return;
+            };
+            rt.block_on(async {
+                let run = async {
+                    let mut delay = 1;
+                    loop {
+                        let _ = session(&path, &shared, &notify).await;
+                        if shared.lock().unwrap().take().is_some() {
+                            delay = 1;
+                        }
+                        if delay == 1 {
+                            notify(Update::Offline)
+                        }
+                        sleep(Duration::from_secs(delay)).await;
+                        delay = (delay * 2).min(30);
+                    }
+                };
+                tokio::select! { _=end=>{}, _=run=>{} }
+            });
+        });
+        Self {
+            queues,
+            _stop: stop,
+        }
+    }
+}
+
+#[cfg(windows)]
+async fn session(path: &str, queues: &Queues, notify: &impl Fn(Update)) -> io::Result<()> {
+    use tokio::net::windows::named_pipe::ClientOptions;
+    let (main, slow, hello, snapshot) = timeout(Duration::from_secs(10), async {
+        let mut main = ClientOptions::new().open(path)?;
+        owner::verify(&main)?;
+        let hello = read(&mut main).await?;
+        if hello["type"] != "server.hello" {
+            return Err(invalid());
+        }
+        let snapshot = read(&mut main).await?;
+        if snapshot["type"] != "jobs.snapshot" || !snapshot["payload"]["jobs"].is_array() {
+            return Err(invalid());
+        }
+        let mut slow = ClientOptions::new().open(format!("{path}-hello"))?;
+        owner::verify(&slow)?;
+        write(
+            &mut slow,
+            &request("client.hello", json!({"events":false,"snapshot":false})),
+        )
+        .await?;
+        if read(&mut slow).await?["type"] != "server.hello" {
+            return Err(invalid());
+        }
+        Ok((main, slow, hello, snapshot))
+    })
+    .await??;
+    let (tx, rx) = mpsc::channel(64);
+    let (other_tx, other_rx) = mpsc::channel(32);
+    *queues.lock().unwrap() = Some([tx, other_tx]);
+    notify(Update::Ready {
+        hello: hello["payload"].clone(),
+        snapshot: snapshot["payload"].clone(),
+    });
+    tokio::select! {
+        result=drive(main,rx,notify)=>result,
+        result=drive(slow,other_rx,notify)=>result,
+    }
+}
+
+// A read is not cancellation safe. Keep it pinned across flush timers and
+// keep the writer independent, including while a partial header is buffered.
+async fn drive(
+    stream: impl AsyncRead + AsyncWrite + Unpin,
+    mut rx: mpsc::Receiver<Value>,
+    notify: &impl Fn(Update),
+) -> io::Result<()> {
+    drive_with_deadline(stream, &mut rx, notify, Duration::from_secs(60)).await
+}
+
+async fn drive_with_deadline(
+    stream: impl AsyncRead + AsyncWrite + Unpin,
+    rx: &mut mpsc::Receiver<Value>,
+    notify: &impl Fn(Update),
+    limit: Duration,
+) -> io::Result<()> {
+    let (mut r, mut w) = tokio::io::split(stream);
+    // Register before writing. Even a response to a very short command
+    // cannot race its registration. A deadline retires both lanes: a timed
+    // out write may still have committed and must never be retried here.
+    let deadlines = std::cell::RefCell::new(std::collections::HashMap::new());
+    let changed = tokio::sync::Notify::new();
+    let writer = async {
+        while let Some(msg) = rx.recv().await {
+            let id = msg["id"].as_str().ok_or_else(invalid)?.to_owned();
+            let wait = if msg["type"] == "host.pickFolder" {
+                Duration::from_secs(600)
+            } else {
+                limit
+            };
+            deadlines
+                .borrow_mut()
+                .insert(id, tokio::time::Instant::now() + wait);
+            changed.notify_one();
+            timeout(Duration::from_secs(15), write(&mut w, &msg)).await??;
+        }
+        Ok(())
+    };
+    let expiry = async {
+        loop {
+            let next = deadlines.borrow().values().copied().min();
+            if let Some(at) = next {
+                tokio::select! {
+                    _=changed.notified()=>{},
+                    _=tokio::time::sleep_until(at)=>{
+                        if deadlines.borrow().values().any(|t|*t<=tokio::time::Instant::now()){
+                            return Err(io::ErrorKind::TimedOut.into());
+                        }
+                    }
+                }
+            } else {
+                changed.notified().await;
+            }
+        }
+    };
+    let reader = async {
+        let mut batch = Vec::new();
+        let mut pending = std::collections::HashMap::<String, usize>::new();
+        let timer = sleep(Duration::ZERO);
+        tokio::pin!(timer);
+        loop {
+            let next = read(&mut r);
+            tokio::pin!(next);
+            let msg = loop {
+                tokio::select! {
+                    msg=&mut next=>break msg?,
+                    _=&mut timer,if !batch.is_empty()=>{
+                        notify(Update::Events(std::mem::take(&mut batch)));
+                        pending.clear();
+                    }
+                }
+            };
+            if let Some(id) = msg["replyTo"].as_str() {
+                if deadlines.borrow_mut().remove(id).is_some() {
+                    changed.notify_one();
+                    notify(Update::Reply(msg));
+                }
+                continue;
+            }
+            if batch.is_empty() {
+                timer
+                    .as_mut()
+                    .reset(tokio::time::Instant::now() + Duration::from_millis(100));
+            }
+            if msg["type"] == "job.event"
+                && let Some(id) = msg["payload"]["job"]["id"].as_str()
+            {
+                if let Some(index) = pending.insert(id.to_owned(), batch.len()) {
+                    pending.insert(id.to_owned(), index);
+                    batch[index] = msg;
+                    continue;
+                }
+            } else {
+                pending.clear();
+            }
+            batch.push(msg);
+            if batch.len() >= 256 {
+                notify(Update::Events(std::mem::take(&mut batch)));
+                pending.clear();
+            }
+        }
+    };
+    tokio::select! {result=writer=>result,result=reader=>result,result=expiry=>result}
+}
+
+#[tokio::test]
+async fn silent_connected_peer_expires_even_with_partial_header() {
+    let (stream, mut peer) = tokio::io::duplex(4096);
+    let (tx, mut rx) = mpsc::channel(1);
+    tx.send(request("job.add", json!({}))).await.unwrap();
+    peer.write_all(&[44, 0]).await.unwrap();
+    let result = timeout(
+        Duration::from_secs(2),
+        drive_with_deadline(
+            stream,
+            &mut rx,
+            &|_| panic!("no reply expected"),
+            Duration::from_millis(40),
+        ),
+    )
+    .await
+    .unwrap();
+    assert_eq!(result.unwrap_err().kind(), io::ErrorKind::TimedOut);
+    assert_eq!(read(&mut peer).await.unwrap()["type"], "job.add");
+}
