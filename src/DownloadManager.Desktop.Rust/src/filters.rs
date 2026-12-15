@@ -393,14 +393,11 @@ pub fn draw_with_counts(
     p.fill(bar, bg);
     p.fill(Rect::new(bar.x, bar.bottom() - 1., bar.w, 1.), line);
     let shift = if height == 36. { 1. } else { 0. };
-    p.text(
-        Semibold,
-        13.,
-        left,
-        bar.y + 16.5 + shift,
+    crate::shell::heading(
+        p,
+        Rect::new(left, bar.y + 6.5 + shift, title_w, 20.),
         &heading,
         ink,
-        title_w,
     );
     for (key, face, label, mut r) in chips {
         r.y += shift;

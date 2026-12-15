@@ -13,9 +13,9 @@ blanket passes. See [progress](../../../PROGRESS.md) for the Windows VM runs.
 | Area | Evidence in the Rust project or Host integration suite | Still to exercise |
 |---|---|---|
 | G01–10 | `tests/host_contract.rs`: reconnect, loopback HTTP, byte hash, stale and valid guarded removal. `tests/pipe.rs`: coalescing and disconnects. | Full installed keyboard, grouping, layout and restart matrix |
-| G11–16 | `add/review/tests.rs`, `intake.rs`, `RuntimeRemoteContainerTests.cs`: individual routes, reviewed files, package placement and password isolation | External JDownloader, provider and paired-server workflows |
+| G11-16 | `add/review/tests.rs`, `intake.rs`, `RuntimeRemoteContainerTests.cs`: individual routes, reviewed files, package placement and password isolation. `tests/host_contract.rs`: selected provider file through mock CDN and guarded deletion. `tests/paired_contract.rs`: Smart Add to a chosen server folder. | External JDownloader, real-account and installed multi-host workflows |
 | G17–23 | `desktop/completion.rs`, `desktop/telemetry.rs`, `options.rs`: managed completion, visible torrent leases, staged writes | Multi-host live permissions, telemetry and failure recovery |
-| G24–29 | `queues.rs`, `desktop/lifecycle.rs`, `updates.rs`, `info/news.rs`: membership drift, close guards, passive progress and release state | Installed Scheduler edits, pairing recovery, updater and browser repair |
+| G24-29 | `queues.rs`, `desktop/lifecycle.rs`, `updates.rs`, `info/news.rs`: membership drift, close guards, passive progress and release state. `tests/paired_contract.rs`: authenticated loopback Server restart, queue start, completion hash and revoked pairing. | Installed Scheduler edits, re-pairing through the window, updater and browser repair |
 | G30–36 | `sites/` tests and `SiteChangesEndToEndTests.cs`: endpoint binding, reviewed deletion, gestures, transfer conflicts and device stream retirement | Full paired-host and provider flow comparison on real data |
 | PR-01–09 | `desktop/options_guard.rs`, `options.rs`, `servers/`, `updates.rs` and the web audit checks | End-to-end fault and input exercises in each row below |
 

@@ -51,6 +51,11 @@ impl Route {
 }
 
 impl Row {
+    pub(super) fn clear_hints(&mut self) {
+        self.ordinary_link = false;
+        self.torrent_badge = None;
+    }
+
     pub(super) fn eligible(&self) -> bool {
         self.via.remote() || (self.problem.is_none() && self.via.direct())
     }
@@ -134,6 +139,9 @@ fn password_target(url: &str) -> String {
 
 impl Add {
     pub(super) fn provider_changed(&mut self) {
+        for row in &mut self.rows {
+            row.clear_hints();
+        }
         self.review_state.routes_stale = true;
         self.review_state.checks.clear();
         self.refresh_routes();
@@ -377,6 +385,7 @@ impl Add {
             return;
         }
         let row = &mut self.rows[i];
+        row.clear_hints();
         let web = row.problem.is_none();
         let field = |key: &str| p[key].as_str().filter(|s| !s.trim().is_empty());
         let unavailable = p["hosterAvailable"] == false
@@ -441,6 +450,10 @@ impl Add {
             }
         } else {
             row.files = None;
+        }
+        row.ordinary_link = row.via == Route::Direct && field("kind") == Some("ordinaryLink");
+        if row.via == Route::Torrent {
+            row.torrent_badge = TorrentBadge::read(p);
         }
         let limited = row.via == Route::Hoster && unavailable;
         row.label = format!(

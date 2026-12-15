@@ -9,6 +9,8 @@ and near-pixel matching of the approved mockups.
 
 **Checkpoint:** seven fixes in `3b1239ee`. Rust Phase 0 partial:
 real Host transport/Runtime fixture and synthetic restart tests pass.
+The paired loopback Server and mock-provider contracts now verify completed
+file hashes through Rust actions, including restart and revocation on Server.
 F0.2 passed focused 150% Mica; process CPU below WinUI in the
 [synthetic comparison](tools/DesktopParity/WinUiBenchmark/README.md),
 UI-thread CPU above. VM frame sampling only; physical tearing and OS wakes open.

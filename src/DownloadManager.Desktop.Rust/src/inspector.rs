@@ -626,7 +626,12 @@ impl Dock<'_, '_> {
         let w = (r.w - 114.).max(1.);
         if self.p.measure(face, 12., value) <= w {
             self.text(
-                Rect::new(r.x + 114., r.y, w, 16.),
+                Rect::new(
+                    r.x + 114.,
+                    r.y,
+                    w,
+                    if matches!(face, Mono) { 14. } else { 17. },
+                ),
                 face,
                 12.,
                 value,
@@ -844,10 +849,9 @@ pub fn draw(
         17.
     };
     let subtitle_y = y + title_h + 2.;
-    d.text(
+    crate::shell::heading(
+        d.p,
         Rect::new(x + left, y, w - left - chip - 39., title_h),
-        Semibold,
-        13.,
         name,
         d.ink,
     );
@@ -1066,9 +1070,11 @@ fn graph(d: &mut Dock<'_, '_>, r: Rect, s: &Inspector, job: &Value, package: boo
     if samples.is_empty() {
         d.center(chart, Ui, 12., "No speed history", d.muted)
     } else {
-        let max = samples
-            .iter()
-            .fold(1_f64, |prev, (a, b)| prev.max(*a).max(*b));
+        // Leave headroom for peaks rather than pressing the trace against
+        // the upper edge of the compact plot. The full graph has a scale.
+        let max = samples.iter().fold(1_f64, |prev, (a, b)| {
+            prev.max(*a).max(if tor { *b } else { 0. })
+        }) * if tor { 1. } else { 1.25 };
         crate::charts::speed_history(d.p, chart, &samples, interval, max, None, !tor, d.dark)
     }
     r.y + h + 11.

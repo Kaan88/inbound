@@ -20,6 +20,38 @@ stuck remote preview: immutable raw state now preserves request identity
 and the test reads the returned text. Extension worker: 406 tests passed,
 typecheck and Chrome/Firefox builds passed; store links not opened live.
 
+### Alternative B paired and provider downloads, 2026-12-15
+
+`37dafca9`: `tests/paired_contract.rs` exercises Servers test/save/show,
+folder choice, Smart Add and Queues through the worktree Host bridge and
+authenticated loopback Server. The queued job survived a restart; starting
+its queue downloaded 262,144 bytes. The fixture verified SHA-256 before
+revocation. Reconnect reported PairingEnded and the wrong password did not
+replace the saved pairing. `tests/host_contract.rs` selected file 73 on the
+mock TorBox service, verified the 2,048-byte file hash and absence of its
+sibling, then checked stale and valid guarded deletion. Both passed using
+isolated state. No production provider account or external server was used.
+
+The Remote files grid now accounts for the parent row and wrapped header
+when selecting, dragging and dropping. Before the fix the painted first
+row selected index 1; the regression checks painted positions against actual
+press handling and checks Explorer drops separately. Pull newer opens
+conflict review with Skip selected. Cached Inspector history and ranges stay
+visible offline without live rates. Smart Add reflects reviewed provider
+classification; the ordinary batch reply has no HTTP sizes to show.
+
+`cargo test --locked --lib --tests`: 627 passed across targets (including
+four IPC tests also compiled by `paired_contract`); three ignored plus
+the manual input and window probes. The archive shortcut test caught a
+missing second password action during layout work; restored and green.
+Both scales passed 53 render tests and compared 92/92 reference states.
+Pixels with maximum channel error above 30: median/worst 2.716%/4.291%
+at 100%, 2.562%/3.897% at 150%; Smart Add worst at both. `sites-transfers`
+measured 2.957%/3.267% respectively. Rebuilt `artifacts/rust-preview/app`;
+Setup and ZIP still contain the previous checkpoint. Physical tearing,
+OS wake counts, full installed workflow acceptance and finer visual
+matching remain open.
+
 ### Alternative B workflow audit and installed preview, 2026-12-15
 
 `e5421f05` and `3543221c`: reviewed provider removal, torrent source

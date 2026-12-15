@@ -251,6 +251,17 @@ mod tests {
     }
 }
 
+fn hide_live_metrics(job: &mut Value) {
+    for key in ["bytesPerSecond", "estimatedRemaining", "activeConnections"] {
+        if let Some(value) = job.get_mut(key) {
+            *value = Value::Null;
+        }
+    }
+    if let Some(rate) = job.get_mut("torrent").and_then(|t| t.get_mut("uploadRate")) {
+        *rate = Value::Null;
+    }
+}
+
 fn rate(bps: f64) -> String {
     if bps >= 1048576. {
         format!("{:.1} MB/s", bps / 1048576.)
@@ -594,11 +605,17 @@ impl Desktop {
             "job.segmentsResult" => self.inspector.segments = body,
             "speed.historyResult" if body["jobId"].is_null() => {
                 self.chart.reply(kind, &body);
-                self.history = body["bytesPerSecond"]
+                // Keep the full series in the expandable chart. The 48 DIP
+                // footer sparkline only needs the most recent minute.
+                let interval = body["intervalSeconds"].as_u64().unwrap_or(1).max(1);
+                let samples = 60_u64.div_ceil(interval) as usize;
+                let down = body["bytesPerSecond"]
                     .as_array()
-                    .into_iter()
-                    .flatten()
+                    .map_or(&[][..], Vec::as_slice);
+                self.history = down
+                    .iter()
                     .enumerate()
+                    .skip(down.len().saturating_sub(samples))
                     .map(|(i, n)| {
                         (
                             n.as_f64().unwrap_or_default() as f32,
@@ -828,6 +845,10 @@ impl Desktop {
             Update::Offline => {
                 self.pairing_ended = false;
                 self.inspector.torrent_controls = None;
+                // Keep checkpoint ranges and historical samples, but retire
+                // live rows (also used as the fallback "busy" count).
+                self.inspector.connections = json!([]);
+                self.inspector.peers = json!([]);
                 self.screens.provider.disarm_file_choice();
                 self.choice_batch.clear();
                 self.screens.intake.set_torrent_account(false);
@@ -1309,7 +1330,10 @@ impl Desktop {
         }
     }
     fn activate(&mut self, id: &str, mods: Mods) {
-        if !self.online && (id == "update" || id.starts_with("inspector.")) {
+        if !self.online
+            && (matches!(id, "update" | "speed" | "delete" | "delete-completed")
+                || id.starts_with("inspector."))
+        {
             return;
         }
         if self.lifecycle.exit_pending {
@@ -1328,7 +1352,7 @@ impl Desktop {
         if self.options_guard_action(id) {
             return;
         }
-        if self.graph && self.chart.action(id) {
+        if self.online && self.graph && self.chart.action(id) {
             return;
         }
         if self.server_action(id) {
@@ -1724,7 +1748,7 @@ impl Desktop {
             .sum();
         let torrent_status = self.network["dhtNodes"]
             .as_u64()
-            .map(|n| format!("{peers} peers · DHT {n} nodes"))
+            .map(|n| format!("⇄ {peers} peers · DHT {n} nodes"))
             .unwrap_or_default();
         let down = rate(
             self.jobs
@@ -1845,7 +1869,6 @@ impl Desktop {
                     | "columns"
                     | "inspector"
                     | "search"
-                    | "speed"
                     | "rail.toggle"
             ) || matches!(id, "about" | "browser-ext" | "whats-new")
                 || id == "browser.diagnostics" && local_tools
@@ -1875,7 +1898,13 @@ impl Desktop {
                 || (self.online
                     && (matches!(
                         id,
-                        "add" | "statistics" | "scheduler" | "queues" | "nav:queues" | "options"
+                        "add"
+                            | "statistics"
+                            | "scheduler"
+                            | "queues"
+                            | "nav:queues"
+                            | "options"
+                            | "speed"
                     ) || id == "update" && updater
                         || remote
                             && matches!(
@@ -1925,10 +1954,10 @@ impl Desktop {
             categories: &cats,
             counts: &counts,
             selected: self.list.selected.len(),
-            download: if self.online { &down } else { "—" },
-            upload: if self.online { &up } else { "—" },
+            download: if self.online { &down } else { "— MB/s" },
+            upload: if self.online { &up } else { "— MB/s" },
             history: &self.history,
-            speed_open: self.graph,
+            speed_open: self.online && self.graph,
             connection: if self.online {
                 "Connected"
             } else {
@@ -1944,6 +1973,11 @@ impl Desktop {
             hovered: &self.hover,
             remotes: &remotes,
             torrent_status: &torrent_status,
+            remote_status: &if self.online {
+                self.screens.sites.footer_status()
+            } else {
+                String::new()
+            },
             enabled: Some(&enabled),
             ..Default::default()
         };
@@ -1954,7 +1988,8 @@ impl Desktop {
             &mut self.rail,
             &mut hit,
             |p, mut rest, hit| {
-                if self.graph {
+                // The expanded chart labels the newest rates as "Now".
+                if self.online && self.graph {
                     rest = self.chart.draw(p, rest, self.dark, hit);
                 }
                 if self.disconnected {
@@ -2050,11 +2085,9 @@ impl Desktop {
                 inspector::draw(p, self.pane, &mut self.inspector, job, self.dark, &mut hit);
             } else {
                 let mut cached = job.clone();
-                for key in ["bytesPerSecond", "estimatedRemaining", "activeConnections"] {
-                    cached[key] = Value::Null;
-                }
-                if cached["torrent"].is_object() {
-                    cached["torrent"]["uploadRate"] = Value::Null;
+                hide_live_metrics(&mut cached);
+                if let Some(members) = self.inspector.jobs.as_array_mut() {
+                    members.iter_mut().for_each(hide_live_metrics);
                 }
                 inspector::draw(
                     p,
@@ -2729,7 +2762,7 @@ impl host::App for Desktop {
                 if self.pane.contains(px, py) && !self.pane.contains(x, y) {
                     cx.request_redraw_all();
                 }
-                if self.graph && self.chart.pointer(x, y) {
+                if self.online && self.graph && self.chart.pointer(x, y) {
                     cx.request_redraw_all();
                 }
                 if self.pressed.as_deref() == Some("list:blank") {

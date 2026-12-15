@@ -362,7 +362,8 @@ fn stripe(
     }
 }
 
-/// Paint completed prefixes in file order, preserving holes and unequal lengths.
+/// Tint each assigned range, leaving unassigned holes neutral. A solid
+/// leading strip shows the committed bytes independently of the lane tint.
 pub fn segments(p: &mut Painter<'_>, rect: Rect, total: u64, ranges: &[SegmentRange], dark: bool) {
     if rect.w <= 0.0 || rect.h <= 0.0 {
         return;
@@ -382,11 +383,23 @@ pub fn segments(p: &mut Painter<'_>, rect: Rect, total: u64, ranges: &[SegmentRa
             p,
             rect,
             x(start),
-            x(done).min(x(end) - gap),
+            x(end) - gap,
             3.0,
             accent(dark),
             0.35 + 0.2 * (i % 4) as f32,
         );
+        if done > start {
+            let h = rect.h.min(2.);
+            stripe(
+                p,
+                Rect::new(rect.x, rect.bottom() - h, rect.w, h),
+                x(start),
+                x(done).min(x(end) - gap),
+                1.,
+                if dark { [189, 224, 255] } else { [0, 58, 112] },
+                1.,
+            );
+        }
         if gap > 0.0 {
             stripe(
                 p,

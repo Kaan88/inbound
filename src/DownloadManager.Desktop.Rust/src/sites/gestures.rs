@@ -83,7 +83,7 @@ impl Sites {
         [false, true].map(|left| {
             let pane = self.grid_pane(left);
             let visible = if left { &rows.local } else { &rows.remote };
-            let b = self.regions[if left { 1 } else { 2 }];
+            let b = self.grid_region(left);
             let count = ((b.h - 145.) / 31.).floor().max(1.) as usize;
             Grid {
                 listing: Listing {
@@ -128,8 +128,8 @@ impl Sites {
 
     fn grid_press(&mut self, x: f32, y: f32, ctrl: bool, shift: bool) -> bool {
         self.gestures.press = None;
-        let left = self.two && in_list(self.regions[1], x, y);
-        if !left && !in_list(self.regions[2], x, y) {
+        let left = self.two && in_list(self.grid_region(true), x, y);
+        if !left && !in_list(self.grid_region(false), x, y) {
             return false;
         }
         if self.modal() || self.id().is_empty() {
@@ -142,7 +142,7 @@ impl Sites {
         self.recycle.list_focus =
             left && !self.has_second() && self.local_allowed() && self.local.ready;
         let grid = &grids[left as usize];
-        let b = self.regions[if left { 1 } else { 2 }];
+        let b = self.grid_region(left);
         let Some(index) = grid.hit(b, x, y) else {
             return false;
         };
@@ -185,14 +185,14 @@ impl Sites {
             return;
         }
         let grid = &press.grids[left as usize];
-        let dest = self.regions[if left { 2 } else { 1 }];
+        let dest = self.grid_region(!left);
         if self.two && in_list(dest, x, y) {
             if !press.ctrl && !press.shift {
                 self.grid_drop(left, i, grid);
             }
             return;
         }
-        let b = self.regions[if left { 1 } else { 2 }];
+        let b = self.grid_region(left);
         if press.dragged || grid.hit(b, x, y) != Some(i) {
             return;
         }
@@ -391,6 +391,46 @@ mod tests {
             false,
             false
         ));
+    }
+
+    #[test]
+    fn painted_pane_rows_and_pointer_targets_agree_across_layouts() {
+        use mdshared_text::Bitmap;
+        use mdshared_ui::gfx::{Gfx, Painter};
+        let mut gfx = Gfx::new();
+        for (width, scale, second) in [(1404., 1., true), (1404., 1.5, false), (840., 1.5, true)] {
+            let mut bitmap = Bitmap::new((width * scale) as u32, (820. * scale) as u32);
+            let mut s = setup(second);
+            if !second {
+                s.hello = json!({"hostKind":"windows","capabilities":["sites","folderPicker"]});
+            }
+            let mut hits = Vec::new();
+            s.draw(
+                &mut Painter::new(&mut bitmap, &mut gfx, scale),
+                Rect::new(0., 0., width, 820.),
+                true,
+                &mut |r, id| hits.push((r, id.to_owned())),
+            );
+            for (pane, prefix) in [(1, "lpick"), (2, "pick")] {
+                for index in 0..4 {
+                    let target = format!("sites.{prefix}:{index}");
+                    let (r, _) = hits.iter().find(|(_, id)| id == &target).expect(&target);
+                    assert!(s.grid_press(r.cx(), r.cy(), false, false));
+                    let press = s.gestures.press.take().expect(&target);
+                    assert_eq!(
+                        (press.left, press.index),
+                        (pane == 1, index),
+                        "{target} at {width}"
+                    );
+                }
+            }
+            for (r, _) in hits.iter().filter(|(_, id)| id == "sites.up") {
+                assert!(
+                    !in_list(s.grid_region(false), r.cx(), r.cy()),
+                    "parent must not resolve to a file"
+                );
+            }
+        }
     }
 
     #[test]

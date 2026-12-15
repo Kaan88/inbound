@@ -435,6 +435,38 @@ impl Sites {
             },
         )
     }
+    pub(crate) fn footer_status(&self) -> String {
+        if !self.enabled() {
+            return String::new();
+        }
+        let mut counts = [0usize; 3];
+        let mut speed = 0i64;
+        for t in &self.transfers {
+            match text(t, "state") {
+                "running" => {
+                    counts[0] += 1;
+                    speed = speed.saturating_add(num(t, "speed").max(0));
+                }
+                "waiting" => counts[1] += 1,
+                "paused" if t["waitsForSchedule"] == true => counts[1] += 1,
+                "paused" => counts[2] += 1,
+                _ => {}
+            }
+        }
+        if counts == [0; 3] {
+            return String::new();
+        }
+        let mut summary = String::from("Remote files");
+        for (n, state) in counts.into_iter().zip(["running", "waiting", "paused"]) {
+            if n > 0 {
+                summary.push_str(&format!(" · {n} {state}"));
+            }
+        }
+        if counts[0] > 0 {
+            summary.push_str(&format!(" · {}/s", size(speed)));
+        }
+        summary
+    }
     pub(crate) fn prefill_local(&mut self, listing: &Value) {
         assert!(self.local_allowed());
         self.host_folder(listing);
@@ -1168,6 +1200,7 @@ impl Sites {
                 self.push("sites.count",json!({"id":site,"expectedRevision":self.site["revision"],"path":path,"items":items,"listing":self.remote.listing}))
             }
             "linkedSync"=>self.open_linked_sync(),
+            "pullNewer"=>self.pull_newer(),
             "preview"=>self.start_preview(),
             "download"|"upload"|"copy"|"sync"=>self.prepare_transfer(id),
             _=>{

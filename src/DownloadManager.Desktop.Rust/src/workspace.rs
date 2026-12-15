@@ -113,11 +113,11 @@ pub fn banner(
         } else {
             message.trim()
         };
-        // The mockup uses bold for the pipe-closed lead; the toolkit's
-        // heaviest face is semibold. Match its advance at both DPI scales.
-        let size = if error { 12.5 } else { 12.9 };
+        // Both <strong> runs use bold. Compensate for the narrower semibold
+        // face and align its baseline with the smaller regular text.
+        let size = 12.93;
         let w = p.measure(Semibold, size, lead);
-        p.text(Semibold, size, x, primary.cy(), lead, c.ink, room);
+        p.text(Semibold, size, x, primary.cy() - p.px(), lead, c.ink, room);
         if w < room {
             p.text(Ui, 12.5, x + w, primary.cy(), detail, c.ink, room - w);
         }

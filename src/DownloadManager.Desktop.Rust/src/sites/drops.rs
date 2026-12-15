@@ -142,7 +142,7 @@ impl Sites {
     pub(super) fn draw_drop_rows(&mut self, visible: &[(usize, &str)]) {
         self.drops.drawn = self.drop_listing();
         self.drops.rows.clear();
-        let count = ((self.regions[2].h - 145.) / 31.).floor().max(1.) as usize;
+        let count = ((self.grid_region(false).h - 145.) / 31.).floor().max(1.) as usize;
         for &(i, _) in visible.iter().skip(self.remote.scroll).take(count) {
             self.drops.rows.push((i, self.remote.items[i].clone()));
         }
@@ -177,7 +177,7 @@ impl Sites {
             self.notice = STALE.into();
             return;
         };
-        let b = self.regions[2];
+        let b = self.grid_region(false);
         let Some((_, y)) =
             at.filter(|&(x, y)| b.contains(x, y) && y >= b.y + 113. && y < b.bottom() - 32.)
         else {
@@ -318,6 +318,25 @@ mod tests {
             assert!(s.drop_pending() && std::time::Instant::now() < deadline);
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
+    }
+
+    #[test]
+    fn wide_pane_parent_is_not_an_explorer_drop_target() {
+        let dir = Temp::new();
+        let mut s = browser();
+        s.regions[2].w = 600.;
+        s.draw_drop_rows(&[(1, ""), (0, "")]);
+        let files = [dir.0.join("a.txt")];
+        // The wrapped header and parent occupy an extra 4 + 31 DIP.
+        s.explorer_drop(&files, Some((350., 130.)), true, false);
+        assert!(!s.drop_pending() && !s.modal() && s.queue.is_empty());
+        s.explorer_drop(&files, Some((350., 160.)), true, false);
+        finish(&mut s);
+        assert_eq!(
+            s.conflict.as_ref().unwrap().request["remoteFolder"],
+            "/in/child"
+        );
+        assert!(s.queue.is_empty());
     }
 
     #[test]

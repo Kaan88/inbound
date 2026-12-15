@@ -60,6 +60,8 @@ impl Editor {
 
 struct Row {
     via: Route,
+    ordinary_link: bool,
+    torrent_badge: Option<TorrentBadge>,
     files: Option<review::TorrentFiles>,
     url: String,
     key: String,
@@ -71,6 +73,55 @@ struct Row {
     allow_duplicate: bool,
     accepted: bool,
     range: Option<(usize, String)>,
+}
+
+fn display_size(n: u64) -> String {
+    let mut value = n as f64;
+    for unit in ["B", "KB", "MB", "GB", "TB", "PB"] {
+        if value < 1024. {
+            return if value < 10. && value.fract() != 0. {
+                format!("{value:.2} {unit}")
+            } else if value < 100. && value.fract() != 0. {
+                format!("{value:.1} {unit}")
+            } else {
+                format!("{value:.0} {unit}")
+            };
+        }
+        value /= 1024.;
+    }
+    format!("{value:.2} EB")
+}
+
+// Presentation only. The review owns the route and file selection.
+struct TorrentBadge {
+    provider: String,
+    cached: bool,
+    size: Option<u64>,
+}
+
+impl TorrentBadge {
+    fn read(reply: &Value) -> Option<Self> {
+        if reply["ok"] != true || reply["kind"] != "magnet" {
+            return None;
+        }
+        let provider = reply["providerName"].as_str()?.trim();
+        if provider.is_empty() || provider.chars().any(char::is_control) {
+            return None;
+        }
+        // A multi-file selection can change during review. Only a single
+        // selectable file has an unambiguous download size here.
+        let size = match reply["files"].as_array().map(Vec::as_slice) {
+            Some([file]) if file["selectable"] == true && file["infected"] != true => {
+                file["size"].as_u64()
+            }
+            _ => None,
+        };
+        Some(Self {
+            provider: provider.to_owned(),
+            cached: reply["cached"] == true,
+            size,
+        })
+    }
 }
 
 impl Row {
@@ -933,6 +984,8 @@ impl Add {
                 };
                 self.rows.push(Row {
                     via: Route::Plain,
+                    ordinary_link: false,
+                    torrent_badge: None,
                     files: None,
                     url,
                     key,
@@ -1157,6 +1210,7 @@ impl Add {
                 if uncertain && let Some(index) = batch.current {
                     if self.rows[index].via.remote() {
                         self.rows[index].via = Route::Unconfirmed;
+                        self.rows[index].clear_hints();
                         self.rows[index].selected = false;
                         self.notice = "Check provider jobs before adding this link again.".into();
                         return;
@@ -1601,7 +1655,7 @@ impl Add {
                         "File available"
                     };
                     match payload["totalBytes"].as_u64() {
-                        Some(n) => format!("{name} · {n} bytes"),
+                        Some(n) => format!("{name} · {} ({n} bytes)", display_size(n)),
                         None => name.to_owned(),
                     }
                 } else {
@@ -1626,6 +1680,7 @@ impl Add {
                 }
                 batch.current = None;
                 if success == true {
+                    self.rows[i].clear_hints();
                     self.rows[i].accepted = true;
                     self.rows[i].selected = false;
                     if remote {
@@ -2033,8 +2088,19 @@ pub fn draw(
             let cy = top + (25. + pos as f32 * 33.5) * s;
             let end = x + w - 12.;
             let group = count > 1;
+            let ordinary = rows
+                .iter()
+                .all(|r| r.via == Route::Direct && !r.duplicate && !r.accepted && r.ordinary_link);
+            let badge = item
+                .torrent_badge
+                .as_ref()
+                .filter(|_| item.via == Route::Torrent && !item.accepted && !group);
             let kind = if rows.iter().all(|r| r.accepted) {
                 "Added"
+            } else if badge.is_some() {
+                "Magnet"
+            } else if ordinary {
+                "Ordinary link"
             } else if item.via != Route::Plain {
                 item.via.name()
             } else if let Some((kind, _)) = item.route() {
@@ -2053,7 +2119,7 @@ pub fn draw(
             } else {
                 format!("add.row.{i}")
             };
-            let label = if group && rows.iter().any(|r| r.via != Route::Plain) {
+            let label = if group && !ordinary && rows.iter().any(|r| r.via != Route::Plain) {
                 format!("{selected} of {count} selected · Review routes")
             } else if group {
                 if selected > 0 && selected < count {
@@ -2061,18 +2127,31 @@ pub fn draw(
                 } else {
                     item.range.as_ref().unwrap().1.clone()
                 }
-            } else if let Some((kind, _)) = item.route() {
-                item.url
+            } else if ordinary {
+                address(&item.url)
+                    .ok()
+                    .map(|(host, file)| if file.is_empty() { host } else { file })
+                    .unwrap_or(&item.label)
+                    .to_owned()
+            } else if item.route().is_some() || badge.is_some() {
+                let name = item
+                    .url
                     .split_once('?')
                     .and_then(|(_, args)| args.split('&').find_map(|kv| kv.strip_prefix("dn=")))
                     .filter(|s| !s.is_empty())
-                    .unwrap_or(kind)
-                    .to_owned()
+                    .unwrap_or(kind);
+                match badge.and_then(|b| b.size) {
+                    Some(n) => format!("{name} ({})", display_size(n)),
+                    None => name.to_owned(),
+                }
             } else {
                 item.label.clone()
             };
             let right = if group { end - 128. } else { end - 88. };
-            let chip = Rect::new(right - 80., cy - 10., 80., 20.);
+            let cached = badge.filter(|b| b.cached);
+            let width = if badge.is_some() { 56. } else { 80. };
+            let gap = if cached.is_some() { 116. } else { 0. };
+            let chip = Rect::new(right - gap - width, cy - 10., width, 20.);
             let enabled = rows.iter().any(|r| !r.accepted && r.eligible());
             ui.check(
                 Rect::new(x + 12., cy - 13. * s, chip.x - x - 20., 26. * s),
@@ -2081,6 +2160,19 @@ pub fn draw(
                 selected != 0,
             );
             ui.chip(chip, kind, "");
+            if let Some(badge) = cached {
+                let r = Rect::new(right - 108., cy - 10.5, 108., 21.);
+                ui.p.rbox(r, 10., pal.accent);
+                let text = format!("Cached on {}", badge.provider);
+                let fits = ui.p.measure(Face::Ui, 11., &text) <= 100.;
+                ui.p.text_center(
+                    Face::Ui,
+                    11.,
+                    r,
+                    if fits { &text } else { "Cached" },
+                    if dark { [0; 3] } else { [255; 3] },
+                );
+            }
             if group {
                 ui.chip(
                     Rect::new(end - 120., cy - 10., 120., 20.),
@@ -2098,7 +2190,13 @@ pub fn draw(
                     },
                     false,
                 );
-            } else if item.problem.is_none() {
+            } else if item.via.remote() && !item.accepted {
+                ui.chip(
+                    Rect::new(end - 80., cy - 11., 80., 22.),
+                    badge.map_or("Provider", |b| b.provider.as_str()),
+                    "",
+                );
+            } else if item.problem.is_none() && item.via.direct() {
                 ui.chip(
                     Rect::new(end - 80., cy - 11., 80., 22.),
                     state.target_name(),

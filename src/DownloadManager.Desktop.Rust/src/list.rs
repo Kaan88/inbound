@@ -1651,13 +1651,8 @@ pub fn draw(
                 if key == "icon" {
                     let cy = r.cy();
                     if is_side {
-                        p.icon(
-                            "M4 12H12A3 3 0 0 0 12 6A4.5 4.5 0 0 0 3.5 7A2.5 2.5 0 0 0 4 12Z",
-                            15.,
-                            cell.cx(),
-                            cy,
-                            accent,
-                        );
+                        p.rbox(Rect::new(cell.cx() - 5.5, cy - 1.5, 11., 5.), 2.5, accent);
+                        p.rbox(Rect::new(cell.cx() - 3.5, cy - 4., 7., 7.), 3.5, accent);
                     } else if is_package {
                         p.icon(
                             "M2 4L8 1L14 4V12L8 15L2 12ZM2 4L8 7L14 4M8 7V15M5 2.5L11 5.5V8",
@@ -1668,6 +1663,14 @@ pub fn draw(
                         );
                     } else if tor {
                         p.icon("M2 5H14L11 2M14 11H2L5 14", 12., cell.cx(), cy, purple);
+                    } else if contrast.is_none() {
+                        let page = Rect::new(cell.cx() - 4., cy - 6., 9., 12.);
+                        p.rbox(page, 1., color(0xe1dbeb, 0x596275));
+                        let fold = color(0xb6afbf, 0xbac2cf);
+                        p.fill(Rect::new(page.right() - 3., page.y, 3., 3.), fold);
+                        for offset in [5., 7., 9.] {
+                            p.fill(Rect::new(page.x + 2., page.y + offset, 5., 1.), fold);
+                        }
                     } else {
                         p.icon(
                             "M3 1.5H9L13 5.5V14.5H3ZM9 1.5V5.5H13M5.5 8H10.5M5.5 11H9",
@@ -1702,9 +1705,14 @@ pub fn draw(
                         } else {
                             "M6 3L11 8L6 13"
                         };
-                        p.icon(path, 10., left + 8., r.cy(), muted);
-                        let x = (left - 8.).max(view.x);
-                        let w = (left + 16.).min(view.right()) - x;
+                        let gutter = expandable
+                            && visible.iter().any(|(c, b)| {
+                                c.key == "icon" && (b.right() - cell.x).abs() < 1. && b.w >= 28.
+                            });
+                        let center = if gutter { cell.x - 3. } else { left + 8. };
+                        p.icon(path, 10., center, r.cy(), muted);
+                        let x = (center - 12.).max(view.x);
+                        let w = (center + 9.).min(view.right()) - x;
                         if w > 0. {
                             let prefix = if is_package {
                                 "expand"
@@ -1716,9 +1724,14 @@ pub fn draw(
                                 &format!("{prefix}:{id}"),
                             );
                         }
+                        if !gutter {
+                            left += 19.;
+                            width -= 19.;
+                        }
+                    } else {
+                        left += 19.;
+                        width -= 19.;
                     }
-                    left += 19.;
-                    width -= 19.;
                 }
                 if is_side && key == "name" {
                     let name = p.elide(Face::Ui, size, &label, width);
@@ -1807,7 +1820,7 @@ pub fn draw(
                     && file.is_none()
                     && let Some(set) = j["archive"]["id"].as_str().filter(|s| !s.is_empty())
                 {
-                    let title = if width >= 120. && !matches!(action, Some(("password", _))) {
+                    let title = if width >= p.measure(Face::Ui, size, &label) + 78. {
                         "Details…"
                     } else {
                         "…"

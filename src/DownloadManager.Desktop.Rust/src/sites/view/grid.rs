@@ -1,7 +1,19 @@
 use super::*;
 
-fn compact_size(bytes: i64) -> String {
+pub(super) fn compact_size(bytes: i64) -> String {
     size(bytes).replace(".0 ", " ")
+}
+
+fn file_count(n: i64) -> String {
+    let digits = n.to_string();
+    let mut label = String::new();
+    for (i, digit) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            label.push(',');
+        }
+        label.push(digit);
+    }
+    label
 }
 
 fn progress_label(active: &str, progress: f32) -> String {
@@ -109,7 +121,7 @@ impl Ui<'_, '_> {
         let widths = buttons.map(|(_, label, on)| {
             self.p
                 .measure(if on { Face::Semibold } else { Face::Ui }, 12., label)
-                + 22.
+                + if on { 25. } else { 22. }
         });
         let gap = if buttons[0].0.starts_with("tab:") {
             8.
@@ -146,6 +158,7 @@ impl Ui<'_, '_> {
     pub(super) fn badge(&mut self, b: Rect, label: &str) {
         let pal = self.pal;
         let (fill, line, ink) = match label {
+            "Newer" if pal.dark => ([74, 163, 240], [74, 163, 240], [11, 26, 36]),
             "Newer" => (pal.accent, pal.accent, pal.on_accent),
             "Local only" | "Older here" | "Different" | "Newer here" | "Older" => {
                 (pal.field, pal.warn, pal.warn)
@@ -217,13 +230,17 @@ impl Ui<'_, '_> {
         let count = num(t, "pickedCount");
         let caption = match picked {
             None if verb == "Copy" => format!("Copy from {route}"),
-            _ if count > 1 && count == files && num(t, "folders") == 0 => {
-                format!("{verb} {files} files")
+            _ if count > 1
+                && count == files
+                && num(t, "folders") == 0
+                && num(t, "filesSkipped") == 0 =>
+            {
+                format!("{verb} {} files", file_count(files))
             }
-            _ if count > 1 => format!("{verb} {count} items"),
-            Some(first) if files > 1 => format!("{verb} {first} ({files} files)"),
+            _ if count > 1 => format!("{verb} {} items", file_count(count)),
+            Some(first) if files > 1 => format!("{verb} {first} ({} files)", file_count(files)),
             Some(first) => format!("{verb} {first}"),
-            None if files > 1 => format!("{verb} {files} files"),
+            None if files > 1 => format!("{verb} {} files", file_count(files)),
             None => format!("{verb} {route}"),
         };
         let mut extra = s.activity_actions(t, None);
@@ -231,17 +248,26 @@ impl Ui<'_, '_> {
         extra.retain(|(op, _)| *op != "fix");
         let title = column(b, 0);
         self.transfer_rule(b);
-        let arrow = if detail { "⌄" } else { "›" };
-        self.p
-            .text_center(Face::Ui, 10., r(title.x, b.y, 16., b.h), arrow, pal.muted);
+        let hovered = self.active && b.contains(self.pointer.0, self.pointer.1);
+        let disclose = detail || fix || hovered;
+        let indent = if disclose { 19. } else { 0. };
+        if disclose {
+            self.p.text_center(
+                Face::Ui,
+                10.,
+                r(title.x, b.y, 16., b.h),
+                if detail { "⌄" } else { "›" },
+                pal.muted,
+            );
+        }
         self.p.text(
             Face::Ui,
             12.,
-            title.x + 19.,
+            title.x + indent,
             b.cy(),
             &caption,
             pal.text,
-            title.w - 22.,
+            title.w - indent - 3.,
         );
         // The entire row is a hover target, including the route. Register
         // specific buttons last so they take precedence over expansion.
@@ -254,12 +280,16 @@ impl Ui<'_, '_> {
                 "signInNeeded" => "Sign in",
                 _ => "Fix",
             };
-            self.btn(
-                r(status.x + 40., b.y + 5., status.w - 40., 21.),
-                &format!("batch:fix:{id}"),
-                label,
-                false,
+            let width = (self.p.measure(Face::Ui, 11., label) + 15.).min(status.w - 40.);
+            let button = r(status.x + 40., b.cy() - 10., width, 20.);
+            self.p.frame(
+                button,
+                5.,
+                if pal.dark { [41; 3] } else { pal.field },
+                pal.line,
             );
+            self.p.text_center(Face::Ui, 11., button, label, pal.text);
+            self.hit(button, &format!("batch:fix:{id}"));
         }
         let total = num(t, "bytes").saturating_sub(num(t, "bytesSetAside"));
         let moving = state == "running" && t["retryAt"].is_null();
@@ -274,7 +304,15 @@ impl Ui<'_, '_> {
                 };
                 (label, active_ink(pal.dark, verb == "Upload"))
             }
-            "paused" if t["waitsForSchedule"] == true => ("Waiting for schedule".into(), pal.muted),
+            "paused" if t["waitsForSchedule"] == true => (
+                if hovered {
+                    "Waiting for schedule"
+                } else {
+                    "Waiting"
+                }
+                .into(),
+                pal.muted,
+            ),
             "paused" => ("Paused".into(), pal.warn),
             _ => transfer_status(state, pal),
         };
@@ -323,7 +361,7 @@ impl Ui<'_, '_> {
             );
         }
         let description = column(b, 5);
-        if self.active && b.contains(self.pointer.0, self.pointer.1) {
+        if hovered {
             let mut actions = transfer::actions(t);
             actions.append(&mut extra);
             if !actions.is_empty() {
@@ -341,8 +379,8 @@ impl Ui<'_, '_> {
             .map(|k| text(t, k))
             .find(|v| !v.is_empty());
         let info = match note {
-            Some(reason) => reason.to_owned(),
-            None => {
+            Some(reason) if state != "done" => reason.to_owned(),
+            _ => {
                 let mut route = if self.host.is_none() && !text(t, "localFolder").is_empty() {
                     let local = text(t, "localFolder");
                     let remote = text(t, "siteName");
@@ -354,9 +392,15 @@ impl Ui<'_, '_> {
                 } else {
                     s.batch_route(t, true).replace(" → ", " to ")
                 };
+                if let Some(message) = note {
+                    route.push_str(" · ");
+                    route.push_str(message);
+                } else if t["conflict"] == "skip" && moving {
+                    route.push_str(" · only new files");
+                }
                 for (key, label) in [("filesSkipped", "skipped"), ("filesStopped", "stopped")] {
                     let n = num(t, key);
-                    if n > 0 {
+                    if n > 0 && !note.is_some_and(|message| message.contains(label)) {
                         route.push_str(&format!(" · {n} {label}"));
                     }
                 }
@@ -393,6 +437,11 @@ impl Ui<'_, '_> {
         let pal = self.pal;
         let path = text(f, "path");
         let name = column(b, 0);
+        let actions = if self.active && b.contains(self.pointer.0, self.pointer.1) {
+            actions
+        } else {
+            &[]
+        };
         let primary = actions
             .first()
             .is_some_and(|(op, _)| matches!(*op, "stopFile" | "startFile"));

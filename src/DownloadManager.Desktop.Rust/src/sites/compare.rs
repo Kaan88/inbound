@@ -148,9 +148,17 @@ pub(super) struct Comparison {
     filter: Filter,
     diff: String,
     newer: String,
+    pullable: Vec<bool>,
 }
 
 impl Comparison {
+    // Intersect with the final navigation rows, including the filename filter.
+    pub(super) fn pull_indices(&self) -> impl Iterator<Item = usize> + '_ {
+        self.remote
+            .iter()
+            .filter_map(|&(i, _)| self.pullable.get(i).copied().unwrap_or(false).then_some(i))
+    }
+
     pub(super) fn buttons(&self) -> [(&str, &str, bool); 3] {
         [
             ("filter:all", "All items", self.filter == Filter::All),
@@ -207,10 +215,22 @@ impl Sites {
         true
     }
 
+    pub(super) fn pull_newer(&mut self) {
+        let picked: BTreeSet<_> = self.navigation_rows().pull_indices().collect();
+        if picked.is_empty() {
+            return;
+        }
+        // The normal review snapshots both the request and the conflict pairs.
+        let previous = std::mem::replace(&mut self.remote.picked, picked);
+        self.prepare_transfer("download");
+        self.remote.picked = previous;
+    }
+
     pub(super) fn comparison(&mut self) -> Comparison {
         let filter = self.filters.filter;
         let mut local = vec![Status::Unknown; self.local.items.len()];
         let mut remote = vec![Status::Unknown; self.remote.items.len()];
+        let mut pullable = Vec::new();
         if self.two && self.local.ready && !self.local.path.is_empty() && self.remote.ready {
             // A missing name on an incomplete page is not proof of absence.
             if self.remote.total <= remote.len() {
@@ -218,6 +238,16 @@ impl Sites {
             }
             if self.local.total <= local.len() {
                 remote.fill(Status::Only);
+            }
+            // Folder contents are not compared by a single directory listing.
+            for (state, item) in local
+                .iter_mut()
+                .zip(&self.local.items)
+                .chain(remote.iter_mut().zip(&self.remote.items))
+            {
+                if folder(item) {
+                    *state = Status::Folder;
+                }
             }
             let by_name: HashMap<_, _> = self
                 .local
@@ -232,6 +262,14 @@ impl Sites {
                     remote[i] = state;
                     local[j] = state;
                 }
+            }
+            // Only actual pane matches qualify, never linked-folder Host hints.
+            if !self.has_second() && (!self.managed() || has(&self.hello, "folders")) {
+                pullable = remote
+                    .iter()
+                    .zip(&self.remote.items)
+                    .map(|(&state, v)| state == Status::RemoteNewer && leaf(name(v)))
+                    .collect();
             }
         } else {
             // Host hints describe the linked folder, not a different folder picked later.
@@ -249,6 +287,7 @@ impl Sites {
         let count = |f| remote.iter().filter(|s| s.matches(f)).count();
         Comparison {
             filter,
+            pullable,
             diff: format!("Diff only ({})", count(Filter::Diff)),
             newer: format!("Newer on server ({})", count(Filter::Newer)),
             local: visible(&mut self.local, &local, filter, true),
@@ -294,6 +333,61 @@ mod tests {
             assert_eq!(selected.len(), 1);
             assert_eq!(selected[0]["name"], "newer");
         }
+    }
+
+    #[test]
+    fn pull_reviews_only_newer_matches_without_replacing_selection_or_starting_sync() {
+        let mut s = Sites {
+            visible: true,
+            two: true,
+            hello: json!({"capabilities":["sites"]}),
+            site: json!({"id":"fixture"}),
+            ..Default::default()
+        };
+        s.local.ready = true;
+        s.local.path = "/fixture".into();
+        s.remote.ready = true;
+        s.remote.path = "/pub".into();
+        for file in ["first", "second", "folder", "close", "unknown", "Case"] {
+            s.local.items.push(json!({
+                "name":file,"modified":"2026-12-15T01:00:00Z"
+            }));
+        }
+        for file in ["missing", "second", "folder", "case", "first"] {
+            s.remote.items.push(json!({
+                "name":file,"modified":"2026-12-15T01:00:03Z","here":"olderHere"
+            }));
+        }
+        s.remote.items[2]["isFolder"] = json!(true);
+        s.remote
+            .items
+            .push(json!({"name":"close","modified":"2026-12-15T01:00:02Z"}));
+        s.remote.items.push(json!({"name":"unknown","size":90}));
+        s.remote.picked.insert(0);
+        assert_eq!(s.navigation_rows().pull_indices().count(), 2);
+        assert!(s.action("sites.pullNewer").is_none());
+        assert!(s.dialog == Dialog::Conflict);
+        let review = s.conflict.as_ref().unwrap();
+        assert_eq!(review.request["direction"], "download");
+        assert_eq!(review.request["localFolder"], "/fixture");
+        assert_eq!(
+            review.request["names"],
+            json!([{"name":"second","isFolder":false},{"name":"first","isFolder":false}])
+        );
+        assert_eq!(review.pairs.len(), 2);
+        assert_eq!(review.choice, "skip");
+        assert!(!review.all);
+        assert_eq!(s.remote.picked, BTreeSet::from([0]));
+        assert!(s.action("sites.cancel").is_none());
+        s.local.ready = false;
+        assert!(s.action("sites.pullNewer").is_none());
+        assert!(s.dialog == Dialog::None);
+        s.local.ready = true;
+        s.second.site = json!({"id":"other"});
+        assert_eq!(s.navigation_rows().pull_indices().count(), 0);
+        s.second.site = Value::Null;
+        assert!(s.action("sites.sync").is_none());
+        assert!(s.dialog == Dialog::Sync);
     }
 
     #[test]

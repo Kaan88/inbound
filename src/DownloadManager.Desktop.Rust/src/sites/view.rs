@@ -80,7 +80,55 @@ fn here(v: &Value) -> &str {
         _ => "",
     }
 }
+struct PaneGrid {
+    card: Rect,
+    pc: bool,
+    parent: bool,
+}
+
+impl PaneGrid {
+    fn header_extra(&self) -> f32 {
+        if self.pc { 4. } else { 0. }
+    }
+
+    fn region(&self) -> Rect {
+        let b = self.card;
+        let offset = self.header_extra() + if self.parent { 31. } else { 0. };
+        r(b.x, b.y + offset, b.w, b.h - offset)
+    }
+}
+
 impl Sites {
+    // Only listing rows participate in selection, drag and Explorer drops.
+    // Keep the full card in regions for wheel routing, including its header.
+    pub(super) fn grid_region(&self, left: bool) -> Rect {
+        self.pane_grid(left).region()
+    }
+
+    fn pane_grid(&self, left: bool) -> PaneGrid {
+        if left {
+            return PaneGrid {
+                card: self.regions[1],
+                pc: false,
+                parent: false,
+            };
+        }
+        let b = self.regions[2];
+        let pc = !self.has_second()
+            && !self.managed()
+            && self.hello["hostKind"] == "windows"
+            && b.w >= 480.;
+        let parent = b.w >= 480.
+            && b.h >= 212.
+            && self.remote.ready
+            && !self.remote.path.trim_matches('/').is_empty();
+        PaneGrid {
+            card: b,
+            pc,
+            parent,
+        }
+    }
+
     pub fn draw(
         &mut self,
         p: &mut Painter<'_>,
@@ -1663,7 +1711,8 @@ impl Ui<'_, '_> {
                 ("signIn", "Sign in", false)
             })
         }
-        if !second && s.local.ready && ready {
+        let gutter_sync = wide && s.two && !second && s.local.ready && ready;
+        if !gutter_sync && !second && s.local.ready && ready {
             buttons.push(("sync", "Sync…", false))
         }
         if s.local_allowed() {
@@ -1690,9 +1739,14 @@ impl Ui<'_, '_> {
         };
         let link = if s.site["encrypted"] == false {
             "Not encrypted".into()
-        } else if s.site["localFolder"].is_string() {
+        } else if !text(&s.site, "localFolder").is_empty() {
             format!(
-                "Linked: {} · {}  ↔  {} · {}",
+                "{}: {} · {}  ↔  {} · {}",
+                if s.local_linked() {
+                    "Linked"
+                } else {
+                    "Saved folders"
+                },
                 s.machine(),
                 text(&s.site, "localFolder"),
                 name(&s.site),
@@ -1791,9 +1845,10 @@ impl Ui<'_, '_> {
                 s.machine()
             };
             let local_star = (!second && s.local_allowed()).then(|| s.local_starred());
+            let grid = s.pane_grid(true);
             self.pane(
                 &mut s.local,
-                l,
+                grid,
                 true,
                 second,
                 local_star,
@@ -1805,7 +1860,7 @@ impl Ui<'_, '_> {
                 let select = r(
                     l.x + 11.,
                     y + 9.,
-                    (self.p.measure(Face::Ui, 12., &heading) + 36.).clamp(114., l.w - 140.),
+                    (self.p.measure(Face::Ui, 12., &heading) + 36.).clamp(114., l.w - 300.),
                     26.,
                 );
                 self.p.frame(select, 5., pal.field, pal.line);
@@ -1814,7 +1869,13 @@ impl Ui<'_, '_> {
                     &heading,
                     pal.text,
                 );
-                self.label(r(select.right() - 19., select.y, 18., 26.), "⌄", pal.text);
+                self.p.icon(
+                    mdshared_ui::glyph::DOWN,
+                    14.,
+                    select.right() - 9.,
+                    select.cy(),
+                    pal.text,
+                );
                 self.hit(select, "second");
             }
             if second && s.can_copy_left_path() {
@@ -1851,12 +1912,18 @@ impl Ui<'_, '_> {
                 );
             }
             x += w + 15.;
-            let middle = y + h / 2. - if local_star.is_some() { 17. } else { 0. };
+            let pull = comparison.pull_indices().count();
+            let slots = 2
+                + usize::from(local_star.is_some())
+                + usize::from(gutter_sync)
+                + usize::from(pull > 0);
+            let step = ((h - 26.) / (slots - 1) as f32).clamp(27., 34.);
+            let mut top = y + (h - 26. - step * (slots - 1) as f32) / 2.;
             self.btn(
-                r(x + 3., middle - 30., 32., 26.),
+                r(x + 3., top, 32., 26.),
                 if second {
                     if s.can_between(true) { "toRight" } else { "" }
-                } else if ready && !s.local.picked.is_empty() {
+                } else if ready && s.local.ready && !s.local.picked.is_empty() {
                     "upload"
                 } else {
                     ""
@@ -1864,30 +1931,60 @@ impl Ui<'_, '_> {
                 "→",
                 false,
             );
-            self.btn(
-                r(x + 3., middle + 4., 32., 26.),
-                if second {
-                    get
-                } else if ready && n > 0 {
-                    "download"
-                } else {
-                    ""
-                },
-                "←",
-                n > 0,
-            );
+            top += step;
+            self.btn(r(x + 3., top, 32., 26.), get, "←", n > 0 && pull == 0);
+            if pull > 0 {
+                top += step;
+                let label = format!("←{pull}");
+                let width = (self.p.measure(Face::Ui, 12., &label) + 12.).clamp(32., 62.);
+                let button = r(x + 19. - width / 2., top, width, 26.);
+                self.btn(button, "pullNewer", &label, true);
+                if self.active && button.contains(self.pointer.0, self.pointer.1) {
+                    let plural = if pull == 1 { "" } else { "s" };
+                    let title = format!("Pull {pull} newer file{plural}");
+                    let width = self.p.measure(Face::Ui, 12., &title) + 18.;
+                    let tip = r(button.x - width - 5., top, width, 26.);
+                    self.p.frame(tip, 5., pal.field, pal.line);
+                    self.p.text_center(Face::Ui, 12., tip, &title, pal.text);
+                }
+            }
             if local_star.is_some() {
-                self.btn(
-                    r(x - 4., middle + 38., 46., 26.),
-                    if s.can_link_local() { "localLink" } else { "" },
-                    if s.local_linked() { "Linked" } else { "Link" },
-                    s.local_linked(),
+                top += step;
+                let link_button = r(x + 1., top, 36., 26.);
+                let linked = s.local_linked();
+                let enabled = s.can_link_local();
+                self.p.frame(
+                    link_button,
+                    6.,
+                    if linked { pal.on } else { pal.field },
+                    if linked { pal.accent } else { pal.line },
                 );
+                let ink = if !enabled {
+                    pal.faint
+                } else if linked {
+                    pal.text
+                } else {
+                    pal.muted
+                };
+                self.p.icon(
+                    "M6 6L9 3C12 0 16 4 13 7L10 10M10 10L7 13C4 16 0 12 3 9L6 6M5.5 10.5L10.5 5.5",
+                    14.,
+                    link_button.cx(),
+                    link_button.cy(),
+                    ink,
+                );
+                if enabled {
+                    self.hit(link_button, "localLink");
+                }
+            }
+            if gutter_sync {
+                self.btn(r(x - 4., top + step, 46., 26.), "sync", "Sync…", false);
             }
             x += 53.;
         }
         let rr = r(x, y, b.right() - x, h);
         s.regions[2] = rr;
+        let grid = s.pane_grid(false);
         let star = rows(&s.site, "stars").iter().any(|v| v == &s.remote.path);
         let mut title = name(&s.site).to_owned();
         if wide
@@ -1899,7 +1996,7 @@ impl Ui<'_, '_> {
         let linked = s.linked_column();
         self.pane(
             &mut s.remote,
-            rr,
+            grid,
             false,
             second,
             Some(star),
@@ -1917,9 +2014,21 @@ impl Ui<'_, '_> {
             } else {
                 ("edit", "Edit remote", false)
             });
+            // Show secondary actions in the header on pointer entry. Keep Edit
+            // anchored at the right edge and reserve room for the remote name.
+            let show_tools = r(rr.x, y, rr.w, 43.).contains(self.pointer.0, self.pointer.1);
+            if !show_tools {
+                tools.retain(|(id, _, _)| matches!(*id, "edit" | "keep" | "preview" | "copy"));
+            }
+            let widths: Vec<_> = tools
+                .iter()
+                .map(|(_, label, _)| self.p.measure(Face::Ui, 12., label).ceil() + 20.)
+                .collect();
+            let scale =
+                ((rr.w - 106. - 5. * tools.len() as f32) / widths.iter().sum::<f32>()).min(1.);
             let mut edge = rr.right() - 11.;
-            for (id, label, _) in tools.into_iter().rev() {
-                let w = self.p.measure(Face::Ui, 12., label).ceil() + 16.;
+            for ((id, label, _), width) in tools.into_iter().zip(widths).rev() {
+                let w = width * scale;
                 edge -= w;
                 self.btn(r(edge, y + 9., w, 26.), id, label, false);
                 edge -= 5.;
@@ -1946,15 +2055,21 @@ impl Ui<'_, '_> {
                 let x = rr.x + 16. + self.p.measure(Face::Semibold, 13., &title).min(width);
                 self.badge(r(x, y + 5., kind_w, 34.), &kind);
             }
-            self.label(
-                r(rr.x + 161., rr.bottom() - 30., rr.w - 244., 25.),
-                &link,
-                if s.site["encrypted"] == false {
-                    pal.warn
-                } else {
-                    pal.muted
-                },
-            );
+            if s.site["encrypted"] == false
+                || self.host.is_some()
+                || !s.two
+                || rr.contains(self.pointer.0, self.pointer.1)
+            {
+                self.label(
+                    r(rr.x + 161., rr.bottom() - 30., rr.w - 244., 25.),
+                    &link,
+                    if s.site["encrypted"] == false {
+                        pal.warn
+                    } else {
+                        pal.muted
+                    },
+                );
+            }
         }
     }
     // Keep natural label widths. The wide layout's filter group stays together
@@ -1964,13 +2079,22 @@ impl Ui<'_, '_> {
         let mut y = b.y + 5.;
         let mut slots = Vec::with_capacity(buttons.len());
         for &(id, label, primary) in buttons {
-            let face = if primary || id == "delete" {
+            let face = if primary || label == "Delete on server" || id == "delete" {
                 Face::Semibold
             } else {
                 Face::Ui
             };
             let padding = if trailing > 0. { 20. } else { 16. };
-            let w = (self.p.measure(face, 12., label).ceil() + padding).min(b.w);
+            let minimum = match label {
+                "↓ Download" => 87.,
+                "↑ Upload" => 80.,
+                "Delete on server" => 113.,
+                "Pause transfers" => 104.,
+                _ => 0.,
+            };
+            let w = (self.p.measure(face, 12., label).ceil() + padding)
+                .max(minimum)
+                .min(b.w);
             if x > b.x && x + w > b.right() {
                 x = b.x;
                 y += 32.;
@@ -1994,16 +2118,47 @@ impl Ui<'_, '_> {
                 .fill(r(b.x - 10., y + 30., b.w + 20., 1.), self.pal.line);
         }
         for (&(id, label, primary), rect) in buttons.iter().zip(slots) {
-            if id == "delete" && self.active {
-                self.p.rbox(rect, 6., [196, 43, 28]);
-                self.p
-                    .text_center(Face::Semibold, 12., rect, label, [255; 3]);
+            if id == "delete" || label == "Delete on server" {
+                let enabled = self.active && !id.is_empty();
+                self.p.rbox(
+                    rect,
+                    6.,
+                    if enabled {
+                        [196, 43, 28]
+                    } else if self.pal.dark {
+                        [103, 46, 40]
+                    } else {
+                        [251, 218, 214]
+                    },
+                );
+                self.p.text_center(
+                    Face::Semibold,
+                    12.,
+                    rect,
+                    label,
+                    if enabled { [255; 3] } else { self.pal.muted },
+                );
                 self.hit(rect, id);
             } else if trailing > 0. && self.pal.dark {
                 let enabled = self.active && !id.is_empty();
-                let (face, ink) = if primary && enabled {
-                    self.p.rbox(rect, 6., [74, 163, 240]);
-                    (Face::Semibold, [11, 26, 36])
+                let (face, ink) = if primary {
+                    self.p.rbox(
+                        rect,
+                        6.,
+                        if enabled {
+                            [74, 163, 240]
+                        } else {
+                            [40, 75, 106]
+                        },
+                    );
+                    (
+                        Face::Semibold,
+                        if enabled {
+                            [11, 26, 36]
+                        } else {
+                            self.pal.muted
+                        },
+                    )
                 } else {
                     self.p.frame(rect, 6., [41; 3], [56; 3]);
                     (
@@ -2023,10 +2178,15 @@ impl Ui<'_, '_> {
         }
         y
     }
+    fn folder_icon(&mut self, x: f32, cy: f32) {
+        self.p.rbox(r(x, cy - 5., 6., 4.), 1., self.pal.folder);
+        self.p.rbox(r(x, cy - 3., 12., 9.), 1., self.pal.folder);
+        self.p.rbox(r(x, cy - 2., 12., 7.), 1., [255, 201, 91]);
+    }
     fn pane(
         &mut self,
         pane: &mut Pane,
-        b: Rect,
+        grid: PaneGrid,
         local: bool,
         second: bool,
         star: Option<bool>,
@@ -2035,13 +2195,20 @@ impl Ui<'_, '_> {
         visible: &[(usize, &str)],
     ) {
         let pal = self.pal;
+        let b = grid.card;
+        let region = grid.region();
+        let hot = b.contains(self.pointer.0, self.pointer.1);
+        let header_hot = hot && self.pointer.1 < b.y + 43.;
+        let parent = grid.parent;
+        let header_extra = grid.header_extra();
+        let pc = grid.pc;
         let paper = if pal.dark { [24; 3] } else { pal.pane };
         self.p.frame(b, 8., paper, pal.line);
         self.p.fill(
             r(b.x + 1., b.y + 1., b.w - 2., 83.),
             if pal.dark { [41; 3] } else { pal.pane },
         );
-        for offset in [43., 84., 113.] {
+        for offset in [43., 84., 113. + header_extra] {
             self.p
                 .fill(r(b.x + 1., b.y + offset, b.w - 2., 1.), pal.line);
         }
@@ -2064,8 +2231,10 @@ impl Ui<'_, '_> {
             },
         );
         let y = b.y + 50.;
-        self.btn(
-            r(b.x + 7., y, 32., 27.),
+        let up = r(b.x + 7., y, 32., 27.);
+        self.p.text_center(Face::Ui, 14., up, "↑", pal.text);
+        self.hit(
+            up,
             if local && second {
                 "leftUp"
             } else if local {
@@ -2073,23 +2242,29 @@ impl Ui<'_, '_> {
             } else {
                 "up"
             },
-            "↑",
-            false,
         );
-        if !local {
-            self.btn(
-                r(b.right() - 39., y, 32., 27.),
-                if pane.ready { "star" } else { "" },
+        if star.is_some() {
+            let mark = r(b.right() - 42., y, 32., 27.);
+            self.p.text_center(
+                Face::Ui,
+                13.,
+                mark,
                 if starred { "★" } else { "☆" },
-                starred,
-            )
-        } else {
+                if starred { pal.warn } else { pal.text },
+            );
+            if pane.ready && (!local || !pane.path.is_empty()) {
+                self.hit(mark, if local { "localStar" } else { "star" });
+            }
+        }
+        if local {
             if desktop {
                 if let Some((free, total)) = pane.space
                     && b.w >= 480.
+                    && !header_hot
+                    && total > 0
                 {
-                    let gauge = r(b.right() - 196., b.y + 20., 64., 5.);
-                    self.p.fill(gauge, pal.line);
+                    let gauge = r(b.right() - 75., b.y + 20., 64., 5.);
+                    self.p.rbox(gauge, 2.5, pal.line);
                     self.p.fill(
                         r(
                             gauge.x,
@@ -2097,7 +2272,7 @@ impl Ui<'_, '_> {
                             gauge.w * (1. - free.min(total) as f32 / total as f32),
                             gauge.h,
                         ),
-                        pal.accent,
+                        if pal.dark { [74, 163, 240] } else { pal.accent },
                     );
                     let info = format!("{} free", size(free.min(i64::MAX as u64) as i64));
                     let width = self.p.measure(Face::Ui, 12., &info);
@@ -2111,22 +2286,20 @@ impl Ui<'_, '_> {
                         width + 1.,
                     );
                 }
-                self.btn(
-                    r(b.right() - 117., b.y + 8., 73., 27.),
-                    "localStars",
-                    "Starred…",
-                    false,
-                );
-                self.btn(
-                    r(b.right() - 39., b.y + 8., 32., 27.),
-                    if pane.ready && !pane.path.is_empty() {
-                        "localStar"
-                    } else {
-                        ""
-                    },
-                    if starred { "★" } else { "☆" },
-                    starred,
-                );
+                if header_hot || pane.space.is_none() || b.w < 480. {
+                    self.btn(
+                        r(b.right() - 117., b.y + 8., 73., 27.),
+                        "localStars",
+                        "Starred…",
+                        false,
+                    );
+                    self.btn(
+                        r(b.right() - 39., b.y + 8., 32., 27.),
+                        if pane.ready { "localRefresh" } else { "" },
+                        "↻",
+                        false,
+                    );
+                }
             }
             let path = if second && pane.path.is_empty() {
                 "/"
@@ -2139,9 +2312,42 @@ impl Ui<'_, '_> {
             } else {
                 &pane.path
             };
-            let path_box = r(b.x + 44., y, b.w - 88., 27.);
+            let path_box = r(b.x + 45., y, b.w - 94., 28.);
             self.p.frame(path_box, 5., pal.field, pal.line);
-            self.label(path_box.inset(5.), path, pal.text);
+            let crumbs = path.replace(['\\', '/'], " › ");
+            if desktop
+                && !pane.path.is_empty()
+                && !path.starts_with('\\')
+                && self.p.measure(Face::Semibold, 12., &crumbs) <= path_box.w - 18.
+            {
+                let (prefix, leaf) = crumbs
+                    .rsplit_once(" › ")
+                    .map_or((String::new(), crumbs.as_str()), |(start, last)| {
+                        (format!("{start} › "), last)
+                    });
+                let x = path_box.x + 9.;
+                let width = self.p.measure(Face::Ui, 12., &prefix);
+                self.p.text(
+                    Face::Ui,
+                    12.,
+                    x,
+                    path_box.cy(),
+                    &prefix,
+                    pal.text,
+                    width + 1.,
+                );
+                self.p.text(
+                    Face::Semibold,
+                    12.,
+                    x + width,
+                    path_box.cy(),
+                    leaf,
+                    pal.text,
+                    path_box.w - width - 16.,
+                );
+            } else {
+                self.label(path_box.inset(5.), path, pal.text);
+            }
             self.hit(
                 path_box,
                 if second {
@@ -2152,24 +2358,31 @@ impl Ui<'_, '_> {
                     "local"
                 },
             );
-            self.btn(
-                r(b.right() - 39., y, 32., 27.),
-                if second {
-                    "leftRefresh"
-                } else if pane.ready {
-                    "localRefresh"
-                } else {
-                    ""
-                },
-                "↻",
-                false,
-            )
+            if !desktop {
+                self.btn(
+                    r(b.right() - 39., y, 32., 27.),
+                    if second {
+                        "leftRefresh"
+                    } else if pane.ready {
+                        "localRefresh"
+                    } else {
+                        ""
+                    },
+                    "↻",
+                    false,
+                )
+            }
         }
         let y = y + 35.;
-        self.p.fill(r(b.x + 1., y, b.w - 2., 28.), pal.page);
+        self.p
+            .fill(r(b.x + 1., y, b.w - 2., 28. + header_extra), pal.page);
         let here_w = if b.w < 295. { 0. } else { 99. };
-        let date_w = if b.w > 420. { 117. } else { 0. };
-        let size_w = if b.w > 200. { 72. } else { 0. };
+        let date_w = if b.w > 420. && (hot || b.w > 800.) {
+            117.
+        } else {
+            0.
+        };
+        let size_w = if b.w > 200. { 80. } else { 0. };
         let name_w = b.w - here_w - date_w - size_w - 14.;
         // Keep Size beside Diff in both panes. The date still has a sortable
         // column, between the flexible filename and right-aligned size.
@@ -2195,7 +2408,8 @@ impl Ui<'_, '_> {
         .iter()
         .enumerate()
         {
-            let c = cell(i, y);
+            let mut c = cell(i, y);
+            c.h += header_extra;
             if c.w < 1. {
                 continue;
             }
@@ -2204,16 +2418,57 @@ impl Ui<'_, '_> {
             } else {
                 ""
             };
-            if *key == "size" {
-                self.right_text(c.inset(8.), &format!("{label}{arrow}"), pal.muted);
+            if i == 3 && pc {
+                self.p.text(
+                    Face::Semibold,
+                    12.,
+                    c.x + 3.,
+                    c.cy() - 8.,
+                    "Already on this",
+                    pal.muted,
+                    c.w - 3.,
+                );
+                self.p.text(
+                    Face::Semibold,
+                    12.,
+                    c.x + 3.,
+                    c.cy() + 8.,
+                    &format!("PC{arrow}"),
+                    pal.muted,
+                    c.w - 3.,
+                );
             } else {
-                self.label(c, &format!("{label}{arrow}"), pal.muted);
+                let caption = format!("{label}{arrow}");
+                let x = if *key == "size" {
+                    c.right() - 13. - self.p.measure(Face::Semibold, 12., &caption)
+                } else {
+                    c.x + 2.
+                };
+                self.p.text(
+                    Face::Semibold,
+                    12.,
+                    x,
+                    c.cy() + 1.,
+                    &caption,
+                    pal.muted,
+                    c.w - 2.,
+                );
             }
             if !key.is_empty() {
                 self.hit(c, &format!("{prefix}sort:{key}"))
             }
         }
-        let list = r(b.x, y + 28., b.w, b.bottom() - y - 60.);
+        let top = y + 28. + header_extra;
+        if parent {
+            self.folder_icon(b.x + 11., top + 16.);
+            self.label(r(b.x + 25., top, b.w - 30., 31.), "..", pal.text);
+            self.hit(r(b.x + 3., top, b.w - 6., 31.), "up");
+            self.p.fill(
+                r(b.x + 1., top + 30., b.w - 2., 1.),
+                if pal.dark { [31; 3] } else { pal.page },
+            );
+        }
+        let list = r(b.x, region.y + 113., b.w, region.h - 145.);
         let n = page_size(list.h, 31.);
         pane.scroll = pane.scroll.min(visible.len().saturating_sub(n));
         for (i, &(index, status)) in visible.iter().skip(pane.scroll).take(n).enumerate() {
@@ -2226,31 +2481,43 @@ impl Ui<'_, '_> {
             let picked = pane.picked.contains(&index);
             let row = r(b.x + 3., y, b.w - 6., 28.);
             if picked {
-                self.p.rbox(row, 4., pal.on)
+                self.p.rbox(row, 4., pal.on);
+                self.p.rbox(r(row.x, row.y + 4., 3., 20.), 1.5, pal.accent);
             }
             let c = cell(0, y);
             let check = r(c.x + 2., y + 7., 15., 15.);
             if picked {
                 self.p.rbox(check, 3., pal.accent);
-                self.p.text_center(Face::Ui, 11., check, "✓", pal.on_accent)
+                self.p.icon(
+                    mdshared_ui::glyph::CHECK,
+                    12.,
+                    check.cx(),
+                    check.cy(),
+                    pal.on_accent,
+                )
             } else if pane.ready && row.contains(self.pointer.0, self.pointer.1) {
                 self.p.frame(check, 3., pal.field, pal.faint);
             } else if folder(v) {
-                self.p.rbox(r(c.x + 2., y + 11., 13., 9.), 1., pal.folder);
-                self.p.rbox(r(c.x + 2., y + 9., 6., 4.), 1., pal.folder)
+                self.folder_icon(c.x + 4., y + 16.);
             } else {
-                let icon = r(c.x + 4., y + 9., 9., 12.);
+                let icon = r(c.x + 6., y + 10., 9., 12.);
                 self.p
                     .rbox(icon, 1., if pal.dark { [225, 219, 235] } else { pal.muted });
                 for dy in [5., 8.] {
                     self.p.fill(r(icon.x + 2., icon.y + dy, 5., 1.), paper);
                 }
             }
-            self.label(r(c.x + 19., y, c.w - 19., 30.), name(v), pal.text);
+            self.label(r(c.x + 19., y, c.w - 19., 32.), name(v), pal.text);
             if !folder(v) && size_w > 0. {
-                self.right_text(cell(2, y).inset(8.), &size(num(v, "size")), pal.text)
+                self.right_text(
+                    cell(2, y + 2.5).inset(13.),
+                    &grid::compact_size(num(v, "size")),
+                    pal.text,
+                )
             }
-            self.label(cell(1, y), &date(v, "modified"), pal.muted);
+            if date_w > 0. {
+                self.label(cell(1, y + 2.5), &date(v, "modified"), pal.muted);
+            }
             let status = if second {
                 match status {
                     "Local only" => "Left only",
@@ -2266,9 +2533,9 @@ impl Ui<'_, '_> {
             };
             if here_w > 0. {
                 if matches!(status, "Same" | "Folder" | "") {
-                    self.label(cell(3, y), status, pal.muted);
+                    self.label(cell(3, y + 2.5), status, pal.muted);
                 } else {
-                    self.badge(cell(3, y), status);
+                    self.badge(cell(3, y + 2.5), status);
                 }
             }
             if pane.ready {
@@ -2304,7 +2571,10 @@ impl Ui<'_, '_> {
         self.scroll(list, visible.len(), pane.scroll, n);
         let y = b.bottom() - 30.;
         let count_width = if desktop { b.w - 286. } else { b.w - 80. };
-        if count_width > 0. {
+        if count_width > 0.
+            && (hot || pane.total > pane.items.len() || !pane.picked.is_empty())
+            && !(local && second && !pane.picked.is_empty())
+        {
             let count = if desktop && count_width < 135. {
                 format!("{} selected", pane.picked.len())
             } else {

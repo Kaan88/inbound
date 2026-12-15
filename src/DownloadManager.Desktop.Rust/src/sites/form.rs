@@ -527,7 +527,17 @@ impl Sites {
             }
         }
         if let Event::PointerMove { x, y } = event {
-            self.pointer = (*x, *y)
+            let old = self.pointer;
+            self.pointer = (*x, *y);
+            if !self.modal()
+                && (self
+                    .regions
+                    .iter()
+                    .any(|b| b.contains(old.0, old.1) || b.contains(*x, *y))
+                    || self.two && (self.regions[1].right()..self.regions[2].x).contains(x))
+            {
+                cx.request_redraw_all();
+            }
         }
         if let Event::Wheel { dy, .. } = event {
             let delta = (-dy / 28.).round() as isize;

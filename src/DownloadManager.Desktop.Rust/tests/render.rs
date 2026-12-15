@@ -508,11 +508,24 @@ fn history(ui: &mut Desktop, selected: &Value) {
             "bytesPerSecond":series(3600,160.2*MB),"uploadBytesPerSecond":series(3600,4.6*MB)
         }),
     );
+    let rate = selected["bytesPerSecond"].as_f64().unwrap();
+    // The 2.5% HTTP checkpoint contains only ~573 MiB. A whole minute
+    // near 113.6 MiB/s would account for several times that many bytes.
+    let minute = series(60, rate);
+    let received = selected["receivedBytes"].as_u64().unwrap();
+    let (start, samples) = if minute.iter().sum::<u64>() > received {
+        let ramp = [4., 8., 14., 20., 18., 26., 28., 27., 36.]
+            .map(|weight| (rate * weight / 36.).round() as u64);
+        assert!(ramp.iter().sum::<u64>() <= received);
+        ("2026-12-15T14:59:51Z", ramp.to_vec())
+    } else {
+        ("2026-12-15T14:59:00Z", minute)
+    };
     ui.broadcast(
         "speed.historyResult",
         json!({
-            "jobId":selected["id"],"start":"2026-12-15T14:59:00Z","intervalSeconds":1,
-            "bytesPerSecond":series(60,selected["bytesPerSecond"].as_f64().unwrap())
+            "jobId":selected["id"],"start":start,"intervalSeconds":1,
+            "bytesPerSecond":samples
         }),
     );
 }
@@ -534,7 +547,7 @@ fn http_details(ui: &mut Desktop, wiki: &Value) {
             "id":format!("30000000-0000-4000-8000-{i:012}"),"host":wiki["url"].as_str().unwrap().split('/').nth(2),
             "rangeStart":start,"rangeEnd":end,"state":"downloading","receivedBytes":completed,
             "bytesPerSecond":wiki["bytesPerSecond"].as_f64().unwrap()/8.,
-            "statusCode":206,"httpVersion":"2.0","startedAt":"2026-12-15T14:59:55Z"
+            "statusCode":206,"httpVersion":"2.0","startedAt":"2026-12-15T14:59:51Z"
         }));
     }
     ui.broadcast("job.connectionsResult", Value::Array(connections));
@@ -883,16 +896,11 @@ fn cancelling_overlays_preserves_the_torrent_selection() {
     let selected = canvas.bitmap.pixels.clone();
     for (action, scene) in [
         ("palette", "palette"),
-        ("add", "smart-add"),
+        ("add", "smart-add-draft"),
         ("delete", "confirmations"),
     ] {
         if action == "add" {
-            ui.prefill(concat!(
-                "https://cdimage.debian.org/debian-cd/current/amd64/iso-dvd/debian-13.2.0-amd64-DVD-1.iso\n",
-                "magnet:?xt=urn:btih:847ade80641d57b5cd77da6640b90f14408aa7d8&dn=tears-of-steel-4k-blender-foundation\n",
-                "https://archive.org/download/BigBuckBunny_124/Content/big_buck_bunny_720p_surround.mp4\n",
-                "https://data.example.org/open-data/survey-[01-03].csv.gz"
-            ));
+            ui.prefill(SMART_LINKS);
         } else {
             ui.command(action);
         }
@@ -917,6 +925,90 @@ fn cancelling_overlays_preserves_the_torrent_selection() {
             canvas.bitmap.pixels == selected,
             "{scene} cancellation did not restore selection"
         );
+    }
+}
+
+const SMART_LINKS: &str = concat!(
+    "https://cdimage.debian.org/debian-cd/current/amd64/iso-dvd/debian-13.2.0-amd64-DVD-1.iso\n",
+    "magnet:?xt=urn:btih:847ade80641d57b5cd77da6640b90f14408aa7d8&dn=tears-of-steel-4k-blender-foundation\n",
+    "https://archive.org/download/BigBuckBunny_124/Content/big_buck_bunny_720p_surround.mp4\n",
+    "https://data.example.org/open-data/survey-[01-03].csv.gz"
+);
+
+#[test]
+fn smart_add_checked_routes() {
+    use inbound_desktop::add::{Add, draw};
+
+    let jobs = main_jobs();
+    let mut ui = torrent_workspace(&jobs);
+    let mut canvas = Canvas::new(1.);
+    let mut capture = |add: &mut Add, scene: &str| {
+        canvas.draw(&mut ui);
+        let mut controls = Vec::new();
+        draw(
+            &mut Painter::new(&mut canvas.bitmap, &mut canvas.gfx, canvas.scale),
+            BOUNDS,
+            add,
+            true,
+            &mut |_, id| controls.push(id.to_owned()),
+        );
+        canvas.save(scene);
+        controls
+    };
+    let Update::Ready { mut snapshot, .. } = ready(&jobs) else {
+        unreachable!()
+    };
+    let folder = r"C:\Users\me\Downloads";
+    snapshot["settings"]["favoriteFolders"] = json!([{"name":"Downloads","path":folder}]);
+    let mut add = Add::default();
+    add.set_provider_configured(true);
+    add.reply("jobs.snapshot", &snapshot);
+    add.set_links(SMART_LINKS);
+    add.action("add.review.open");
+    for i in 0..6 {
+        let action = if i == 0 {
+            "add.review.check"
+        } else {
+            "add.next"
+        };
+        let (kind, request) = add.action(action).unwrap();
+        assert_eq!(kind, "remote.classify");
+        assert_eq!(request["withFiles"], i == 1);
+        let reply = if i == 1 {
+            json!({"ok":true,"kind":"magnet","provider":"torbox","providerName":"TorBox",
+                "itemKind":"torrents","cached":true,"files":[{"fileId":"1",
+                    "relativePath":"tears-of-steel-4k.mkv","size":(18.4*GB) as u64,
+                    "selectable":true,"infected":false}]})
+        } else {
+            json!({"ok":true,"kind":"ordinaryLink","checkIncomplete":false})
+        };
+        add.reply("remote.classifyResult", &reply);
+    }
+    add.action("add.review.done");
+    assert_eq!(add.action("add.browse").unwrap().0, "host.pickFolder");
+    add.reply("host.folderPicked", &json!({"ok":true,"path":folder}));
+    let controls = capture(&mut add, "smart-add");
+    for id in ["add.row.1", "add.expand.3", "add.start"] {
+        assert!(controls.iter().any(|c| c == id), "missing {id}");
+    }
+
+    // HTTP metadata is only available in the single-link form.
+    for (line, size, scene) in [
+        (0, 4.38 * GB, "smart-add-iso"),
+        (2, 421. * MB, "smart-add-video"),
+    ] {
+        let mut single = Add::default();
+        single.reply("jobs.snapshot", &snapshot);
+        let url = SMART_LINKS.lines().nth(line).unwrap();
+        single.set_links(url);
+        let (kind, request) = single.action("add.check").unwrap();
+        assert_eq!(kind, "file.metadata");
+        assert_eq!(request["url"], url);
+        single.reply(
+            "file.metadataResult",
+            &json!({"ok":true,"fileName":url.rsplit('/').next().unwrap(),"totalBytes":size as u64}),
+        );
+        capture(&mut single, scene);
     }
 }
 
@@ -951,6 +1043,45 @@ fn disconnected_footer_tracks_the_last_snapshot_without_opening_updates() {
 }
 
 #[test]
+fn offline_inspector_retains_checkpoints_and_history_but_not_live_metrics() {
+    let jobs = main_jobs();
+    let mut canvas = Canvas::new(1.);
+    for remote in [false, true] {
+        let mut render = |history_loaded: bool, ranges_loaded: bool, live: bool| {
+            let mut ui = common_workspace(&jobs);
+            if history_loaded {
+                history(&mut ui, &jobs[1]);
+            }
+            if ranges_loaded {
+                http_details(&mut ui, &jobs[1]);
+            }
+            if !live {
+                let mut wiki = jobs[1].clone();
+                wiki["bytesPerSecond"] = Value::Null;
+                wiki["estimatedRemaining"] = Value::Null;
+                wiki["activeConnections"] = Value::Null;
+                ui.apply(updates(&[wiki]));
+                ui.broadcast("job.connectionsResult", json!([]));
+            }
+            if remote {
+                ui.connection_error("home-nas.lan");
+            } else {
+                ui.apply(Update::Offline);
+            }
+            canvas.draw(&mut ui);
+            canvas.inspector_body()
+        };
+        let cached = render(true, true, true);
+        assert!(cached != render(false, true, true), "lost cached history");
+        assert!(cached != render(true, false, true), "lost cached segments");
+        assert!(
+            cached == render(true, true, false),
+            "live metrics leaked offline"
+        );
+    }
+}
+
+#[test]
 fn loading_empty_and_failed_connections_are_distinct() {
     let mut ui = Desktop::default();
     ui.dark = true;
@@ -973,6 +1104,14 @@ fn loading_empty_and_failed_connections_are_distinct() {
     canvas.capture(&mut ui, "main-disconnected");
     let disconnected = canvas.bitmap.pixels.clone();
     assert!(disconnected != online && disconnected != empty && disconnected != loading);
+    for command in ["speed", "inspector.tab:1", "inspector.delete", "delete"] {
+        ui.command(command);
+        canvas.draw(&mut ui);
+        assert!(
+            canvas.bitmap.pixels == disconnected,
+            "{command} opened offline"
+        );
+    }
     let mut ui = http_workspace(&jobs);
     ui.connection_error("home-nas.lan");
     canvas.capture(&mut ui, "main-error");
@@ -1009,6 +1148,9 @@ fn provider_and_extraction_filters_follow_their_own_snapshots() {
         let mut ui = http_workspace(&jobs);
         ui.command("inspector");
         ui.filter(filter);
+        if filter == "extractions" {
+            ui.select(jobs[5]["id"].as_str().unwrap());
+        }
         canvas.capture(&mut ui, scene);
         let populated = canvas.bitmap.pixels.clone();
         ui.broadcast(kind, clear);

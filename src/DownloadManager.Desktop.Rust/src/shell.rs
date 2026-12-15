@@ -191,6 +191,22 @@ struct Chrome<'a, 'b> {
     upload: Rgb,
 }
 
+/// The workspace and Inspector titles use the bold weight, rather than
+/// the semibold used for controls. Keep the normal elision on narrow docks.
+pub(crate) fn heading(p: &mut Painter<'_>, bounds: Rect, title: &str, ink: Rgb) {
+    use mdshared_ui::richtext::block::{BlockStyle, BlockText, RichLayouts, draw_text};
+    if bounds.w <= 0. || title.is_empty() {
+        return;
+    }
+    let block = BlockText::new(title, BlockStyle::new(13., ink, ink).weight(700.));
+    let layout = RichLayouts::new().layout(p.gfx, 0, 0, f32::INFINITY, p.scale, &block);
+    if layout.width() > bounds.w + p.px() || layout.height() > bounds.h + 4. {
+        p.text(Semibold, 13., bounds.x, bounds.cy(), title, ink, bounds.w);
+    } else {
+        draw_text(p, &layout, bounds.x, bounds.cy() - layout.height() * 0.5);
+    }
+}
+
 pub fn draw(
     p: &mut Painter<'_>,
     bounds: Rect,
@@ -709,8 +725,15 @@ impl Chrome<'_, '_> {
                 end -= w;
                 self.p
                     .frame(Rect::new(end, cy - 7.5, w, 15.), 7.5, bg, self.line);
-                self.p
-                    .text(Ui, 10., end + 6., cy, item.kind, fade(self.muted), w - 12.);
+                self.p.text(
+                    Ui,
+                    10.,
+                    end + 6.,
+                    cy + 1.,
+                    item.kind,
+                    fade(self.muted),
+                    w - 12.,
+                );
                 if !item.activity.is_empty() {
                     let w = self.p.measure(Ui, 11., item.activity).min(40.);
                     end -= w + 4.;
@@ -731,15 +754,19 @@ impl Chrome<'_, '_> {
                 self.p
                     .text(face, 11., end, cy, &count, fade(self.muted), w + 1.);
             }
+            // Keep the indented labels on one physical baseline as a 27 DIP
+            // row alternates between pixel and half-pixel origins.
+            let child = icon.is_empty() && remote.is_none();
+            let label_y = if child {
+                ((cy + 5.) * self.p.scale).round() / self.p.scale - 5.
+            } else {
+                cy
+            };
             self.p.text(
                 face,
-                if icon.is_empty() && remote.is_none() {
-                    12.
-                } else {
-                    12.5
-                },
+                if child { 12. } else { 12.5 },
                 x,
-                cy,
+                label_y,
                 label,
                 fade(self.text),
                 (end - x - 8.).max(0.),
@@ -892,7 +919,7 @@ impl Chrome<'_, '_> {
                 cy,
                 if enabled { self.text } else { self.muted },
             );
-            x = spark.right() + 10.;
+            x = (spark.right() + 10.).floor();
         }
         let mut counts = Vec::new();
         for (key, name) in [
