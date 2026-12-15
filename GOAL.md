@@ -6,7 +6,7 @@ Installed checks cover proxy draft reversion and Scheduler limit persistence.
 Continue live and visual acceptance for Options, Scheduler, Remote files,
 container intake, torrent controls and update flow.
 
-Compare production desktop clients using the shared two-pipe replay.
+Reduce expanded chart CPU on the shared production two-pipe replay.
 The steady HTTP in-process paint result does not establish end-to-end
 CPU parity. Keep variable rates, physical wakes and display checks open.
 

@@ -1,6 +1,34 @@
 use super::*;
 
+#[derive(Debug, PartialEq)]
+pub(super) enum Frame {
+    Full,
+    Region(Rect),
+    Spark(Rect, Vec<(f32, f32)>),
+    Unchanged,
+}
+
 impl Desktop {
+    // Production IPC wraps both local and remote updates with the connection
+    // epoch. Inspect only the current payload; apply still owns dispatch.
+    pub(super) fn frame_plan(&self, update: &Update) -> Frame {
+        let payload = match update {
+            Update::Scoped(epoch, inner) if *epoch == self.managed.epoch => inner.as_ref(),
+            _ => update,
+        };
+        if let Some(rect) = self.progress_damage(payload) {
+            Frame::Region(rect)
+        } else if let Some(rect) = self.spark_damage(payload) {
+            // Keep only the displayed minute for comparison after ingesting
+            // the complete timestamped series.
+            Frame::Spark(rect, self.history.clone())
+        } else if !self.activation_waiting() && self.unchanged_inspector_read(payload) {
+            Frame::Unchanged
+        } else {
+            Frame::Full
+        }
+    }
+
     // A collapsed chart still samples for its status-bar sparkline. Paint
     // that control, not the 500-row scene. Drawing also rearms history.
     pub(super) fn spark_damage(&self, update: &Update) -> Option<Rect> {
@@ -161,10 +189,14 @@ fn collapsed_history_changes_only_the_footer_sparkline() {
             .insert("total".into(), ("speed.history".into(), None));
         let update = Update::Reply(json!({"type":"speed.historyResult","replyTo":"total",
             "payload":{"bytesPerSecond":[1,5,2,9,0,1]}}));
-        let damage = ui.spark_damage(&update).unwrap();
+        let update = Update::Scoped(ui.managed.epoch, Box::new(update));
+        let Frame::Spark(damage, old) = ui.frame_plan(&update) else {
+            panic!("expected footer damage")
+        };
+        assert_eq!(old, ui.history);
         assert!(damage.h < 30.);
         ui.graph = true;
-        assert!(ui.spark_damage(&update).is_none());
+        assert_eq!(ui.frame_plan(&update), Frame::Full);
         ui.graph = false;
         ui.apply(update);
         let before = image.pixels.clone();
@@ -210,12 +242,23 @@ fn removed_rows_and_shifted_neighbors_cannot_be_clicked_before_repaint() {
 fn clipped_http_progress_matches_full_draw_and_structural_updates_fall_back() {
     let mut ui = Desktop::default();
     let job = json!({"id":"a","fileName":"a.zip","state":"downloading","receivedBytes":1,
+        "updatedAt":"2026-12-15T09:00:00Z",
         "totalBytes":100,"progress":0.01,"bytesPerSecond":5,"estimatedRemaining":"00:00:20"});
     ui.apply(Update::Ready {
         hello: json!({}),
         snapshot: json!({"jobs":[job,{"id":"other","fileName":"b.zip","state":"paused","canResume":true}],"settings":{}}),
     });
+    for i in 0..12 {
+        ui.jobs
+            .push(json!({"id":format!("done-{i}"),"fileName":"complete.txt","state":"completed"}));
+    }
+    ui.jobs.push(
+        json!({"id":"lost","fileName":"lost.zip","state":"failed","failure":{"kind":"expiredUrl"}}),
+    );
     ui.select("a");
+    if !ui.list.visible("lastTry") {
+        ui.list.toggle_column("lastTry");
+    }
     let event = |j: &Value| {
         Update::Events(vec![
             json!({"type":"job.event","payload":{"eventType":"progress","job":j}}),
@@ -232,15 +275,36 @@ fn clipped_http_progress_matches_full_draw_and_structural_updates_fall_back() {
             next["receivedBytes"] = json!(80);
             next["progress"] = json!(0.8);
             next["estimatedRemaining"] = json!("00:00:04");
+            next["updatedAt"] = json!("2026-12-16T12:00:00Z");
         }
         let damage = ui.progress_damage(&event(&next)).unwrap();
+        let scoped = |epoch| Update::Scoped(epoch, Box::new(event(&next)));
+        ui.command("speed");
+        assert!(ui.graph);
+        assert_eq!(ui.frame_plan(&scoped(ui.managed.epoch)), Frame::Full);
+        ui.command("speed");
+        assert!(!ui.graph);
+        assert_eq!(
+            ui.frame_plan(&scoped(ui.managed.epoch)),
+            Frame::Region(damage)
+        );
+        assert_eq!(
+            ui.frame_plan(&scoped(ui.managed.epoch.wrapping_add(1))),
+            Frame::Full
+        );
         assert!(damage.w < bounds.w && damage.h < bounds.h / 2.);
         let before = image.pixels.clone();
-        ui.apply(event(&next));
+        ui.apply(scoped(ui.managed.epoch));
         let mut p = Painter::new(&mut image, &mut gfx, scale);
         p.clip(damage);
         ui.draw(&mut p, bounds);
         let clipped_hits = ui.hits.clone();
+        let lost = clipped_hits
+            .iter()
+            .find(|(_, key)| key == "refreshUrl:lost")
+            .expect("visible recovery shortcut")
+            .0;
+        assert!(lost.y > damage.bottom());
         assert!(image.pixels != before);
         let mut full = mdshared_text::Bitmap::new(image.width, image.height);
         ui.draw(&mut Painter::new(&mut full, &mut gfx, scale), bounds);

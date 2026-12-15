@@ -403,6 +403,10 @@ mod tests {
             "payload":{"jobId":"a","start":"new","bytesPerSecond":[n]}}))
         };
         assert!(ui.unchanged_inspector_read(&history(7)));
+        assert_eq!(
+            ui.frame_plan(&Update::Scoped(ui.managed.epoch, Box::new(history(7)))),
+            super::damage::Frame::Unchanged
+        );
         assert!(!ui.unchanged_inspector_read(&history(8)));
         ui.apply(history(7));
         assert_eq!(ui.inspector.history["start"], "new");

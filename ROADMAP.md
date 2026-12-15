@@ -1,5 +1,9 @@
 # Roadmap and executable work
 
+2026-12-16: F0.2 production replay now covers both graph states. Closed
+UI cycles below WinUI, median UI milliseconds above; expanded chart cost
+remains the main performance gap. See PROGRESS for the measured values.
+
 2026-12-16: G15/G20 rendered catalog and standalone extraction checks
 extended; real-host acceptance remains open. F0.2 now has a shared
 production IPC replay. See PROGRESS for the comparison and gaps.

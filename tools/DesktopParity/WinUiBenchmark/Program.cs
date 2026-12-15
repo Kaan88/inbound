@@ -129,12 +129,16 @@ static async Task MeasureAsync(WindowProbe window, Replay replay, Task serving, 
     var idle = new List<Counters>();
     var active = new List<Counters>();
     double worstLate = 0;
+    var historyReads = new List<int>();
     for (int round = 1; round <= 3; round++)
     {
         idle.Add(await PhaseAsync(false));
         active.Add(await PhaseAsync(true));
     }
     if (replay.Batches != 30) throw new InvalidDataException("Incomplete replay.");
+    Console.WriteLine($"Global history replies per frozen/active interval: {string.Join(", ", historyReads)}");
+    if (replay.RequiresSparkline && historyReads.Any(n => n == 0))
+        throw new InvalidDataException("Rust stopped refreshing global history during replay.");
     Console.WriteLine($"500/5 2400x1500 graph={graph} 3x5s focused 30 batches/150 events max_late={worstLate:F1}ms");
     Report("idle/5s", idle, 1);
     Report("active/update", active, 10);
@@ -142,6 +146,7 @@ static async Task MeasureAsync(WindowProbe window, Replay replay, Task serving, 
     async Task<Counters> PhaseAsync(bool updating)
     {
         window.Check();
+        int reads = replay.GlobalReads;
         var before = window.Read();
         var clock = Stopwatch.StartNew();
         for (int tick = 0; tick <= 10; tick++)
@@ -159,6 +164,7 @@ static async Task MeasureAsync(WindowProbe window, Replay replay, Task serving, 
             if (late > 100) throw new TimeoutException($"Missed replay deadline by {late:F1} ms.");
         }
         var after = window.Read();
+        historyReads.Add(replay.GlobalReads - reads);
         return new(after.ProcessTime - before.ProcessTime, after.UiTime - before.UiTime,
             after.ProcessCycles - before.ProcessCycles, after.UiCycles - before.UiCycles);
     }

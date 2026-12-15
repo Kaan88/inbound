@@ -36,7 +36,10 @@ Exit 0 reports median/worst process and HWND-thread CPU milliseconds and
 millions of cycles. Idle is per five seconds; active is per five-job update
 (each interval divided by ten). Capture each window to verify the displayed
 count, selection and progress separately. Compare like counters in the same
-guest. Frozen active jobs still trigger inspector reads. Zero CPU time can
+guest. Frozen active jobs still trigger inspector reads. The six global
+history counts alternate frozen/active. Rust displays a sparkline even
+with the drawer closed, so a five-second interval with no global history
+reply invalidates its run. Zero CPU time can
 reflect clock resolution. Event counts describe IPC writes, not observed
 presentations. The clients differ in layout, theme and IPC processing;
 this does not measure tearing or OS wakes. The separate Rust `window`

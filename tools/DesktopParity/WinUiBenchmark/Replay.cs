@@ -16,6 +16,9 @@ sealed class Replay : IDisposable
     private readonly SnapshotDto snapshot;
     public Guid Selected => snapshot.Jobs[0].Id;
     public int Batches { get; private set; }
+    private int globalReads;
+    public int GlobalReads => Volatile.Read(ref globalReads);
+    public bool RequiresSparkline => commands != null;
 
     public Replay(string root, bool rust)
     {
@@ -101,7 +104,11 @@ sealed class Replay : IDisposable
                     _ => throw new InvalidDataException($"Unexpected desktop request: {request.Type}")
                 };
                 await IpcFraming.WriteAsync(pipe, reply, token);
-                if (request.Type == MessageTypes.SpeedHistoryGet) history = true;
+                if (request.Type == MessageTypes.SpeedHistoryGet)
+                {
+                    history = true;
+                    if (job is null) Interlocked.Increment(ref globalReads);
+                }
                 if (job == Selected) selected = true;
                 if (request.Type == ArchiveMessageTypes.List) archives = true;
             }

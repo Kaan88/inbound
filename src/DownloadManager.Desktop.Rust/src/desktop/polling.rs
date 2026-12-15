@@ -2,6 +2,17 @@ use super::*;
 use std::time::{Duration, Instant};
 
 impl Desktop {
+    pub(super) fn schedule_history(&mut self, cx: &mut Cx<'_, Update>) {
+        if !self.graph_timer
+            && self.history_due()
+            && !cx.hidden()
+            && cx.window().is_minimized() != Some(true)
+        {
+            self.graph_timer = true;
+            cx.timer_at("history.refresh", Instant::now() + Duration::from_secs(1));
+        }
+    }
+
     pub(super) fn animate_history(&self, cx: &Cx<'_, Update>) -> bool {
         self.graph
             && !self.graph_summary

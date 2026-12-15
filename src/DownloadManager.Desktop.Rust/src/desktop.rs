@@ -3093,10 +3093,7 @@ impl host::App for Desktop {
         }
         self.overlay.invalidate_glass();
         self.managed.ui.invalidate_glass();
-        let damage = self
-            .progress_damage(&update)
-            .or_else(|| self.spark_damage(&update));
-        let unchanged = !self.activation_waiting() && self.unchanged_inspector_read(&update);
+        let plan = self.frame_plan(&update);
         self.apply(update);
         #[cfg(windows)]
         self.sync_mini(cx);
@@ -3107,11 +3104,19 @@ impl host::App for Desktop {
         }
         self.dispatch_activation();
         self.finishes.schedule(cx);
-        if unchanged && self.shell_input() && self.notice.is_empty() {
-            return;
-        }
-        match damage {
-            Some(r) if self.shell_input() => cx.request_redraw(r),
+        match plan {
+            damage::Frame::Spark(_, old)
+                if old == self.history && self.shell_input() && self.notice.is_empty() =>
+            {
+                self.chart.cancel_scroll();
+                self.schedule_history(cx);
+            }
+            damage::Frame::Unchanged if self.shell_input() && self.notice.is_empty() => {}
+            damage::Frame::Spark(r, _) | damage::Frame::Region(r)
+                if self.shell_input() && self.notice.is_empty() =>
+            {
+                cx.request_redraw(r)
+            }
             _ => cx.request_redraw_all(),
         }
     }
@@ -3352,18 +3357,7 @@ impl host::App for Desktop {
         if self.resume_history(now) {
             self.refresh_history();
         }
-        if self.history_due()
-            && !self.graph_timer
-            && self.online
-            && !cx.hidden()
-            && cx.window().is_minimized() != Some(true)
-        {
-            self.graph_timer = true;
-            cx.timer_at(
-                "history.refresh",
-                std::time::Instant::now() + std::time::Duration::from_secs(1),
-            );
-        }
+        self.schedule_history(cx);
         self.schedule_stats(cx, false);
         if !self.online && !self.disconnected {
             cx.timer_at(

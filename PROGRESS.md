@@ -1,5 +1,31 @@
 # Progress - session handoff
 
+## 2026-12-16 - Production redraw dispatch and graph cost
+
+The installed client wraps events and replies in Update::Scoped. A temporary
+draw trace (counts46, diagnostic only) showed 55 full draws, no clipped
+frames. Inspect the current epoch before choosing damage, retain apply's
+epoch check, and rearm history without drawing an unchanged footer. Skip
+off-clip row painting while retaining action and disclosure hit targets.
+Scoped timestamp changes, stale epochs, graph toggles and an off-clip
+Refresh URL button covered at 100/150%. Static reviews clear. 869 passed
+in artifacts/final50.log. Benchmark now checks continued history sampling.
+
+Windows 11 clone, 150%, 500 jobs, five active, 30 submitted batches in
+three rounds. Median/worst UI Mcycles per batch, UI CPU ms in parentheses:
+
+| Graph | Rust 563D2616 | WinUI |
+| --- | --- | --- |
+| Closed | 12.146/12.921 (4.688/4.688) | 13.488/16.398 (3.125/7.812) |
+| Open | 266.537/301.330 (79.688/85.938) | 37.841/42.825 (10.938/15.625) |
+
+Captures in artifacts/desktop-parity: rust50closed, rust50open, win43res,
+after49b. Closed Rust received five history replies in each 5s interval.
+Expanded Rust received 5/5/4/5/5/5; WinUI received zero global history
+replies during measurement. Different chart behavior; frozen active jobs
+are not idle. Closed UI cycles improved but median UI ms still higher;
+expanded graph misses by a wide margin. F0.2 remains open.
+
 ## 2026-12-16 - Catalog, archive and common IPC benchmark
 
 G15/G20: added rendered catalog and extraction flows (see parity-gaps).

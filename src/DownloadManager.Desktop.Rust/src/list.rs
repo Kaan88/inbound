@@ -1676,6 +1676,11 @@ pub fn draw(
     p.restore(hclip);
     if view.h > 0. && view.w > 0. {
         let body = p.clip(view);
+        // The incoming damage is in bitmap pixels. Leave a row of bleed
+        // for rules, glyphs and icons at fractional DPI.
+        let origin = p.origin().1 as f32;
+        let paint_top = (body.1 as f32 - origin) / p.scale - ROW;
+        let paint_bottom = (body.3 as f32 - origin) / p.scale + ROW;
         // Registered first: subsequent row, expander and inline control hits win.
         hit(view, "list:blank");
         let mut layouts = RichLayouts::new();
@@ -1732,6 +1737,21 @@ pub fn draw(
                 ),
                 &action_id,
             );
+            // Rebuild hits even outside the paint clip. Disclosures,
+            // extraction details and inline actions add their own below.
+            let action = if is_side || is_package || file.is_some() {
+                None
+            } else {
+                row.action()
+            };
+            if (r.bottom() < paint_top || y > paint_bottom)
+                && !is_package
+                && !expandable
+                && !list.show_extraction
+                && action.is_none()
+            {
+                continue;
+            }
             let background = Rect {
                 y: y + 1.,
                 h: ROW - 1.,
@@ -1772,11 +1792,6 @@ pub fn draw(
             let after_divider = count > 0 && offset == prefix;
             let baseline = r.cy() + if after_divider { 4.5 } else { 5.5 };
             let text_cy = line_center(p, face, size, baseline);
-            let action = if is_side || is_package || file.is_some() {
-                None
-            } else {
-                row.action()
-            };
             let button_ink = if list.stale_remote { muted } else { ink };
             for (col, cell) in &visible {
                 let mut cy = text_cy;
