@@ -1,4 +1,5 @@
 use super::*;
+const HEADINGS: [&str; 7] = ["Name", "Type", "Status", "Size", "Files", "Added", "Exp"];
 use mdshared_ui::{
     gfx::{
         Face::{Semibold, Ui},
@@ -37,7 +38,8 @@ impl Canvas<'_, '_> {
         self.p.text(Semibold, size, r.x, r.cy(), s, self.ink, r.w);
     }
     fn button(&mut self, r: Rect, id: &str, s: &str, enabled: bool, active: bool) {
-        let danger = matches!(id, "delete" | "confirm");
+        let danger = matches!(id, "delete" | "confirm" | "remove" | "dequeue" | "erase")
+            || id.starts_with("confirm-");
         let (fill, ink) = if !enabled {
             (self.win, self.muted)
         } else if active {
@@ -59,7 +61,12 @@ impl Canvas<'_, '_> {
             if enabled && active { fill } else { self.line },
         );
         let clip = self.p.clip(r.inset(1.));
-        self.p.text_center(Ui, 11.5, r, s, ink);
+        let size = match id {
+            "reload" => 12.,
+            "close" => 13.,
+            _ => 11.5,
+        };
+        self.p.text_center(Ui, size, r, s, ink);
         self.p.restore(clip);
         if enabled {
             (self.hit)(r, &format!("provider.{id}"))
@@ -78,10 +85,15 @@ impl Canvas<'_, '_> {
             self.page,
             if focus { self.accent } else { self.line },
         );
+        let (pad, size) = if id == "provider.search" {
+            (11., 13.)
+        } else {
+            (7., 12.)
+        };
         let text = FieldHit {
-            area: rect(r.x + 7., r.y, r.w - 14., r.h),
+            area: rect(r.x + pad, r.y, r.w - pad * 2., r.h),
             face: Ui,
-            size: 12.,
+            size,
             scale: self.p.scale,
         };
         e.area = Some(FieldArea::new(r, text));
@@ -89,7 +101,7 @@ impl Canvas<'_, '_> {
             self.p,
             text.area,
             Ui,
-            12.,
+            size,
             &FieldColors {
                 text: self.ink,
                 placeholder: self.muted,
@@ -138,6 +150,7 @@ fn host_matches(host: &Value, needle: &str, down: bool) -> bool {
             }))
 }
 fn limits(host: &Value) -> String {
+    let compact = |v: &Value| bytes(v).replace(".0 ", " ");
     let mut parts = vec![];
     for (used, limit, unit) in [
         ("dailyLinksUsed", "dailyLinkLimit", " links"),
@@ -145,13 +158,16 @@ fn limits(host: &Value) -> String {
     ] {
         let format = |v: &Value| {
             if unit == "/day" {
-                bytes(v)
+                compact(v)
             } else {
                 v.to_string()
             }
         };
         let max = host[limit].as_u64().filter(|n| *n > 0);
         match (host[used].as_u64(), max) {
+            (Some(0), Some(_)) if unit == "/day" => {
+                parts.push(format!("{}{unit}", format(&host[limit])))
+            }
             (Some(_), Some(_)) => parts.push(format!(
                 "{}/{}{unit}",
                 format(&host[used]),
@@ -167,7 +183,7 @@ fn limits(host: &Value) -> String {
         }
     }
     if host["perLinkSizeLimit"].as_u64().unwrap_or(0) > 0 {
-        parts.push(format!("up to {}/file", bytes(&host["perLinkSizeLimit"])))
+        parts.push(format!("up to {}/file", compact(&host["perLinkSizeLimit"])))
     }
     parts.join(" · ")
 }
@@ -211,10 +227,14 @@ impl Provider {
             field.area = None
         }
         self.tree_rect = None;
+        self.header = None;
+        self.grips.clear();
         self.row_hits.clear();
         self.menu_rect = None;
         self.caret = None;
-        if self.page && self.modal() {
+        if self.waiting.is_some() {
+            self.draw_waiting(&mut c, bounds);
+        } else if self.page && self.modal() {
             let mut back = Canvas {
                 p: c.p,
                 hit: &mut |_, _| {},
@@ -232,7 +252,43 @@ impl Provider {
             self.workspace = Some(bounds);
             self.draw_page(&mut c, bounds)
         }
-        if self.hosters {
+        if self.columns {
+            let r = c.panel(bounds, 360., 351.);
+            c.title(rect(r.x, r.y, r.w, 25.), "TorBox columns", 17.);
+            for (i, name) in HEADINGS.iter().enumerate() {
+                let y = r.y + 34. + i as f32 * 35.;
+                let on = self.table.visible(i);
+                c.button(
+                    rect(r.x, y, r.w - 118., 28.),
+                    &format!("column:{i}"),
+                    &format!("{} {name}", if on { "☑" } else { "☐" }),
+                    i != 0,
+                    on,
+                );
+                c.button(
+                    rect(r.right() - 110., y, 110., 28.),
+                    &format!("reset:{i}"),
+                    "Reset width",
+                    true,
+                    false,
+                );
+            }
+            c.button(
+                rect(r.right() - 88., r.bottom() - 30., 88., 30.),
+                "cancel",
+                "Done",
+                true,
+                true,
+            );
+        } else if self.hosters {
+            // The shell already dimmed everything except the catalog repainted above.
+            if self.page {
+                c.p.fill_a(
+                    self.workspace.unwrap_or(bounds),
+                    [0; 3],
+                    if dark { 0.54 } else { 0.28 },
+                );
+            }
             self.draw_hosts(&mut c, bounds)
         } else if let Some((x, y)) = self.menu
             && let Some(row) = self.row()
@@ -337,14 +393,14 @@ impl Provider {
                 "confirm",
                 "Delete from TorBox",
                 true,
-                true,
+                false,
             );
             c.button(
                 rect(r.right() - 84., r.bottom() - 30., 84., 30.),
                 "cancel",
                 "Cancel",
                 true,
-                false,
+                true,
             );
         }
         if let Some(i) = self.focus {
@@ -353,25 +409,243 @@ impl Provider {
         }
         c.p.restore(clip);
     }
+    fn draw_waiting(&mut self, c: &mut Canvas<'_, '_>, bounds: Rect) {
+        let Some(w) = &mut self.waiting else { return };
+        let free = self.pending.is_empty();
+        let menu = w.mode.is_empty();
+        let choose = w.mode == "choose";
+        let actions: Vec<_> = waiting::ACTIONS
+            .iter()
+            .copied()
+            .filter(|(id, _)| w.offers(id))
+            .collect();
+        let (width, height) = match w.mode {
+            "" => (390., 136. + actions.len() as f32 * 34.),
+            "choose" => (650., 530.),
+            "password" => (490., 258.),
+            "done" => (540., 180. + w.errors.len().min(8) as f32 * 24.),
+            _ => (510., 202.),
+        };
+        let r = c.panel(bounds, width, height);
+        let y = r.bottom() - 30.;
+        let title = match w.mode {
+            "" => "TorBox",
+            "password" => "Enter the link’s password",
+            "remove" => "Remove from the download list?",
+            "dequeue" => "Remove from the TorBox queue?",
+            "erase" => "Delete permanently from TorBox?",
+            "done" => "Some requests failed",
+            _ => waiting::ACTIONS
+                .iter()
+                .find(|(id, _)| *id == w.mode)
+                .map_or("TorBox", |(_, s)| *s),
+        };
+        c.title(rect(r.x, r.y, r.w, 24.), title, 17.);
+        c.label(rect(r.x, r.y + 27., r.w, 23.), &w.name(), c.ink);
+        let top = r.y + 56.;
+        if !free {
+            c.label(
+                rect(r.x, top, r.w, 25.),
+                if self.pending == "remote.files" {
+                    "Getting files from TorBox…"
+                } else {
+                    "Waiting for the Host…"
+                },
+                c.muted,
+            );
+        } else if menu {
+            for (i, (id, label)) in actions.iter().enumerate() {
+                c.button(
+                    rect(r.x, top + i as f32 * 34., r.w, 29.),
+                    id,
+                    label,
+                    true,
+                    false,
+                );
+            }
+        } else if w.confirming() {
+            let (warning, button) = match w.mode {
+                "remove" => (
+                    "Only the list entry is removed. TorBox keeps the item and its queue entry.",
+                    "Remove from list",
+                ),
+                "dequeue" => (
+                    "Remove from TorBox’s queue and this list. Other items are kept.",
+                    "Remove from queue",
+                ),
+                _ => (
+                    "This cannot be undone. Already downloaded files are kept.",
+                    "Delete from TorBox",
+                ),
+            };
+            c.label(rect(r.x, top, r.w, 25.), warning, c.muted);
+            c.button(
+                rect(r.right() - 254., y, 158., 30.),
+                &format!("confirm-{}", w.mode),
+                button,
+                true,
+                false,
+            );
+        } else if w.mode == "done" {
+            let clip = c.p.clip(rect(r.x, top, r.w, y - top - 6.));
+            c.scroll_bar(
+                rect(r.x, top, r.w, y - top - 6.),
+                &mut w.tree.scroll,
+                w.errors.len() as f32 * 24.,
+            );
+            for (i, error) in w.errors.iter().enumerate() {
+                c.label(
+                    rect(r.x, top + i as f32 * 24. - w.tree.scroll, r.w - 8., 24.),
+                    error,
+                    c.err,
+                );
+            }
+            c.p.restore(clip);
+        } else if let Some(job) = w.current(&self.jobs) {
+            if w.mode == "password" {
+                let field = &mut self.fields[PASSWORD];
+                self.caret = Some(c.editor(
+                    rect(r.x, top, r.w, 32.),
+                    field,
+                    "provider.password",
+                    "Source site password",
+                    true,
+                ));
+                if job["hasArchivePassword"] != true {
+                    c.button(
+                        rect(r.x, top + 40., 252., 28.),
+                        "archives",
+                        if w.archives {
+                            "☑ Use for this item’s archives too"
+                        } else {
+                            "☐ Use for this item’s archives too"
+                        },
+                        true,
+                        w.archives,
+                    );
+                }
+                c.button(
+                    rect(r.right() - 268., y, 172., 30.),
+                    "submit",
+                    "Retry with this password",
+                    !field.field.text().is_empty(),
+                    true,
+                );
+            } else if choose && w.ready {
+                let early = job["state"] != "awaitingSelection";
+                let count = w.tree.chosen().len();
+                c.button(
+                    rect(r.x, top, 80., 26.),
+                    "all",
+                    "Select all",
+                    w.tree.selectable > 0,
+                    false,
+                );
+                c.button(
+                    rect(r.x + 86., top, 84., 26.),
+                    "none",
+                    "Select none",
+                    w.tree.selectable > 0,
+                    false,
+                );
+                c.label(
+                    rect(r.x + 180., top, r.w - 270., 26.),
+                    &format!(
+                        "{count}/{} files · {}",
+                        w.tree.selectable,
+                        selected_bytes(&w.tree)
+                    ),
+                    c.muted,
+                );
+                c.button(
+                    rect(r.right() - 82., top, 82., 26.),
+                    "reload",
+                    "Refresh",
+                    true,
+                    false,
+                );
+                let tree = rect(r.x, top + 36., r.w, y - top - 72.);
+                c.p.frame(tree, 6., c.page, c.line);
+                self.tree_rect = Some(tree.inset(5.));
+                draw_tree(c, tree.inset(5.), &mut w.tree, true);
+                c.button(
+                    rect(r.x, y, 175., 30.),
+                    "download",
+                    if early {
+                        "Download all when ready"
+                    } else {
+                        "Download all files"
+                    },
+                    early || w.tree.selectable > 0,
+                    false,
+                );
+                c.button(
+                    rect(r.right() - 231., y, 135., 30.),
+                    "selected",
+                    "Download selected",
+                    count > 0,
+                    true,
+                );
+            }
+            c.label(rect(r.x, y - 30., r.w, 24.), &self.notice, c.err);
+        } else {
+            c.label(
+                rect(r.x, top, r.w, 25.),
+                "This row changed. Reopen it from the list.",
+                c.muted,
+            );
+        }
+        c.button(
+            rect(r.right() - 88., y, 88., 30.),
+            "cancel",
+            if !free || w.mode == "done" {
+                "Close"
+            } else {
+                "Cancel"
+            },
+            true,
+            w.confirming(),
+        );
+    }
     fn up(&self) -> usize {
         self.hosts.iter().filter(|h| h["available"] == true).count()
     }
     fn draw_hosts(&mut self, c: &mut Canvas<'_, '_>, b: Rect) {
-        let r = c.panel(b, 700., 554.);
+        let w = 700f32.min(b.w - 12.);
+        let h = 519f32.min(b.h - 12.);
+        let panel = rect(
+            b.x + ((b.w - w) / 2.).round(),
+            b.y + ((b.h - h) / 2.).round(),
+            w,
+            h,
+        );
+        let r = rect(panel.x + 19., panel.y, w - 38., h);
+        let footer = r.bottom() - 56.;
+        let edge = c.line;
+        if c.dark {
+            c.win = [44; 3];
+            c.card = [41; 3];
+            c.page = [29; 3];
+            c.line = [56; 3];
+        }
+        c.p.shadow(panel, 10., c.dark);
+        c.p.frame(panel, 10., c.win, edge);
+        let clip = c.p.clip(rect(panel.x, footer, w, 56.));
+        c.p.frame(panel, 10., if c.dark { [38; 3] } else { c.win }, edge);
+        c.p.restore(clip);
+        for y in [panel.y + 55., footer] {
+            c.p.fill(rect(panel.x + 1., y, w - 2., 1.), c.line);
+        }
         c.title(
-            rect(r.x, r.y, r.w - 32., 26.),
+            rect(r.x, r.y, r.w - 32., 56.),
             &format!("TorBox Hosters ({} of {} up)", self.up(), self.hosts.len()),
-            17.,
+            16.,
         );
-        c.button(
-            rect(r.right() - 26., r.y, 26., 25.),
-            "close",
-            "×",
-            true,
-            false,
-        );
+        let close = rect(r.right() - 30., r.y + 13., 30., 30.);
+        c.p.text_center(Ui, 19., close, "×", c.ink);
+        (c.hit)(close, "provider.close");
         let caret = c.editor(
-            rect(r.x, r.y + 37., r.w - 191., 29.),
+            rect(r.x, r.y + 72., r.w - 160., 30.),
             &mut self.fields[SEARCH],
             "provider.search",
             "Search hosts…",
@@ -380,36 +654,36 @@ impl Provider {
         if self.focus == Some(SEARCH) {
             self.caret = Some(caret)
         }
+        let down = rect(r.right() - 152., r.y + 72., 90., 30.);
+        let check = rect(down.x + 4., down.y + 8., 13., 13.);
+        if self.down {
+            c.p.rbox(check, 2., c.accent);
+            c.p.text_center(Semibold, 12., check, "✓", c.page);
+        } else {
+            c.p.frame(check, 2., [255; 3], [145; 3]);
+        }
+        c.p.text(Ui, 13., down.x + 27., down.cy(), "Down only", c.ink, 63.);
+        (c.hit)(down, "provider.down");
         c.button(
-            rect(r.right() - 181., r.y + 38., 96., 27.),
-            "down",
-            if self.down {
-                "☑ Down only"
-            } else {
-                "☐ Down only"
-            },
-            true,
-            false,
-        );
-        c.button(
-            rect(r.right() - 76., r.y + 38., 76., 27.),
+            rect(r.right() - 58., r.y + 74., 58., 26.),
             "reload",
             "Reload",
             self.pending.is_empty() && !self.unsupported,
             false,
         );
-        let view = rect(r.x, r.y + 78., r.w, r.h - 123.);
+        let view = rect(r.x, r.y + 114., r.w, r.h - 186.);
         let query = self.fields[SEARCH].field.text().trim().to_lowercase();
         let hosts: Vec<_> = self
             .hosts
             .iter()
             .filter(|h| host_matches(h, &query, self.down))
             .collect();
-        let height = |h: &Value| if text(h, "note").is_empty() { 65. } else { 82. };
+        let height = |h: &Value| if text(h, "note").is_empty() { 57. } else { 75. };
         c.scroll_bar(
-            view,
+            rect(view.x, view.y, view.w + 10., view.h),
             &mut self.hosts_scroll,
-            hosts.iter().map(|h| height(h)).sum(),
+            hosts.iter().map(|h| height(h)).sum::<f32>()
+                + 12. * hosts.len().saturating_sub(1) as f32,
         );
         let clip = c.p.clip(view);
         let mut y = view.y - self.hosts_scroll;
@@ -430,19 +704,19 @@ impl Provider {
             }
             let h = height(host);
             if y + h > view.y {
-                let row = rect(view.x, y, view.w - 7., h - 6.);
-                c.p.frame(row, 7., c.card, c.line);
+                let row = rect(view.x, y, view.w, h);
+                c.p.frame(row, 8., c.card, c.line);
                 c.title(
-                    rect(row.x + 12., y + 8., row.w - 88., 20.),
+                    rect(row.x + 12., y + 11., row.w - 80., 20.),
                     text(host, "name"),
                     13.,
                 );
                 c.label(
-                    rect(row.x + 12., y + 30., row.w - 88., 18.),
+                    rect(row.x + 12., y + 29., row.w - 80., 17.),
                     &limits(host),
                     c.muted,
                 );
-                if h > 65. {
+                if !text(host, "note").is_empty() {
                     c.label(
                         rect(row.x + 12., y + 48., row.w - 24., 18.),
                         text(host, "note"),
@@ -450,17 +724,17 @@ impl Provider {
                     )
                 }
                 let up = host["available"] == true;
-                c.chip(
-                    rect(row.right() - 63., row.cy() - 10., 50., 20.),
-                    if up { "Up" } else { "Down" },
-                    if up { c.ok } else { c.err },
-                );
+                let width = if up { 32. } else { 46. };
+                let badge = rect(row.right() - 12. - width, row.cy() - 10.5, width, 21.);
+                let ink = if up { c.ok } else { c.err };
+                c.p.frame(badge, 10.5, c.card, ink);
+                c.p.text_center(Ui, 11., badge, if up { "Up" } else { "Down" }, ink);
             }
-            y += h;
+            y += h + 12.;
         }
         c.p.restore(clip);
         c.label(
-            rect(r.x, r.bottom() - 30., r.w - 98., 30.),
+            rect(r.x, footer + 13., r.w - 68., 30.),
             if self.pending == "remote.hosters" {
                 "Reading the host list…"
             } else {
@@ -469,7 +743,7 @@ impl Provider {
             c.muted,
         );
         c.button(
-            rect(r.right() - 90., r.bottom() - 30., 90., 30.),
+            rect(r.right() - 58., footer + 13., 58., 30.),
             "close",
             "Close",
             true,
@@ -596,23 +870,15 @@ impl Provider {
     }
     fn table(&mut self, c: &mut Canvas<'_, '_>, r: Rect, free: bool) {
         c.p.frame(r, 8., c.page, c.line);
-        let mut widths = [0., 66., 150., 74., 44., 86., 64.];
-        for i in [6, 5, 1, 4, 3, 2] {
-            if r.w - widths.iter().sum::<f32>() < 132. {
-                widths[i] = 0.
-            }
-        }
-        widths[0] = (r.w - widths.iter().sum::<f32>() - 6.).max(0.);
+        let widths = self.table.widths(r.w);
+        self.header = Some(rect(r.x, r.y, r.w, 29.));
         let mut x = r.x + 2.;
-        for (i, name) in ["Name", "Type", "Status", "Size", "Files", "Added", "Exp"]
-            .iter()
-            .enumerate()
-        {
+        for (i, name) in HEADINGS.iter().enumerate() {
             if widths[i] == 0. {
                 continue;
             }
             let header = rect(x, r.y + 1., widths[i], 28.);
-            let arrow = match self.sort {
+            let arrow = match self.table.sort {
                 Some((k, d)) if k == i => {
                     if d {
                         " ↓"
@@ -622,9 +888,23 @@ impl Provider {
                 }
                 _ => "",
             };
-            c.title(header.inset(4.), &format!("{name}{arrow}"), 11.);
+            let tool = if i == 0 { 26. } else { 0. };
+            if i == 0 {
+                c.button(
+                    rect(x + 2., r.y + 4., 22., 21.),
+                    "columns",
+                    "☷",
+                    free,
+                    false,
+                );
+            }
+            let sort = rect(x + tool, header.y, header.w - tool - 4., header.h);
+            c.title(sort.inset(4.), &format!("{name}{arrow}"), 11.);
+            c.p.fill(rect(header.right() - 1., r.y + 6., 1., 17.), c.line);
             if free {
-                (c.hit)(header, &format!("provider.sort:{i}"))
+                self.grips
+                    .push((rect(header.right() - 4., header.y, 8., header.h), i));
+                (c.hit)(sort, &format!("provider.sort:{i}"))
             }
             x += widths[i];
         }
@@ -636,7 +916,11 @@ impl Provider {
             r.w - 2.,
             r.h - 32. - if self.current().more { 41. } else { 0. },
         );
-        let step = if widths[2] == 0. { 46. } else { 29. };
+        let step = if widths[2] == 0. && self.table.visible(2) {
+            46.
+        } else {
+            29.
+        };
         let page = &mut self.pages[self.tab];
         if std::mem::take(&mut page.reveal)
             && let Some(index) = page.selected
@@ -823,7 +1107,7 @@ impl Provider {
             &format!(
                 "{chosen}/{} files · {}",
                 row.tree.nodes.iter().filter(|n| !n.folder).count(),
-                bytes(&row.item["size"])
+                selected_bytes(&row.tree)
             ),
             c.muted,
         );
@@ -943,7 +1227,7 @@ impl Provider {
             free,
             false,
         );
-        self.tree_rect = Some(tree);
+        self.tree_rect = Some(tree.inset(5.));
         if let Some(i) = self.current().selected {
             draw_tree(
                 c,
@@ -954,13 +1238,16 @@ impl Provider {
         }
     }
 }
+fn selected_bytes(tree: &Tree) -> String {
+    bytes(&Value::from(
+        tree.nodes
+            .iter()
+            .filter(|n| n.checked)
+            .fold(0u64, |sum, n| sum.saturating_add(n.size)),
+    ))
+}
 fn draw_tree(c: &mut Canvas<'_, '_>, r: Rect, tree: &mut Tree, free: bool) {
-    let mut visible = vec![];
-    let mut i = 0;
-    while let Some(n) = tree.nodes.get(i) {
-        visible.push(i);
-        i = if n.folded { n.end } else { i + 1 }
-    }
+    let visible = tree.visible();
     c.scroll_bar(r, &mut tree.scroll, visible.len() as f32 * 25.);
     let clip = c.p.clip(r);
     for (line, i) in visible
@@ -1013,6 +1300,9 @@ fn draw_tree(c: &mut Canvas<'_, '_>, r: Rect, tree: &mut Tree, free: bool) {
             )
         }
     }
+    if let Some(region) = tree.region() {
+        c.p.fill_a(region, c.accent, 0.22);
+    }
     c.p.restore(clip);
 }
 #[cfg(test)]
@@ -1021,5 +1311,5 @@ fn host_search_checks_aliases_and_down_filter() {
     let h = json!({"name":"Cloud","domains":["Download.example"],"available":true,"dailyLinkLimit":50,"dailyLinksUsed":0,"perLinkSizeLimit":1073741824});
     assert!(host_matches(&h, "download", false));
     assert!(!host_matches(&h, "cloud", true));
-    assert_eq!(limits(&h), "0/50 links · up to 1.0 GB/file");
+    assert_eq!(limits(&h), "0/50 links · up to 1 GB/file");
 }

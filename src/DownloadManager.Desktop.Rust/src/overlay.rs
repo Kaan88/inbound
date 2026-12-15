@@ -15,12 +15,14 @@ use serde_json::Value;
 type Command = (&'static str, &'static str, &'static str);
 const JOBS: &[Command] = &[
     ("open", "Open", "Enter"),
+    ("torrent.openJob", "Open as Torrent…", ""),
     ("inspector.folder", "Open folder", ""),
     ("resume", "Resume", ""),
     ("stop", "Stop", ""),
     ("inspector.retry", "Retry", ""),
     ("inspector.refreshUrl", "Refresh download address…", ""),
     ("properties", "Properties…", ""),
+    ("catalog.show", "Show in My TorBox", ""),
     ("moveRename", "Move or rename…", ""),
     ("redownload", "Redownload…", ""),
     ("group", "Group into package…", ""),
@@ -30,6 +32,7 @@ const JOBS: &[Command] = &[
     ("priority", "Set priority…", ""),
     ("assignQueue", "Move to queue…", ""),
     ("detachQueue", "Remove from queue…", ""),
+    ("archive.selected", "Extract selected", ""),
     ("delete", "Delete…", "Delete"),
 ];
 const MENU: &[Command] = &[
@@ -46,6 +49,8 @@ const MENU: &[Command] = &[
     ("whats-new", "What's New…", ""),
     ("update", "Check for Updates…", ""),
     ("browser-ext", "Get the Browser Extension…", ""),
+    ("browser.repair", "Repair browser integration…", ""),
+    ("browser.diagnostics", "Open diagnostics folder", ""),
     ("about", "About", ""),
     ("stop-all", "Stop All", ""),
     ("delete-completed", "Delete Completed…", ""),
@@ -54,6 +59,8 @@ const MENU: &[Command] = &[
     ("import-list", "Import download list…", ""),
     ("clean-orphans", "Clean up orphaned files…", ""),
     ("archive.file", "Extract archive…", ""),
+    ("archive.selected", "Extract selected", ""),
+    ("exit", "Exit Inbound on this PC", ""),
 ];
 const PALETTE: &[Command] = &[
     ("add", "Add URL, Links, Magnet or Torrent…", "Ctrl+N"),
@@ -84,11 +91,16 @@ enum Kind {
     Jobs,
     Delete,
     CancelPackage,
+    CancelJob,
+    CancelTorrent,
 }
 
 impl Kind {
     fn confirmation(self) -> bool {
-        matches!(self, Self::Delete | Self::CancelPackage)
+        matches!(
+            self,
+            Self::Delete | Self::CancelPackage | Self::CancelJob | Self::CancelTorrent
+        )
     }
 }
 
@@ -270,11 +282,13 @@ impl Overlay {
     }
     pub fn focused(&self) -> &str {
         match self.kind {
-            Kind::Delete | Kind::CancelPackage => match self.focus {
-                0 if self.kind == Kind::Delete => "confirm.toggleFiles",
-                1 => self.primary(),
-                _ => "cancel",
-            },
+            Kind::Delete | Kind::CancelPackage | Kind::CancelJob | Kind::CancelTorrent => {
+                match self.focus {
+                    0 if self.kind == Kind::Delete => "confirm.toggleFiles",
+                    1 => self.primary(),
+                    _ => "cancel",
+                }
+            }
             Kind::Palette if !self.keyboard => "palette.query",
             _ => self.rows.get(self.focus).map_or("", |r| r.id.as_str()),
         }
@@ -297,6 +311,8 @@ impl Overlay {
             "jobs" => Kind::Jobs,
             "delete" | "delete-completed" => Kind::Delete,
             "cancel-package" => Kind::CancelPackage,
+            "cancel-job" => Kind::CancelJob,
+            "cancel-torrent" => Kind::CancelTorrent,
             _ => return,
         };
         if self.kind.confirmation() {
@@ -434,6 +450,8 @@ impl Overlay {
     fn primary(&self) -> &'static str {
         if self.kind == Kind::CancelPackage {
             "confirm.cancelPackage"
+        } else if matches!(self.kind, Kind::CancelJob | Kind::CancelTorrent) {
+            "confirm.cancelJob"
         } else if self.files {
             "confirm.deleteFiles"
         } else {
@@ -518,7 +536,7 @@ impl Overlay {
         let choices: Vec<_> = match self.kind {
             Kind::Delete if self.completed_only => vec![1, 2],
             Kind::Delete => vec![0, 1, 2],
-            Kind::CancelPackage => vec![1, 2],
+            Kind::CancelPackage | Kind::CancelJob | Kind::CancelTorrent => vec![1, 2],
             _ => self
                 .shown()
                 .into_iter()
@@ -841,16 +859,21 @@ impl Overlay {
         c: &Colors,
         hit: &mut dyn FnMut(Rect, &str),
     ) {
-        let package = self.kind == Kind::CancelPackage;
+        let package = self.kind != Kind::Delete;
+        let single = matches!(self.kind, Kind::CancelJob | Kind::CancelTorrent);
         let max_width: f32 = if package { 520. } else { 500. };
         let w = max_width.min((workspace.w - 36.).max(0.) * 0.94);
         let mut lines = Vec::new();
         if package {
             // Preserve the reference break across font backends; wrap further on narrow windows.
-            for mut remaining in [
-                "Cancel the unfinished files in this package? Completed files and partial data are",
-                "kept. Resume can undo this only if the cancel stopped every file in the package.",
-            ] {
+            for mut remaining in match self.kind {
+                Kind::CancelJob => ["Cancel this transfer and delete its partial file?", ""],
+                Kind::CancelTorrent => ["Cancel this torrent and delete its partial files?", ""],
+                _ => [
+                    "Cancel the unfinished files in this package? Completed files and partial data are",
+                    "kept. Resume depends on which files the Host can restart.",
+                ],
+            } {
                 while !remaining.is_empty() {
                     let mut end = remaining.len();
                     while p.measure(Ui, 13., &remaining[..end]) > w - 38. {
@@ -879,7 +902,9 @@ impl Overlay {
         popup(p, b, r, self.kind, c, hit);
         let left = r.x + 19.;
         let right = r.right() - 19.;
-        let title = if package {
+        let title = if single {
+            "Cancel download?"
+        } else if package {
             "Cancel package?"
         } else if self.completed_only {
             "Delete completed downloads?"
@@ -917,7 +942,9 @@ impl Overlay {
         p.fill(Rect::new(footer.x, footer.y, footer.w, 12.), c.bar);
         p.fill(Rect::new(footer.x, footer.y, footer.w, 1.), c.line);
         // Reference button widths include Arial metrics, padding and both borders.
-        let (action, safe, dw, cw) = if package {
+        let (action, safe, dw, cw) = if single {
+            ("Cancel download", "Keep it", 136., 77.)
+        } else if package {
             ("Cancel package", "Keep downloading", 120.5, 128.875)
         } else {
             ("Delete", "Cancel", 63.53125, 64.921875)
@@ -1066,7 +1093,9 @@ fn popup(
     }
     let (radius, shade) = match kind {
         Kind::Palette => (10., Shade::new(0., 18., 48., 0.6)),
-        Kind::Delete | Kind::CancelPackage => (10., Shade::new(0., 20., 54., 0.6)),
+        Kind::Delete | Kind::CancelPackage | Kind::CancelJob | Kind::CancelTorrent => {
+            (10., Shade::new(0., 20., 54., 0.6))
+        }
         _ => (8., Shade::new(0., 12., 32., 0.5)),
     };
     p.soft_shadow(r, radius, &[shade], 1.);

@@ -1,6 +1,203 @@
 use super::*;
 
 #[test]
+fn waiting_retry_is_explicit_and_password_is_consumed() {
+    let mut p = Provider::default();
+    let held = json!({"id":"h","provider":"torbox","state":"intended","heldForApproval":true,"approvalNeeded":true});
+    let failed =
+        json!({"id":"f","provider":"torbox","state":"failed","failureKind":"linkPasswordRequired"});
+    let jobs = [held, failed];
+    assert_eq!(
+        p.open("provider:waiting:enter:h", &Value::Null, &jobs),
+        Some((
+            "remote.retry".into(),
+            json!({"jobId":"h","approveUncached":true})
+        ))
+    );
+    assert_eq!(
+        p.open("provider:waiting:retry:f", &Value::Null, &jobs),
+        Some(("remote.retry".into(), json!({"jobId":"f"})))
+    );
+    assert!(
+        p.open("provider:waiting:enter:f", &Value::Null, &jobs)
+            .is_none()
+    );
+    assert!(p.fields[PASSWORD].field.is_secret());
+    assert!(p.action("provider.submit").is_none());
+    p.fields[PASSWORD].field.set_text(" example ");
+    p.action("provider.archives");
+    let mut changed = jobs[1].clone();
+    changed["hasArchivePassword"] = true.into();
+    p.reply("remote.changed", &json!({"job":changed}));
+    let (kind, body) = p.action("provider.submit").unwrap();
+    assert_eq!(kind, "remote.retry");
+    assert!(body["linkPassword"] == " example " && body["linkPasswordForArchives"] == false);
+    assert!(p.fields[PASSWORD].field.text().is_empty());
+    p.reply(
+        "remote.actionResult",
+        &json!({"ok":false,"error":" example "}),
+    );
+    assert!(!p.notice.contains("example"));
+    assert!(p.action("provider.submit").is_none());
+}
+
+#[test]
+fn destructive_prompts_cannot_be_interchanged_or_retargeted() {
+    let mut p = Provider::default();
+    let jobs = [json!({"provider":"torbox","id":"q","state":"waiting","stage":"queued"})];
+    p.open("provider:waiting:remove:q", &Value::Null, &jobs);
+    assert!(p.action("provider.confirm-dequeue").is_none());
+    assert!(p.action("provider.next").is_none());
+    assert_eq!(
+        p.action("provider.confirm-remove"),
+        Some(("remote.remove".into(), json!({"jobId":"q"})))
+    );
+    p.open("provider:waiting:dequeue:q", &Value::Null, &jobs);
+    assert!(p.action("provider.confirm").is_none());
+    p.action("provider.cancel");
+    assert!(p.action("provider.confirm-dequeue").is_none());
+    p.open("provider:waiting:dequeue:q", &Value::Null, &jobs);
+    assert_eq!(
+        p.action("provider.confirm-dequeue"),
+        Some((
+            "remote.deleteRemote".into(),
+            json!({"jobId":"q","confirmed":true})
+        ))
+    );
+    p.open("provider:waiting:dequeue:q", &Value::Null, &jobs);
+    let mut started = jobs[0].clone();
+    started["itemId"] = "active".into();
+    p.reply("remote.changed", &json!({"job":started}));
+    assert!(p.action("provider.confirm-dequeue").is_none());
+    p.open("provider:waiting:erase:q", &Value::Null, &[started]);
+    assert!(p.action("provider.confirm-dequeue").is_none());
+    assert_eq!(
+        p.action("provider.confirm-erase").unwrap().0,
+        "remote.deleteRemote"
+    );
+}
+
+#[test]
+fn choices_follow_display_order_skip_changed_rows_and_stop_on_cancel() {
+    let mut p = Provider::default();
+    let jobs=["a","b","c"].map(|id|json!({"provider":"torbox","id":id,"state":"awaitingSelection","selectedFileIds":["2"]}));
+    assert_eq!(
+        p.open("provider:waiting:choose:c,b,a", &Value::Null, &jobs),
+        Some(("remote.files".into(), json!({"jobId":"c"})))
+    );
+    p.reply(
+        "remote.filesResult",
+        &json!({"ok":true,"files":item("c")["files"]}),
+    );
+    assert!(p.action("provider.next").is_none());
+    assert_eq!(
+        p.action("provider.selected").unwrap().1,
+        json!({"jobId":"c","all":false,"fileIds":["2"]})
+    );
+    p.reply("remote.changed", &json!({"change":"removed","jobId":"b"}));
+    p.reply("remote.actionResult", &json!({"ok":true}));
+    assert_eq!(p.action("provider.next").unwrap().1, json!({"jobId":"a"}));
+    p.action("provider.cancel");
+    p.reply("remote.filesResult", &json!({"ok":true}));
+    assert!(!p.visible());
+    assert_eq!(
+        p.open("provider:waiting:take-all:b,a", &Value::Null, &jobs)
+            .unwrap()
+            .1,
+        json!({"jobId":"b","all":true})
+    );
+    p.reply("remote.actionResult", &json!({"ok":true}));
+    assert_eq!(
+        p.action("provider.next").unwrap().1,
+        json!({"jobId":"a","all":true})
+    );
+}
+
+#[test]
+fn added_returns_to_exact_item_and_resolves_local_members() {
+    let mut p = catalog(&[]);
+    p.action("provider.row:1");
+    p.action("provider.download");
+    let jobs = [
+        json!({"id":"j","kind":"torrents","provider":"torbox","itemId":"second","state":"localStarted","packageId":"g"}),
+    ];
+    p.reply("remote.addResult", &json!({"ok":true,"job":jobs[0]}));
+    let added = p.take_added().unwrap();
+    assert_eq!(added.message, "Added 2 files from second");
+    let groups = [json!({"id":"g","jobIds":["a","b"]})];
+    let targets = list_targets(&added.job_id, &jobs, &groups);
+    assert_eq!(targets, ["a", "b"]);
+    assert_eq!(catalog_job(&targets, &jobs, &groups), Some("j"));
+    assert_eq!(
+        catalog_job(&["a".into(), "other".into()], &jobs, &groups),
+        None
+    );
+    p.open(&added.back(), &Value::Null, &[]);
+    p.reply(
+        "remote.item.result",
+        &json!({"ok":true,"items":[item("first"),item("second")]}),
+    );
+    assert_eq!(p.row().unwrap().id(), "second");
+}
+
+#[test]
+fn marquee_replaces_or_extends_safe_choices_and_layout_survives_reopening() {
+    use mdshared_ui::host::Button;
+    let mut p = catalog(&[]);
+    p.tree_rect = Some(Rect::new(0., 0., 300., 200.));
+    for (y, ctrl, expected) in [(54., false, vec!["1"]), (79., true, vec!["1", "2"])] {
+        p.tree_input(
+            &Event::Press {
+                x: 90.,
+                y,
+                button: Button::Left,
+                clicks: 1,
+            },
+            ctrl,
+        );
+        assert!(p.tree_input(
+            &Event::PointerMove {
+                x: 110.,
+                y: y + 10.
+            },
+            ctrl
+        ));
+        p.tree_input(
+            &Event::Release {
+                x: 110.,
+                y: y + 10.,
+                button: Button::Left,
+            },
+            ctrl,
+        );
+        assert_eq!(p.row().unwrap().tree.chosen(), expected);
+    }
+    p.action("provider.sort:3");
+    p.action("provider.columns");
+    p.action("provider.column:1");
+    p.action("provider.cancel");
+    p.header = Some(Rect::new(0., 0., 900., 28.));
+    p.grips.push((Rect::new(410., 0., 8., 28.), 2));
+    assert!(p.header_input(&Event::Press {
+        x: 415.,
+        y: 10.,
+        button: Button::Left,
+        clicks: 1
+    }));
+    p.header_input(&Event::PointerMove { x: 435., y: 10. });
+    p.header_input(&Event::Release {
+        x: 435.,
+        y: 10.,
+        button: Button::Left,
+    });
+    p.close();
+    p.open("torbox", &Value::Null, &[]);
+    assert_eq!(p.table.sort, Some((3, false)));
+    assert!(!p.table.visible(1));
+    assert_eq!(p.table.widths(900.)[2], 170.);
+}
+
+#[test]
 fn deep_link_uses_remote_id_then_exact_kind_and_item() {
     let mut p = Provider::default();
     let jobs = [

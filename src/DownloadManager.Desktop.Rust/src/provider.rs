@@ -4,6 +4,7 @@ mod local;
 mod tests;
 mod tree;
 mod view;
+mod waiting;
 use mdshared_ui::{
     gfx::Rect,
     host::{Cx, Event},
@@ -11,6 +12,7 @@ use mdshared_ui::{
 };
 use serde_json::{Value, json};
 use tree::Tree;
+use waiting::Waiting;
 
 type Request = Option<(String, Value)>;
 const KINDS: [&str; 3] = ["torrents", "webdl", "usenet"];
@@ -27,6 +29,72 @@ const COLUMNS: [&str; 7] = [
 const QUERY: usize = 0;
 const DEST: usize = 1;
 const SEARCH: usize = 2;
+const PASSWORD: usize = 3;
+
+/// The shell owns the notice while the download list is visible.
+pub struct Added {
+    pub job_id: String,
+    pub message: String,
+    kind: String,
+    item: String,
+}
+impl Added {
+    pub fn back(&self) -> String {
+        format!("provider:item:{}:{}", self.kind, self.item)
+    }
+}
+
+/// Resolve a waiting row, package or local file selection to one catalog item.
+pub fn catalog_job<'a>(ids: &[String], jobs: &'a [Value], groups: &[Value]) -> Option<&'a str> {
+    let mut found = None;
+    for id in ids {
+        let job = jobs.iter().find(|j| {
+            torbox(j)
+                && j["state"] != "removed"
+                && !text(j, "itemId").is_empty()
+                && (j["id"] == id.as_str()
+                    || groups.iter().any(|g| {
+                        !text(g, "id").is_empty()
+                            && g["id"] == j["packageId"]
+                            && (g["id"] == id.as_str()
+                                || list(g, "jobIds").iter().any(|x| x == id.as_str()))
+                    }))
+        })?;
+        let key = job["id"].as_str().filter(|s| !s.is_empty())?;
+        if found.is_some_and(|old| old != key) {
+            return None;
+        }
+        found = Some(key);
+    }
+    found
+}
+
+pub fn list_targets(id: &str, jobs: &[Value], groups: &[Value]) -> Vec<String> {
+    let Some(job) = jobs
+        .iter()
+        .find(|j| torbox(j) && j["id"] == id && j["state"] != "removed")
+    else {
+        return vec![];
+    };
+    if let Some(group) = groups
+        .iter()
+        .find(|g| !text(g, "id").is_empty() && g["id"] == job["packageId"])
+    {
+        let members: Vec<_> = list(group, "jobIds")
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect();
+        if !members.is_empty() {
+            return members;
+        }
+    }
+    if job["state"] == "localStarted" {
+        vec![]
+    } else {
+        vec![id.into()]
+    }
+}
 
 fn text<'a>(v: &'a Value, k: &str) -> &'a str {
     v[k].as_str().unwrap_or("")
@@ -141,10 +209,17 @@ pub struct Provider {
     jobs: Vec<Value>,
     local: local::Local,
     looking_up: bool,
-    fields: [Editor; 3],
+    fields: [Editor; 4],
+    waiting: Option<Waiting>,
+    adding: Option<Added>,
+    added: Option<Added>,
     focus: Option<usize>,
     filter: usize,
-    sort: Option<(usize, bool)>,
+    pub table: crate::list::ProviderLayout,
+    columns: bool,
+    header: Option<Rect>,
+    grips: Vec<(Rect, usize)>,
+    resizing: Option<(usize, f32, f32)>,
     tree_rect: Option<Rect>,
     workspace: Option<Rect>,
     row_hits: Vec<(Rect, usize)>,
@@ -177,23 +252,34 @@ pub struct Provider {
 }
 impl Provider {
     pub fn visible(&self) -> bool {
-        self.page || self.hosters
+        self.page || self.hosters || self.waiting.is_some()
     }
     pub fn caret(&self) -> Option<Rect> {
         self.caret
     }
     pub fn modal(&self) -> bool {
-        self.hosters || self.confirm.is_some() || self.folder_menu || self.menu.is_some()
+        self.columns
+            || self.waiting.is_some()
+            || self.hosters
+            || self.confirm.is_some()
+            || self.folder_menu
+            || self.menu.is_some()
     }
     /// "Show in download list" hands the shell a RemoteJobDto.id.
     pub fn take_show_job(&mut self) -> Option<String> {
         self.show_job.take()
     }
+    pub fn take_added(&mut self) -> Option<Added> {
+        self.added.take()
+    }
     pub fn showing_hosters(&self) -> bool {
         self.hosters
     }
     pub fn close(&mut self) {
-        *self = Self::default()
+        *self = Self {
+            table: std::mem::take(&mut self.table),
+            ..Self::default()
+        }
     }
     pub fn open(&mut self, id: &str, hello: &Value, jobs: &[Value]) -> Request {
         if id == "torbox-hosters" && self.page {
@@ -222,10 +308,20 @@ impl Provider {
             self.host_note = self.notice.clone();
             return None;
         }
+        if let Some(spec) = target.and_then(|s| s.strip_prefix("waiting:")) {
+            self.page = false;
+            return self.open_waiting(spec);
+        }
         if self.hosters {
             return self.request("remote.hosters", json!({}));
         }
-        if let Some(id) = target {
+        if let Some((kind, item)) = target
+            .and_then(|s| s.strip_prefix("item:"))
+            .and_then(|s| s.split_once(':'))
+        {
+            self.tab = KINDS.iter().position(|k| *k == kind)?;
+            self.pages[self.tab].target = Some(format!("item:{item}"));
+        } else if let Some(id) = target {
             let job = self
                 .jobs
                 .iter()
@@ -283,6 +379,9 @@ impl Provider {
     }
     fn target_item(&self) -> Option<&str> {
         let id = self.current().target.as_deref().filter(|s| !s.is_empty())?;
+        if let Some(item) = id.strip_prefix("item:") {
+            return Some(item);
+        }
         self.jobs
             .iter()
             .find(|j| {
@@ -297,6 +396,9 @@ impl Provider {
         };
         if self.row().is_some() {
             return "";
+        }
+        if id.starts_with("item:") {
+            return "The added item isn't in this view. Clear filters or refresh.";
         }
         if id.is_empty()
             || !self
@@ -354,7 +456,7 @@ impl Provider {
             .enumerate()
             .filter_map(|(i, r)| self.matches(r, &needle).then_some(i))
             .collect();
-        if let Some((col, desc)) = self.sort {
+        if let Some((col, desc)) = self.table.sort {
             let key = COLUMNS[col];
             indices.sort_by(|&a, &b| {
                 let (a, b) = (&rows[a].item, &rows[b].item);
@@ -411,11 +513,26 @@ impl Provider {
         }
         let all = all || chosen.len() == row.tree.selectable;
         let ids = (!all).then_some(chosen);
+        let count = if all {
+            row.tree.selectable
+        } else {
+            ids.as_ref()?.len()
+        };
+        let files = match count {
+            0 => "all files".into(),
+            1 => "1 file".into(),
+            n => format!("{n} files"),
+        };
+        let notice = Added {
+            job_id: self.locked().map_or("", |j| text(j, "id")).into(),
+            message: format!("Added {files} from {}", row.name()),
+            kind: KINDS[self.tab].into(),
+            item: row.id().into(),
+        };
         if let Some(job) = self.locked() {
-            return self.request(
-                "remote.select",
-                json!({"jobId":job["id"],"all":all,"fileIds":ids}),
-            );
+            let body = json!({"jobId":job["id"],"all":all,"fileIds":ids});
+            self.adding = Some(notice);
+            return self.request("remote.select", body);
         }
         let dest = self.destination();
         if !dest.is_empty()
@@ -428,7 +545,9 @@ impl Provider {
             self.notice = "Enter a full folder path or leave it empty for the default.".into();
             return None;
         }
-        self.request("remote.add",json!({"provider":"torbox","itemKind":KINDS[self.tab],"itemId":row.id(),"destination":(!dest.is_empty()).then_some(dest),"queueId":self.queue,"startMode":"startNow","selection":if all{"all"}else{"chosen"},"fileIds":ids}))
+        let body = json!({"provider":"torbox","itemKind":KINDS[self.tab],"itemId":row.id(),"destination":(!dest.is_empty()).then_some(dest),"queueId":self.queue,"startMode":"startNow","selection":if all{"all"}else{"chosen"},"fileIds":ids});
+        self.adding = Some(notice);
+        self.request("remote.add", body)
     }
     fn space(&mut self) -> Request {
         self.need_space = false;
@@ -443,7 +562,13 @@ impl Provider {
         if !self.visible() {
             return None;
         }
+        if self.waiting.is_some() {
+            return self.waiting_action(id);
+        }
         if id == "close" || id == "cancel" {
+            if std::mem::take(&mut self.columns) {
+                return None;
+            }
             if self.menu.take().is_some() {
                 return None;
             }
@@ -465,6 +590,14 @@ impl Provider {
         }
         let (cmd, arg) = id.split_once(':').unwrap_or((id, ""));
         let index = || arg.parse::<usize>().ok();
+        if self.columns {
+            match cmd {
+                "column" => self.table.toggle(index()?),
+                "reset" => self.table.reset_column(index()?),
+                _ => {}
+            }
+            return None;
+        }
         if self.folder_menu {
             if cmd == "pick" && self.locked().is_none() {
                 let path = self.folders.get(index()?)?;
@@ -551,7 +684,9 @@ impl Provider {
                 .into();
             }
             "show" => {
-                let id = self.job(&self.row()?.item)?["id"].as_str()?.to_owned();
+                let id = self.job(&self.row()?.item).filter(|j| on_list(j))?["id"]
+                    .as_str()?
+                    .to_owned();
                 self.close();
                 self.show_job = Some(id);
             }
@@ -579,9 +714,10 @@ impl Provider {
                 self.pages[self.tab].scroll = 0.;
                 self.reconcile()
             }
+            "columns" => self.columns = true,
             "sort" => {
-                let col = index().filter(|i| *i < COLUMNS.len())?;
-                self.sort = Some((col, self.sort == Some((col, false))));
+                let col = index().filter(|i| self.table.visible(*i))?;
+                self.table.sort = Some((col, self.table.sort == Some((col, false))));
                 self.pages[self.tab].scroll = 0.
             }
             "row" => {
@@ -686,10 +822,16 @@ impl Provider {
             "remote.account.result" => "remote.account.get",
             "remote.hostersResult" => "remote.hosters",
             "remote.addResult" => "remote.add",
+            "remote.filesResult" => "remote.files",
             "remote.actionResult"
                 if matches!(
                     self.pending,
-                    "remote.select" | "remote.checkNow" | "remote.deleteRemote"
+                    "remote.select"
+                        | "remote.checkNow"
+                        | "remote.deleteRemote"
+                        | "remote.retry"
+                        | "remote.remove"
+                        | "remote.startQueued"
                 ) =>
             {
                 self.pending
@@ -746,7 +888,12 @@ impl Provider {
             return;
         }
         self.pending = "";
+        if self.waiting.is_some() {
+            self.waiting_reply(kind, body);
+            return;
+        }
         if body["ok"] != true {
+            self.adding = None;
             self.looking_up = false;
             if body["cancelled"] == true {
                 return;
@@ -809,25 +956,36 @@ impl Provider {
             }
             "remote.add" | "remote.select" => {
                 let job = &body["job"];
+                let Some(mut added) = self.adding.take() else {
+                    return;
+                };
                 self.update_job(job);
                 if !text(body, "note").is_empty() {
                     self.notice = text(body, "note").into()
                 } else if matches!(text(job, "state"), "blocked" | "failed" | "removed")
-                    || (kind == "remote.add" && job["id"].is_null())
+                    || (kind == "remote.add" && text(job, "id").is_empty())
                 {
                     self.notice = job["failureMessage"]
                         .as_str()
                         .unwrap_or("Download did not start. Check your list.")
                         .into()
                 } else {
-                    self.close()
+                    if kind == "remote.add" {
+                        added.job_id = text(job, "id").into();
+                    }
+                    self.close();
+                    self.added = Some(added);
                 }
             }
             _ => {}
         }
     }
     pub fn scroll(&mut self, dy: f32) {
-        if self.confirm.is_some() || self.menu.is_some() {
+        if let Some(w) = &mut self.waiting {
+            w.tree.scroll = (w.tree.scroll + dy).max(0.);
+            return;
+        }
+        if self.confirm.is_some() || self.menu.is_some() || self.columns {
             return;
         }
         let offset = if self.folder_menu {
@@ -843,7 +1001,71 @@ impl Provider {
         };
         *offset = (*offset + dy).max(0.);
     }
+    fn header_input(&mut self, event: &Event) -> bool {
+        use mdshared_ui::host::Button;
+        match *event {
+            Event::Press {
+                x,
+                y,
+                button,
+                clicks,
+            } if !self.modal()
+                && self.pending.is_empty()
+                && self.header.is_some_and(|r| r.contains(x, y)) =>
+            {
+                if button == Button::Right {
+                    self.focus = None;
+                    self.columns = true;
+                    return true;
+                }
+                if button == Button::Left
+                    && let Some(&(_, col)) = self.grips.iter().find(|(r, _)| r.contains(x, y))
+                {
+                    if clicks == 2 {
+                        self.table.reset_column(col)
+                    } else if let Some(header) = self.header {
+                        self.resizing = Some((col, header.w, x))
+                    }
+                    return true;
+                }
+            }
+            Event::PointerMove { x, .. } if let Some((col, width, last)) = self.resizing => {
+                self.table.resize(col, width, x - last);
+                self.resizing = Some((col, width, x));
+                return true;
+            }
+            Event::Release {
+                button: Button::Left,
+                ..
+            } => return self.resizing.take().is_some(),
+            Event::Focus(false) | Event::Scale(_) | Event::PressLost { .. } => self.resizing = None,
+            _ => {}
+        }
+        false
+    }
     pub fn input<M: 'static>(&mut self, cx: &mut Cx<'_, M>, event: &Event) -> bool {
+        if self.header_input(event) {
+            cx.request_redraw_all();
+            return true;
+        }
+        if self.columns {
+            return false;
+        }
+        if self.tree_input(event, cx.mods().ctrl) {
+            cx.request_redraw_all();
+            return true;
+        }
+        if let Some(w) = &self.waiting {
+            if w.mode != "password" || !self.pending.is_empty() {
+                return false;
+            }
+            let e = &mut self.fields[PASSWORD];
+            let Some(area) = e.area else { return false };
+            return e
+                .input
+                .on_event(cx, &mut e.field, area, true, event)
+                .taken();
+        }
         if let Event::Press { x, y, button, .. } = event {
             if self.menu.is_some() && !self.menu_rect.is_some_and(|r| r.contains(*x, *y)) {
                 self.menu = None;

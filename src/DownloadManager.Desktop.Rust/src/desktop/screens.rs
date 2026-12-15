@@ -24,14 +24,15 @@ pub(super) struct Screens {
     queues: crate::queues::Queues,
     properties: crate::properties::Properties,
     intake: crate::intake::Intake,
-    provider: crate::provider::Provider,
-    sites: crate::sites::Sites,
+    pub(super) provider: crate::provider::Provider,
+    pub(super) sites: crate::sites::Sites,
     // A late result belongs to the instance that issued it, even if another
     // dialog uses the same command (notably settings.result and folderPicked).
     generation: u64,
     requests: HashMap<String, (Page, u64)>,
     refresh: HashMap<String, Value>,
     local_timer: bool,
+    firewall_timer: bool,
 }
 
 impl Screens {
@@ -129,6 +130,23 @@ impl Screens {
         }
     }
     pub(super) fn schedule_local(&mut self, cx: &mut Cx<'_, Update>) {
+        if self.page() == Some(Sites)
+            && let Some(at) = self.sites.retry_at()
+        {
+            cx.timer_at("sites.retry", at);
+        }
+        if self.options.firewall_running() && !self.firewall_timer {
+            self.firewall_timer = true;
+            cx.timer_at(
+                "options.firewall",
+                std::time::Instant::now() + std::time::Duration::from_millis(150),
+            );
+        }
+        if self.page() == Some(Sites)
+            && let Some(at) = self.sites.oauth_deadline()
+        {
+            cx.timer_at("sites.oauth", at);
+        }
         if self.page() == Some(Sites) && self.sites.local_pending() && !self.local_timer {
             self.local_timer = true;
             cx.timer_at(
@@ -138,6 +156,10 @@ impl Screens {
         }
     }
     pub(super) fn timer(&mut self, cx: &mut Cx<'_, Update>, name: &str) {
+        if name == "sites.oauth" && self.page() == Some(Sites) {
+            self.sites.oauth_tick(std::time::Instant::now());
+            cx.request_redraw_all();
+        }
         if name == "sites.localListing" {
             self.local_timer = false;
         }
@@ -195,6 +217,15 @@ impl Screens {
 }
 
 impl Desktop {
+    pub(super) fn firewall_tick(&mut self, cx: &mut Cx<'_, Update>) {
+        self.screens.firewall_timer = false;
+        if self.screens.page() == Some(Options) {
+            let req = self.screens.options.poll_firewall();
+            self.issue(Options, req);
+            self.screens.schedule_local(cx);
+            cx.request_redraw_all();
+        }
+    }
     pub(super) fn reconnect_options(&mut self) {
         if self.screens.page() != Some(Options) {
             return;
@@ -281,6 +312,7 @@ impl Desktop {
     fn issue(&mut self, page: Page, req: Request) {
         if page == Options && !self.screens.options.visible() {
             self.screens.local_options = None;
+            self.resume_intake();
         }
         let Some((mut kind, mut body)) = req else {
             return;
@@ -322,7 +354,22 @@ impl Desktop {
                 kind.as_str(),
                 "host.pickFolder" | "torrent.inspect" | "job.refreshUrl"
             );
-        let file = page == Intake && self.managed.remote() && file_input(&kind, &body);
+        let from_job = if page == Intake {
+            match self
+                .screens
+                .intake
+                .resolve_job_input(&self.jobs, &kind, &mut body)
+            {
+                Ok(resolved) => resolved,
+                Err(()) => {
+                    self.screens.deliver(page,"error",&json!({"ok":false,"error":"The completed download changed. Reopen it from the list."}));
+                    return;
+                }
+            }
+        } else {
+            false
+        };
+        let file = page == Intake && !from_job && self.managed.remote() && file_input(&kind, &body);
         let wire = if file { "desktop.file" } else { &kind };
         if file {
             body =
@@ -340,6 +387,8 @@ impl Desktop {
             self.screens
                 .requests
                 .insert(id, (page, self.screens.generation));
+        } else if page == Sites && kind == "sites.here" {
+            self.screens.sites.here_reply("error", &Value::Null);
         } else {
             self.screens.deliver(
                 page,
@@ -359,6 +408,16 @@ impl Desktop {
         }
         let body = &msg["payload"];
         let mut kind = msg["type"].as_str().unwrap_or("error");
+        if page == Sites && command == "sites.here" {
+            self.screens.sites.here_reply(kind, body);
+            let req = self.screens.next(page);
+            self.issue(page, req);
+            return true;
+        }
+        if kind == "remote.account.result" && body["accounts"].is_array() {
+            self.provider_accounts(body, false);
+            self.server_notice.reply(kind, body);
+        }
         if page == Intake && matches!(kind, "protocol.error" | "host.actionResult" | "error") {
             self.screens.deliver(page, command, &Value::Null);
             return true;
@@ -390,9 +449,29 @@ impl Desktop {
             self.screens.options.correlated(false, kind, body);
             if !self.screens.options.visible() {
                 self.screens.local_options = None;
+                self.resume_intake();
             }
         } else {
+            if page == Sites
+                && command == "sites.signIn"
+                && kind == "sites.signInResult"
+                && !self.managed.remote()
+                && self.client.is_some()
+            {
+                self.screens
+                    .sites
+                    .set_oauth_launcher(mdshared_ui::platform::open_url);
+            }
             self.screens.deliver(page, kind, body);
+        }
+        if page == Provider
+            && let Some(added) = self.screens.provider.take_added()
+        {
+            self.provider_added = Some(added);
+            self.active = "all".into();
+            self.notice.clear();
+            self.refresh();
+            self.send("remote.list", json!({}), true);
         }
         if (kind != "error" || page == Options) && self.screens.page() == Some(page) {
             let req = self.screens.next(page);
@@ -442,6 +521,10 @@ impl Desktop {
             };
         if push || fixture {
             self.screens.deliver(page, kind, body);
+            if page == Sites && push && self.client.is_some() {
+                let req = self.screens.next(Sites);
+                self.issue(Sites, req);
+            }
             if self.client.is_none()
                 && !matches!(kind, "job.event" | "settings.changed" | "remote.changed")
             {
@@ -466,7 +549,12 @@ impl Desktop {
         if let Some(page) = self.screens.page() {
             self.screens.deliver(page,"error",&json!({"ok":false,"error":"Connection lost. Verify the result before repeating the action."}));
             if page != Options {
+                let mut prefs = json!({});
+                self.screens.sites.save_local_navigation(&mut prefs);
+                let table = std::mem::take(&mut self.screens.provider.table);
                 self.screens = Default::default();
+                self.screens.provider.table = table;
+                self.screens.sites.restore_local_navigation(&prefs, "");
             }
         }
         self.screens.requests.clear();
@@ -485,11 +573,57 @@ impl Desktop {
             .open(id, input, &self.settings, &self.hello);
         self.issue(Intake, req);
     }
+    fn show_provider_entry(&mut self, id: &str) {
+        let targets = crate::provider::list_targets(id, &self.provider, &self.list.groups);
+        if let Some(job) = targets
+            .iter()
+            .find(|key| self.jobs.iter().any(|j| j["id"] == **key))
+        {
+            self.reveal_job(job);
+        } else {
+            self.search("");
+            self.filter("waitTB");
+            if let Some(index) = self.list.provider.iter().position(|j| j["id"] == id) {
+                self.list.scroll_y = index as f32 * 31.;
+                self.list.hover = Some(format!("provider:{id}"));
+            } else {
+                self.notice =
+                    "Waiting for the updated provider list. Try Show again after it refreshes."
+                        .into();
+            }
+        }
+    }
+    fn resume_intake(&mut self) {
+        if self.screens.intake.visible() && !self.managed.remote() {
+            self.screens
+                .intake
+                .resume_options(&self.settings, &self.hello);
+        }
+    }
     pub(super) fn screen_action(&mut self, id: &str) -> bool {
         if self.add.is_some() && !self.screens.intake.visible() {
             return false;
         }
         if let Some(page) = self.screens.page() {
+            if page == Sites && self.screens.sites.oauth_closing() && id != "sites.next" {
+                self.notice = "Finishing sign-in cancellation…".into();
+                return true;
+            }
+            if page == Intake && id == "intake.options" {
+                if self.online
+                    && !self.managed.remote()
+                    && self.hello["hostKind"] != "server"
+                    && self.screens.intake.can_open_options()
+                {
+                    self.screens.generation += 1;
+                    self.screens
+                        .options
+                        .open(&self.hello, &self.settings, false);
+                    self.screens.options.set_extension_status(&self.host_status);
+                    self.screens.options.show_torrents();
+                }
+                return true;
+            }
             let command = match page {
                 Tools if id.starts_with("jt.") => self.screens.tools.action(id),
                 Maintenance if id.starts_with("maintenance.") => {
@@ -515,7 +649,10 @@ impl Desktop {
                                 | "sites-add"
                         )
                     {
+                        let mut prefs = json!({});
+                        self.screens.sites.save_local_navigation(&mut prefs);
                         self.screens.sites = Default::default();
+                        self.screens.sites.restore_local_navigation(&prefs, "");
                         self.screens.provider.close();
                         self.screens.generation += 1;
                         return self.screen_action(id);
@@ -524,12 +661,20 @@ impl Desktop {
                 }
             };
             self.issue(page, command);
+            if page == Intake
+                && let Some(job) = self.screens.intake.take_show_job()
+            {
+                if self.add.is_some() {
+                    self.add_action("add.cancel");
+                }
+                self.reveal_job(&job);
+                return true;
+            }
             if page == Provider
                 && let Some(id) = self.screens.provider.take_show_job()
             {
                 self.screens.provider.close();
-                self.filter("all");
-                self.select(&id);
+                self.show_provider_entry(&id);
                 return true;
             }
             if self.screens.page().is_none() && matches!(page, Provider | Sites) {
@@ -541,7 +686,32 @@ impl Desktop {
         if !self.online {
             return false;
         }
+        if id.starts_with("added.") {
+            if let Some(added) = self.provider_added.take() {
+                match id {
+                    "added.show" => {
+                        self.show_provider_entry(&added.job_id);
+                        self.provider_added = Some(added);
+                    }
+                    "added.back" => {
+                        self.screen_action(&added.back());
+                    }
+                    _ => {}
+                }
+            }
+            return true;
+        }
         let id = id.strip_prefix("nav:").unwrap_or(id);
+        if id == "catalog.show" {
+            let ids = self.list.selected.iter().cloned().collect::<Vec<_>>();
+            if let Some(key) = crate::provider::catalog_job(&ids, &self.provider, &self.list.groups)
+            {
+                return self.screen_action(&format!("provider:{key}"));
+            }
+            self.notice = "This item is no longer in the provider list.".into();
+            self.overlay.close();
+            return true;
+        }
         let (page, command) = match id {
             "clean-orphans" | "export-list" | "import-list" if !self.managed.remote() => (
                 Maintenance,
@@ -630,6 +800,21 @@ impl Desktop {
                     .reply("groups.changed", &json!(self.list.groups));
                 (Provider, command)
             }
+            "torrent.openJob" => {
+                let Some(job) = self.jobs.iter().find(|j| {
+                    self.list.selected.len() == 1
+                        && self.list.focus.as_deref() == j["id"].as_str()
+                        && crate::intake::opens_as_torrent(j)
+                }) else {
+                    return true;
+                };
+                (
+                    Intake,
+                    self.screens
+                        .intake
+                        .open_as_torrent(job, &self.settings, &self.hello),
+                )
+            }
             "torrent-add" | "container-import" => {
                 self.intake(id, "");
                 return true;
@@ -637,6 +822,18 @@ impl Desktop {
             _ if matches!(id, "sites-home" | "remotes" | "sites-add")
                 || id.starts_with("remote:") =>
             {
+                let mut prefs = json!({});
+                self.screens.sites.save_local_navigation(&mut prefs);
+                let downloads = if self.managed.remote() {
+                    ""
+                } else {
+                    self.settings["defaultDownloadDirectory"]
+                        .as_str()
+                        .unwrap_or_default()
+                };
+                self.screens
+                    .sites
+                    .restore_local_navigation(&prefs, downloads);
                 (
                     Sites,
                     self.screens.sites.open(
@@ -668,6 +865,7 @@ impl Desktop {
     pub(super) fn screen_input(&mut self, cx: &mut Cx<'_, Update>, event: &Event) -> bool {
         if self.overlay.visible()
             || self.info.visible()
+            || self.notice_modal()
             || self.archive.visible()
             || self.updates.visible()
         {
@@ -678,6 +876,18 @@ impl Desktop {
         };
         if self.add.is_some() && page != Intake {
             return false;
+        }
+        if let Event::FilesDropped(drop) = event {
+            if page == Sites {
+                self.screens.sites.explorer_drop(
+                    &drop.paths,
+                    drop.at,
+                    self.online,
+                    self.managed.remote(),
+                );
+                cx.request_redraw_all();
+            }
+            return true;
         }
         let (handled, cancel) = match page {
             Tools => (self.screens.tools.event(cx, event), "jt.cancel"),

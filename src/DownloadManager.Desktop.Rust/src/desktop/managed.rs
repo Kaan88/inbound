@@ -154,9 +154,14 @@ impl Desktop {
         );
         // Dispose the previous queues and every host-specific draft, selection,
         // confirmation and pending response together, before starting the new reader.
+        self.browser.update(false, &Value::Null, &[]);
+        self.server_notice.disconnect();
         *self = Self {
+            browser: std::mem::take(&mut self.browser),
+            server_notice: std::mem::take(&mut self.server_notice),
             lifecycle: std::mem::take(&mut self.lifecycle),
             dark: self.dark,
+            contrast: self.contrast,
             compact: self.compact,
             managed,
             ..Self::default()
@@ -174,6 +179,7 @@ impl Desktop {
                 || self.archive.visible()
                 || self.archive.inline()
                 || self.info.visible()
+                || self.notice_modal()
                 || self.updates.visible()
                 || self.limit.is_some()
                 || self.inspector_write.is_some()

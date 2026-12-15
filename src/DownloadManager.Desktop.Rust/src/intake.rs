@@ -11,6 +11,7 @@ use mdshared_ui::{
 };
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashSet, VecDeque};
+use uuid::Uuid;
 
 #[cfg(test)]
 mod tests;
@@ -25,6 +26,7 @@ const SEND: &str = "remote.container.sendToJd";
 const CLASSIFY: &str = "remote.classify";
 const PROVIDER: &str = "remote.add";
 const FOLDER: &str = "host.pickFolder";
+const JOB_FILE: &str = "[Completed torrent download]";
 const PRIORITIES: [&str; 4] = ["Skip", "Normal", "High", "Low"];
 const MODES: [(&str, &str); 3] = [
     ("startNow", "Start now"),
@@ -48,6 +50,29 @@ fn label(v: &Value, fallback: &str) -> String {
 fn magnet(s: &str) -> bool {
     s.get(..8)
         .is_some_and(|v| v.eq_ignore_ascii_case("magnet:?"))
+}
+fn job_id(value: &Value) -> Option<Uuid> {
+    Uuid::parse_str(value.as_str()?)
+        .ok()
+        .filter(|id| !id.is_nil())
+}
+
+/// Only an explicit selection of a Host-confirmed completed download confers
+/// this provenance. Never infer it from an extension or an edited path.
+pub fn opens_as_torrent(job: &Value) -> bool {
+    let path = text(&job["finalFilePath"]);
+    job_id(&job["id"]).is_some()
+        && job["state"] == "completed"
+        && job["torrentFileReady"] == true
+        && job["torrent"].is_null()
+        && job["fileRemovedAfterExtraction"] != true
+        && job["isRemote"] != true
+        && (path.starts_with('/')
+            || path.starts_with(r"\\")
+            || (path.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
+                && path.as_bytes().get(1) == Some(&b':')
+                && matches!(path.as_bytes().get(2), Some(b'/' | b'\\'))))
+        && !path.chars().any(char::is_control)
 }
 // Keep ordinary public magnets editable. Never copy tracker URLs, web seeds,
 // passkeys or arbitrary query parameters into the reviewed editor or its undo stack.
@@ -178,6 +203,7 @@ impl Row {
 }
 #[derive(Default)]
 struct Group {
+    listed: Option<Uuid>,
     input: String,
     name: String,
     rows: Vec<Row>,
@@ -228,11 +254,15 @@ impl Group {
                 "Torrent file"
             },
         );
-        if b["ok"] != true || !matches!(text(&b["kind"]), "magnet" | "torrentFile") {
+        if b["ok"] != true
+            || !matches!(text(&b["kind"]), "magnet" | "torrentFile")
+            || (self.input == JOB_FILE && b["kind"] != "torrentFile")
+        {
             self.status = "Could not inspect this torrent".into();
             return;
         }
         if !b["existingJobId"].is_null() {
+            self.listed = job_id(&b["existingJobId"]);
             self.status = "Already in the download list".into();
             return;
         }
@@ -376,6 +406,7 @@ impl Default for Editors {
 /// enters the automatic read queue until the user releases that review.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Review {
+    Cleanup,
     Inspect,
     Preview,
     Route(usize),
@@ -384,12 +415,17 @@ enum Review {
 
 #[derive(Default)]
 pub struct Intake {
+    cleanup_sent: bool,
+    source_job: Option<(Uuid, String)>,
+    show_job: Option<String>,
     visible: bool,
     managed: Option<String>,
     uploads: bool,
     review: Option<Review>,
     container: bool,
     local: bool,
+    supported: bool,
+    writable: bool,
     remote: bool,
     provider: bool,
     ask: bool,
@@ -415,8 +451,22 @@ pub struct Intake {
     page: usize,
 }
 impl Intake {
+    fn listed_source(&self) -> Option<Uuid> {
+        let (source, _) = self.source_job.as_ref()?;
+        let [group] = self.groups.as_slice() else {
+            return None;
+        };
+        group.listed.filter(|listed| {
+            listed != source
+                && self.local
+                && !group.provider
+                && group.input == JOB_FILE
+                && self.editors.source.text() == JOB_FILE
+        })
+    }
     fn review_inputs(&self, review: Review) -> Vec<&str> {
         match review {
+            Review::Cleanup => vec![JOB_FILE],
             Review::Preview | Review::Send => vec![&self.path],
             Review::Route(i) => vec![&self.groups[i].input],
             Review::Inspect => self.groups.iter().map(|g| g.input.as_str()).collect(),
@@ -427,13 +477,16 @@ impl Intake {
         if server.is_empty() {
             return Some("The selected server has no display name. Select a named server first.");
         }
-        if !self.uploads && self.review_inputs(review).iter().any(|s| !magnet(s)) {
+        if self.source_job.is_none()
+            && !self.uploads
+            && self.review_inputs(review).iter().any(|s| !magnet(s))
+        {
             return Some("This server does not accept file uploads. No inputs were sent.");
         }
         None
     }
     fn begin(&mut self, review: Review) -> Option<Request> {
-        if self.managed.is_some() {
+        if self.managed.is_some() || review == Review::Cleanup {
             self.review = Some(review);
             self.scroll = 0;
             self.editors.caret = None;
@@ -446,6 +499,15 @@ impl Intake {
     // substitute upload references before forwarding *any* local file path.
     fn release(&mut self, review: Review) -> Option<Request> {
         match review {
+            Review::Cleanup => {
+                self.listed_source()?;
+                self.cleanup_sent = true;
+                self.request(
+                    ADD,
+                    0,
+                    json!({"input":JOB_FILE,"onlyIfListed":true,"startMode":"later"}),
+                )
+            }
             Review::Preview => self.request(PREVIEW, 0, json!({"path":self.path})),
             Review::Send => {
                 self.send = false;
@@ -651,6 +713,16 @@ impl Intake {
                 }
                 .into()
             }
+            ADD if self.cleanup_sent => {
+                self.notice = match body["ok"].as_bool() {
+                    Some(true) if body["existing"] == true => {
+                        "Removal requested. Check the list to verify."
+                    }
+                    Some(false) => "Copy not removed. Check the download list.",
+                    _ => "Removal unconfirmed. Check the download list.",
+                }
+                .into();
+            }
             ADD | PROVIDER => {
                 let g = &mut self.groups[i];
                 g.enabled = false;
@@ -665,6 +737,10 @@ impl Intake {
                     }
                 }
                 .into();
+                if command == PROVIDER && self.source_job.is_some() && body["ok"] == true {
+                    g.status
+                        .push_str(" · Original download and .torrent file kept.");
+                }
                 if self.writes.is_empty() {
                     self.finished = true;
                     self.notice = g.status.clone();
@@ -677,10 +753,130 @@ impl Intake {
     pub fn visible(&self) -> bool {
         self.visible
     }
+    pub fn take_show_job(&mut self) -> Option<String> {
+        self.show_job.take()
+    }
+    pub fn open_as_torrent(
+        &mut self,
+        job: &Value,
+        settings: &Value,
+        hello: &Value,
+    ) -> Option<Request> {
+        if self.visible || self.pending.is_some() || !opens_as_torrent(job) {
+            return None;
+        }
+        let id = job_id(&job["id"])?;
+        self.open("torrent-add", "", settings, hello);
+        self.source_job = Some((id, text(&job["finalFilePath"]).into()));
+        self.editors.focus_source = false;
+        self.read(JOB_FILE)
+    }
+    /// Revalidate against the same connection's live jobs immediately before sending.
+    /// True means send directly, never through the desktop.file upload bridge.
+    /// On Err, deliver a correlated error and do not send anything.
+    pub fn resolve_job_input(
+        &self,
+        jobs: &[Value],
+        kind: &str,
+        body: &mut Value,
+    ) -> Result<bool, ()> {
+        let key = if kind == CLASSIFY { "text" } else { "input" };
+        let Some((id, path)) = &self.source_job else {
+            if body[key] == JOB_FILE {
+                return Err(());
+            }
+            return Ok(false);
+        };
+        if kind == FOLDER {
+            return Ok(false);
+        }
+        if !matches!(self.pending, Some((command, 0)) if command == kind)
+            || !jobs.iter().any(|j| {
+                job_id(&j["id"]) == Some(*id)
+                    && opens_as_torrent(j)
+                    && text(&j["finalFilePath"]) == path
+            })
+        {
+            return Err(());
+        }
+        if body[key] != JOB_FILE {
+            return Err(());
+        }
+        if self.cleanup_sent {
+            let listed = self.listed_source().ok_or(())?;
+            if kind != ADD
+                || body["onlyIfListed"] != true
+                || body["startMode"] != "later"
+                || !jobs
+                    .iter()
+                    .any(|j| job_id(&j["id"]) == Some(listed) && j["torrent"].is_object())
+            {
+                return Err(());
+            }
+        }
+        match kind {
+            INSPECT | ADD => {
+                body["fromJobId"] = json!(id.to_string());
+                body[key] = json!("");
+            }
+            CLASSIFY | PROVIDER => body[key] = json!(path),
+            _ => return Err(()),
+        }
+        Ok(true)
+    }
     pub fn caret(&self) -> Option<Rect> {
         self.editors
             .caret
             .filter(|_| self.visible && self.pending.is_none())
+    }
+    fn torrent_settings(&mut self, settings: &Value, hello: &Value) {
+        self.supported = items(&hello["capabilities"])
+            .iter()
+            .any(|v| v == "torrents");
+        self.local = self.supported && settings["torrentsEnabled"] != false;
+        self.writable = false;
+        if self.supported && !self.local && self.managed.is_none() {
+            let mut model = crate::settings_model::SettingsModel::default();
+            model.load(hello, settings, false);
+            self.writable = model.allowed("torrentsEnabled");
+        }
+    }
+    fn disabled_reason(&self) -> Option<&'static str> {
+        if self.container || self.local || self.provider {
+            return None;
+        }
+        Some(
+            match (self.managed.is_some(), self.supported, self.writable) {
+                (true, false, _) => "This server does not support torrents.",
+                (true, true, _) => "Torrents are off on this server. Enable them on the server.",
+                (false, false, _) => "This Host does not support torrents.",
+                (false, true, false) => "Torrents are off on this PC. Settings are read-only.",
+                (false, true, true) => {
+                    "Torrents are off on this PC. Enable them in Options → Torrents."
+                }
+            },
+        )
+    }
+    /// The shell handles `intake.options` by layering local Options above this draft.
+    pub fn can_open_options(&self) -> bool {
+        self.visible && self.writable && self.disabled_reason().is_some() && !self.busy()
+    }
+    /// Refresh from the committed This PC snapshot. Never send on return from Options.
+    pub fn resume_options(&mut self, settings: &Value, hello: &Value) {
+        if !self.can_open_options() || hello["managed"] == true {
+            return;
+        }
+        self.torrent_settings(settings, hello);
+        if self.local {
+            self.ask = settings["torrentChooseFiles"] != false;
+            // Keep the groups for resolving private placeholders, even after edits.
+            self.editors.reviewed.clear();
+            for group in &mut self.groups {
+                group.provider = false;
+                group.status = "Waiting for inspection".into();
+            }
+            self.notice = "Torrents enabled. Inspect to continue.".into();
+        }
     }
     pub fn open(
         &mut self,
@@ -702,7 +898,6 @@ impl Intake {
             managed: (hello["managed"] == true).then(|| text(&hello["serverName"]).to_owned()),
             uploads: has("uploads"),
             container: id == "container-import",
-            local: has("torrents") && settings["torrentsEnabled"] != false,
             remote: has("remote"),
             ask: settings["torrentChooseFiles"] != false,
             provider: has("remote") && settings["torrentRoute"] == "provider",
@@ -727,13 +922,10 @@ impl Intake {
             .position(|q| q.0 == default)
             .unwrap_or_default();
         self.editors.focus_source = !self.container;
-        if !self.remote && (self.container || !self.local) {
-            self.notice = if self.container {
-                "Host does not support container imports."
-            } else {
-                "Enable torrents in Options first."
-            }
-            .into();
+        if !self.container {
+            self.torrent_settings(settings, hello);
+        } else if !self.remote {
+            self.notice = "Host does not support container imports.".into();
             return None;
         }
         if self.container && input.trim().is_empty() {
@@ -746,6 +938,9 @@ impl Intake {
         self.read(input)
     }
     fn read(&mut self, input: &str) -> Option<Request> {
+        if self.source_job.is_some() && input != JOB_FILE {
+            return None;
+        }
         let mut seen = HashSet::new();
         let lines: Vec<_> = input
             .lines()
@@ -770,13 +965,11 @@ impl Intake {
             self.scroll = 0;
             return self.begin(Review::Preview);
         }
-        if !self.local && !self.remote {
-            return None;
-        }
-        if lines.len() > 100
-            || lines
-                .iter()
-                .any(|s| s.len() > 65536 || !(magnet(s) || file(s, false)))
+        if self.source_job.is_none()
+            && (lines.len() > 100
+                || lines
+                    .iter()
+                    .any(|s| s.len() > 65536 || !(magnet(s) || file(s, false))))
         {
             self.notice = "Use up to 100 magnets or local .torrent paths, one per line.".into();
             return None;
@@ -787,9 +980,13 @@ impl Intake {
             self.groups.push(Group {
                 input: s.into(),
                 ask: self.ask,
-                provider: self.provider || !self.local,
+                provider: self.provider || (!self.local && self.remote),
                 name: if magnet(s) { "Magnet" } else { "Torrent file" }.into(),
-                status: "Waiting for inspection".into(),
+                status: if self.disabled_reason().is_some() {
+                    "Not inspected".into()
+                } else {
+                    "Waiting for inspection".into()
+                },
                 ..Default::default()
             });
         }
@@ -808,7 +1005,7 @@ impl Intake {
             .join("\n");
         self.editors.source.set_text(&self.editors.reviewed);
         if !self.local && !self.provider {
-            self.notice="Local torrents are off. Check these inputs with TorBox to use your provider instead.".into();
+            self.notice.clear();
             return None;
         }
         self.begin(Review::Inspect)
@@ -872,7 +1069,16 @@ impl Intake {
             return None;
         }
         if let Some(review) = self.review {
-            if id != "intake.confirm" || self.review_problem(review).is_some() {
+            if review == Review::Cleanup && id == "intake.keep" {
+                self.review = None;
+                return None;
+            }
+            let confirm = if review == Review::Cleanup {
+                "intake.remove-copy"
+            } else {
+                "intake.confirm"
+            };
+            if id != confirm || self.review_problem(review).is_some() {
                 return None;
             }
             if !self.container && self.editors.source.text() != self.editors.reviewed {
@@ -888,6 +1094,25 @@ impl Intake {
         if !self.reads.is_empty() || !self.writes.is_empty() {
             return None;
         }
+        if let Some(raw) = id.strip_prefix("intake.show.") {
+            let listed = Uuid::parse_str(raw).ok()?;
+            if !self.container
+                && self.editors.source.text() == self.editors.reviewed
+                && self.groups.iter().any(|g| g.listed == Some(listed))
+            {
+                *self = Self {
+                    show_job: Some(listed.to_string()),
+                    ..Default::default()
+                };
+            }
+            return None;
+        }
+        if self.cleanup_sent {
+            return None;
+        }
+        if id == "intake.cleanup" && self.listed_source().is_some() {
+            return self.begin(Review::Cleanup);
+        }
         if !self.container
             && self.editors.source.text() != self.editors.reviewed
             && (matches!(id, "intake.add" | "intake.provider") || id.starts_with("intake.route."))
@@ -896,7 +1121,9 @@ impl Intake {
             return None;
         }
         match id {
-            "intake.pick" if self.managed.is_none() || self.uploads => {
+            "intake.pick"
+                if self.source_job.is_none() && (self.managed.is_none() || self.uploads) =>
+            {
                 let picked = pick(self.container);
                 if picked.is_empty() && self.container && self.path.is_empty() {
                     *self = Self::default();

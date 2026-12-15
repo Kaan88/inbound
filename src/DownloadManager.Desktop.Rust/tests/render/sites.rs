@@ -94,6 +94,7 @@ fn listed_remote(remote: &str, destination_bytes: i64) -> Desktop {
         ]
     }));
     ui.broadcast("sites.transfer.listResult", transfers());
+    ui.command("sites.two");
     ui.command("sites.local");
     ui.broadcast(
         "folders.browseResult",
@@ -120,6 +121,33 @@ fn listed_remote(remote: &str, destination_bytes: i64) -> Desktop {
     );
     ui.command("sites.pick:1");
     ui
+}
+
+#[test]
+fn preview_ignores_a_late_reply_and_can_reopen_the_same_file() {
+    let mut ui = browser();
+    let mut canvas = Canvas::new(1.);
+    canvas.draw(&mut ui);
+    let pane = canvas.bitmap.pixels.clone();
+    ui.command("sites.preview");
+    canvas.draw(&mut ui);
+    assert!(canvas.bitmap.pixels != pane);
+    ui.command("sites.cancel");
+    ui.broadcast(
+        "sites.previewResult",
+        json!({"ok":true,"name":BACKUP,"kind":"none","message":"old preview"}),
+    );
+    canvas.draw(&mut ui);
+    assert!(canvas.bitmap.pixels == pane);
+    ui.command("sites.preview");
+    canvas.draw(&mut ui);
+    let loading = canvas.bitmap.pixels.clone();
+    ui.broadcast("sites.previewResult",json!({"ok":true,"name":BACKUP,"kind":"text","size":-1,"truncated":false,"mimeType":"text/plain","data":"aGVsbG8="}));
+    canvas.draw(&mut ui);
+    assert!(canvas.bitmap.pixels != loading && canvas.bitmap.pixels != pane);
+    ui.command("sites.cancel");
+    canvas.draw(&mut ui);
+    assert!(canvas.bitmap.pixels == pane);
 }
 
 #[test]
@@ -415,9 +443,9 @@ fn browse_failures_open_endpoint_specific_reviews() {
         (
             "drive",
             "signInNeeded",
-            "sites.signInResult",
-            json!({"ok":true,"url":"https://signin.example.invalid/authorize"}),
-            "sites-oauth",
+            "",
+            Value::Null,
+            "sites-oauth-token",
         ),
     ] {
         let mut ui = if remote == "drive" {
@@ -431,12 +459,16 @@ fn browse_failures_open_endpoint_specific_reviews() {
             ui.command("sites.refresh");
             ui
         };
-        ui.broadcast("sites.browseResult", json!({"ok":false,"problem":problem}));
-        if remote == "drive" {
-            ui.command("sites.submit");
+        // Capture the baseline immediately before the reply that opens the dialog.
+        // On a paired Host, signInNeeded itself opens the token instructions.
+        if reply.is_empty() {
+            canvas.draw(&mut ui);
         }
-        canvas.draw(&mut ui);
-        ui.broadcast(reply, body);
+        ui.broadcast("sites.browseResult", json!({"ok":false,"problem":problem}));
+        if !reply.is_empty() {
+            canvas.draw(&mut ui);
+            ui.broadcast(reply, body);
+        }
         canvas.capture_dialog(&mut ui, scene);
         let review = canvas.dialog_content();
         if remote == "oracle" {
@@ -457,4 +489,65 @@ fn browse_failures_open_endpoint_specific_reviews() {
         canvas.draw(&mut ui);
         assert!(canvas.dialog_content() != review, "{scene} did not dismiss");
     }
+}
+
+#[test]
+fn local_oauth_waits_for_the_browser_and_cancels_on_dismiss() {
+    use inbound_desktop::sites::Sites;
+    const ADDRESS: &str = "http://127.0.0.1:53682/auth?state=LocalFixture_1234567890";
+    const SESSION: &str = "0123456789abcdef0123456789abcdef";
+    let mut sites = Sites::default();
+    let hello = json!({"hostKind":"windows","capabilities":["sites"]});
+    let list = remotes();
+    let request = sites.open("remote:drive", &hello, list["sites"].as_array().unwrap());
+    assert_eq!(request.unwrap().0, "sites.list");
+    sites.reply("sites.listResult", &list);
+    assert_eq!(sites.next_command().unwrap().0, "sites.browse");
+    sites.reply(
+        "sites.browseResult",
+        &json!({"ok":false,"problem":"signInNeeded"}),
+    );
+    assert_eq!(
+        sites.action("sites.oauthBrowser"),
+        Some(("sites.signIn".into(), json!({"id":"drive"})))
+    );
+    let mut canvas = Canvas::new(1.);
+    let draw = |sites: &mut Sites, canvas: &mut Canvas| {
+        let mut actions = Vec::new();
+        sites.draw(
+            &mut Painter::new(&mut canvas.bitmap, &mut canvas.gfx, canvas.scale),
+            BOUNDS,
+            true,
+            &mut |_, id| actions.push(id.to_owned()),
+        );
+        actions
+    };
+    draw(&mut sites, &mut canvas);
+    let starting = canvas.dialog_content();
+    sites.set_oauth_launcher(|address| {
+        assert_eq!(address, ADDRESS);
+        true
+    });
+    sites.reply(
+        "sites.signInResult",
+        &json!({"ok":true,"url":ADDRESS,"sessionId":SESSION}),
+    );
+    let actions = draw(&mut sites, &mut canvas);
+    assert!(
+        canvas.dialog_content() != starting,
+        "browser wait did not appear"
+    );
+    assert!(actions.iter().any(|id| id == "sites.oauthPaste"));
+    assert!(actions.iter().any(|id| id == "sites.cancel"));
+    assert!(!actions.iter().any(|id| id == "sites.oauthBrowser"));
+    canvas.save("sites-oauth");
+    assert_eq!(
+        sites.action("sites.cancel"),
+        Some((
+            "sites.signInCancel".into(),
+            json!({"id":"drive","sessionId":SESSION})
+        ))
+    );
+    assert!(!sites.modal());
+    assert!(sites.oauth_deadline().is_none());
 }

@@ -211,7 +211,7 @@ impl Sites {
         let filter = self.filters.filter;
         let mut local = vec![Status::Unknown; self.local.items.len()];
         let mut remote = vec![Status::Unknown; self.remote.items.len()];
-        if self.local.ready && !self.local.path.is_empty() && self.remote.ready {
+        if self.two && self.local.ready && !self.local.path.is_empty() && self.remote.ready {
             // A missing name on an incomplete page is not proof of absence.
             if self.remote.total <= remote.len() {
                 local.fill(Status::Only);
@@ -265,6 +265,7 @@ mod tests {
     fn newer_uses_instants_and_slack_and_drops_hidden_selections() {
         let mut s = Sites::default();
         s.site = json!({"id":"fixture"});
+        s.two = true;
         s.local.ready = true;
         s.local.path = "/fixture".into();
         s.remote.ready = true;
@@ -298,6 +299,7 @@ mod tests {
     #[test]
     fn partial_listings_do_not_prove_a_file_is_missing() {
         let mut s = Sites::default();
+        s.two = true;
         s.local.path = "/fixture".into();
         s.local.ready = true;
         s.remote.ready = true;
@@ -313,5 +315,7 @@ mod tests {
         let cmp = s.comparison();
         assert_eq!(cmp.local, [(0, "Local only")]);
         assert_eq!(cmp.remote, [(0, "Not on PC")]);
+        s.two = false;
+        assert_eq!(s.comparison().remote, [(0, "Newer")]);
     }
 }

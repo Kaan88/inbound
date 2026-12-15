@@ -21,6 +21,8 @@ impl Options {
     /// In particular a successful GET on a lost connection is not permission
     /// to replay a write on the new one.
     pub fn status_reconnected(&mut self) {
+        self.firewall.reset_consent();
+        self.firewall.web_verified = false;
         if !self.visible {
             return;
         }
@@ -175,6 +177,9 @@ impl Options {
 
     pub(super) fn accept_status(&mut self, request: &str, body: &Value) {
         let web = request.starts_with("webui.");
+        if web {
+            self.firewall.web_verified = false;
+        }
         let section = if web { "web" } else { "sites" };
         let incoming = if web {
             body
@@ -197,6 +202,9 @@ impl Options {
         }
         let previous = &self.extra["statusBaseline"][section];
         let changed = previous.is_object() && previous != incoming;
+        if web && changed {
+            self.firewall.reset_consent();
+        }
         let mut draft = incoming.clone();
         let mut conflicts = self.extra["statusConflicts"][section].clone();
         let fields: &[&str] = if web {
@@ -233,6 +241,7 @@ impl Options {
             }
         }
         if web {
+            self.firewall.web_verified = true;
             self.extra["runningPort"] = incoming["port"].clone();
             if request == "webui.setPassword" {
                 self.editors.remove("$secret.password");

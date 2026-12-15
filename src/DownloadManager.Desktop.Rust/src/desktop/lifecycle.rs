@@ -5,6 +5,25 @@ use crate::activation::{
 };
 use std::collections::VecDeque;
 
+fn save_bytes(path: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    std::fs::create_dir_all(path.parent().ok_or(std::io::ErrorKind::InvalidInput)?)?;
+    if path.metadata().is_ok_and(|m| m.len() == data.len() as u64)
+        && std::fs::read(path).is_ok_and(|old| old == data)
+    {
+        return Ok(());
+    }
+    let temp = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
+    let mut file = std::fs::File::create_new(&temp)?;
+    let result = file.write_all(data).and_then(|()| file.sync_all());
+    drop(file);
+    let result = result.and_then(|()| std::fs::rename(&temp, path));
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    result
+}
+
 #[derive(Default)]
 pub(super) struct Lifecycle {
     #[cfg(windows)]
@@ -13,6 +32,7 @@ pub(super) struct Lifecycle {
     root: Option<std::path::PathBuf>,
     close_completely: Option<bool>,
     pub(super) exiting: bool,
+    pub(super) exit_pending: bool,
     pub(super) header: String,
 }
 
@@ -48,6 +68,14 @@ impl Desktop {
         Ok(Some(desktop))
     }
     pub(super) fn listen(&mut self, cx: &mut Cx<'_, Update>) {
+        if let Some(root) = &self.lifecycle.root {
+            let path = root.join("rust-window-placement");
+            if path.metadata().is_ok_and(|m| m.len() <= 16384)
+                && let Ok(value) = std::fs::read_to_string(path)
+            {
+                cx.restore_place(&value);
+            }
+        }
         #[cfg(windows)]
         if let Some(events) = self.lifecycle.events.as_mut() {
             let proxy = cx.proxy();
@@ -71,8 +99,21 @@ impl Desktop {
             self.lifecycle.queue.extend(payload::drain(root));
         }
     }
-    pub(super) fn close_window(&mut self, cx: &mut Cx<'_, Update>) {
+    pub(super) fn save_window(&mut self, cx: &Cx<'_, Update>) {
+        if let Some(root) = &self.lifecycle.root
+            && let Some(place) = mdshared_ui::window_state::capture(cx.window())
+            && save_bytes(
+                &root.join("rust-window-placement"),
+                place.to_setting().as_bytes(),
+            )
+            .is_err()
+        {
+            self.notice = "Could not save the window position.".into();
+        }
         self.save_view();
+    }
+    pub(super) fn close_window(&mut self, cx: &mut Cx<'_, Update>) {
+        self.save_window(cx);
         if self.lifecycle.close_completely == Some(false) {
             cx.hide_window()
         } else {
@@ -102,6 +143,12 @@ impl Desktop {
         else {
             return;
         };
+        self.browser.restore(saved["extensionHintDone"] == true);
+        self.screens.sites.restore_local_navigation(&saved, "");
+        self.screens
+            .provider
+            .table
+            .restore_layout(&saved["providerTable"]);
         if self.list.restore_layout(&saved["table"]) {
             self.graph = saved["graph"] == true;
             self.compact = saved["compact"] == true;
@@ -117,28 +164,22 @@ impl Desktop {
         }
     }
     pub(super) fn save_view(&mut self) {
-        use std::io::Write;
         let Some(path) = self.view_path() else { return };
-        let temp = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
         let write = || -> std::io::Result<()> {
-            std::fs::create_dir_all(path.parent().unwrap())?;
-            let data = serde_json::to_vec(&json!({"table":self.list.layout(),"graph":self.graph,
-                "compact":self.compact,"folded":self.folded,"hideInspector":self.hide_inspector}))?;
-            if std::fs::read(&path).is_ok_and(|old| old == data) {
-                return Ok(());
-            }
-            let mut file = std::fs::File::create_new(&temp)?;
-            file.write_all(&data)?;
-            file.sync_all()?;
-            drop(file);
-            std::fs::rename(&temp, &path)
+            let mut prefs = json!({"extensionHintDone":self.browser.done(),"table":self.list.layout(),"providerTable":self.screens.provider.table.layout(),"graph":self.graph,
+                "compact":self.compact,"folded":self.folded,"hideInspector":self.hide_inspector});
+            self.screens.sites.save_local_navigation(&mut prefs);
+            let data = serde_json::to_vec(&prefs)?;
+            save_bytes(&path, &data)
         };
         if write().is_err() {
-            let _ = std::fs::remove_file(temp);
             self.notice = "Could not save the list layout.".into();
         }
     }
     pub(super) fn pending_write(&self) -> bool {
+        if self.lifecycle.exit_pending {
+            return true;
+        }
         // Unknown commands must settle too. Only discard read-only refreshes.
         self.pending.values().any(|(kind, _)| {
             !matches!(
@@ -179,6 +220,7 @@ impl Desktop {
                 || self.archive.visible()
                 || self.archive.inline()
                 || self.info.visible()
+                || self.notice_modal()
                 || self.updates.visible()
                 || self.inspector_write.is_some()
                 || self.limit.is_some()

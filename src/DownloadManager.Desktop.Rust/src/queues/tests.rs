@@ -71,7 +71,123 @@ fn reorder_preserves_priority_and_follows_acknowledged_moves() {
     );
     assert!(q.moves.is_empty());
     assert!(q.dirty());
+    assert_eq!(q.notice, "1 saved before failure. membership changed");
     assert!(q.take_command().is_none());
+}
+
+#[test]
+fn completion_uses_only_the_host_download_and_requires_local_permission() {
+    let mut q = open("scheduler");
+    let settings = q.saved.clone();
+    let mut hello = json!({"hostKind":"windows","capabilities":q.caps});
+    q.open("scheduler", &hello, &settings, &[]);
+    q.action("queue.newSchedule");
+    q.action("queue.check:openFileWhenDone");
+    q.action("queue.check:forceShutdown");
+    q.action("queue.mode");
+    let (_, request) = q.action("queue.save").unwrap();
+    let s = &request["settings"]["schedules"][0];
+    assert_eq!(s["openFileWhenDone"], true);
+    assert_eq!(s["shutdownMode"], "shutdown");
+    assert!(s["forceShutdown"].is_null());
+    q.reply(
+        "settings.result",
+        &json!({"ok":true,"settings":request["settings"]}),
+    );
+    q.action("queue.check:exitWhenDone");
+    q.action("queue.allow");
+    assert!(q.action("queue.save").is_none());
+    assert!(q.notice.contains("Allow computer actions"));
+
+    hello["capabilities"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("programSettings"));
+    q.open("scheduler", &hello, &settings, &[]);
+    q.action("queue.newSchedule");
+    q.action("queue.check:shutdownWhenDone");
+    q.action("queue.mode");
+    q.action("queue.check:forceShutdown");
+    assert!(q.action("queue.save").is_none());
+    q.action("queue.allow");
+    let (_, body) = q.action("queue.save").unwrap();
+    assert_eq!(body["settings"]["allowSystemCompletionActions"], true);
+    let s = &body["settings"]["schedules"][0];
+    assert_eq!(s["shutdownMode"], "restart");
+    assert_eq!(s["forceShutdown"], true);
+}
+
+#[test]
+fn managed_windows_cannot_enable_or_retarget_local_actions() {
+    let mut q = open("scheduler");
+    let mut settings = q.saved.clone();
+    settings["schedules"] = json!([{"id":FIRST,"queueId":7,"name":"Daily","enabled":true,
+        "openFileWhenDone":true,"startTime":"09:00","days":"Mon","kind":"daily"}]);
+    let hello = json!({"managed":true,"hostKind":"windows","capabilities":[
+        "settings","queueIdentity","settingsCompareAndSwap","completionActions","programSettings","sites"]});
+    q.open("scheduler", &hello, &settings, &[]);
+    for action in [
+        "target",
+        "day:Tue",
+        "check:enabled",
+        "check:openFileWhenDone",
+        "allow",
+    ] {
+        q.action(&format!("queue.{action}"));
+    }
+    assert!(!q.dirty());
+    q.action("queue.newSchedule");
+    q.action("queue.check:openFileWhenDone");
+    q.action("queue.check:shutdownWhenDone");
+    q.action("queue.allow");
+    q.action("queue.check:siteTransfers");
+    q.action("queue.target");
+    q.action("queue.retry");
+    q.draft["queues"][1]["retryLimit"] = json!("0");
+    let (_, request) = q.action("queue.save").unwrap();
+    let result = &request["settings"];
+    assert_eq!(result["schedules"][0], settings["schedules"][0]);
+    let new = &result["schedules"][1];
+    assert_eq!(new["siteTransfers"], true);
+    assert_eq!(new["queueId"], 9);
+    assert!(new["openFileWhenDone"].is_null() && new["shutdownWhenDone"].is_null());
+    assert!(result["allowSystemCompletionActions"].is_null());
+    assert_eq!(result["queues"][1]["retryLimit"], 0);
+    q.reply("settings.result", &json!({"ok":true,"settings":result}));
+    q.action("queue.retry");
+    let (_, request) = q.action("queue.save").unwrap();
+    assert!(request["settings"]["queues"][1]["retryLimit"].is_null());
+}
+
+#[test]
+fn apply_keeps_selected_schedule_and_merges_live_members_in_host_order() {
+    let mut q = open("scheduler");
+    q.action("queue.newSchedule");
+    q.action("queue.newSchedule");
+    let selected = q.schedules()[1]["id"].clone();
+    q.action("queue.tab:files");
+    q.action("queue.down");
+    q.action("queue.select:1");
+    q.reply(
+        "jobs.snapshot",
+        &json!({"jobs":[
+            {"id":FIRST,"queueId":7,"isQueued":true,"priority":0},
+            {"id":SECOND,"queueId":7,"isQueued":true,"priority":0},
+            {"id":A,"queueId":7,"isQueued":true,"priority":0,"createdAt":"2026-12-02"},
+            {"id":B,"queueId":7,"isQueued":true,"priority":0,"createdAt":"2026-12-01"}
+        ]}),
+    );
+    q.action("queue.select:0");
+    q.action("queue.tab:schedule");
+    q.action("queue.cycle");
+    let (_, request) = q.action("queue.save").unwrap();
+    q.reply(
+        "settings.result",
+        &json!({"ok":true,"settings":request["settings"]}),
+    );
+    assert_eq!(q.schedules()[q.schedule.unwrap()]["id"], selected);
+    let (_, order) = q.take_command().unwrap();
+    assert_eq!(order["jobOrder"], json!([FIRST, SECOND, B, A]));
 }
 
 #[test]

@@ -13,6 +13,32 @@ fn column(row: Rect, i: usize) -> Rect {
 }
 
 impl Ui<'_, '_> {
+    // Right-align commands and leave the remaining rectangle for text or tabs.
+    pub(super) fn activity_buttons(
+        &mut self,
+        mut b: Rect,
+        row: &str,
+        arg: &str,
+        actions: &[(&str, &str)],
+    ) -> Rect {
+        let widths: Vec<_> = actions
+            .iter()
+            .map(|(_, label)| self.p.measure(Face::Ui, 12., label).ceil() + 19.)
+            .collect();
+        let scale = (b.w / widths.iter().sum::<f32>().max(1.)).clamp(0., 1.);
+        for ((op, label), w) in actions.iter().zip(widths).rev() {
+            let id = if row == "bulk" {
+                format!("bulk:{op}")
+            } else {
+                format!("{row}:{op}:{arg}")
+            };
+            let width = w * scale;
+            b.w -= width;
+            self.btn(r(b.right() + 4., b.y, width - 4., b.h), &id, label, false);
+        }
+        b
+    }
+
     pub(super) fn chips(&mut self, b: Rect, buttons: [(&str, &str, bool); 3]) {
         let pal = self.pal;
         let widths = buttons.map(|(_, label, on)| {
@@ -217,7 +243,15 @@ impl Ui<'_, '_> {
                 pal.text,
             );
         }
-        let description = column(b, 5);
+        let mut description = column(b, 5);
+        description.w = self
+            .activity_buttons(
+                r(description.x, b.y + 4., description.w, 23.),
+                "batch",
+                id,
+                &s.activity_actions(t, None),
+            )
+            .w;
         let note = ["firstFailedError", "message", "retryReason"]
             .into_iter()
             .map(|k| text(t, k))
@@ -226,6 +260,9 @@ impl Ui<'_, '_> {
             Some(reason) => reason.to_owned(),
             None => s.batch_route(t, true),
         };
+        if description.w < 10. {
+            return;
+        }
         self.p.text(
             Face::Ui,
             12.,

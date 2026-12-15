@@ -1,4 +1,5 @@
 mod completion;
+mod focus;
 mod graph;
 mod lifecycle;
 mod limit;
@@ -22,8 +23,19 @@ use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 
 #[derive(Default)]
+struct FileRead {
+    inline: bool,
+    inspector: bool,
+    reopened: bool,
+    edited: bool,
+}
+
+#[derive(Default)]
 pub struct Desktop {
     pub dark: bool,
+    contrast: Option<mdshared_ui::tokens::SystemColors>,
+    key_focus: String,
+    announcements: crate::access::Announcements,
     client: Option<Client>,
     managed: managed::Managed,
     lifecycle: lifecycle::Lifecycle,
@@ -58,22 +70,32 @@ pub struct Desktop {
     pointer: (f32, f32),
     pane: Rect,
     pending: HashMap<String, (String, Option<String>)>,
+    file_reads: HashMap<String, FileRead>,
     notice: String,
     overlay: crate::overlay::Overlay,
     archive: crate::archive::Archive,
     info: crate::info::Info,
+    browser: crate::info::browser::Browser,
+    server_notice: crate::updates::server::ServerNotice,
     screens: screens::Screens,
     finishes: completion::Burst,
     updates: crate::updates::Updates,
     statistics: bool,
     stats_timer: bool,
+    repair_timer: bool,
     cancel_package: Option<Value>,
+    cancel_job: Option<Value>,
+    return_group: Option<(String, String, usize)>,
+    archive_pending: Option<String>,
     removal: Vec<Value>,
     add: Option<crate::add::Add>,
+    add_pending: std::collections::HashSet<String>,
     sites: Vec<Value>,
     network: Value,
     items: Vec<Value>,
     provider: Vec<Value>,
+    provider_configured: Option<bool>,
+    provider_added: Option<crate::provider::Added>,
     bulk: std::collections::VecDeque<(&'static str, Value)>,
     bulk_pending: HashSet<String>,
     refused: usize,
@@ -94,6 +116,71 @@ fn can_drag(hello: &Value, job: &Value) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn inline_reads_share_inspector_request_and_do_not_follow_focus() {
+        for inspector_first in [true, false] {
+            let mut ui = Desktop::default();
+            ui.apply(Update::Ready {
+                hello: json!({"capabilities":["torrents"]}),
+                snapshot: json!({"jobs":[
+                    {"id":"t","torrent":{"hasMetadata":true,"fileCount":2}},
+                    {"id":"other","torrent":{"hasMetadata":true,"fileCount":2}}
+                ]}),
+            });
+            ui.select("t");
+            ui.command("torrent-expand:t");
+            assert_eq!(ui.list.torrent_reads(&ui.jobs), ["t"]);
+            ui.pending
+                .insert("read".into(), ("torrent.files".into(), Some("t".into())));
+            ui.request_files("t", !inspector_first);
+            ui.request_files("t", inspector_first);
+            assert_eq!(ui.pending.len(), 1);
+            assert!(ui.file_reads["read"].inline && ui.file_reads["read"].inspector);
+            if inspector_first {
+                ui.select("other");
+            }
+            ui.apply(Update::Reply(json!({
+                "type":"torrent.filesResult","replyTo":"read",
+                "payload":{"ok":true,"files":[{"index":4,"path":"four"}]}
+            })));
+            assert!(ui.file_reads.is_empty());
+            assert_eq!(ui.inspector.files["ok"] == true, !inspector_first);
+            ui.command("torrent-file:t:4");
+            assert_eq!(ui.list.focused_torrent_file(), Some("t"));
+            assert!(ui.list_focus);
+            ui.open_torrent_files();
+            assert_eq!(ui.inspector.tab, 1);
+            ui.apply(Update::Offline);
+            assert_eq!(ui.list.torrent_reads(&ui.jobs), ["t"]);
+        }
+    }
+    #[test]
+    fn file_choice_before_read_reply_discards_pre_edit_snapshot() {
+        let mut ui = Desktop::default();
+        ui.apply(Update::Ready {
+            hello: json!({"capabilities":["torrents"]}),
+            snapshot: json!({"jobs":[{"id":"t","torrent":{"hasMetadata":true,"fileCount":2}}]}),
+        });
+        ui.select("t");
+        ui.command("torrent-expand:t");
+        assert_eq!(ui.list.torrent_reads(&ui.jobs), ["t"]);
+        ui.pending
+            .insert("read".into(), ("torrent.files".into(), Some("t".into())));
+        ui.request_files("t", true);
+        ui.request_files("t", false);
+        ui.pending
+            .insert("edit".into(), ("torrent.setFiles".into(), Some("t".into())));
+        ui.apply(Update::Reply(json!({
+            "type":"torrent.actionResult","replyTo":"edit","payload":{"ok":true}
+        })));
+        ui.apply(Update::Reply(json!({
+            "type":"torrent.filesResult","replyTo":"read",
+            "payload":{"ok":true,"files":[{"index":4,"wanted":false}]}
+        })));
+        assert!(ui.inspector.files.is_null());
+        assert_eq!(ui.list.torrent_reads(&ui.jobs), ["t"]);
+    }
+
     #[test]
     fn drag_refuses_missing_capability_torrent_and_reused_archive_path() {
         let hello = json!({"hostKind":"windows","capabilities":["fileDrag"]});
@@ -170,12 +257,18 @@ impl Desktop {
         }
     }
     fn refresh(&mut self) {
+        self.browser.update(
+            self.online && !self.managed.remote(),
+            &self.host_status,
+            &self.jobs,
+        );
         if self.active.is_empty() {
             self.active = "all".into();
         }
         self.refresh_provider();
         self.list.show_extraction = self.active == "extractions";
         self.list.torrents = self.active.starts_with("tor:") || self.active == "tor";
+        self.list.provider_view = self.active == "waitTB";
         if self.active == "all" && self.query.is_empty() {
             self.filtered.clear();
             self.list.reconcile(&self.jobs);
@@ -189,7 +282,89 @@ impl Desktop {
                 .collect();
             self.list.reconcile_filtered(&self.jobs, &self.filtered);
         }
+        self.refresh_inline_files();
     }
+
+    fn refresh_inline_files(&mut self) {
+        if !self.online || self.client.is_none() || !self.supports("torrents") {
+            return;
+        }
+        let jobs = if self.active == "all" && self.query.is_empty() {
+            &self.jobs
+        } else {
+            &self.filtered
+        };
+        for id in self.list.torrent_reads(jobs) {
+            self.request_files(&id, true);
+        }
+    }
+
+    // FilesResult has no job ID. Share the exact request, never the current selection.
+    fn request_files(&mut self, job: &str, inline: bool) {
+        let pending = self.pending.iter().find(|(_, (kind, id))| {
+            id.as_deref() == Some(job)
+                && matches!(kind.as_str(), "torrent.files" | "torrent.setFiles")
+        });
+        let request = match pending {
+            Some((_, (kind, _))) if kind == "torrent.setFiles" => return,
+            Some((request, _)) => Some(request.clone()),
+            None if self.online && self.client.is_some() => {
+                self.send("torrent.files", json!({"jobId":job}), false)
+            }
+            None => None,
+        };
+        let Some(request) = request else {
+            if inline {
+                self.list.track_torrent_read(job, None);
+            }
+            return;
+        };
+        let read = self.file_reads.entry(request.clone()).or_default();
+        if read.edited {
+            return;
+        }
+        if !inline {
+            read.inspector = true;
+        } else if read.inline {
+            // Closed and reopened during this read. Don't bind its stale result again.
+            read.reopened = true;
+        } else {
+            read.inline = true;
+            self.list.track_torrent_read(job, Some(request));
+        }
+    }
+
+    fn open_torrent_files(&mut self) {
+        let Some(id) = self.list.focused_torrent_file().map(str::to_owned) else {
+            return;
+        };
+        if self.hide_inspector {
+            self.hide_inspector = false;
+            self.details();
+        }
+        self.inspector.tab = 1;
+        self.inspector.scroll = 0.;
+        self.request_files(&id, false);
+    }
+
+    fn files_changed(&mut self, id: &str) {
+        self.list.invalidate_torrent_reads(Some(id));
+        // Start Files can finish before a progress read. Wait for that read to
+        // drain; its pre-edit snapshot must not reach either consumer.
+        if let Some((request, _)) = self
+            .pending
+            .iter()
+            .find(|(_, (kind, job))| kind == "torrent.files" && job.as_deref() == Some(id))
+        {
+            self.file_reads.entry(request.clone()).or_default().edited = true;
+            return;
+        }
+        self.refresh_inline_files();
+        if self.list.focus.as_deref() == Some(id) && self.list.package.is_none() {
+            self.request_files(id, false);
+        }
+    }
+
     fn send(&mut self, kind: &str, payload: Value, slow: bool) -> Option<String> {
         if kind == "host.pickFolder" && self.managed.remote() {
             return self.pick_managed();
@@ -204,9 +379,6 @@ impl Desktop {
             Some(id)
         } else {
             self.notice = "Command not sent. Check the Host connection.".into();
-            if let Some(add) = &mut self.add {
-                add.failed(kind, &self.notice, false);
-            }
             None
         }
     }
@@ -265,6 +437,7 @@ impl Desktop {
         }
     }
     fn details(&mut self) {
+        self.return_group = None;
         self.file_search = false;
         let archive_sets = self.inspector.archive_sets.take();
         self.inspector = Inspector {
@@ -357,15 +530,20 @@ impl Desktop {
                 self.host_status = json!({});
             }
             self.host_status["extensionsSeen"] = body["seen"].clone();
+            self.browser
+                .update(self.online, &self.host_status, &self.jobs);
+        }
+        if kind == "update.dockerLatest" && !self.managed.remote() {
+            self.server_notice
+                .local_latest(body["latestVersion"].as_str().unwrap_or_default());
         }
         self.screen_event(kind, &body);
         self.panel_reply(kind, &body);
         match kind {
             "groups.changed" => self.groups(&body),
             "group.actionResult" => {
-                if body["groups"].is_array() {
-                    self.groups(&body["groups"]);
-                }
+                // Control results can contain membership from before a newer
+                // groups.changed push. Only snapshots and pushes own membership.
                 if let Some(failed) = body["failedJobs"].as_object().filter(|m| !m.is_empty()) {
                     self.notice = format!(
                         "{} package actions failed. Check the affected downloads.",
@@ -459,9 +637,52 @@ impl Desktop {
             _ => {}
         }
     }
+    fn provider_accounts(&mut self, body: &Value, full: bool) {
+        let Some(accounts) = body["accounts"].as_array() else {
+            return;
+        };
+        let current = accounts.iter().find(|a| {
+            a["provider"]
+                .as_str()
+                .is_some_and(|k| k.eq_ignore_ascii_case("torbox"))
+        });
+        if current.is_none() && (!full || body["ok"] != true) {
+            return;
+        }
+        // A startup read races account-change events on the other pipe.
+        // Once an event supplied current state, an older read cannot supersede it.
+        if full && self.provider_configured.is_some() {
+            return;
+        }
+        let configured = current.is_some_and(|a| a["hasKey"] == true);
+        self.provider_configured = Some(configured);
+        if let Some(add) = &mut self.add {
+            if full {
+                add.set_provider_configured(configured);
+            } else {
+                add.provider_account_event(configured);
+            }
+            if add.take_retired_probe() {
+                self.retire_probe();
+            }
+        }
+    }
+    fn retire_probe(&mut self) {
+        self.add_pending.retain(|key| {
+            if self
+                .pending
+                .get(key)
+                .is_some_and(|(kind, _)| kind == "file.metadata")
+            {
+                self.pending.remove(key);
+                return false;
+            }
+            true
+        });
+    }
     fn add_action(&mut self, id: &str) {
-        if id == "add.cancelCheck" {
-            self.pending.retain(|_, (kind, _)| kind != "file.metadata");
+        if id == "add.cancelCheck" || self.add.as_mut().is_some_and(|a| a.take_retired_probe()) {
+            self.retire_probe();
         }
         if id == "add.selectExisting" {
             let Some(job) = self
@@ -503,22 +724,29 @@ impl Desktop {
                 return;
             }
             self.add = None;
-            self.pending.retain(|_, (kind, _)| {
-                !matches!(
-                    kind.as_str(),
-                    "job.add"
-                        | "file.metadata"
-                        | "host.pickFolder"
-                        | "jobs.query"
-                        | "folders.space"
-                )
-            });
+            for key in self.add_pending.drain() {
+                self.pending.remove(&key);
+            }
         } else if let Some((kind, payload)) = self.add.as_mut().and_then(|a| a.action(id)) {
-            self.send(&kind, payload, kind != "job.add");
+            if let Some(key) = self.send(&kind, payload, kind != "job.add") {
+                self.add_pending.insert(key);
+            } else if let Some(add) = &mut self.add {
+                add.failed(&kind, &self.notice, false);
+            }
         }
     }
     pub fn apply(&mut self, update: Update) {
         match update {
+            Update::ExitResult(ok) if self.lifecycle.exit_pending => {
+                self.lifecycle.exit_pending = false;
+                if ok {
+                    self.lifecycle.exiting = true;
+                } else {
+                    self.notice =
+                        "Could not confirm that Inbound stopped on this PC. Check the tray.".into();
+                }
+            }
+            Update::ExitResult(_) => {}
             Update::Activate(code, ack) => {
                 if !self.lifecycle.exiting {
                     self.receive_activation(code);
@@ -559,15 +787,23 @@ impl Desktop {
                 self.finishes = Default::default();
                 self.disconnect_screens();
                 self.cancel_package = None;
+                self.cancel_job = None;
                 self.archive = Default::default();
+                self.archive_pending = None;
                 self.updates = Default::default();
                 self.online = false;
+                self.browser.update(false, &Value::Null, &[]);
+                self.server_notice.disconnect();
                 self.disconnected = true;
                 self.pressed = None;
                 self.removal.clear();
                 self.overlay.close();
                 if let Some(add) = &mut self.add {
-                    for (kind, _) in self.pending.values() {
+                    for (kind, _) in self
+                        .add_pending
+                        .iter()
+                        .filter_map(|id| self.pending.get(id))
+                    {
                         add.failed(
                             kind,
                             "Connection lost. Check the download list before trying again.",
@@ -576,6 +812,7 @@ impl Desktop {
                     }
                 }
                 self.bulk.clear();
+                self.add_pending.clear();
                 self.bulk_pending.clear();
                 self.refused = 0;
                 if !self.pending.is_empty() {
@@ -583,12 +820,20 @@ impl Desktop {
                         "Connection lost. Check the result before repeating an action.".into();
                 }
                 self.pending.clear();
+                self.file_reads.clear();
+                self.list.invalidate_torrent_reads(None);
             }
             Update::Ready {
                 mut hello,
                 mut snapshot,
             } => {
                 self.managed.bind(&mut hello);
+                self.archive.configure(
+                    self.managed.remote(),
+                    snapshot["settings"]["notifyOnCompletion"] != false,
+                );
+                self.server_notice
+                    .ready(self.managed.current_id(), &hello, &snapshot);
                 self.managed.ui.reply("server.hello", &hello);
                 self.updates.reply("jobs.snapshot", &snapshot);
                 self.host_status = snapshot["status"].clone();
@@ -597,10 +842,20 @@ impl Desktop {
                 };
                 self.jobs = std::mem::take(jobs);
                 if let Some(add) = &mut self.add {
-                    add.reply("jobs.snapshot", &json!({"jobs":self.jobs}));
+                    add.reply(
+                        "jobs.snapshot",
+                        &json!({"jobs":self.jobs,"settings":snapshot["settings"]}),
+                    );
                 }
                 self.hello = hello;
+                self.provider_configured = None;
+                let may_have_provider = self.supports("remote");
+                if let Some(add) = &mut self.add {
+                    add.set_provider_configured(may_have_provider);
+                }
                 self.provider.clear();
+                self.provider_added = None;
+                self.list.provider_selected.clear();
                 self.items.clear();
                 self.sites.clear();
                 self.network = Value::Null;
@@ -617,6 +872,9 @@ impl Desktop {
                 self.refresh();
                 if self.client.is_some() {
                     self.refresh_history();
+                    if self.supports("remote") {
+                        self.send("remote.account.get", json!({"refresh":false}), true);
+                    }
                     for (cap, kind) in [
                         ("sites", "sites.list"),
                         ("archives", "archive.list"),
@@ -663,6 +921,11 @@ impl Desktop {
                                     self.jobs.remove(i);
                                 }
                             } else if let Some(i) = pos {
+                                if job["torrent"]["hasMetadata"] == true
+                                    && self.jobs[i]["torrent"]["hasMetadata"] != true
+                                {
+                                    self.files_changed(id);
+                                }
                                 let archive = self.jobs[i]["archive"].take();
                                 self.jobs[i] = job;
                                 if archive.is_object() {
@@ -673,6 +936,9 @@ impl Desktop {
                             }
                         }
                         Some("settings.changed") => {
+                            if let Some(add) = &mut self.add {
+                                add.reply("settings.changed", payload);
+                            }
                             if let Some((_, model)) = &mut self.limit {
                                 model.reply("settings.changed", payload);
                             }
@@ -684,6 +950,11 @@ impl Desktop {
                             self.settings = payload.take();
                         }
                         Some("remote.changed") => {
+                            if payload["account"].is_object() {
+                                let account = json!({"accounts":[payload["account"]]});
+                                self.provider_accounts(&account, false);
+                                self.server_notice.reply("remote.account.result", &account);
+                            }
                             self.screen_event("remote.changed", payload);
                             self.send("remote.list", json!({}), false);
                         }
@@ -706,7 +977,53 @@ impl Desktop {
                 else {
                     return;
                 };
-                if self.folder_reply(&msg)
+                if msg["payload"]["ok"] == false
+                    || matches!(msg["type"].as_str(), Some("error" | "protocol.error"))
+                {
+                    self.announcements.error();
+                }
+                if kind == "torrent.files" {
+                    let request = msg["replyTo"].as_str().unwrap();
+                    if let Some(read) = self.file_reads.remove(request) {
+                        if read.edited
+                            && let Some(id) = job.as_deref()
+                        {
+                            self.list.torrent_reply(request, &Value::Null);
+                            self.files_changed(id);
+                            return;
+                        }
+                        if read.inline {
+                            let body = if msg["type"] == "torrent.filesResult" {
+                                &msg["payload"]
+                            } else {
+                                &Value::Null
+                            };
+                            self.list.torrent_reply(request, body);
+                            if read.reopened
+                                && let Some(id) = job.as_deref()
+                            {
+                                self.list.invalidate_torrent_reads(Some(id));
+                                self.refresh_inline_files();
+                            }
+                        }
+                        if !read.inspector || self.list.package.is_some() {
+                            return;
+                        }
+                    }
+                }
+                if kind == "torrent.setFiles"
+                    && let Some(id) = job.as_deref()
+                {
+                    if msg["type"] == "torrent.actionResult" && msg["payload"]["ok"] == true {
+                        self.files_changed(id);
+                        return;
+                    }
+                    // Even a refused edit may have deferred an expansion during the write.
+                    self.list.invalidate_torrent_reads(Some(id));
+                    self.refresh_inline_files();
+                }
+                if self.archive_response(&msg)
+                    || self.folder_reply(&msg)
                     || self.limit_reply(&msg)
                     || self.screen_response(&msg, &kind)
                 {
@@ -747,33 +1064,57 @@ impl Desktop {
                     return;
                 }
                 let body = msg["payload"].take();
-                if kind == "torrent.setFiles"
-                    && msg["type"] == "torrent.actionResult"
-                    && body["ok"] == true
-                {
-                    self.send("torrent.files", json!({"jobId":job}), false);
+                // Screen-owned (possibly provider-specific) requests were
+                // consumed above. Startup asks for the full cached catalog.
+                if kind == "remote.account.get" && msg["type"] == "remote.account.result" {
+                    self.provider_accounts(&body, true);
+                    self.server_notice.reply("accounts.snapshot", &body);
                     return;
+                }
+                if self.managed.remote()
+                    && matches!(kind.as_str(), "update.dismiss" | "update.notes")
+                {
+                    self.server_notice.reply(&kind, &body);
+                    return;
+                }
+                if kind == "host.status"
+                    && !self.managed.remote()
+                    && msg["type"] == "host.statusResult"
+                {
+                    self.host_status = body.clone();
+                    self.browser
+                        .update(self.online, &self.host_status, &self.jobs);
                 }
                 if kind == "jobs.query" && msg["type"] == "jobs.snapshot" && body["jobs"].is_array()
                 {
                     if let Some(add) = &mut self.add {
-                        add.reply("jobs.snapshot", &json!({"jobs":body["jobs"]}));
+                        add.reply(
+                            "jobs.snapshot",
+                            &json!({"jobs":body["jobs"],"settings":self.settings}),
+                        );
                     }
                     return;
                 }
-                if matches!(
-                    kind.as_str(),
-                    "job.add" | "file.metadata" | "host.pickFolder" | "folders.space"
-                ) {
+                if self
+                    .add_pending
+                    .remove(msg["replyTo"].as_str().unwrap_or_default())
+                {
                     if let Some(add) = &mut self.add {
                         let expected = match kind.as_str() {
                             "job.add" => "job.addResult",
+                            "remote.add" => "remote.addResult",
+                            "remote.classify" => "remote.classifyResult",
+                            "settings.get" | "settings.update" => "settings.result",
+                            "archive.setPassword" => "archive.actionResult",
                             "file.metadata" => "file.metadataResult",
                             "folders.space" => "folders.spaceResult",
-                            _ => "host.folderPicked",
+                            "host.pickFolder" => "host.folderPicked",
+                            _ => "",
                         };
-                        if msg["type"] != expected
+                        if expected.is_empty()
+                            || msg["type"] != expected
                             || (kind == "job.add" && !body["accepted"].is_boolean())
+                            || (kind == "remote.add" && !body["ok"].is_boolean())
                         {
                             add.failed(
                                 &kind,
@@ -788,6 +1129,14 @@ impl Desktop {
                             return;
                         }
                         add.reply(&kind, &body);
+                        if kind == "settings.update"
+                            && body["ok"] == true
+                            && body["settings"].is_object()
+                            && body["settings"]["revision"].as_u64()
+                                >= self.settings["revision"].as_u64()
+                        {
+                            self.settings = body["settings"].clone();
+                        }
                         if add.complete() {
                             self.add_action("add.cancel");
                         } else {
@@ -851,6 +1200,19 @@ impl Desktop {
         }
     }
     fn activate(&mut self, id: &str, mods: Mods) {
+        if self.lifecycle.exit_pending {
+            return;
+        }
+        // A late background reply can open another screen's confirmation
+        // underneath this one. Only the foreground dialog owns input.
+        if self.notice_modal() {
+            if (self.server_notice.visible() && id.starts_with("docker."))
+                || (self.browser.confirming() && matches!(id, "browser.cancel" | "browser.confirm"))
+            {
+                self.panel_action(id);
+            }
+            return;
+        }
         if self.graph && self.chart.action(id) {
             return;
         }
@@ -858,7 +1220,23 @@ impl Desktop {
             return;
         }
         if !self.overlay.visible() && !matches!(id, "delete" | "cancel") {
-            self.list_focus = id.starts_with("row:") || id.starts_with("package:");
+            self.list_focus = id.starts_with("row:")
+                || id.starts_with("package:")
+                || id.starts_with("torrent-file:")
+                || id.starts_with("torrent-expand:");
+        }
+        if mods.ctrl
+            && let Some(key) = id.strip_prefix("provider:")
+            && self.list.provider.iter().any(|j| j["id"] == key)
+        {
+            if !self.list.provider_selected.remove(key) {
+                self.list.provider_selected.insert(key.into());
+            }
+            self.list.clear();
+            return;
+        }
+        if id.starts_with("nav:") || id.starts_with("row:") || id.starts_with("package:") {
+            self.list.provider_selected.clear();
         }
         if self.screen_action(id) {
             return;
@@ -910,6 +1288,10 @@ impl Desktop {
         }
         if id == "add" && self.online {
             let mut add = crate::add::Add::default();
+            add.set_provider_configured(
+                self.supports("remote")
+                    && self.provider_configured.unwrap_or(self.client.is_some()),
+            );
             if self.managed.remote() {
                 add.set_managed(self.managed.name());
             }
@@ -988,6 +1370,7 @@ impl Desktop {
         }
         self.overlay.close();
         self.cancel_package = None;
+        self.cancel_job = None;
         self.removal.clear();
         self.searching = id == "search";
         if let Some(key) = id.strip_prefix("nav:") {
@@ -996,14 +1379,56 @@ impl Desktop {
             self.list.clear();
             self.list.scroll_y = 0.;
             self.refresh();
-        } else if id.starts_with("expand:") || id.starts_with("package:") {
+        } else if id.starts_with("expand:")
+            || id.starts_with("package:")
+            || id.starts_with("torrent-expand:")
+        {
             let rows = if self.active == "all" && self.query.is_empty() {
                 &self.jobs
             } else {
                 &self.filtered
             };
             if self.list.activate(id, rows, mods.ctrl, mods.shift) {
-                self.details();
+                if !id.starts_with("torrent-expand:") {
+                    self.details();
+                }
+                self.refresh_inline_files();
+            }
+        } else if let Some(key) = id.strip_prefix("inspector.child:") {
+            let Some(group) = self.list.package.clone() else {
+                return;
+            };
+            if !self.list.groups.iter().any(|g| {
+                g["id"] == group
+                    && g["jobIds"]
+                        .as_array()
+                        .is_some_and(|ids| ids.iter().any(|j| j == key))
+            }) {
+                return;
+            }
+            if !self.visible().iter().any(|j| j["id"] == key) {
+                self.notice = "Clear the filter to view this package member.".into();
+                return;
+            }
+            let tab = self.inspector.tab;
+            self.list.expand_group(&group);
+            self.select(key);
+            if self.list.focus.as_deref() == Some(key) {
+                self.return_group = Some((group, key.into(), tab));
+            }
+        } else if id == "inspector.back" {
+            if let Some((group, key, tab)) = self.return_group.take()
+                && self.list.focus.as_deref() == Some(&key)
+                && self.list.groups.iter().any(|g| {
+                    g["id"] == group
+                        && g["jobIds"]
+                            .as_array()
+                            .is_some_and(|ids| ids.iter().any(|j| j == &key))
+                })
+            {
+                self.command(&format!("package:{group}"));
+                self.inspector.tab = tab;
+                self.command(&format!("inspector.file:{key}"));
             }
         } else if id.starts_with("inspector.file:") {
             self.inspector.activate(id);
@@ -1036,7 +1461,11 @@ impl Desktop {
                     "torrent.options",
                 ];
                 if let Some(kind) = kinds.get(self.inspector.tab) {
-                    self.send(kind, json!({"jobId":key}), false);
+                    if *kind == "torrent.files" {
+                        self.request_files(&key, false);
+                    } else {
+                        self.send(kind, json!({"jobId":key}), false);
+                    }
                 }
             }
         } else {
@@ -1053,15 +1482,40 @@ impl Desktop {
                         } else {
                             "resume"
                         };
-                        self.send(
-                            "group.action",
-                            json!({"groupId":package,"action":action}),
-                            false,
-                        );
+                        if self.supports("groupMembershipGuard")
+                            && let Some(ids) = self
+                                .list
+                                .groups
+                                .iter()
+                                .find(|g| g["id"] == *package)
+                                .and_then(|g| g["jobIds"].as_array())
+                        {
+                            self.send(
+                                "group.action",
+                                json!({"groupId":package,"action":action,"expectedJobIds":ids}),
+                                false,
+                            );
+                        } else {
+                            self.notice =
+                                "Update the Host to control exactly the reviewed package.".into();
+                        }
                     }
                 }
                 "search" => {}
                 "cancel" => {}
+                "exit" if !self.pending_write() && !self.browser.running() => {
+                    #[cfg(windows)]
+                    if let Some(notify) = self.managed.notify.clone() {
+                        self.lifecycle.exit_pending =
+                            crate::ipc::exit_local(move |msg| notify(msg)).is_ok();
+                    }
+                    self.notice = if self.lifecycle.exit_pending {
+                        "Stopping Inbound on this PC…"
+                    } else {
+                        "Could not reach the local Host."
+                    }
+                    .into();
+                }
                 "theme" => self.dark = !self.dark,
                 "stop-all" if self.online => {
                     self.send("jobs.pauseAll", json!({}), false);
@@ -1122,7 +1576,7 @@ impl Desktop {
                         &self.filtered
                     };
                     if self.list.activate(id, jobs, mods.ctrl, mods.shift) {
-                        if id.starts_with("row:") {
+                        if id.starts_with("row:") || id.starts_with("torrent-file:") {
                             self.details();
                         }
                     } else if !id.is_empty() && !id.starts_with("sort:") && !id.starts_with("list:")
@@ -1134,6 +1588,7 @@ impl Desktop {
         }
     }
     pub fn draw(&mut self, p: &mut Painter<'_>, bounds: Rect) {
+        self.list.contrast = self.contrast;
         let mut hits = Vec::new();
         let mut hit = |r: Rect, action: &str| hits.push((r, action.to_owned()));
         let categories = filters::categories(&self.settings);
@@ -1223,7 +1678,17 @@ impl Desktop {
                 && self.list.selected.len() == 1
                 && j["id"].as_str() == self.list.focus.as_deref()
         });
+        let catalog = self.supports("remote")
+            && !self.list.selected.is_empty()
+            && crate::provider::catalog_job(
+                &self.list.selected.iter().cloned().collect::<Vec<_>>(),
+                &self.provider,
+                &self.list.groups,
+            )
+            .is_some();
         let job_action = |id: &str| match id {
+            "torrent.openJob" => one.is_some_and(crate::intake::opens_as_torrent),
+            "catalog.show" => catalog,
             "open" => one.is_some_and(|j| {
                 j["state"] == "completed" && j["fileRemovedAfterExtraction"] != true
             }),
@@ -1243,6 +1708,8 @@ impl Desktop {
             _ => false,
         };
         let job_commands = [
+            "torrent.openJob",
+            "catalog.show",
             "open",
             "inspector.folder",
             "properties",
@@ -1260,9 +1727,11 @@ impl Desktop {
         let pausable = self.online && self.jobs.iter().any(|j| j["canPause"] == true);
         let local_tools =
             self.online && !self.managed.remote() && self.hello["hostKind"] == "windows";
-        let archive_file = local_tools && self.supports("archives");
+        let archive_file = self.online && self.supports("archives");
         let cleanup = local_tools && self.supports("orphanScanGuard");
         let guarded_move = self.supports("moveSourceGuard");
+        let repair = self.browser.can_repair();
+        let can_exit = !self.pending_write() && !self.browser.running();
         let some = self.online && !self.list.selected.is_empty();
         let single = some && one.is_some();
         let enabled = |id: &str| {
@@ -1278,11 +1747,15 @@ impl Desktop {
                     | "speed"
                     | "rail.toggle"
             ) || matches!(id, "about" | "browser-ext" | "whats-new")
+                || id == "browser.diagnostics" && local_tools
+                || id == "browser.repair" && repair
+                || id == "exit" && can_exit
                 || can_limit && (id == "limit" || id.starts_with("limit:"))
                 || job_commands.contains(&(id, true))
                 || local_tools && matches!(id, "export-list" | "import-list")
                 || cleanup && id == "clean-orphans"
                 || archive_file && id == "archive.file"
+                || archive_file && some && id == "archive.selected"
                 || single && (id == "redownload" || id == "moveRename" && guarded_move)
                 || some
                     && matches!(
@@ -1316,6 +1789,7 @@ impl Desktop {
                 || id.strip_prefix("nav:").is_some_and(|k| keys.contains(&k))
         };
         let shell = Shell {
+            contrast: self.contrast,
             limit: &limit,
             update: self.updates.badge(),
             dark: self.dark,
@@ -1370,7 +1844,14 @@ impl Desktop {
                 rest.y += 43.;
                 rest.h -= 43.;
             }
-            if self.active == "extractions" || self.archive.inline() {
+            let banner = if self.managed.remote() {
+                self.server_notice.banner(p, rest, self.dark, hit)
+            } else {
+                self.browser.draw_hint(p, rest, self.dark, hit)
+            };
+            rest.y += banner;
+            rest.h = (rest.h - banner).max(0.);
+            if self.active == "extractions" || self.archive.inline() || self.archive.has_notice() {
                 self.archive.bar(p, rest, self.dark, hit)
             } else {
                 rest
@@ -1408,6 +1889,19 @@ impl Desktop {
             self.pane = Rect::new(area.right() - 420., area.y, 420., area.h);
             area.w -= 420.;
             self.inspector.global_completion = self.settings["showCompletionDialog"].as_bool();
+            self.inspector.child_view =
+                self.return_group.as_ref().is_some_and(|(group, key, _)| {
+                    job["id"] == *key
+                        && self.list.groups.iter().any(|g| {
+                            g["id"] == *group
+                                && g["jobIds"]
+                                    .as_array()
+                                    .is_some_and(|ids| ids.iter().any(|id| id == key))
+                        })
+                });
+            self.inspector.can_start_seeding =
+                self.supports("torrents") && self.settings["torrentsEnabled"] == true;
+            self.inspector.pointer = Some(self.pointer);
             inspector::draw(p, self.pane, &mut self.inspector, job, self.dark, &mut hit);
         }
         let area = filters::draw_with_counts(
@@ -1449,7 +1943,46 @@ impl Desktop {
         } else {
             list::draw(p, area, &mut self.list, jobs, self.dark, &mut hit);
         }
-        if !self.notice.is_empty() {
+        if self.notice.is_empty()
+            && let Some(added) = &self.provider_added
+        {
+            let bar = Rect::new(area.x, area.bottom() - 36., area.w, 36.);
+            p.fill(bar, [25, 58, 73]);
+            p.text(
+                Face::Ui,
+                13.,
+                bar.x + 12.,
+                bar.cy(),
+                &added.message,
+                [255; 3],
+                (bar.w - 155.).max(0.),
+            );
+            for (i, (label, key)) in [
+                ("Show", "added.show"),
+                ("Back", "added.back"),
+                ("×", "added.close"),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let b = Rect::new(
+                    bar.right() - 145. + i as f32 * 52.,
+                    bar.y,
+                    if i == 2 { 40. } else { 50. },
+                    36.,
+                );
+                p.text(
+                    Face::Ui,
+                    13.,
+                    b.x + 4.,
+                    b.cy(),
+                    label,
+                    [166, 219, 255],
+                    b.w - 4.,
+                );
+                hit(b, key);
+            }
+        } else if !self.notice.is_empty() {
             let bar = Rect::new(area.x, area.bottom() - 36., area.w, 36.);
             p.fill(bar, [92, 51, 20]);
             p.text(
@@ -1467,10 +2000,20 @@ impl Desktop {
         let dialog_area = Rect::new(bounds.x, bounds.y + 46., bounds.w, (bounds.h - 74.).max(0.));
         self.screens
             .draw(p, dialog_area, workspace, self.dark, &mut hits);
-        if self.info.visible() || self.updates.visible() || self.archive.visible() {
+        if self.notice_modal()
+            || self.info.visible()
+            || self.updates.visible()
+            || self.archive.visible()
+        {
             hits.clear();
             let mut target = |r, id: &str| hits.push((r, id.to_owned()));
-            if self.info.visible() {
+            if self.browser.confirming() {
+                self.browser
+                    .draw_confirmation(p, dialog_area, self.dark, &mut target);
+            } else if self.server_notice.visible() {
+                self.server_notice
+                    .draw(p, dialog_area, self.dark, &mut target);
+            } else if self.info.visible() {
                 self.info.draw(p, dialog_area, self.dark, &mut target);
             } else if self.updates.visible() {
                 self.updates.draw(p, dialog_area, self.dark, &mut target);
@@ -1508,6 +2051,7 @@ impl Desktop {
                 .draw(p, bounds, self.dark, &mut |r, id| hits.push((r, id.into())));
         }
         self.hits = hits;
+        self.focus_frame(p);
     }
 }
 
@@ -1525,9 +2069,9 @@ impl host::App for Desktop {
         } else if self.searching {
             "search"
         } else {
-            ""
+            &self.key_focus
         };
-        crate::access::build(
+        let focus = crate::access::build(
             tree,
             cx.scale(),
             &self.hits,
@@ -1535,9 +2079,18 @@ impl host::App for Desktop {
             &self.list,
             focused,
             self.inspector.tab,
-        )
+        );
+        self.announcements.attach(
+            tree,
+            &self.jobs,
+            self.online,
+            self.disconnected,
+            &self.notice,
+        );
+        focus
     }
     fn start(&mut self, cx: &mut Cx<'_, Update>) {
+        self.contrast = mdshared_ui::platform::system_contrast_colors();
         self.listen(cx);
         #[cfg(windows)]
         {
@@ -1560,7 +2113,7 @@ impl host::App for Desktop {
         }
         self.apply(update);
         if self.lifecycle.exiting {
-            self.save_view();
+            self.save_window(cx);
             cx.exit();
             return;
         }
@@ -1591,11 +2144,36 @@ impl host::App for Desktop {
             return;
         }
         self.managed.ui.timer(cx, name);
+        if name == "browser.repair" {
+            self.repair_timer = false;
+            if let Some(result) = self.browser.poll() {
+                self.notice = result.map(str::to_owned).unwrap_or_else(|e| e);
+                if self.online && !self.managed.remote() {
+                    self.send("host.status", json!({}), false);
+                }
+            } else if self.browser.running() {
+                self.repair_timer = true;
+                cx.timer_at(
+                    name,
+                    std::time::Instant::now() + std::time::Duration::from_millis(150),
+                );
+            }
+            cx.request_redraw_all();
+        }
         if name == "finish-burst" {
             self.finishes.settle(&self.jobs, &self.list.groups);
             cx.request_redraw_all();
         }
         self.screens.timer(cx, name);
+        if name == "sites.retry" {
+            self.screen_action("sites.retryTick");
+        }
+        if name == "options.firewall" {
+            self.firewall_tick(cx);
+        }
+        if name == "sites.oauth" {
+            self.screen_action("sites.next");
+        }
         self.inspector.edit_timer(cx, name);
         self.archive.timer(cx, name);
         if name == "statistics" && self.statistics && self.info.visible() && self.online {
@@ -1624,18 +2202,29 @@ impl host::App for Desktop {
             appearance::Scheme,
             chrome::{self, WinButton},
         };
-        let pal = if self.dark {
-            Scheme::Dark
+        let pal = if let Some(colors) = &self.contrast {
+            mdshared_ui::tokens::Tokens::high_contrast_with(Some(colors), self.dark).palette
         } else {
-            Scheme::Light
-        }
-        .palette();
+            if self.dark {
+                Scheme::Dark
+            } else {
+                Scheme::Light
+            }
+            .palette()
+        };
         cx.set_dark(self.dark);
         cx.set_backdrop(mdshared_app::backdrop::Backdrop::Mica, &pal);
         let top = chrome::win_button_rect(w, 0).h;
         self.show_next_finish();
         self.draw(p, Rect::new(0., top, w, h - top));
         self.screens.schedule_local(cx);
+        if self.browser.running() && !self.repair_timer {
+            self.repair_timer = true;
+            cx.timer_at(
+                "browser.repair",
+                std::time::Instant::now() + std::time::Duration::from_millis(150),
+            );
+        }
         if self.graph_refresh && !self.graph_timer && self.online && !cx.hidden() {
             self.graph_timer = true;
             cx.timer_at(
@@ -1698,6 +2287,20 @@ impl host::App for Desktop {
         cx.frost(p, title);
     }
     fn event(&mut self, cx: &mut Cx<'_, Update>, event: Event) {
+        match &event {
+            Event::Theme { dark } => {
+                self.dark = *dark;
+                cx.request_redraw_all();
+                return;
+            }
+            Event::Contrast(_) => {
+                self.contrast = mdshared_ui::platform::system_contrast_colors();
+                cx.request_redraw_all();
+                return;
+            }
+            Event::Press { .. } => self.key_focus.clear(),
+            _ => {}
+        }
         if let Event::Action(request) = &event {
             if request.action == mdshared_ui::a11y::accesskit::Action::Click
                 && cx.accessibility_accepts(request.target_node)
@@ -1735,6 +2338,44 @@ impl host::App for Desktop {
         if !self.managed.ui.visible() && self.screen_input(cx, &event) {
             return;
         }
+        if let Event::FilesDropped(drop) = &event {
+            if self.online
+                && !self.managed.ui.visible()
+                && !self.notice_modal()
+                && !self.info.visible()
+                && !self.archive.visible()
+                && !self.archive.inline()
+                && !self.updates.visible()
+                && !self.overlay.visible()
+                && self.add.is_none()
+                && !self.screens.covers_inspector()
+            {
+                let files = drop
+                    .paths
+                    .iter()
+                    .map(|p| p.to_str())
+                    .collect::<Option<Vec<_>>>();
+                if let Some(inputs) = files
+                    && !inputs.is_empty()
+                    && inputs.len() <= 100
+                    && inputs.iter().all(|s| {
+                        crate::intake::route(s) == Some("torrent-add") && !s.contains(['\n', '\r'])
+                    })
+                {
+                    self.intake("torrent-add", &inputs.join("\n"));
+                } else if let [path] = drop.paths.as_slice()
+                    && let Some(input) = path.to_str()
+                    && crate::intake::route(input) == Some("container-import")
+                {
+                    self.intake("container-import", input);
+                } else {
+                    self.notice =
+                        "Drop up to 100 torrent files or one link container at a time.".into();
+                }
+                cx.request_redraw_all();
+            }
+            return;
+        }
         if self.inspector_editable() && self.inspector.edit_event(cx, &event) {
             let req = self.inspector.take_request();
             self.submit_inspector(req);
@@ -1746,7 +2387,11 @@ impl host::App for Desktop {
             && !self.screens.in_intake()
         {
             if add.event(cx, &event) {
-                if let Some(action) = add.take_action() {
+                let action = add.take_action();
+                if add.take_retired_probe() {
+                    self.retire_probe();
+                }
+                if let Some(action) = action {
                     self.add_action(&action);
                     cx.request_redraw_all();
                 }
@@ -1800,6 +2445,9 @@ impl host::App for Desktop {
                 let id = self.target(x, y);
                 let (px, py) = self.pointer;
                 self.pointer = (x, y);
+                if self.pane.contains(px, py) && !self.pane.contains(x, y) {
+                    cx.request_redraw_all();
+                }
                 if self.graph && self.chart.pointer(x, y) {
                     cx.request_redraw_all();
                 }
@@ -1836,7 +2484,10 @@ impl host::App for Desktop {
                 {
                     return;
                 }
-                self.list.hover = id.strip_prefix("row:").map(str::to_owned);
+                self.list.hover = id
+                    .strip_prefix("row:")
+                    .or_else(|| id.starts_with("torrent-file:").then_some(id.as_str()))
+                    .map(str::to_owned);
                 self.hover = id;
             }
             Event::Press {
@@ -1849,12 +2500,39 @@ impl host::App for Desktop {
                 && self.add.is_none()
                 && !self.screens.covers_inspector()
                 && !self.info.visible()
+                && !self.notice_modal()
                 && !self.archive.visible()
                 && !self.updates.visible() =>
             {
                 self.pressed = None;
                 let id = self.target(x, y);
-                if let Some(key) = id.strip_prefix("row:") {
+                if let Some(key) = id.strip_prefix("provider:") {
+                    if !self.list.provider_selected.contains(key) {
+                        self.list.provider_selected.clear();
+                        self.list.provider_selected.insert(key.into());
+                    }
+                    let ids = self
+                        .list
+                        .provider
+                        .iter()
+                        .filter_map(|j| j["id"].as_str())
+                        .filter(|id| self.list.provider_selected.contains(*id))
+                        .collect::<Vec<_>>()
+                        .join(",");
+                    self.command(&format!("provider:waiting:menu:{ids}"));
+                } else if id.starts_with("torrent-file:") {
+                    let jobs = if self.active == "all" && self.query.is_empty() {
+                        &self.jobs
+                    } else {
+                        &self.filtered
+                    };
+                    if self.list.activate(&id, jobs, false, false) {
+                        self.list_focus = true;
+                        self.searching = false;
+                        self.details();
+                        self.overlay.jobs(x, y);
+                    }
+                } else if let Some(key) = id.strip_prefix("row:") {
                     if !self.list.selected.contains(key) {
                         self.command(&id);
                     }
@@ -1877,6 +2555,19 @@ impl host::App for Desktop {
                 self.pointer = (x, y);
                 let id = self.target(x, y);
                 self.lifecycle.header.clear();
+                if clicks == 2 && id.starts_with("torrent-file:") && self.list_focus {
+                    self.pressed = None;
+                    let jobs = if self.active == "all" && self.query.is_empty() {
+                        &self.jobs
+                    } else {
+                        &self.filtered
+                    };
+                    if self.list.activate(&id, jobs, false, false) {
+                        self.open_torrent_files();
+                    }
+                    cx.request_redraw_all();
+                    return;
+                }
                 if id.starts_with("list:resize:") || id.starts_with("sort:") {
                     self.lifecycle.header = id.clone();
                     self.searching = false;
@@ -1944,6 +2635,23 @@ impl host::App for Desktop {
                 }
             }
             Event::Key(key) => {
+                if key.name == Some(KeyName::F(6))
+                    || key.name == Some(KeyName::Tab) && !self.key_focus.is_empty()
+                {
+                    self.cycle_focus(key.mods.shift, key.name == Some(KeyName::Tab));
+                    cx.request_redraw_all();
+                    return;
+                }
+                if !self.key_focus.is_empty() {
+                    let id = std::mem::take(&mut self.key_focus);
+                    if key.name == Some(KeyName::Enter) {
+                        if !key.repeat && self.hits.iter().any(|(_, k)| *k == id) {
+                            self.activate(&id, key.mods);
+                        }
+                        cx.request_redraw_all();
+                        return;
+                    }
+                }
                 if key.mods.shift
                     && !self.lifecycle.header.is_empty()
                     && !self.searching
@@ -2051,6 +2759,16 @@ impl host::App for Desktop {
                         self.list_focus = true;
                         self.list.select_all(jobs)
                     }
+                    Some(KeyName::Left | KeyName::Right)
+                        if self.list_focus && !key.mods.ctrl && !key.mods.shift && !key.repeat =>
+                    {
+                        if self
+                            .list
+                            .torrent_arrow(jobs, key.name == Some(KeyName::Right))
+                        {
+                            self.refresh_inline_files();
+                        }
+                    }
                     Some(KeyName::Up | KeyName::Down) => {
                         self.list_focus = true;
                         self.list.move_focus(
@@ -2061,7 +2779,11 @@ impl host::App for Desktop {
                         self.details();
                     }
                     Some(KeyName::Enter) if !key.repeat && self.list_focus => {
-                        self.activate("open", key.mods)
+                        if self.list.focused_torrent_file().is_some() {
+                            self.open_torrent_files();
+                        } else {
+                            self.activate("open", key.mods)
+                        }
                     }
                     _ => return,
                 }

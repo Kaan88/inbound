@@ -8,6 +8,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     desktop.dark = platform::system_is_dark();
     let config = host::Config::new("Inbound Download Manager")
+        .file_drop_points(true)
         .size(1280., 800.)
         .min_size(700., 560.)
         .dark(desktop.dark);

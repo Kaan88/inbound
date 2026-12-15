@@ -10,25 +10,36 @@ namespace DownloadManager.Integration.Tests;
 public sealed partial class SiteTransfersEndToEndTests
 {
     [SiteTransfersFact]
-    public async Task AWaitingBatchCannotRunAgainstAReplacementAccount()
+    public Task AWaitingBatchCannotRunAgainstAReplacementAccount() => CheckReplacementAsync(restart: true);
+
+    [SiteTransfersFact]
+    public Task AWaitingBatchRejectsAnAccountChangeWithoutRestart() => CheckReplacementAsync(restart: false);
+
+    private async Task CheckReplacementAsync(bool restart)
     {
         var (commands, siteId) = await OpenSiteAsync(StartServer(slow: false));
         var target = Path.Combine(Local, "reviewed");
-        var waiting = await Call<SiteTransferResultDto>(commands, SitesMessageTypes.TransferStart, new SiteTransferStartRequest
+        // Avoid the dispatcher's asynchronous LastUsedAt stamp: this test's
+        // out-of-band store writer cannot participate in the Host's writer gate.
+        var waiting = await commands.Transfers.StartAsync(new SiteTransferStartRequest
         {
             SiteId = siteId, Direction = SiteTransferDirections.Download, RemoteFolder = "/pub", LocalFolder = target,
             WaitForSchedule = true, ExpectedAuthorizationRevision = "",
             Names = [new SiteTransferNameDto { Name = "readme.txt" }]
-        });
+        }, CancellationToken.None);
         Assert.True(waiting.Ok, waiting.Message);
-        await commands.DisposeAsync();
-        _commands.Remove(commands);
+        if (restart)
+        {
+            await commands.DisposeAsync();
+            _commands.Remove(commands);
+        }
         // Change only the account marker on the disposable loopback fixture.
         var store = new SiteStore(State);
         var original = (await store.GetAsync(siteId))!;
         await store.SaveAsync(original with { AuthorizationRevision = Guid.NewGuid().ToString("N") });
-        var again = Open();
-        await Call<SitesStatusDto>(again, SitesMessageTypes.SetEnabled, new SitesSetEnabledRequest { Enabled = true, OwnRclonePath = Rclone });
+        var again = restart ? Open() : commands;
+        if (restart)
+            await Call<SitesStatusDto>(again, SitesMessageTypes.SetEnabled, new SitesSetEnabledRequest { Enabled = true, OwnRclonePath = Rclone });
         Assert.NotNull((await store.GetAsync(siteId))!.AuthorizationRevision);
         await again.ScheduleAsync(start: true);
         var done = await WaitForAsync(again, waiting.Transfer!.Id, t => SiteTransferStates.IsFinished(t.State));

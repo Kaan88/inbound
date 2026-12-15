@@ -10,6 +10,8 @@ use mdshared_ui::{
 };
 use serde_json::{Value, json};
 use std::collections::HashSet;
+mod selection;
+mod server_files;
 
 fn text<'a>(set: &'a Value, key: &str) -> &'a str {
     set[key].as_str().unwrap_or_default()
@@ -101,6 +103,7 @@ enum View {
     Inline,
     Password,
     File,
+    ServerFiles,
     Details,
     Again,
     Remove,
@@ -137,6 +140,8 @@ pub struct Archive {
     remote: bool,
     password_target: Option<Value>,
     record_page: usize,
+    picker: server_files::Picker,
+    retries: std::collections::VecDeque<(String, String)>,
 }
 
 const FIELD: &str = "archive.field";
@@ -147,6 +152,9 @@ const FORGET: &str = "archive.forget";
 impl Archive {
     /// Call before updating the snapshot. Remote paths are display-only.
     pub fn configure(&mut self, remote: bool, notify_on_completion: bool) {
+        if remote != self.remote {
+            *self = Self::default();
+        }
         self.remote = remote;
         self.notifications_off = !notify_on_completion;
         if remote {
@@ -181,6 +189,14 @@ impl Archive {
     }
     pub fn visible(&self) -> bool {
         !matches!(self.view, View::Closed | View::Inline)
+    }
+
+    /// Feedback for user actions outside the Extractions view. Passive password
+    /// prompts remain available via their row and the Extractions view.
+    pub fn has_notice(&self) -> bool {
+        self.inline()
+            || (!self.visible() && (!self.notice.is_empty() || self.pending.is_some()))
+            || !self.ready().is_empty()
     }
 
     fn set(&self, id: &str) -> Option<&Value> {
@@ -257,6 +273,10 @@ impl Archive {
     }
 
     fn show(&mut self, view: View, id: &str) {
+        self.picker = Default::default();
+        if self.view == View::Again && self.pending.is_none() {
+            self.retries.clear();
+        }
         self.password_target = None;
         self.scroll = 0.;
         self.scroll_max = 0.;
@@ -436,12 +456,16 @@ impl Archive {
             "archive.dismissReady" => self.completed.clear(),
             "archive.dismissMessage" => self.notice.clear(),
             _ if self.pending.is_some() => {}
-            "archive.file" => {
+            "archive.file" if self.remote && arg.is_empty() => {
+                self.show(View::ServerFiles, "");
+                return self.browse(None);
+            }
+            "archive.file" if !self.remote => {
                 self.notice.clear();
                 self.show(View::File, "");
                 self.field.field_mut().set_text(arg);
             }
-            "archive.passwordFile" if !arg.is_empty() => {
+            "archive.passwordFile" if !self.remote && !arg.is_empty() => {
                 self.notice.clear();
                 self.show(View::Password, "");
                 self.password_target = Some(
@@ -451,23 +475,23 @@ impl Archive {
             "archive.previous" => self.record_page = self.record_page.saturating_sub(1),
             "archive.next" => self.record_page = self.record_page.saturating_add(1),
             "archive.extract" if !arg.is_empty() => {
-                let mut seen = HashSet::new();
-                let ids: Vec<_> = arg
-                    .split(',')
-                    .filter(|s| !s.is_empty() && seen.insert(*s))
-                    .filter(|id| {
-                        !self.sets.iter().any(|set| {
-                            set["jobIds"]
-                                .as_array()
-                                .is_some_and(|jobs| jobs.iter().any(|j| j == *id))
-                                && (!can_run(set) || set["state"] == "completed")
-                        })
-                    })
-                    .collect();
-                if !ids.is_empty() {
-                    return self.send("archive.extract", json!({"jobIds":ids}));
+                return self.plan(None, arg.split(','));
+            }
+            "archive.confirm" if self.view == View::Again && self.target.is_empty() => {
+                if !self.retries.iter().all(|(id, key)| {
+                    self.set(id)
+                        .is_some_and(|s| can_run(s) && attempt(s) == *key)
+                }) {
+                    self.show(View::Closed, "");
+                    self.notice =
+                        "The selection changed. Review the archives and try again.".into();
+                    return None;
                 }
-                self.notice = "Check the extraction record before extracting again.".into();
+                self.view = View::Closed;
+                return self.next_request();
+            }
+            _ if self.remote && self.view == View::ServerFiles => {
+                return self.picker_action(id);
             }
             "archive.more" if self.view == View::Inline => {
                 self.view = View::Password;
@@ -475,7 +499,11 @@ impl Archive {
                 self.controls.clear();
                 self.caret = None;
             }
-            SUBMIT if self.view == View::File && !self.field.text().trim().is_empty() => {
+            SUBMIT
+                if !self.remote
+                    && self.view == View::File
+                    && !self.field.text().trim().is_empty() =>
+            {
                 return self.send(
                     "archive.extract",
                     json!({"filePath":self.field.text().trim()}),
@@ -598,39 +626,36 @@ impl Archive {
         Some((kind.to_owned(), body))
     }
 
+    /// The shell has already matched replyTo. Even a malformed reply ends the request.
     pub fn reply(&mut self, kind: &str, payload: &Value) {
-        if !matches!(
-            kind,
-            "error"
-                | "archive.actionResult"
-                | "archive.extractResult"
-                | "archive.setPassword"
-                | "archive.retry"
-                | "archive.remove"
-                | "archive.cancel"
-                | "archive.extract"
-        ) {
-            return;
-        }
-        let Some(expected) = self.pending else {
+        let Some(expected) = self.pending.take() else {
             return;
         };
-        let extract = matches!(expected, "archive.extract" | "archive.extractResult");
-        let response = if extract {
-            "archive.extractResult"
-        } else {
-            "archive.actionResult"
+        let response = match expected {
+            "folders.browse" => "folders.browseResult",
+            "archive.extract" => "archive.extractResult",
+            _ => "archive.actionResult",
         };
         if kind != "error" && kind != response && kind != expected {
+            self.retries.clear();
+            self.notice = "Unexpected Host reply. Check the archive before retrying.".into();
+            if self.view.editor() {
+                self.focus = FIELD;
+            }
             return;
         }
-        self.pending = None;
+        if expected == "folders.browse" {
+            self.browse_reply(kind, payload);
+            return;
+        }
+        let extract = expected == "archive.extract";
         let ignored = payload["ignored"]
             .as_array()
             .map(Vec::as_slice)
             .unwrap_or_default();
         let accepted = count(payload, "sets");
         if kind == "error" || payload["ok"] != true || (extract && accepted == 0) {
+            self.retries.clear();
             self.notice = [
                 text(payload, "error"),
                 text(payload, "message"),
@@ -658,6 +683,9 @@ impl Archive {
         } else {
             String::new()
         };
+        if !ignored.is_empty() {
+            self.retries.clear();
+        }
     }
 
     fn editor(&mut self, ui: &mut Ui<'_, '_>, r: Rect) {
@@ -1025,6 +1053,10 @@ impl Archive {
             bounds.h = (bounds.h - bar.h).max(0.);
         }
         let mut ui = Ui { p, hit, pal, dark };
+        if self.view == View::ServerFiles {
+            self.draw_picker(&mut ui, bounds);
+            return;
+        }
         let set = self.password_set().unwrap_or(&Value::Null);
         let name = text(set, "name");
         let state = text(set, "state");
@@ -1048,6 +1080,7 @@ impl Archive {
                 (if wrong { "Wrong archive password" } else { "Archive password" }, hint)
             }
             View::File => ("Extract archive", "Enter the full path of an archive on the current Host. For multipart archives, choose the first volume.".to_owned()),
+            View::Again if self.target.is_empty() => ("Extract again?", format!("Run extraction again for {} archives? The Extraction page in Options decides what happens to files that are already there.", self.retries.len())),
             View::Again => ("Extract again?", format!("Extract \"{name}\" again? The Extraction page in Options decides what happens to files that are already there.")),
             View::Remove => ("Delete extraction record?", format!("Forget the extraction record for \"{name}\", and any archive password saved for it? No file is deleted, neither the archive nor what was extracted.")),
             View::Details => {
@@ -1363,6 +1396,41 @@ mod tests {
     }
 
     #[test]
+    fn mismatched_reply_ends_batch_and_leaves_a_dismissible_notice() {
+        let mut a = Archive::default();
+        a.update(&[
+            json!({"id":"s1","jobIds":["a"],"state":"failed"}),
+            json!({"id":"s2","jobIds":["b"],"state":"failed"}),
+        ]);
+        assert!(!a.has_notice());
+        assert!(a.action("archive.extract:a,b").is_some());
+        assert!(a.has_notice());
+        a.reply("archive.extractResult", &json!({"ok":true,"sets":[{}]}));
+        assert!(a.pending.is_none() && a.next_request().is_none());
+        assert!(a.has_notice());
+        a.action("archive.dismissMessage");
+        assert!(!a.has_notice());
+        assert!(a.action("archive.extract:c").is_some());
+        a.reply("unknown", &json!({"ok":true}));
+        assert!(a.pending.is_none() && a.has_notice());
+    }
+
+    #[test]
+    fn wrong_browse_result_cannot_supply_paths_or_block_refresh() {
+        let mut a = Archive::default();
+        a.configure(true, true);
+        assert!(a.action("archive.file").is_some());
+        a.reply(
+            "archive.actionResult",
+            &json!({"ok":true,"files":[{"path":"/wrong.zip"}]}),
+        );
+        assert!(a.pending.is_none() && !a.notice.is_empty());
+        assert!(a.action("archive.row0").is_none());
+        assert!(a.action(SUBMIT).is_none());
+        assert_eq!(a.action("archive.refresh").unwrap().0, "folders.browse");
+    }
+
+    #[test]
     fn standalone_records_follow_job_membership_and_never_delete_files() {
         let mut a = Archive::default();
         a.update(&[
@@ -1390,8 +1458,9 @@ mod tests {
         ]);
         assert!(a.action("archive.extract:j1,j2,j3").is_none());
         assert!(a.action("archive.password:gone").is_none() && !a.visible());
+        assert!(a.action("archive.extract:j1,j4,j4").is_none());
         assert_eq!(
-            a.action("archive.extract:j1,j4,j4").unwrap().1,
+            a.action("archive.extract:j4,j4").unwrap().1,
             json!({"jobIds":["j4"]})
         );
     }

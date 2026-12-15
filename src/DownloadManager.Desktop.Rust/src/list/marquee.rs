@@ -7,6 +7,7 @@ pub(super) struct Marquee {
     active: bool,
     jobs: HashSet<String>,
     groups: HashSet<String>,
+    projected: bool,
 }
 
 impl List {
@@ -26,6 +27,7 @@ impl List {
             active: false,
             jobs: self.selected.clone(),
             groups: self.selected_groups.clone(),
+            projected: self.inline.projected,
         });
         true
     }
@@ -50,7 +52,9 @@ impl List {
             );
             self.selected.clone_from(&drag.jobs);
             self.selected_groups.clone_from(&drag.groups);
+            self.inline.projected = drag.projected;
             self.focus = None;
+            self.inline.focus = None;
             self.group_focus = None;
             self.anchor = None;
             if !rows.is_empty() {
@@ -59,15 +63,22 @@ impl List {
                 } else {
                     (rows.end - 1, rows.start)
                 };
-                let i = order.at(first);
+                let i = order.owner(first, jobs);
                 self.anchor = Some(order.package(i, jobs).map_or_else(
                     || text(&jobs[i], "id").to_owned(),
                     |p| format!("package:{}", p.id()),
                 ));
-                let target = order.at(last);
+                let target = order.owner(last, jobs);
                 self.group_focus = order.package(target, jobs).map(|p| p.id().to_owned());
                 self.focus = jobs.get(target).map(|j| text(j, "id").to_owned());
                 self.select_range(first, last, jobs, &order, false);
+                if self
+                    .focus
+                    .as_ref()
+                    .is_some_and(|id| !self.selected.contains(id))
+                {
+                    self.focus = None;
+                }
             } else {
                 self.update_package();
             }

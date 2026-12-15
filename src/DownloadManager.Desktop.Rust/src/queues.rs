@@ -44,6 +44,7 @@ pub struct Queues {
     parent: Page,
     tab: Tab,
     discard: bool,
+    local_windows: bool,
     caps: Vec<String>,
     saved: Value,
     draft: Value,
@@ -57,6 +58,7 @@ pub struct Queues {
     orders: BTreeMap<i64, Vec<String>>,
     pending: Option<Command>,
     continuing: bool,
+    applied: usize,
     notice: String,
     fields: Vec<form::Editor>,
     focus: Option<usize>,
@@ -101,6 +103,17 @@ impl Queues {
     fn writable(&self) -> bool {
         self.has("settings") && self.has("queueIdentity")
     }
+    fn completion_actions(&self) -> bool {
+        self.local_windows && self.has("completionActions")
+    }
+    // A trigger change can arm an existing local action just as surely as
+    // checking the box. Match WebSettingsRules.SameTrigger for managed hosts.
+    fn trigger_locked(&self, s: &Value) -> bool {
+        !self.completion_actions()
+            && (s["openFileWhenDone"] == true
+                || s["exitWhenDone"] == true
+                || s["shutdownWhenDone"] == true)
+    }
     fn can_schedule(&self) -> bool {
         self.writable()
             && self.has("settingsCompareAndSwap")
@@ -141,6 +154,11 @@ impl Queues {
         self.reset_view();
     }
     fn load(&mut self, mut settings: Value, selected: &Value) {
+        let schedule_id = self
+            .schedule
+            .and_then(|i| self.schedules().get(i))
+            .and_then(|s| s["id"].as_str())
+            .map(str::to_owned);
         if let Some(qs) = settings["queues"].as_array_mut() {
             qs.sort_by_key(|q| (number(&q["order"]), number(&q["id"])));
         }
@@ -152,6 +170,14 @@ impl Queues {
                 .position(|q| q["id"] == *selected)
                 .unwrap_or_default(),
         );
+        if let Some(id) = schedule_id
+            && let Some(i) = self
+                .schedules()
+                .iter()
+                .position(|s| s["id"] == id && s["queueId"] == self.q()["id"])
+        {
+            self.schedule = Some(i);
+        }
     }
     pub fn open(
         &mut self,
@@ -168,6 +194,7 @@ impl Queues {
         *self = Self {
             page,
             parent: page,
+            local_windows: hello["hostKind"] == "windows" && hello["managed"] != true,
             caps: list(&hello["capabilities"])
                 .iter()
                 .map(|c| text(c).to_owned())
@@ -185,12 +212,15 @@ impl Queues {
     }
     fn files(&self) -> Vec<&Value> {
         let q = self.q();
+        let order = self.orders.get(&number(&q["id"]));
+        self.ordered_members(q, order)
+    }
+    fn ordered_members(&self, q: &Value, order: Option<&Vec<String>>) -> Vec<&Value> {
         let mut files: Vec<_> = self
             .jobs
             .iter()
             .filter(|j| member(j, q) && !self.moves.iter().any(|m| m["jobId"] == j["id"]))
             .collect();
-        let order = self.orders.get(&number(&q["id"]));
         let positions: std::collections::HashMap<_, _> = match order {
             Some(ids) => ids.iter().map(String::as_str).zip(0..).collect(),
             None => list(&q["jobOrder"]).iter().map(text).zip(0..).collect(),
@@ -289,21 +319,18 @@ impl Queues {
         if let Some((&id, order)) = self.orders.first_key_value() {
             let source = self.queues().iter().find(|q| q["id"] == id)?;
             identity(source)?;
-            let members: std::collections::HashSet<_> = self
-                .jobs
-                .iter()
-                .filter(|j| member(j, source))
-                .map(|j| text(&j["id"]))
-                .collect();
+            let members = self.ordered_members(source, None);
+            let current: std::collections::HashSet<_> =
+                members.iter().map(|j| text(&j["id"])).collect();
             let mut ids: Vec<_> = order
                 .iter()
-                .filter(|id| members.contains(id.as_str()))
+                .filter(|id| current.contains(id.as_str()))
                 .cloned()
                 .collect();
             let staged: std::collections::HashSet<_> = order.iter().map(String::as_str).collect();
             // Incoming moves are committed first. Include them at the end of
             // the destination order; Host rejects any further membership drift.
-            for j in self.jobs.iter().filter(|j| member(j, source)) {
+            for j in members {
                 if !staged.contains(text(&j["id"])) {
                     ids.push(text(&j["id"]).to_owned());
                 }
@@ -342,6 +369,7 @@ impl Queues {
                 self.page = self.parent;
                 self.moves.clear();
                 self.orders.clear();
+                self.applied = 0;
                 self.notice.clear();
                 self.select(self.selected);
             } else {
@@ -440,7 +468,10 @@ impl Queues {
                 };
                 return self.queue_action(action,json!({"name":q["name"],"maxConcurrentDownloads":q["maxConcurrentDownloads"],"quotaEnabled":q["quotaEnabled"],"quotaBytes":q["quotaBytes"],"quotaWindowHours":q["quotaWindowHours"]}));
             }
-            "save" if scheduler || files => return self.apply(),
+            "save" if scheduler || files => {
+                self.applied = 0;
+                return self.apply();
+            }
             "up" | "down" | "detach" | "move" if files && self.has("jobs") => self.stage(verb),
             "quota"
                 if self.page == Page::Edit
@@ -520,10 +551,14 @@ impl Queues {
         }
         let (_, request) = self.pending.take().unwrap();
         if body["ok"] != true || kind.ends_with("error") {
-            self.notice = body["error"]
+            let error = body["error"]
                 .as_str()
-                .unwrap_or("Save failed. Reopen to refresh.")
-                .to_owned();
+                .unwrap_or("Save failed. Reopen to refresh.");
+            self.notice = if self.applied > 0 {
+                format!("{} saved before failure. {error}", self.applied)
+            } else {
+                error.to_owned()
+            };
             return;
         }
         if moved {
@@ -584,7 +619,10 @@ impl Queues {
             self.load(settings.clone(), &selected);
         }
         self.continuing = self.dirty();
-        if !self.continuing {
+        if self.continuing {
+            self.applied += 1;
+        } else {
+            self.applied = 0;
             self.page = self.parent;
             self.reset_view();
         }

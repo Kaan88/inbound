@@ -30,6 +30,7 @@ pub struct Remote<'a> {
 #[derive(Default)]
 pub struct Shell<'a> {
     pub dark: bool,
+    pub contrast: Option<mdshared_ui::tokens::SystemColors>,
     pub inspector_open: bool,
     pub server: &'a str,
     pub limit: &'a str,
@@ -127,6 +128,17 @@ pub fn draw_with_banners(
         accent: state.color(0x4aa3f0, 0x1f6fc5),
         upload: state.color(0xf0a35e, 0xb35c00),
     };
+    if let Some(c) = state.contrast {
+        ui.win = c.window;
+        ui.card = c.window;
+        ui.field = c.window;
+        ui.line = c.window_text;
+        ui.text = c.window_text;
+        ui.muted = c.window_text;
+        ui.hover = c.window;
+        ui.accent = c.hot_light;
+        ui.upload = c.window_text;
+    }
     let top = bounds.h.min(46.);
     let bottom = (bounds.h - top).min(28.);
     let compact = state.collapsed || bounds.w < 720.;
@@ -468,7 +480,8 @@ impl Chrome<'_, '_> {
                     && (id == "all" && s.active.starts_with("cat:")
                         || s.active.starts_with(&format!("{id}:"))));
             let bg = if active {
-                s.color(0x333a48, 0xdce7f6)
+                s.contrast
+                    .map_or_else(|| s.color(0x333a48, 0xdce7f6), |c| c.highlight)
             } else if enabled && s.hovered == action {
                 self.hover
             } else {
@@ -482,7 +495,15 @@ impl Chrome<'_, '_> {
                     self.accent,
                 );
             }
-            let fade = |c| if enabled { c } else { mix(bg, c, 0.42) };
+            let fade = |c| {
+                if active && let Some(hc) = s.contrast {
+                    hc.highlight_text
+                } else if enabled {
+                    c
+                } else {
+                    mix(bg, c, 0.42)
+                }
+            };
             let cy = rect.cy();
             let mut x = rect.x + 9.;
             if group {

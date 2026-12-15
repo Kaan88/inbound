@@ -152,7 +152,7 @@ impl Sites {
             .map(|(i, _)| i)
             .collect()
     }
-    fn draft(&self) -> Result<Value, &'static str> {
+    pub(super) fn draft(&self) -> Result<Value, &'static str> {
         let key = self.value("authMethod") == "key";
         let mut v = json!({"kind":self.kind["kind"],"ownSignInOnly":true});
         if self.editing {
@@ -213,18 +213,6 @@ impl Sites {
             });
         }
         Ok(v)
-    }
-    fn submit(&mut self, test: bool, keys: Value) {
-        match self.draft() {
-            Ok(v) => {
-                if test {
-                    self.push("sites.testDraft", json!({"site":v,"hostKeys":keys}))
-                } else {
-                    self.push("sites.save", v)
-                }
-            }
-            Err(e) => self.notice = e.into(),
-        }
     }
     pub(super) fn draft_failure(&mut self, body: &Value) {
         if body["problem"] == "hostKeyNotAccepted" && self.kind["kind"] == "sftp" {
@@ -347,6 +335,15 @@ impl Sites {
         self.notice.clear()
     }
     pub(super) fn dialog_action(&mut self, id: &str) {
+        if self.dialog == Dialog::SignIn {
+            return self.oauth_action(id);
+        }
+        if self.mutation_action(id) {
+            return;
+        }
+        if self.linked_sync_action(id) {
+            return;
+        }
         if self.review_action(id) {
             return;
         }
@@ -367,7 +364,7 @@ impl Sites {
                 if self.value("host").trim() == b["expectedHost"]
                     && self.value("port").trim().parse::<i64>().ok() == b["expectedPort"].as_i64()
                 {
-                    self.submit(true, b["entries"].clone())
+                    self.submit_setup("retest", b["entries"].clone())
                 } else {
                     self.notice =
                         "Server changed. Test the new address before reviewing keys.".into();
@@ -419,7 +416,6 @@ impl Sites {
                 "host.pickFolder",
                 json!({"initialPath":self.value("localFolder")}),
             ),
-            (Dialog::Form, "test" | "save") => self.submit(id == "test", json!([])),
             (Dialog::Form, _) => {
                 if let Some(e) = id
                     .strip_prefix("choice:")
@@ -435,9 +431,10 @@ impl Sites {
                     let next = text(&e.choices[(i + 1) % e.choices.len()], "value");
                     e.field.field_mut().set_text(next);
                     if e.key == "tls" {
-                        let port = if next == "implicit" { "990" } else { "21" };
-                        self.set_field("port", port)
+                        let implicit = next == "implicit";
+                        self.switch_ftp_port(implicit);
                     }
+                    self.draft_changed();
                 }
             }
             (Dialog::Stars, _) => {
@@ -461,38 +458,9 @@ impl Sites {
             (Dialog::Keep, "submit") if !v.is_empty() => {
                 self.push("sites.keep", json!({"id":site,"name":v}))
             }
-            (Dialog::SignIn, "submit") => {
-                self.reset_dialog();
-                self.push(
-                    "sites.signIn",
-                    json!({"id":site,"token":(!v.is_empty()).then_some(v)}),
-                )
-            }
             (Dialog::Path, "submit") if v.starts_with('/') => {
                 self.reset_dialog();
                 self.browse(v, false)
-            }
-            (Dialog::Mkdir, "submit") if leaf(v) && has(&self.site, "newFolder") => {
-                self.reset_dialog();
-                self.push(
-                    "sites.mkdir",
-                    json!({"id":site,"path":self.remote.path,"name":v}),
-                )
-            }
-            (Dialog::Rename, "submit") if leaf(v) && self.target["id"] == site => {
-                let mut b = self.target.take();
-                b["newName"] = json!(v);
-                self.ask(
-                    "Rename on the remote?",
-                    vec![
-                        endpoint(&self.site),
-                        join(text(&b, "path"), name(&b)),
-                        format!("To: {v}"),
-                    ],
-                    "Rename",
-                    "sites.rename",
-                    b,
-                )
             }
             (_, "submit") => self.notice = "Enter a valid value.".into(),
             _ => {}
@@ -501,6 +469,10 @@ impl Sites {
     pub fn event<M: 'static>(&mut self, cx: &mut Cx<'_, M>, event: &Event) -> bool {
         if !self.visible {
             return false;
+        }
+        if self.navigation_event(cx, event) || self.preview_key(event) {
+            cx.request_redraw_all();
+            return true;
         }
         if let Event::PointerMove { x, y } = event {
             self.pointer = (*x, *y)
@@ -562,6 +534,10 @@ impl Sites {
                 self.focus = i
             }
             if result == FieldOutcome::Edited {
+                if e.key == "keyPassphrase" {
+                    self.setup.remove_passphrase = false;
+                }
+                self.draft_changed();
                 self.notice.clear()
             }
             if result.taken() {
@@ -572,12 +548,13 @@ impl Sites {
         false
     }
     pub fn timer<M: 'static>(&mut self, cx: &mut Cx<'_, M>, name: &str) {
+        self.navigation_timer(cx, name);
         for e in &mut self.fields {
             if e.bounds.w > 0. {
                 e.field.on_timer(cx, &mut e.input, e.bounds, name);
             }
         }
-        if self.poll_local() {
+        if self.poll_local() | self.poll_preview() | self.poll_drop() {
             cx.request_redraw_all()
         }
     }

@@ -331,7 +331,15 @@ impl Form<'_, '_> {
             );
         }
     }
-    fn torrent(&mut self, r: Rect, g: &Group, i: usize, can_route: bool, managed: bool) {
+    fn torrent(
+        &mut self,
+        r: Rect,
+        g: &Group,
+        i: usize,
+        can_route: bool,
+        managed: bool,
+        current: bool,
+    ) {
         let id = |op: &str| format!("intake.{op}.{i}");
         let x = r.x;
         let y = r.y;
@@ -376,7 +384,16 @@ impl Form<'_, '_> {
         );
         let detail = Rect::new(x, y + 32., r.w, 20.);
         if !g.enabled {
-            self.label(detail, &g.status);
+            if let Some(id) = g.listed.filter(|_| current) {
+                self.label(Rect::new(x, detail.y, r.w - 100., detail.h), &g.status);
+                self.link(
+                    Rect::new(right - 90., detail.y, 90., detail.h),
+                    &format!("intake.show.{id}"),
+                    "Show in list",
+                );
+            } else {
+                self.label(detail, &g.status);
+            }
             return;
         }
         if g.rows.is_empty() {
@@ -545,8 +562,14 @@ impl Intake {
             16.,
             x,
             y + 28.,
-            if review == Review::Send {
+            if self.cleanup_sent {
+                "Completed .torrent download"
+            } else if review == Review::Cleanup {
+                "Remove the completed .torrent download?"
+            } else if review == Review::Send {
                 "Send to JDownloader on the server?"
+            } else if self.source_job.is_some() {
+                "Inspect the completed download on the server?"
             } else {
                 "Send to the selected server for inspection?"
             },
@@ -554,10 +577,86 @@ impl Intake {
             w - 40.,
         );
         ui.p.fill(line(51., 1.), pal.line);
-        ui.label(line(60., 18.), "Selected server");
-        let server = self.managed.as_deref().unwrap_or_default();
+        ui.label(
+            line(60., 18.),
+            if self.managed.is_some() {
+                "Selected server"
+            } else {
+                "Location"
+            },
+        );
+        let server = self.managed.as_deref().unwrap_or("This PC");
         let fits = ui.p.measure(Face::Semibold, 15., server) <= w - 40.;
         ui.p.text(Face::Semibold, 15., x, y + 92., server, pal.text, w - 40.);
+        if review == Review::Cleanup {
+            let Some((_, path)) = &self.source_job else {
+                return;
+            };
+            ui.label(
+                line(119., 24.),
+                &label(
+                    &json!(path.rsplit(['/', '\\']).next()),
+                    "Completed torrent download",
+                ),
+            );
+            if self.cleanup_sent {
+                let status = if self.pending.is_some() {
+                    "Removing copy… Closing won't undo the request."
+                } else {
+                    &self.notice
+                };
+                ui.label(line(158., 22.), status);
+                if self.pending.is_none()
+                    && let Some(listed) = self.listed_source()
+                {
+                    ui.button(
+                        Rect::new(x + w - 310., y + h - 51., 164., 32.),
+                        &format!("intake.show.{listed}"),
+                        "Show in list",
+                        false,
+                    );
+                }
+                ui.button(
+                    Rect::new(x + w - 136., y + h - 51., 96., 32.),
+                    "intake.cancel",
+                    "Close",
+                    true,
+                );
+                return;
+            }
+            ui.label(
+                line(158., 22.),
+                "This removes the completed download and deletes its .torrent file.",
+            );
+            ui.label(
+                line(184., 22.),
+                "The listed torrent and its downloaded files stay.",
+            );
+            ui.label(
+                line(210., 22.),
+                "If the torrent is no longer listed, nothing will be added or removed.",
+            );
+            if fits && self.review_problem(review).is_none() && h >= 310. && w >= 455. {
+                ui.button(
+                    Rect::new(x + w - 310., y + h - 51., 164., 32.),
+                    "intake.remove-copy",
+                    "Remove copy",
+                    false,
+                );
+            } else {
+                ui.label(
+                    line(h - 86., 22.),
+                    "Cannot display the full review. Keep the copy.",
+                );
+            }
+            ui.button(
+                Rect::new(x + w - 136., y + h - 51., 96., 32.),
+                "intake.keep",
+                "Keep copy",
+                true,
+            );
+            return;
+        }
         let provider = match review {
             Review::Route(i) => !self.groups[i].provider,
             Review::Inspect => self.groups.iter().any(|g| g.provider),
@@ -572,6 +671,8 @@ impl Intake {
         let files = total - magnets;
         let summary = if self.container {
             "One link container: its name and complete contents, including any private links or passwords.".into()
+        } else if self.source_job.is_some() {
+            "One completed .torrent download already on this server. No local file will be uploaded.".into()
         } else {
             format!(
                 "{} and {} from this computer.",
@@ -661,6 +762,8 @@ impl Intake {
                 "intake.confirm",
                 if review == Review::Send {
                     "Send to JDownloader"
+                } else if self.source_job.is_some() {
+                    "Inspect on server"
                 } else if files > 0 {
                     "Upload and inspect"
                 } else {
@@ -676,7 +779,7 @@ impl Intake {
             false,
         );
     }
-    fn busy(&self) -> bool {
+    pub(super) fn busy(&self) -> bool {
         self.pending.is_some() || self.finished || !self.reads.is_empty() || !self.writes.is_empty()
     }
     pub fn draw(
@@ -714,6 +817,10 @@ impl Intake {
             locked: self.busy(),
             viewport: bounds,
         };
+        if self.cleanup_sent {
+            self.draw_review(&mut ui, bounds, Review::Cleanup);
+            return;
+        }
         if let Some(review) = self.review {
             self.draw_review(&mut ui, bounds, review);
             return;
@@ -750,7 +857,7 @@ impl Intake {
         if let Some(name) = &self.managed {
             ui.label(rect(188., 15., w - 326., 26.), &format!("Server: {name}"));
         }
-        if self.managed.is_none() || self.uploads {
+        if self.source_job.is_none() && (self.managed.is_none() || self.uploads) {
             ui.link(rect(w - 133., 15., 92., 26.), "intake.pick", "Choose file…");
         }
         let n = self.chosen();
@@ -821,43 +928,85 @@ impl Intake {
             );
             None
         } else {
-            ui.label(line(72., 16.), "Paste magnet links or .torrent file paths");
-            ui.link(rect(w - 50., 69., 50., 22.), "intake.read", "Inspect");
-            let all = n > 0 && self.groups.iter().filter(|g| g.enabled).all(Group::all);
-            ui.check(
-                rect(4., 157., 88., 21.),
-                if all { "intake.none" } else { "intake.all" },
-                all || n > 0,
-                !all,
+            ui.label(
+                line(72., 16.),
+                if self.source_job.is_some() {
+                    "Open as Torrent"
+                } else {
+                    "Paste magnet links or .torrent file paths"
+                },
             );
-            ui.p.text(
-                Face::Ui,
-                13.,
-                x + 27.,
-                y + 167.5,
-                "Select all",
-                pal.text,
-                80.,
-            );
-            if !all && n > 0 {
-                ui.link(rect(94., 157., 74., 21.), "intake.none", "Select none")
+            if self.local || self.remote {
+                ui.link(rect(w - 50., 69., 50., 22.), "intake.read", "Inspect");
             }
-            let known = self
-                .groups
-                .iter()
-                .filter(|g| g.chosen())
-                .map(Group::bytes)
-                .fold(0, u64::saturating_add);
-            let bytes = if self.groups.iter().any(|g| g.chosen() && g.rows.is_empty()) {
-                "Size pending".into()
+            if let Some(reason) = self.disabled_reason() {
+                let mut end = summary_right;
+                if self.can_open_options() {
+                    end -= 115.;
+                    ui.button(
+                        rect(end + 5., 154., 110., 26.),
+                        "intake.options",
+                        "Open Options",
+                        false,
+                    );
+                }
+                ui.label(rect(0., 157., end, 21.), reason);
             } else {
-                size(known)
-            };
-            ui.right(
-                rect(170., 157., summary_right - 170., 21.),
-                &format!("Selected {bytes} in {}", count(n, "torrent")),
-            );
-            Some(line(92., 54.))
+                let all = n > 0 && self.groups.iter().filter(|g| g.enabled).all(Group::all);
+                ui.check(
+                    rect(4., 157., 88., 21.),
+                    if all { "intake.none" } else { "intake.all" },
+                    all || n > 0,
+                    !all,
+                );
+                ui.p.text(
+                    Face::Ui,
+                    13.,
+                    x + 27.,
+                    y + 167.5,
+                    "Select all",
+                    pal.text,
+                    80.,
+                );
+                if !all && n > 0 {
+                    ui.link(rect(94., 157., 74., 21.), "intake.none", "Select none")
+                }
+                let known = self
+                    .groups
+                    .iter()
+                    .filter(|g| g.chosen())
+                    .map(Group::bytes)
+                    .fold(0, u64::saturating_add);
+                let bytes = if self.groups.iter().any(|g| g.chosen() && g.rows.is_empty()) {
+                    "Size pending".into()
+                } else {
+                    size(known)
+                };
+                ui.right(
+                    rect(170., 157., summary_right - 170., 21.),
+                    &format!("Selected {bytes} in {}", count(n, "torrent")),
+                );
+            }
+            if let Some((_, path)) = &self.source_job {
+                ui.label(
+                    line(94., 22.),
+                    &label(
+                        &json!(path.rsplit(['/', '\\']).next()),
+                        "Completed download",
+                    ),
+                );
+                let note = if self.groups.first().is_some_and(|g| g.provider) {
+                    "Adding to TorBox leaves the original download and its .torrent file in place."
+                } else if self.listed_source().is_some() {
+                    "This torrent is already listed. You can remove the completed .torrent copy separately."
+                } else {
+                    "Adding this torrent removes the completed download and its .torrent file."
+                };
+                ui.label(line(119., 22.), note);
+                None
+            } else {
+                Some(line(92., 54.))
+            }
         };
         if self.max_scroll > 0 {
             ui.button(
@@ -891,7 +1040,14 @@ impl Intake {
                 if c {
                     ui.package(row, g, i)
                 } else {
-                    ui.torrent(row, g, i, self.remote && self.local, self.managed.is_some())
+                    ui.torrent(
+                        row,
+                        g,
+                        i,
+                        self.remote && self.local,
+                        self.managed.is_some(),
+                        self.editors.source.text() == self.editors.reviewed,
+                    )
                 }
             }
             row_y += height;
@@ -903,6 +1059,8 @@ impl Intake {
                     "Reading…"
                 } else if c {
                     "Choose a .dlc, .ccf or .rsdf file."
+                } else if !self.local && !self.remote {
+                    "No torrent download route is available."
                 } else {
                     "Paste or choose torrents, then inspect the files."
                 },
@@ -1044,10 +1202,12 @@ impl Intake {
         let cancel_w = if waiting { 100. } else { 65. };
         let cancel = rect(w - cancel_w, foot + 13., cancel_w, 30.);
         let mut status_w = w - cancel_w - 14.;
-        if !self.finished {
+        if !self.finished && (c || self.local || self.remote) {
             let more = !self.reads.is_empty() || !self.writes.is_empty();
             let edited = !c && self.editors.source.text() != self.editors.reviewed;
-            let (action, title) = if edited {
+            let (action, title) = if self.listed_source().is_some() {
+                ("intake.cleanup", "Remove copy…".into())
+            } else if edited {
                 ("intake.read", "Inspect".into())
             } else if self.needs_provider_choice() {
                 ("intake.provider", "Check TorBox".into())
@@ -1101,7 +1261,7 @@ impl Intake {
         }
     }
     pub fn timer<M: 'static>(&mut self, cx: &mut Cx<'_, M>, name: &str) {
-        if !self.visible || self.busy() || self.review.is_some() {
+        if !self.visible || self.busy() || self.review.is_some() || self.cleanup_sent {
             return;
         }
         let e = &mut self.editors;
@@ -1115,12 +1275,17 @@ impl Intake {
         if !self.visible {
             return false;
         }
-        let busy = self.busy() || self.review.is_some();
+        let busy = self.busy() || self.review.is_some() || self.cleanup_sent;
         let e = &mut self.editors;
         if !busy {
             cx.set_ime_focus(e.caret);
             let tab = matches!(event,Event::Key(k) if k.name==Some(KeyName::Tab) && !k.mods.ctrl && !k.mods.alt);
-            if tab && !self.container && !e.source.menu_open() && !e.input.menu_open() {
+            if tab
+                && !self.container
+                && self.source_job.is_none()
+                && !e.source.menu_open()
+                && !e.input.menu_open()
+            {
                 cx.cancel_ime_composition();
                 e.source.cancel();
                 e.source.set_preedit(None);
@@ -1131,7 +1296,7 @@ impl Intake {
                 return true;
             }
             for source in [e.focus_source, !e.focus_source] {
-                if source && !self.container {
+                if source && !self.container && self.source_job.is_none() {
                     let result = e.source.on_event(cx, e.area, e.focus_source, event);
                     if result == Outcome::Focus {
                         e.focus_source = true

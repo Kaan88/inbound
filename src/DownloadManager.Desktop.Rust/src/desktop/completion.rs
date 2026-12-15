@@ -86,6 +86,7 @@ impl Desktop {
             || self.overlay.visible()
             || self.add.is_some()
             || self.info.visible()
+            || self.notice_modal()
             || self.archive.visible()
             || self.archive.inline()
             || self.updates.visible()

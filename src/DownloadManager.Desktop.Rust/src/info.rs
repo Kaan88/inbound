@@ -73,6 +73,7 @@ pub struct Info {
     error: &'static str,
 }
 
+pub mod browser;
 impl Info {
     pub fn visible(&self) -> bool {
         self.page != Page::Closed

@@ -27,8 +27,9 @@ impl Choices {
         path.is_some_and(|p| self.favorites.iter().any(|(_, f)| f == p))
     }
     pub(super) fn load(&mut self, settings: &Value) {
+        let mut changed = false;
         if let Some(urls) = settings["recentUrls"].as_array() {
-            self.recent = urls
+            let recent: Vec<_> = urls
                 .iter()
                 .filter_map(Value::as_str)
                 .map(str::trim)
@@ -36,9 +37,11 @@ impl Choices {
                 .take(20)
                 .map(str::to_owned)
                 .collect();
+            changed |= self.menu == Some(Menu::Recent) && self.recent != recent;
+            self.recent = recent;
         }
         if let Some(saved) = settings["favoriteFolders"].as_array() {
-            self.favorites = saved
+            let favorites: Vec<_> = saved
                 .iter()
                 .filter_map(|entry| {
                     let path = entry["path"].as_str()?.trim();
@@ -53,25 +56,21 @@ impl Choices {
                     Some((name.to_owned(), path.to_owned()))
                 })
                 .collect();
+            changed |= self.menu == Some(Menu::Folders) && self.favorites != favorites;
+            self.favorites = favorites;
         }
         if let Some(dirs) = settings["recentDestinationDirectories"].as_array() {
-            self.recent_dirs = dirs
+            let recent_dirs: Vec<_> = dirs
                 .iter()
                 .filter_map(Value::as_str)
                 .map(str::trim)
                 .filter(|path| !path.is_empty())
                 .map(str::to_owned)
                 .collect();
+            changed |= self.menu == Some(Menu::Folders) && self.recent_dirs != recent_dirs;
+            self.recent_dirs = recent_dirs;
         }
-        if self.menu.is_some()
-            && [
-                "recentUrls",
-                "favoriteFolders",
-                "recentDestinationDirectories",
-            ]
-            .iter()
-            .any(|key| settings.get(*key).is_some())
-        {
+        if changed {
             // Never let an old index choose a different item after a settings update.
             self.menu = None;
         }

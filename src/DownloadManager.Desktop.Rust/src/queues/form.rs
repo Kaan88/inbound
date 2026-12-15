@@ -81,6 +81,7 @@ fn date(s: &str) -> bool {
         }
 }
 pub(super) fn normalize(settings: &mut Value, saved: &Value) -> Result<(), &'static str> {
+    let allow_system = settings["allowSystemCompletionActions"] == true;
     for (i, q) in settings["queues"]
         .as_array_mut()
         .ok_or("Missing queues.")?
@@ -97,6 +98,17 @@ pub(super) fn normalize(settings: &mut Value, saved: &Value) -> Result<(), &'sta
     for s in schedules {
         if list(&saved["schedules"]).contains(s) {
             continue;
+        }
+        if !allow_system {
+            let old = list(&saved["schedules"])
+                .iter()
+                .find(|old| old["id"] == s["id"]);
+            if ["exitWhenDone", "shutdownWhenDone"]
+                .iter()
+                .any(|&key| s[key] == true && old.is_none_or(|previous| previous[key] != true))
+            {
+                return Err("Allow computer actions before enabling exit or shutdown.");
+            }
         }
         if !valid_name(&s["name"]) {
             return Err("Schedule name: 1–80 characters.");
@@ -151,8 +163,15 @@ impl Queues {
         }
         let Some(i) = self.schedule else { return };
         let n = self.queues().len();
-        let system = self.has("completionActions");
+        let system = self.completion_actions();
         let sites = self.has("sites");
+        if self.trigger_locked(&self.schedules()[i])
+            && !matches!(verb, "cycle" | "removeSchedule" | "retry")
+            && !(verb == "check" && arg == "siteTransfers")
+        {
+            self.notice = "Edit this schedule’s completion actions and timing on its PC.".into();
+            return;
+        }
         match verb {
             "cycle" => {
                 let len = self.schedules().len();
@@ -192,16 +211,16 @@ impl Queues {
                         ) || system
                             && matches!(
                                 arg,
-                                "openFileWhenDone"
-                                    | "exitWhenDone"
-                                    | "shutdownWhenDone"
-                                    | "forceShutdown"
+                                "openFileWhenDone" | "exitWhenDone" | "shutdownWhenDone"
                             )
+                            || system
+                                && arg == "forceShutdown"
+                                && s["shutdownWhenDone"] == true
                             || sites && arg == "siteTransfers" =>
                     {
                         s[arg] = json!(s[arg] != true)
                     }
-                    "mode" if system => {
+                    "mode" if system && s["shutdownWhenDone"] == true => {
                         s["shutdownMode"] = json!(match text(&s["shutdownMode"]) {
                             "shutdown" => "restart",
                             "restart" => "logoff",

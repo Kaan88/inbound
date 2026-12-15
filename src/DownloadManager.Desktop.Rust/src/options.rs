@@ -13,7 +13,9 @@ use mdshared_ui::{
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use uuid::Uuid;
+mod firewall;
 mod status;
+mod validation;
 
 type Command = (String, Value);
 const LOCAL: [&str; 13] = [
@@ -105,6 +107,10 @@ pub struct Options {
     editors: HashMap<String, Editor>,
     pending_action: Option<String>,
     invalid: HashMap<String, String>,
+    removed_categories: Vec<(usize, Value)>,
+    original_deletions: Value,
+    reveal_page: bool,
+    firewall: firewall::Firewall,
     notice: String,
     pending: String,
     close_after_save: bool,
@@ -220,6 +226,13 @@ impl Options {
     fn pages(&self) -> &'static [&'static str] {
         if self.managed { &MANAGED } else { &LOCAL }
     }
+    pub(crate) fn show_torrents(&mut self) {
+        if !self.managed
+            && let Some(index) = self.pages().iter().position(|p| *p == "Torrents")
+        {
+            self.page(index);
+        }
+    }
     fn server(&self) -> &str {
         self.hello["serverName"]
             .as_str()
@@ -273,9 +286,13 @@ impl Options {
     }
     pub(crate) fn disconnect_local(&mut self) {
         self.local_offline = true;
+        self.firewall.reset_consent();
     }
     pub(crate) fn server_online(&mut self, online: bool) {
         self.server_offline = !online;
+        if !self.managed && !online {
+            self.firewall.reset_consent();
+        }
     }
     fn partial_notice(&mut self) {
         if !self.saved_targets.is_empty() {
@@ -314,7 +331,8 @@ impl Options {
             || self.pending.starts_with("sites.")
     }
     fn busy(&self) -> bool {
-        self.model.busy()
+        self.firewall_running()
+            || self.model.busy()
             || self.local.as_ref().is_some_and(SettingsModel::busy)
             || !self.pending.is_empty()
     }
@@ -323,6 +341,7 @@ impl Options {
             || self.local.as_ref().is_some_and(SettingsModel::dirty)
             || self.extra["archive"] != self.archive_saved
             || !self.invalid.is_empty()
+            || !self.secret("$secret.api").is_empty()
     }
     fn allowed(&self, key: &str) -> bool {
         if self.local_page() && self.local.is_none() {
@@ -404,6 +423,7 @@ impl Options {
             .map_or("http", |(scheme, _)| scheme)
     }
     fn edit(&mut self, key: &str, raw: &str) {
+        self.firewall.reset_consent();
         self.notice.clear();
         self.invalid.remove(key);
         if key.starts_with("$secret.") {
@@ -689,19 +709,28 @@ impl Options {
         false
     }
     fn request(&mut self, kind: &str, body: Value) -> Option<Command> {
+        if kind.starts_with("webui.") {
+            self.firewall.web_verified = false;
+            self.firewall.reset_consent();
+        }
         self.pending = kind.into();
         Some((kind.into(), body))
     }
-    fn page(&mut self, index: usize) -> Option<Command> {
-        if index >= self.pages().len() {
-            return None;
-        }
+    fn select_page(&mut self, index: usize) {
+        self.firewall.reset_consent();
         self.page = index;
+        self.reveal_page = true;
         self.scroll = 0.;
         self.combo.clear();
         self.confirm.clear();
         self.clear_focus();
         self.focus = format!("options.page:{index}");
+    }
+    fn page(&mut self, index: usize) -> Option<Command> {
+        if index >= self.pages().len() {
+            return None;
+        }
+        self.select_page(index);
         if self.local_page() && self.local.is_none() {
             return None;
         }
@@ -744,9 +773,37 @@ impl Options {
             "remove" if i<entries.len()=>{
                 let old=entries.remove(i);
                 if key=="customCategories" && old["id"].as_str().is_some_and(|id|self.model.original_category(id)){
+                    if self.removed_categories.is_empty() {
+                        self.original_deletions = self.get("deleteCategoryIds").clone();
+                    }
                     let mut removed=self.get("deleteCategoryIds").as_array().cloned().unwrap_or_default();
                     removed.push(old["id"].clone());self.set("deleteCategoryIds",Value::Array(removed));
+                    // Keep a position relative to the complete list, so individual
+                    // removals can be undone in any order.
+                    let mut index = i;
+                    for (hidden, _) in &self.removed_categories {
+                        if *hidden <= index {
+                            index += 1;
+                        }
+                    }
+                    let slot = self.removed_categories.partition_point(|(pos, _)| *pos < index);
+                    self.removed_categories.insert(slot, (index, old));
                 }
+            }
+            "undo" if key=="customCategories" && self.allowed("deleteCategoryIds") => {
+                if i >= self.removed_categories.len() { return; }
+                let (index, row) = self.removed_categories.remove(i);
+                let ids = if self.removed_categories.is_empty() {
+                    self.original_deletions.take()
+                } else {
+                    let mut ids = self.get("deleteCategoryIds").clone();
+                    if let Some(ids) = ids.as_array_mut() {
+                        ids.retain(|id| *id != row["id"]);
+                    }
+                    ids
+                };
+                entries.insert(index.saturating_sub(i).min(entries.len()), row);
+                self.set("deleteCategoryIds", ids);
             }
             "up" if i>0&&i<entries.len()=>entries.swap(i,i-1),
             "down" if i+1<entries.len()=>entries.swap(i,i+1),
@@ -759,6 +816,11 @@ impl Options {
     fn save(&mut self, close: bool) -> Option<Command> {
         if !self.continuing {
             self.saved_targets.clear();
+        }
+        if let Some((page, message)) = self.first_problem() {
+            self.select_page(page);
+            self.notice = message;
+            return None;
         }
         if self.server_offline
             && (self.model.dirty() || self.extra["archive"] != self.archive_saved)
@@ -778,43 +840,7 @@ impl Options {
                 return None;
             }
         }
-        if let Some(msg) = self.invalid.values().next() {
-            self.notice = msg.clone();
-            return None;
-        }
         self.close_after_save = close;
-        let sounds = self
-            .local
-            .as_ref()
-            .unwrap_or(&self.model)
-            .value("eventSoundFiles");
-        for key in &self.edited_sounds {
-            let Some(path) = nested(sounds, key).as_str() else {
-                self.notice = "Choose a WAV file or select another sound mode.".into();
-                return None;
-            };
-            if matches!(path, "" | "@system") {
-                continue;
-            }
-            let path = std::path::Path::new(path);
-            if !path.is_absolute()
-                || !path
-                    .extension()
-                    .is_some_and(|ext| ext.eq_ignore_ascii_case("wav"))
-                || !path
-                    .metadata()
-                    .is_ok_and(|m| m.is_file() && (1..=10 * 1024 * 1024).contains(&m.len()))
-            {
-                self.notice = "Choose an existing WAV file up to 10 MB.".into();
-                return None;
-            }
-        }
-        if self.extra["archive"]["destination"] == "folder"
-            && self.display("$archive.folder").trim().is_empty()
-        {
-            self.notice = "Choose an extraction folder.".into();
-            return None;
-        }
         if self.model.dirty() {
             match self.model.save() {
                 Ok(cmd) => return Some(cmd),
@@ -835,6 +861,36 @@ impl Options {
                 }
             };
         }
+        self.save_archive(close)
+    }
+    fn sound_problem(&self) -> Option<String> {
+        let sounds = self
+            .local
+            .as_ref()
+            .unwrap_or(&self.model)
+            .value("eventSoundFiles");
+        for key in &self.edited_sounds {
+            let Some(path) = nested(sounds, key).as_str() else {
+                return Some("Choose a WAV file or select another sound mode.".into());
+            };
+            if matches!(path, "" | "@system") {
+                continue;
+            }
+            let path = std::path::Path::new(path);
+            if !path.is_absolute()
+                || !path
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("wav"))
+                || !path
+                    .metadata()
+                    .is_ok_and(|m| m.is_file() && (1..=10 * 1024 * 1024).contains(&m.len()))
+            {
+                return Some("Choose an existing WAV file up to 10 MB.".into());
+            }
+        }
+        None
+    }
+    fn save_archive(&mut self, close: bool) -> Option<Command> {
         if self.extra["archive"] != self.archive_saved {
             let mut changes = json!({});
             for k in [
@@ -864,6 +920,13 @@ impl Options {
         }
         let action = id.strip_prefix("options.")?;
         self.notice.clear();
+        if let Some(op) = action.strip_prefix("firewall:") {
+            self.firewall_action(op);
+            return None;
+        }
+        if self.firewall.reset_consent() && action == "cancel" {
+            return None;
+        }
         if action == "cancel" {
             if !self.combo.is_empty() {
                 self.combo.clear()
@@ -871,6 +934,8 @@ impl Options {
                 self.confirm.clear()
             } else if !self.folder_target.is_empty() {
                 self.end_browse()
+            } else if !self.secret("$secret.api").is_empty() {
+                self.show_unsaved_key();
             } else {
                 *self = Self::default()
             }
@@ -943,7 +1008,9 @@ impl Options {
                     },
                 );
             }
-            "add" | "remove" | "up" | "down" => self.list_action(op, key, arg.parse().unwrap_or(0)),
+            "add" | "remove" | "up" | "down" | "undo" => {
+                self.list_action(op, key, arg.parse().unwrap_or(0))
+            }
             "favorite"
                 if !self.managed
                     && matches!(
@@ -997,6 +1064,9 @@ impl Options {
                     self.editors.remove(key);
                     self.edit(key, &path.to_string_lossy())
                 }
+            }
+            "discardKey" if self.pages()[self.page] == "TorBox account" => {
+                self.editors.remove("$secret.api");
             }
             "saveKey" => {
                 let secret = self.secret("$secret.api").trim().to_owned();
@@ -1089,6 +1159,10 @@ impl Options {
             && !model.busy()
             && model.error().is_empty()
             && !model.dirty();
+        if saved && !local_page {
+            self.removed_categories.clear();
+            self.original_deletions = Value::Null;
+        }
         self.editors.retain(|key, editor| {
             if key.starts_with('$') || editor.local_page != local_page {
                 return true;
@@ -1188,6 +1262,10 @@ impl Options {
         }
         let failed = kind == "error" || body["ok"] == false;
         if failed {
+            if request.starts_with("webui.") {
+                self.firewall.web_verified = false;
+                self.firewall.reset_consent();
+            }
             self.cancel_status_write();
             self.notice = body["error"]
                 .as_str()
@@ -1247,7 +1325,9 @@ impl Options {
                     .cloned()
                     .unwrap_or_default();
                 if k != "remote.account.get" {
-                    self.editors.remove("$secret.api");
+                    if k == "remote.account.setKey" {
+                        self.editors.remove("$secret.api");
+                    }
                     self.notice = match k {
                         "remote.account.validate" => "TorBox accepted this key.",
                         "remote.account.clearKey" => "Key cleared.",
@@ -1344,6 +1424,23 @@ impl Options {
                 .map(|(_, split)| if split.is_some() { 40. } else { 28. })
                 .sum::<f32>();
         self.nav_scroll = self.nav_scroll.min(self.nav_max());
+        if std::mem::take(&mut self.reveal_page) {
+            let y = labels[..self.page]
+                .iter()
+                .map(|(_, split)| if split.is_some() { 40. } else { 28. })
+                .sum::<f32>();
+            let row = Rect::new(
+                self.nav.x,
+                self.nav.y + 8. + y - self.nav_scroll,
+                nav_w,
+                if labels[self.page].1.is_some() {
+                    38.
+                } else {
+                    26.
+                },
+            );
+            self.nav_scroll = reveal(self.nav_scroll, self.nav, row, self.nav_max());
+        }
         let title = if self.managed {
             format!("Options — {} — Inbound Download Manager", self.server())
         } else {
@@ -1496,7 +1593,9 @@ impl Options {
         } else {
             ui.state.model.error()
         };
-        let status = if ui.state.busy() {
+        let status = if ui.state.firewall_running() {
+            "Waiting for Windows Firewall permission."
+        } else if ui.state.busy() {
             "Waiting for the Host…"
         } else if !ui.state.notice.is_empty() {
             &ui.state.notice
@@ -2268,6 +2367,18 @@ impl Form<'_, '_> {
                 self.state.allowed("customCategories") && self.state.allowed("deleteCategoryIds"),
             )]);
         }
+        for i in 0..self.state.removed_categories.len() {
+            let (_, row) = &self.state.removed_categories[i];
+            self.hint(&format!(
+                "Removed {}. Apply to save this change.",
+                text(&row["name"])
+            ));
+            self.actions(&[(
+                &format!("undo:customCategories:{i}"),
+                "Undo removal",
+                self.state.allowed("deleteCategoryIds"),
+            )]);
+        }
         self.actions(&[(
             "add:customCategories",
             "Add category",
@@ -2585,6 +2696,9 @@ impl Form<'_, '_> {
             ("validate", "Validate", saved && !unreadable),
             ("clearKey", "Clear key…", saved || unreadable),
         ]);
+        if !self.state.secret("$secret.api").is_empty() {
+            self.actions(&[("discardKey", "Discard typed key", true)]);
+        }
         if self.state.confirm == "clearKey" {
             self.hint("Remove the saved TorBox key? This takes effect immediately.");
             self.actions(&[
@@ -2660,6 +2774,7 @@ impl Form<'_, '_> {
             "torrentUpnp",
             "Ask my router to forward the port (UPnP and NAT-PMP)",
         );
+        self.firewall_controls(false);
         self.section("Seeding");
         self.check(
             "torrentSeedAfterDownload",
@@ -2843,6 +2958,7 @@ impl Form<'_, '_> {
         if !status.is_empty() {
             self.hint(&format!("Firewall status: {status}"))
         }
+        self.firewall_controls(true);
         self.actions(&[("webCheck", "Check again", true)]);
     }
     fn sites(&mut self) {

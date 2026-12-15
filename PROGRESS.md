@@ -20,6 +20,26 @@ stuck remote preview: immutable raw state now preserves request identity
 and the test reads the returned text. Extension worker: 406 tests passed,
 typecheck and Chrome/Firefox builds passed; store links not opened live.
 
+### Native desktop flow checkpoint, 2026-12-15
+
+Rust desktop: classified Smart Add, provider waiting decisions and account
+invalidation, inline torrent rows and guarded duplicate cleanup, inspector
+actions, bulk extraction, Options and firewall prompts, browser and managed
+update notices. Remote files adds linked sync, preview, transfer actions,
+local navigation, second remote, reviewed Explorer drops and session-bound
+OAuth cancellation. AccessKit announcements and system colors are partial.
+
+`cargo test --locked --lib --tests`: 381 library, 1 Host contract, 3 pipe
+and 42 render tests passed. Manual input and window measurements not run.
+`compare.py --all`: 92/92 synthetic comparisons; median 4.057%, worst
+6.815% (`sites-transfers`) of pixels above a 30-level channel difference.
+`scripts/publish.ps1 -RustDesktop` staged `artifacts/rust-preview/app`;
+desktop SHA-256 `71D50DE3A2A16614FD4C2EE40D6B7F1B6F8B0EA3F7E193B59FEBF4BBD04380D9`.
+Not installed or released. The provider route keeps the original .torrent
+and says so; it lacks conditional Host cleanup. Managed Explorer drops are
+refused. Local Recycle, live Windows input, Mica, Explorer, account flows,
+visual parity and final merge review remain open.
+
 ### Remote account isolation, 2026-12-15
 
 Browser cancellation can now name the exact session. Explicit authorization
@@ -34,8 +54,10 @@ case in `SiteTransfersEndToEndTests.S13.cs`; four transfer cases passed after
 moving the check ahead of empty-folder creation. Five `SiteSignInRemoteTests`
 passed, including reading both synthetic account configurations from rclone.
 The original concurrent fixture reported Done instead of Failed; cause not
-established. The regression now stops the Host before changing the saved
-revision and exercises restart, not concurrent external store writes.
+established. The dispatcher starts an asynchronous LastUsedAt write, which
+can race the test's separate store writer. Starting through `Transfers`
+avoids that fixture race. Both the live and restarted loopback cases passed
+with a verified replacement revision (2/2).
 No real cloud account or browser consent was used.
 
 ### Host settings race, 2026-12-15

@@ -5,6 +5,8 @@ edition = "2024"
 publish = false
 
 [dependencies]
+base64 = "0.22"
+image = { version = "0.25.10", default-features = false, features = ["gif", "webp", "bmp"] }
 mdshared-app = { git = "https://github.com/Kaan88/markdown-shared-rs.git", rev = "53d4020289d29d17d346aa65491009a43410076c" }
 mdshared-ui = { git = "https://github.com/Kaan88/markdown-shared-rs.git", rev = "53d4020289d29d17d346aa65491009a43410076c", features = ["host", "a11y"] }
 mdshared-text = { git = "https://github.com/Kaan88/markdown-shared-rs.git", rev = "53d4020289d29d17d346aa65491009a43410076c" }

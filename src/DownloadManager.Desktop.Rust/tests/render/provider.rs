@@ -182,6 +182,8 @@ fn catalog(ui: &mut Desktop) {
 
 // The shell Inspector crop overlaps the catalog's expiry column. Compare only
 // the 360-DIP TorBox detail pane, inset 14 DIPs from the workspace edge.
+// At this fixture's width the workspace starts at y=89 and the detail header
+// at y=89+95. The filter buttons above it change even if selection is stable.
 fn catalog_detail(canvas: &Canvas) -> Vec<u8> {
     let stride = canvas.bitmap.width as usize * 4;
     let px = |dip: f32| (dip * canvas.scale) as usize;
@@ -192,7 +194,7 @@ fn catalog_detail(canvas: &Canvas) -> Vec<u8> {
         .pixels
         .chunks_exact(stride)
         .take(px(BOUNDS.h - 50.))
-        .skip(px(140.))
+        .skip(px(89. + 95.))
         .flat_map(|row| row[left..right].iter().copied())
         .collect()
 }
@@ -221,8 +223,24 @@ fn catalog_tabs_filters_and_file_selection() {
     ui.command("provider.filter:1");
     canvas.capture_dialog(&mut ui, "torbox-full--cached");
     assert!(
+        original != canvas.dialog_content(),
+        "uncached row still visible"
+    );
+    assert!(
         selection == catalog_detail(&canvas),
         "cached item deselected"
+    );
+    ui.command("provider.all");
+    canvas.draw(&mut ui);
+    assert!(
+        selection != catalog_detail(&canvas),
+        "cached thumbnail stayed off"
+    );
+    ui.command("provider.tick:4");
+    canvas.draw(&mut ui);
+    assert!(
+        selection == catalog_detail(&canvas),
+        "cached choice not restored"
     );
     ui.command("provider.filter:2");
     canvas.capture_dialog(&mut ui, "torbox-full--onlist");

@@ -8,10 +8,18 @@ use mdshared_ui::glyph;
 use serde_json::Value;
 use std::borrow::Cow;
 mod edit;
+mod live;
 pub use edit::Edit;
+pub use live::Live;
+use live::{choosing, priority};
 
 #[derive(Default)]
 pub struct Inspector {
+    pub live: Live,
+    pub pointer: Option<(f32, f32)>,
+    pub child_view: bool,
+    /// Set when the Host offers torrents and settings enable them.
+    pub can_start_seeding: bool,
     /// Hosted input state. Keep the default when constructing the inspector.
     pub edit: Edit,
     /// SettingsDto.showCompletionDialog, used when the job inherits the setting.
@@ -152,7 +160,7 @@ fn progress(j: &Value) -> Option<f64> {
 }
 fn status_text(j: &Value, status: &str) -> String {
     let t = &j["torrent"];
-    if t["awaitingFileChoice"] == true {
+    if choosing(j) {
         return "Choose files to download".into();
     }
     match status {
@@ -214,6 +222,12 @@ fn origin_line(j: &Value, active: u64) -> String {
 impl Inspector {
     /// Consume navigation hits locally. Other hits belong to the host window.
     pub fn activate(&mut self, id: &str) -> bool {
+        if let Some(key) = id.strip_prefix("inspector.sort:") {
+            return self.live.sort(self.tab, key);
+        }
+        if let Some(command) = id.strip_prefix("inspector.choice:") {
+            return self.choose(command);
+        }
         if let Some(index) = id
             .strip_prefix("inspector.tab:")
             .and_then(|n| n.parse::<usize>().ok())
@@ -411,13 +425,18 @@ impl Dock<'_, '_> {
         } else {
             ("Resume", "inspector.resume", 80.36)
         };
+        let cancel =
+            (j["canCancel"] == true).then_some(("Cancel download", "inspector.cancel", 119.));
         for (title, id, width) in [
             first,
             ("Stop", "inspector.stop", 60.03),
             ("Open Folder", "inspector.folder", 106.52),
             ("Properties…", "inspector.properties", 86.70),
             ("", "inspector.delete", 28.39),
-        ] {
+        ]
+        .into_iter()
+        .chain(cancel)
+        {
             if x > r.x && x + width > r.right() {
                 x = r.x;
                 y += 34.;
@@ -425,7 +444,7 @@ impl Dock<'_, '_> {
             let b = Rect::new(x, y, width, 26.);
             if title.is_empty() {
                 self.button(b, title, id, 2);
-            } else if id == "inspector.properties" {
+            } else if matches!(id, "inspector.properties" | "inspector.cancel") {
                 self.button(b, title, id, 0);
             } else {
                 let primary = id == first.1;
@@ -681,10 +700,20 @@ pub fn draw(
     d.p.fill(Rect::new(bounds.x, bounds.y, 1., bounds.h), d.line);
     let x = bounds.x + 15.;
     let w = bounds.w - 29.;
-    let y = bounds.y + 12.;
+    let mut y = bounds.y + 12.;
     let torrent = &job["torrent"];
     let tor = torrent.is_object();
     let package = job["jobIds"].is_array() || job["children"].is_array();
+    if state.child_view && !package {
+        d.button(
+            Rect::new(x, y, 122., 26.),
+            "Back to package",
+            "inspector.back",
+            0,
+        );
+        y += 34.;
+    }
+    state.live.bind(job);
     if state.tab
         >= if package {
             2
@@ -864,7 +893,10 @@ pub fn draw(
     } else if tor && state.tab == 5 {
         limits(&mut d, r, &mut edit, true)
     } else if tor {
-        torrent_body(&mut d, r, state, job)
+        let mut live = std::mem::take(&mut state.live);
+        let end = torrent_body(&mut d, r, state, job, &mut live);
+        state.live = live;
+        end
     } else if state.tab == 1 {
         connections(&mut d, r, state, job)
     } else {
@@ -1164,31 +1196,22 @@ fn overview(
             _ => "Use global goal".into(),
         };
         r.y = d.prop(r, "Seeding goal", &goal, Ui);
+        if let Some(added) = live::added(j, &s.detail) {
+            r.y = d.prop(r, "Added", &added, Ui);
+        }
         r.y = d.prop(r, "Save to", string(&j["destinationDirectory"]), Mono) + 6.;
-        let action = if t["seeding"] == true {
-            ("Stop seeding", "inspector.stopSeeding", 0)
-        } else if j["canResume"] == true {
-            ("Resume", "inspector.resume", 0)
-        } else {
-            (
-                "Stop",
-                if j["canPause"] == true {
-                    "inspector.stop"
-                } else {
-                    ""
-                },
-                0,
-            )
-        };
-        d.actions(
-            r,
-            &[
-                ("Force recheck", "inspector.recheck", 0),
-                ("Copy magnet link", "inspector.magnet", 0),
-                action,
-                ("", "inspector.delete", 2),
-            ],
-        )
+        let mut actions = vec![
+            ("Force recheck", "inspector.recheck", 0),
+            ("Copy magnet link", "inspector.magnet", 0),
+        ];
+        if let Some(action) = live::torrent_action(j, s.can_start_seeding) {
+            actions.push(action);
+        }
+        actions.push(("", "inspector.delete", 2));
+        if j["canCancel"] == true {
+            actions.push(("Cancel download", "inspector.cancel", 0));
+        }
+        d.actions(r, &actions)
     } else {
         let seg = s.rows("segments");
         d.text(Rect::new(r.x, r.y, r.w, 16.), Ui, 12., "Segments", d.muted);
@@ -1215,6 +1238,7 @@ fn table(
     d: &mut Dock<'_, '_>,
     r: Rect,
     headers: &[(&str, f32)],
+    sort: Option<&live::Order>,
     n: usize,
     empty: &str,
     mut row: impl FnMut(&mut Dock<'_, '_>, usize, Rect, &[Rect]),
@@ -1231,7 +1255,23 @@ fn table(
     for &(name, weight) in headers {
         let w = r.w * weight;
         let header = Rect::new(x + 8., r.y, (w - 16.).max(0.), 28.);
-        if matches!(name, "Speed" | "Size" | "Has" | "Down" | "Seeds") {
+        if let Some(order) = sort {
+            let cell = Rect::new(x, r.y, w, 28.);
+            d.target(cell, &format!("inspector.sort:{name}"));
+            if let Some(ascending) = order.direction(name) {
+                let x = cell.cx();
+                let (tip, base) = if ascending {
+                    (cell.y + 1., cell.y + 5.)
+                } else {
+                    (cell.bottom() - 1., cell.bottom() - 5.)
+                };
+                d.p.polygon(&[(x - 4., base), (x, tip), (x + 4., base)], d.accent);
+            }
+        }
+        if matches!(
+            name,
+            "Speed" | "Size" | "Has" | "Down" | "Seeds" | "Downloaded"
+        ) {
             d.right(header, Semibold, name, d.muted);
         } else {
             d.text(header, Semibold, 12., name, d.muted);
@@ -1307,28 +1347,58 @@ fn display_unit(bytes: f64) -> (f64, &'static str) {
 fn connections(d: &mut Dock<'_, '_>, r: Rect, s: &Inspector, j: &Value) -> f32 {
     let rows = s.rows("connections");
     let first = 28. / (r.w - 2.);
-    let column = (1. - first) / 3.;
+    let compact = r.w < 560.;
+    let column = (1. - first) / if compact { 3. } else { 5. };
+    let headers = [
+        ("N", first),
+        ("Range", column),
+        ("Progress", column),
+        ("Speed", column),
+        ("Downloaded", column),
+        ("State", column),
+    ];
+    // The dock is too narrow for six full columns. Pair each request with
+    // its telemetry on a second line, retaining the same scroll virtualization.
     table(
         d,
         r,
-        &[
-            ("N", first),
-            ("Range", column),
-            ("Progress", column),
-            ("Speed", column),
-        ],
-        rows.len(),
+        &headers[..if compact { 4 } else { 6 }],
+        None,
+        rows.len() * if compact { 2 } else { 1 },
         "No connections",
-        |d, i, _, c| {
+        |d, line, band, c| {
+            let i = if compact { line / 2 } else { line };
             let v = &rows[i];
+            if compact && line % 2 == 1 {
+                let text = format!(
+                    "Downloaded: {}     State: {}",
+                    size(&v["receivedBytes"]),
+                    label(string(&v["state"]))
+                );
+                d.text(
+                    Rect {
+                        w: band.right() - c[1].x - 8.,
+                        ..c[1]
+                    },
+                    Ui,
+                    12.,
+                    &text,
+                    d.muted,
+                );
+                return;
+            }
             d.text(c[0], Ui, 12., &(i + 1).to_string(), d.ink);
             d.text(c[1], Mono, 12., &connection_range(v, j), d.ink);
             if let Some(frac) = connection_progress(v, j) {
                 d.bar(Rect::new(c[2].x, c[2].cy() - 2., c[2].w, 5.), frac);
             } else {
-                d.text(c[2], Ui, 12., &size(&v["receivedBytes"]), d.muted)
+                d.text(c[2], Ui, 12., "—", d.muted)
             }
             d.right(c[3], Ui, &speed(&v["bytesPerSecond"]), d.ink);
+            if !compact {
+                d.right(c[4], Ui, &size(&v["receivedBytes"]), d.ink);
+                d.text(c[5], Ui, 12., &label(string(&v["state"])), d.ink);
+            }
         },
     )
 }
@@ -1500,11 +1570,64 @@ fn limits(d: &mut Dock<'_, '_>, r: Rect, edit: &mut Edit, tor: bool) -> f32 {
     edit.message(d, Rect { y: r.y + h, ..r })
 }
 
-fn torrent_body(d: &mut Dock<'_, '_>, mut r: Rect, s: &Inspector, j: &Value) -> f32 {
+fn held(s: &Inspector, view: Rect, r: Rect, n: usize) -> bool {
+    s.pointer.is_some_and(|(x, y)| {
+        view.contains(x, y)
+            && Rect {
+                h: 30.5 + 31. * n as f32,
+                ..r
+            }
+            .contains(x, y)
+    })
+}
+
+fn torrent_body(
+    d: &mut Dock<'_, '_>,
+    mut r: Rect,
+    s: &Inspector,
+    j: &Value,
+    live: &mut Live,
+) -> f32 {
     match s.tab {
         1 => {
             let filter = s.filter.to_lowercase();
             let files = s.rows("files");
+            let waiting = choosing(j);
+            let enabled = !matches!(string(&j["state"]), "completed" | "cancelled" | "verifying");
+            let action = |name: &str| {
+                if !enabled {
+                    String::new()
+                } else if waiting {
+                    format!("inspector.choice:{name}")
+                } else {
+                    format!("inspector.{name}")
+                }
+            };
+            if waiting {
+                let count = files.iter().filter(|f| live.choice(f) != "skip").count();
+                d.text(
+                    Rect {
+                        w: r.w - 76.,
+                        h: 26.,
+                        ..r
+                    },
+                    Ui,
+                    12.,
+                    &format!("{count} of {} files selected", files.len()),
+                    d.ink,
+                );
+                d.button(
+                    Rect::new(r.right() - 68., r.y, 68., 26.),
+                    "Start",
+                    if enabled && count > 0 {
+                        "inspector.startFiles"
+                    } else {
+                        ""
+                    },
+                    1,
+                );
+                r.y += 37.;
+            }
             let shown: Vec<_> = files
                 .iter()
                 .filter(|f| {
@@ -1524,13 +1647,13 @@ fn torrent_body(d: &mut Dock<'_, '_>, mut r: Rect, s: &Inspector, j: &Value) -> 
             d.button(
                 Rect::new(r.right() - 160.1, r.y, 68.7, 26.),
                 "Select all",
-                "inspector.selectAll",
+                &action("selectAll"),
                 0,
             );
             d.button(
                 Rect::new(r.right() - 83.4, r.y, 83.4, 26.),
                 "Select none",
-                "inspector.selectNone",
+                &action("selectNone"),
                 0,
             );
             r.y += 37.;
@@ -1544,6 +1667,7 @@ fn torrent_body(d: &mut Dock<'_, '_>, mut r: Rect, s: &Inspector, j: &Value) -> 
                     ("Size", 64. * unit),
                     ("Priority", 76. * unit),
                 ],
+                None,
                 shown.len(),
                 if files.is_empty() {
                     "No file details"
@@ -1553,7 +1677,12 @@ fn torrent_body(d: &mut Dock<'_, '_>, mut r: Rect, s: &Inspector, j: &Value) -> 
                 |d, i, _, c| {
                     let file = shown[i];
                     let id = &file["index"];
-                    let wanted = file["wanted"] == true;
+                    let priority = if waiting {
+                        live.choice(file)
+                    } else {
+                        priority(file)
+                    };
+                    let wanted = priority != "skip";
                     d.check(
                         Rect {
                             x: c[0].x + 4.,
@@ -1562,15 +1691,10 @@ fn torrent_body(d: &mut Dock<'_, '_>, mut r: Rect, s: &Inspector, j: &Value) -> 
                         },
                         Some(wanted),
                         false,
-                        &format!("inspector.wanted:{id}"),
+                        &action(&format!("wanted:{id}")),
                     );
                     d.text(c[1], Ui, 12., string(&file["path"]), d.ink);
                     d.right(c[2], Ui, &size(&file["size"]), d.muted);
-                    let priority = if !wanted {
-                        "skip"
-                    } else {
-                        file["priority"].as_str().unwrap_or("normal")
-                    };
                     d.text(
                         Rect {
                             x: c[3].x + 8.,
@@ -1590,7 +1714,7 @@ fn torrent_body(d: &mut Dock<'_, '_>, mut r: Rect, s: &Inspector, j: &Value) -> 
                             h: 22.,
                             ..c[3]
                         },
-                        &format!("inspector.priority:{id}"),
+                        &action(&format!("priority:{id}")),
                     );
                 },
             );
@@ -1606,6 +1730,7 @@ fn torrent_body(d: &mut Dock<'_, '_>, mut r: Rect, s: &Inspector, j: &Value) -> 
         }
         2 => {
             let peers = s.rows("peers");
+            let order = live.peers(peers, held(s, d.view, r, peers.len()));
             r.y = table(
                 d,
                 r,
@@ -1616,30 +1741,21 @@ fn torrent_body(d: &mut Dock<'_, '_>, mut r: Rect, s: &Inspector, j: &Value) -> 
                     ("Has", 0.2),
                     ("Down", 0.2),
                 ],
+                Some(&live.peer_order),
                 peers.len(),
                 "No connected peers",
                 |d, i, _, c| {
-                    let peer = &peers[i];
+                    let (index, number) = order[i];
+                    let peer = &peers[index];
                     let addr = string(&peer["address"]);
                     let protocol = match addr.parse::<std::net::IpAddr>() {
                         Ok(std::net::IpAddr::V6(_)) => " · IPv6",
                         Ok(std::net::IpAddr::V4(_)) => " · IPv4",
                         _ => "",
                     };
-                    let flags = list(&peer["flags"]);
-                    let transport = if flags.iter().any(|v| v == "utp") {
-                        "uTP"
-                    } else {
-                        "TCP"
-                    };
-                    let seed = if flags.iter().any(|v| v == "seed") {
-                        " seed"
-                    } else {
-                        ""
-                    };
-                    d.text(c[0], Ui, 11., &format!("Peer {}{protocol}", i + 1), d.ink);
+                    d.text(c[0], Ui, 11., &format!("Peer {number}{protocol}"), d.ink);
                     d.text(c[1], Ui, 12., string(&peer["client"]), d.muted);
-                    d.text(c[2], Ui, 11., &format!("{transport}{seed}"), d.muted);
+                    d.text(c[2], Ui, 11., live::flags(peer), d.muted);
                     d.right(
                         c[3],
                         Ui,
@@ -1694,6 +1810,7 @@ fn torrent_body(d: &mut Dock<'_, '_>, mut r: Rect, s: &Inspector, j: &Value) -> 
             );
             r.y += 37.;
             let unit = 1. / (r.w - 2.);
+            let order = live.trackers(trackers, held(s, d.view, r, trackers.len()));
             table(
                 d,
                 r,
@@ -1702,10 +1819,11 @@ fn torrent_body(d: &mut Dock<'_, '_>, mut r: Rect, s: &Inspector, j: &Value) -> 
                     ("Status", 70. * unit),
                     ("Seeds", 50. * unit),
                 ],
+                Some(&live.tracker_order),
                 trackers.len(),
                 "No trackers",
                 |d, i, _, c| {
-                    let tracker = &trackers[i];
+                    let tracker = &trackers[order[i]];
                     let status = string(&tracker["status"]);
                     d.text(c[0], Ui, 12., string(&tracker["url"]), d.ink);
                     d.text(c[1], Ui, 12., &label(status), d.tone(status));
@@ -2070,6 +2188,7 @@ fn package_body(
                 ("Status", 84. * unit),
                 ("Size", 110. * unit),
             ],
+            None,
             kids.len(),
             "No package files",
             |d, i, band, c| {
@@ -2119,7 +2238,24 @@ fn package_body(
             let h = if bar { 142. } else { 126. };
             d.p.frame(Rect { h, ..r }, 8., d.card, d.line);
             let mut row = Rect::new(r.x + 12., r.y + 12., r.w - 24., 16.);
-            d.text(row, Ui, 12., "Selected file", d.muted);
+            d.text(
+                Rect {
+                    w: row.w - 90.,
+                    ..row
+                },
+                Ui,
+                12.,
+                "Selected file",
+                d.muted,
+            );
+            if let Some(id) = file["id"].as_str() {
+                d.button(
+                    Rect::new(row.right() - 82., row.y - 5., 82., 26.),
+                    "Details…",
+                    &format!("inspector.child:{id}"),
+                    0,
+                );
+            }
             row.y += 22.;
             d.text(row, Semibold, 12., string(&file["fileName"]), d.ink);
             row.y += 22.;
@@ -2284,6 +2420,18 @@ mod tests {
         assert_eq!(files["inspector.filter"].y, 144.);
         assert!(files["inspector.wanted:42"].contains(34., 225.));
         assert!(files["inspector.priority:42"].contains(367., 225.));
+        let waiting =
+            json!({"id":"t","state":"paused","torrent":{"awaitingFileChoice":true,"fileCount":1}});
+        let choice = render(&mut state, &waiting);
+        assert!(choice.contains_key("inspector.startFiles"));
+        assert!(!choice.contains_key("inspector.wanted:42"));
+        assert!(choice.contains_key("inspector.choice:wanted:42"));
+        state.activate("inspector.choice:wanted:42");
+        assert!(!render(&mut state, &waiting).contains_key("inspector.startFiles"));
+        state.activate("inspector.tab:2");
+        assert!(render(&mut state, &job).contains_key("inspector.sort:Down"));
+        state.activate("inspector.tab:3");
+        assert!(render(&mut state, &job).contains_key("inspector.sort:Seeds"));
         state.activate("inspector.tab:5");
         let options = render(&mut state, &job);
         assert_eq!(options["inspector.apply"].y, 389.);
@@ -2297,6 +2445,28 @@ mod tests {
         assert_eq!(hits["inspector.tab:0"].y, 339.);
         assert!(hits["inspector.file:a"].contains(80., 452.));
         assert!(hits["inspector.file:b"].contains(80., 483.));
+        assert!(hits.contains_key("inspector.child:b"));
+        package.activate("inspector.file:a");
+        assert!(render(&mut package, &group).contains_key("inspector.child:a"));
+        let mut child = Inspector {
+            child_view: true,
+            ..Default::default()
+        };
+        let child_hits = render(
+            &mut child,
+            &json!({"id":"a","canCancel":true,"canPause":true}),
+        );
+        assert!(child_hits.contains_key("inspector.back"));
+        assert!(child_hits.contains_key("inspector.cancel"));
+        assert_ne!(
+            child_hits["inspector.cancel"],
+            child_hits["inspector.delete"]
+        );
+        assert_ne!(child_hits["inspector.cancel"], child_hits["inspector.stop"]);
+        assert!(
+            !render(&mut child, &json!({"id":"a","canCancel":false}))
+                .contains_key("inspector.cancel")
+        );
         assert_eq!(hits["inspector.stopAll"].y, 900.);
         assert_eq!(hits["inspector.cancelPackage"].y, 934.);
         package.activate("inspector.tab:1");

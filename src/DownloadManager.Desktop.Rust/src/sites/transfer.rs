@@ -7,8 +7,26 @@ pub(super) struct Conflict {
     pub choice: &'static str,
     pub all: bool,
     pub destination: String,
-    choices: Vec<(String, &'static str)>,
+    pub incomplete: bool,
+    choices: std::collections::HashMap<String, &'static str>,
 }
+
+// Match the first destination spelling, but keep choices keyed by the exact
+// source name. Ordinal comparison does not expand one character into several.
+fn conflict_key(name: &str) -> String {
+    name.chars()
+        .map(|ch| {
+            let mut upper = ch.to_uppercase();
+            let first = upper.next().unwrap_or(ch);
+            if upper.next().is_some() || ch == 'ı' {
+                ch
+            } else {
+                first
+            }
+        })
+        .collect()
+}
+
 pub(super) fn actions(t: &Value) -> Vec<(&'static str, &'static str)> {
     let mut a = vec![];
     match text(t, "state") {
@@ -63,8 +81,7 @@ pub(super) fn file_action(f: &Value) -> Option<(&'static str, &'static str)> {
         _ => None,
     }
 }
-// A Windows desktop Host has a picker but no folders.browse. Only enumerate a
-// user-picked directory or one of its real children. Never follow a remote hint.
+// This PC only: explicit local navigation or a validated linked-folder match.
 fn enumerate(path: String) -> Result<Pane, String> {
     let mut pane = Pane {
         path,
@@ -167,7 +184,13 @@ impl Sites {
         } else {
             format!(
                 "{} · {}",
-                endpoint(&self.site),
+                endpoint(
+                    if self.has_second() && request["siteId"] == self.second.site["id"] {
+                        &self.second.site
+                    } else {
+                        &self.site
+                    }
+                ),
                 text(request, "remoteFolder")
             )
         };
@@ -188,9 +211,10 @@ impl Sites {
         }
     }
     pub(super) fn read_local(&mut self, path: &str) {
-        if self.managed() || !self.local_allowed() || !Path::new(path).is_absolute() {
+        if self.has_second() || !self.local_allowed() || !Path::new(path).is_absolute() {
             return;
         }
+        self.cancel_local_follow();
         let path = path.to_owned();
         let (tx, rx) = mpsc::channel();
         self.local = Pane::default();
@@ -200,15 +224,17 @@ impl Sites {
         });
     }
     pub(super) fn poll_local(&mut self) -> bool {
-        if self.managed() {
+        if self.has_second() || !self.local_allowed() {
+            self.cancel_local_follow();
             self.local_rx = None;
             return false;
         }
+        let followed = self.poll_local_follow();
         let Some(rx) = &self.local_rx else {
-            return false;
+            return followed;
         };
         match rx.try_recv() {
-            Err(mpsc::TryRecvError::Empty) => return false,
+            Err(mpsc::TryRecvError::Empty) => return followed,
             Ok(Ok(pane)) => self.local = pane,
             Ok(Err(msg)) => self.notice = msg,
             Err(_) => self.notice = "Folder listing interrupted.".into(),
@@ -249,6 +275,9 @@ impl Sites {
             );
             return;
         }
+        if self.has_second() {
+            return;
+        }
         if self.managed() && !has(&self.hello, "folders") {
             self.notice = format!("{} does not support folder browsing.", self.machine());
             return;
@@ -259,6 +288,7 @@ impl Sites {
                 self.machine()
             );
             self.two = true;
+            self.follow_local();
             return;
         }
         if id == "sync" {
@@ -277,24 +307,57 @@ impl Sites {
             return;
         }
         let request = json!({"siteId":self.id(),"remoteFolder":self.remote.path,"localFolder":self.local.path,"direction":id,"names":names});
+        let destination = if upload {
+            format!("{} · {}", endpoint(&self.site), target.path)
+        } else {
+            target.path.clone()
+        };
+        self.review_listed(request, destination, upload);
+    }
+    pub(super) fn prepare_between(&mut self, from_left: bool) {
+        if !self.can_between(from_left) {
+            return;
+        }
+        let (source, src, target, dst) = if from_left {
+            (&self.second.site, &self.local, &self.site, &self.remote)
+        } else {
+            (&self.site, &self.remote, &self.second.site, &self.local)
+        };
+        let names = src.selection();
+        if names.is_empty() || !src.path.starts_with('/') || !dst.path.starts_with('/') {
+            return;
+        }
+        if source["id"] == target["id"]
+            && src.path.trim_end_matches('/') == dst.path.trim_end_matches('/')
+        {
+            self.notice = "Both panes show the same folder. Open another folder first.".into();
+            return;
+        }
+        let request = json!({"siteId":source["id"],"remoteFolder":src.path,"direction":"between","names":names,"targetSiteId":target["id"],"targetFolder":dst.path});
+        let destination = format!("{} · {}", endpoint(target), dst.path);
+        self.review_listed(request, destination, from_left);
+    }
+    fn review_listed(&mut self, request: Value, destination: String, from_left: bool) {
+        let (source, target) = if from_left {
+            (&self.local, &self.remote)
+        } else {
+            (&self.remote, &self.local)
+        };
+        let mut targets = std::collections::HashMap::new();
+        for item in &target.items {
+            targets.entry(conflict_key(name(item))).or_insert(item);
+        }
         let mut pairs = vec![];
         for i in &source.picked {
             let Some(v) = source.items.get(*i) else {
                 continue;
             };
-            if let Some(t) = target
-                .items
-                .iter()
-                .find(|t| name(t) == name(v) || !upload && name(t).eq_ignore_ascii_case(name(v)))
+            if leaf(name(v))
+                && let Some(&t) = targets.get(&conflict_key(name(v)))
             {
                 pairs.push((v.clone(), t.clone()))
             }
         }
-        let destination = if upload {
-            format!("{} · {}", endpoint(&self.site), target.path.clone())
-        } else {
-            target.path.clone()
-        };
         self.conflict = Some(Conflict {
             request,
             pairs,
@@ -302,7 +365,8 @@ impl Sites {
             choice: "skip",
             all: false,
             destination,
-            choices: vec![],
+            incomplete: target.total > target.items.len(),
+            choices: Default::default(),
         });
         self.dialog = Dialog::Conflict;
         self.last_page = usize::MAX;
@@ -311,7 +375,7 @@ impl Sites {
         if self.dialog == Dialog::Sync {
             if matches!(id, "upload" | "download") {
                 self.reset_dialog();
-                self.push("sites.sync.plan",json!({"siteId":self.id(),"remoteFolder":self.remote.path,"localFolder":self.local.path,"direction":id}))
+                self.push("sites.sync.plan",json!({"siteId":self.id(),"remoteFolder":self.remote.path,"localFolder":self.local.path,"direction":id,"expectedAuthorizationRevision":text(&self.site,"authorizationRevision")}))
             }
             return;
         }
@@ -322,6 +386,12 @@ impl Sites {
             else {
                 return;
             };
+            if target["readOnly"] == true
+                || self.hello["readOnly"] == true
+                || !has(&self.hello, "sitesRemoteCopy")
+            {
+                return;
+            }
             let path = self.value("targetFolder").trim();
             if !path.starts_with('/') {
                 self.notice = "Enter an absolute remote path.".into();
@@ -339,7 +409,8 @@ impl Sites {
                 choice: "skip",
                 all: false,
                 destination,
-                choices: vec![],
+                incomplete: true,
+                choices: Default::default(),
             });
             return;
         }
@@ -349,12 +420,12 @@ impl Sites {
             "skip" => c.choice = "skip",
             "replace" => c.choice = "replace",
             "keepBoth" => c.choice = "keepBoth",
-            "all" => c.all = !c.all,
+            "all" if c.index + 1 < c.pairs.len() => c.all = !c.all,
             "continue" if self.page == self.last_page => {
                 if !c.pairs.is_empty() {
                     let end = if c.all { c.pairs.len() } else { c.index + 1 };
                     for (v, _) in &c.pairs[c.index..end] {
-                        c.choices.push((name(v).into(), c.choice))
+                        c.choices.insert(name(v).into(), c.choice);
                     }
                     c.index = end;
                     if end < c.pairs.len() {
@@ -364,17 +435,17 @@ impl Sites {
                         return;
                     }
                 }
-                let default = if c.pairs.is_empty() { c.choice } else { "skip" };
+                let default = if c.pairs.is_empty() || (c.incomplete && c.all) {
+                    c.choice
+                } else {
+                    "skip"
+                };
                 let mut batches = vec![];
-                for policy in ["skip", "keepBoth", "replace"] {
+                for policy in ["skip", "replace", "keepBoth"] {
                     let names: Vec<_> = rows(&c.request, "names")
                         .iter()
                         .filter(|v| {
-                            let selected = c
-                                .choices
-                                .iter()
-                                .find(|(n, _)| n == name(v))
-                                .map(|(_, p)| *p);
+                            let selected = c.choices.get(name(v)).copied();
                             selected.unwrap_or(default) == policy
                                 && !(selected == Some("skip") && !folder(v))
                         })
@@ -383,6 +454,18 @@ impl Sites {
                         continue;
                     }
                     let mut b = c.request.clone();
+                    let revision = |id: &Value| {
+                        self.sites
+                            .iter()
+                            .find(|s| s["id"] == *id)
+                            .and_then(|s| s["authorizationRevision"].as_str())
+                            .unwrap_or_default()
+                    };
+                    b["expectedAuthorizationRevision"] = json!(revision(&b["siteId"]));
+                    if b["direction"] == "between" {
+                        b["expectedTargetAuthorizationRevision"] =
+                            json!(revision(&b["targetSiteId"]));
+                    }
                     b["names"] = json!(names);
                     b["conflict"] = json!(policy);
                     b["waitForSchedule"] = json!(self.wait);
@@ -551,6 +634,92 @@ impl Sites {
 #[cfg(test)]
 mod managed_tests {
     use super::*;
+
+    fn upload(incomplete: bool) -> Sites {
+        let mut s = managed();
+        s.local.ready = true;
+        s.local.path = "/work".into();
+        s.local.items = vec![
+            json!({"name":"Ä.txt"}),
+            json!({"name":"Docs","isFolder":true}),
+            json!({"name":"unknown"}),
+        ];
+        s.local.picked.extend([0, 1, 2]);
+        s.remote.ready = true;
+        s.remote.path = "/backup".into();
+        s.remote.items = vec![
+            json!({"name":"ä.TXT"}),
+            json!({"name":"docs","isFolder":true}),
+        ];
+        s.remote.total = s.remote.items.len() + usize::from(incomplete);
+        s
+    }
+
+    #[test]
+    fn upload_apply_to_rest_only_extends_to_unknowns_for_partial_listings() {
+        for incomplete in [true, false] {
+            let mut s = upload(incomplete);
+            s.prepare_transfer("upload");
+            let c = s.conflict.as_ref().unwrap();
+            assert_eq!(c.pairs.len(), 2);
+            assert_eq!(name(&c.pairs[0].1), "ä.TXT");
+            s.last_page = 0;
+            s.transfer_action("replace");
+            s.transfer_action("all");
+            s.transfer_action("continue");
+            if !incomplete {
+                let (_, skip) = s.queue.pop_front().unwrap();
+                assert_eq!(skip["conflict"], "skip");
+                assert_eq!(skip["names"][0]["name"], "unknown");
+            }
+            let (_, batch) = s.queue.pop_front().unwrap();
+            assert_eq!(batch["conflict"], "replace");
+            assert_eq!(batch["names"][0]["name"], "Ä.txt");
+            assert_eq!(rows(&batch, "names").len(), if incomplete { 3 } else { 2 });
+            assert!(s.queue.is_empty());
+        }
+    }
+
+    #[test]
+    fn individual_skip_omits_files_but_keeps_folders_and_unlisted_names() {
+        let mut s = upload(true);
+        s.prepare_transfer("upload");
+        for _ in 0..2 {
+            s.last_page = 0;
+            s.transfer_action("continue");
+        }
+        let (_, batch) = s.queue.pop_front().unwrap();
+        assert_eq!(batch["conflict"], "skip");
+        assert_eq!(
+            batch["names"],
+            json!([
+                {"name":"Docs","isFolder":true}, {"name":"unknown","isFolder":false}
+            ])
+        );
+        assert!(s.queue.is_empty());
+    }
+
+    #[test]
+    fn incomplete_upload_without_matches_uses_one_batch_and_cancel_sends_nothing() {
+        let mut s = upload(true);
+        s.remote.items.clear();
+        for cancel in [true, false] {
+            s.prepare_transfer("upload");
+            assert!(s.conflict.as_ref().unwrap().pairs.is_empty());
+            s.last_page = 0;
+            s.transfer_action("keepBoth");
+            if cancel {
+                s.cancel_dialog();
+                assert!(s.conflict.is_none() && s.queue.is_empty());
+            } else {
+                s.transfer_action("continue");
+                let (_, batch) = s.queue.pop_front().unwrap();
+                assert_eq!(batch["conflict"], "keepBoth");
+                assert_eq!(batch["names"], json!(s.local.selection()));
+                assert!(s.queue.is_empty());
+            }
+        }
+    }
 
     fn managed() -> Sites {
         Sites {

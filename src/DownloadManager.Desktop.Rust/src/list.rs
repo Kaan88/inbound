@@ -8,6 +8,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 mod layout;
 mod marquee;
+mod provider_layout;
+mod torrent;
+pub use provider_layout::ProviderLayout;
 
 pub const HEADER: f32 = 28.;
 pub const ROW: f32 = 31.;
@@ -86,18 +89,24 @@ pub struct List {
     pub sort: Option<&'static str>,
     pub descending: bool,
     pub torrents: bool,
+    pub provider_view: bool,
+    sort_view: usize,
+    sorts: [(Option<&'static str>, bool); 3],
+    inline: torrent::Inline,
     /// Joined from the archive-set snapshot, keyed by job ID.
     pub extraction: HashMap<String, String>,
     pub show_extraction: bool,
     /// Current view's remote.listResult.jobs, in provider order, separate from jobs.snapshot.
     /// Filter these on view/search changes. The list excludes removed and localStarted.
     pub provider: Vec<Value>,
+    pub provider_selected: HashSet<String>,
+    pub contrast: Option<mdshared_ui::tokens::SystemColors>,
     /// SettingsDto.torrentSeedRatio and torrentSeedHours.
     pub seed_ratio: f64,
     pub seed_hours: f64,
     anchor: Option<String>,
-    toggles: [HashSet<&'static str>; 2],
-    widths: [HashMap<&'static str, f32>; 2],
+    toggles: [HashSet<&'static str>; 3],
+    widths: [HashMap<&'static str, f32>; 3],
     marquee: Option<marquee::Marquee>,
     viewport: Rect,
     max_x: f32,
@@ -105,17 +114,28 @@ pub struct List {
 }
 
 impl List {
+    fn view(&self) -> usize {
+        if self.torrents {
+            1
+        } else if self.provider_view {
+            2
+        } else {
+            0
+        }
+    }
+
     pub fn visible(&self, key: &str) -> bool {
         if key == "ext" && self.show_extraction {
             return true;
         }
         let defaults = if self.torrents { TORRENT } else { COMPACT };
-        defaults.contains(&key) ^ self.toggles[self.torrents as usize].contains(key)
+        defaults.contains(&key) ^ self.toggles[self.view()].contains(key)
     }
 
     pub fn toggle_column(&mut self, key: &str) {
         if let Some(c) = COLUMNS.iter().skip(2).find(|c| c.key == key) {
-            let toggles = &mut self.toggles[self.torrents as usize];
+            let view = self.view();
+            let toggles = &mut self.toggles[view];
             if !toggles.remove(key) {
                 toggles.insert(c.key);
             }
@@ -124,8 +144,9 @@ impl List {
     }
 
     pub fn reset_columns(&mut self) {
-        self.toggles[self.torrents as usize].clear();
-        self.widths[self.torrents as usize].clear();
+        let view = self.view();
+        self.toggles[view].clear();
+        self.widths[view].clear();
         self.check_sort();
         self.scroll_x = 0.;
     }
@@ -152,6 +173,8 @@ impl List {
     }
 
     pub fn select_all(&mut self, jobs: &[Value]) {
+        self.inline.projected = false;
+        self.inline.focus = None;
         self.selected_groups = self
             .order(jobs, now())
             .packages
@@ -166,6 +189,8 @@ impl List {
     }
 
     pub fn clear(&mut self) {
+        self.inline.projected = false;
+        self.inline.focus = None;
         self.end_marquee();
         self.focus = None;
         self.group_focus = None;
@@ -175,6 +200,9 @@ impl List {
         self.selected.clear();
     }
 
+    pub(crate) fn expand_group(&mut self, id: &str) {
+        self.expanded.insert(id.to_owned());
+    }
     pub fn toggle_package(&mut self, id: &str) {
         let Some(group) = self.groups.iter().find(|g| g["id"] == id) else {
             return;
@@ -225,6 +253,7 @@ impl List {
     /// Use in a filtered view so even a single matching file can reveal its
     /// package. Keep full totals, but never add filtered-out IDs to selection.
     pub fn reconcile_filtered(&mut self, all: &[Value], jobs: &[Value]) {
+        self.inline.retain(all);
         self.filtered_summaries.clear();
         if !self.groups.is_empty() {
             self.filtered_summaries = self
@@ -238,6 +267,7 @@ impl List {
 
     /// Call on filter changes / new snapshots to retire IDs absent from the current view.
     pub fn reconcile(&mut self, jobs: &[Value]) {
+        self.inline.retain(jobs);
         self.filtered_summaries.clear();
         self.reconcile_rows(jobs);
     }
@@ -286,9 +316,21 @@ impl List {
         }
         self.update_package();
         self.reconcile_marquee(jobs);
+        if self.inline.focus.is_some() {
+            let order = self.order(jobs, now());
+            if self
+                .inline
+                .focus
+                .as_deref()
+                .is_some_and(|key| order.find(jobs, key).is_none())
+            {
+                self.inline.focus = None;
+            }
+        }
     }
 
     pub fn activate(&mut self, action: &str, jobs: &[Value], ctrl: bool, shift: bool) -> bool {
+        self.check_sort();
         if let Some(key) = action.strip_prefix("sort:") {
             let Some(c) = COLUMNS.iter().skip(1).find(|c| c.key == key) else {
                 return false;
@@ -303,12 +345,17 @@ impl List {
             };
             self.sort = Some(c.key);
             self.scroll_y = 0.;
+        } else if let Some(id) = action.strip_prefix("torrent-expand:") {
+            return self.toggle_torrent(jobs, id);
         } else if let Some(id) = action.strip_prefix("expand:") {
             if !self.packages(jobs).iter().any(|p| p.id() == id) {
                 return false;
             }
             self.toggle_package(id);
-        } else if action.starts_with("row:") || action.starts_with("package:") {
+        } else if action.starts_with("row:")
+            || action.starts_with("package:")
+            || action.starts_with("torrent-file:")
+        {
             let order = self.order(jobs, now());
             let key = action.strip_prefix("row:").unwrap_or(action);
             let Some(index) = order.find(jobs, key) else {
@@ -328,7 +375,16 @@ impl List {
     }
 
     fn select(&mut self, end: usize, jobs: &[Value], order: &Order, ctrl: bool, shift: bool) {
-        let target = order.at(end);
+        if ctrl
+            && !shift
+            && order.file(end, jobs).is_some()
+            && !self.inline.projected
+            && !self.selected.is_empty()
+        {
+            return;
+        }
+        let target = order.owner(end, jobs);
+        self.inline.focus = order.file(end, jobs).map(|f| f.key.clone());
         self.group_focus = order.package(target, jobs).map(|p| p.id().to_owned());
         self.focus = jobs.get(target).map(|j| text(j, "id").to_owned());
         let start = self
@@ -337,11 +393,12 @@ impl List {
             .filter(|_| shift)
             .and_then(|a| order.find(jobs, a))
             .unwrap_or_else(|| {
-                self.anchor = self
-                    .group_focus
-                    .as_ref()
-                    .map(|id| format!("package:{id}"))
-                    .or_else(|| self.focus.clone());
+                self.anchor = self.inline.focus.clone().or_else(|| {
+                    self.group_focus
+                        .as_ref()
+                        .map(|id| format!("package:{id}"))
+                        .or_else(|| self.focus.clone())
+                });
                 end
             });
         if !ctrl {
@@ -349,6 +406,15 @@ impl List {
             self.selected_groups.clear();
         }
         self.select_range(start, end, jobs, order, ctrl && !shift);
+        if self.inline.focus.is_some()
+            && self
+                .focus
+                .as_ref()
+                .is_some_and(|id| !self.selected.contains(id))
+        {
+            self.focus = None;
+            self.inline.focus = None;
+        }
     }
 
     fn select_range(
@@ -359,8 +425,21 @@ impl List {
         order: &Order,
         toggle: bool,
     ) {
-        for i in start.min(end)..=start.max(end) {
-            let index = order.at(i);
+        let range = start.min(end)..=start.max(end);
+        let files_only = range.clone().all(|i| order.file(i, jobs).is_some());
+        if files_only && !self.inline.projected && !self.selected.is_empty() {
+            self.update_package();
+            return;
+        }
+        if !files_only && self.inline.projected {
+            self.selected.clear();
+        }
+        self.inline.projected = files_only;
+        for i in range {
+            if !files_only && order.file(i, jobs).is_some() {
+                continue;
+            }
+            let index = order.owner(i, jobs);
             if let Some(p) = order.package(index, jobs) {
                 let remove = toggle && self.selected_groups.remove(p.id());
                 if !remove {
@@ -394,9 +473,11 @@ impl List {
         }
         let order = self.order(jobs, now());
         let group = self.group_focus.as_ref().map(|id| format!("package:{id}"));
-        let index = group
+        let index = self
+            .inline
+            .focus
             .as_deref()
-            .or(self.focus.as_deref())
+            .or(group.as_deref().or(self.focus.as_deref()))
             .and_then(|id| order.find(jobs, id))
             .map_or(0, |i| {
                 i.saturating_add_signed(rows).min(order.len(jobs) - 1)
@@ -536,8 +617,9 @@ impl List {
             indices: None,
             packages,
             parents: HashMap::new(),
+            files: vec![],
         };
-        if order.packages.is_empty() && self.sort.is_none() {
+        if order.packages.is_empty() && self.sort.is_none() && self.inline.open.is_empty() {
             return order;
         }
         for (i, p) in order.packages.iter_mut().enumerate() {
@@ -569,6 +651,9 @@ impl List {
             {
                 rows.extend_from_slice(&p.members);
             }
+        }
+        if !self.inline.open.is_empty() {
+            rows = self.inline.insert_files(rows, jobs, &mut order);
         }
         order.indices = Some(rows);
         order
@@ -645,6 +730,7 @@ struct Order {
     indices: Option<Vec<usize>>,
     packages: Vec<Package>,
     parents: HashMap<usize, usize>,
+    files: Vec<torrent::Child>,
 }
 impl Order {
     fn len(&self, jobs: &[Value]) -> usize {
@@ -661,6 +747,9 @@ impl Order {
     }
     fn find(&self, jobs: &[Value], id: &str) -> Option<usize> {
         (0..self.len(jobs)).find(|&i| {
+            if let Some(file) = self.file(i, jobs) {
+                return file.key == id;
+            }
             let index = self.at(i);
             match self.package(index, jobs) {
                 Some(p) => id.strip_prefix("package:") == Some(p.id()),
@@ -1274,7 +1363,15 @@ pub fn draw(
     dark: bool,
     hit: &mut dyn FnMut(Rect, &str),
 ) {
-    let color = |d, l| rgb(if dark { d } else { l });
+    let contrast = list.contrast;
+    let color = |d, l| match contrast {
+        None => rgb(if dark { d } else { l }),
+        Some(c) => match d {
+            0x181818 | 0x202020 | 0x292929 => c.window,
+            0x333a48 => c.highlight,
+            _ => c.window_text,
+        },
+    };
     let muted = color(0xa3a3a3, 0x5c5c5c);
     let ink = color(0xe6e6e6, 0x1b1b1b);
     let line = color(0x383838, 0xdcdcdc);
@@ -1392,9 +1489,9 @@ pub fn draw(
             .enumerate()
             .skip(range.start)
             .take(range.len())
-            .map(|(i, j)| (j, i as f32 * ROW, true, false, None));
+            .map(|(i, j)| (j, i as f32 * ROW, true, false, None, None));
         let local = visible_rows(list.scroll_y - prefix, view.h, order.len(jobs)).map(|i| {
-            let index = order.at(i);
+            let index = order.owner(i, jobs);
             let j = jobs
                 .get(index)
                 .unwrap_or_else(|| &order.packages[index - jobs.len()].summary);
@@ -1404,6 +1501,7 @@ pub fn draw(
                 false,
                 index >= jobs.len(),
                 order.parent(index),
+                order.file(i, jobs),
             )
         });
         if count > 0 && !jobs.is_empty() {
@@ -1413,10 +1511,11 @@ pub fn draw(
                 0.6,
             );
         }
-        for (j, offset, is_side, is_package, parent) in side.chain(local) {
+        for (j, offset, is_side, is_package, parent, file) in side.chain(local) {
             let id = text(j, "id");
             let row = Job { j, list, time };
-            let tor = j["torrent"].is_object();
+            let tor = file.is_none() && j["torrent"].is_object();
+            let expandable = tor && torrent::shows_files(j);
             let y = view.y + offset - list.scroll_y;
             let r = Rect::new(view.x, y, view.w, ROW);
             let top = y.max(view.y);
@@ -1427,6 +1526,7 @@ pub fn draw(
             } else {
                 "row"
             };
+            let action_id = file.map_or_else(|| format!("{kind}:{id}"), |f| f.key.clone());
             hit(
                 Rect::new(
                     view.x,
@@ -1434,14 +1534,18 @@ pub fn draw(
                     (view.w - 6.).max(0.),
                     r.bottom().min(view.bottom()) - top,
                 ),
-                &format!("{kind}:{id}"),
+                &action_id,
             );
             let background = Rect {
                 y: y + 1.,
                 h: ROW - 1.,
                 ..r
             };
-            let selected = if is_package {
+            let selected = if is_side {
+                list.provider_selected.contains(id)
+            } else if file.is_some() {
+                list.inline.focus.as_ref() == Some(&action_id) && list.selected.contains(id)
+            } else if is_package {
                 list.selected_groups.contains(id)
             } else {
                 !is_side
@@ -1453,7 +1557,7 @@ pub fn draw(
             } else if list
                 .hover
                 .as_deref()
-                .is_some_and(|s| s == id || is_package && s.strip_prefix("package:") == Some(id))
+                .is_some_and(|s| s == action_id || file.is_none() && s == id)
             {
                 p.fill_a(background, color(0xffffff, 0), 0.04);
             }
@@ -1462,7 +1566,7 @@ pub fn draw(
                 rgb(0x808080),
                 0.07,
             );
-            let action = if is_side || is_package {
+            let action = if is_side || is_package || file.is_some() {
                 None
             } else {
                 row.action()
@@ -1502,25 +1606,41 @@ pub fn draw(
                     }
                     continue;
                 }
-                let mut label = if is_side {
+                let mut label = if let Some(f) = file {
+                    list.inline.cell(f, &row, key)
+                } else if is_side {
                     provider_cell(j, key)
                 } else {
                     row.cell(key)
                 };
-                if key == "name" && (is_package || parent.is_some()) {
-                    if is_package {
-                        let path = if list.expanded.contains(id) {
+                if key == "name" && parent.is_some() {
+                    left += 16.;
+                    width -= 16.;
+                }
+                if key == "name" && (is_package || expandable || file.is_some()) {
+                    if is_package || expandable {
+                        let opened = if is_package {
+                            list.expanded.contains(id)
+                        } else {
+                            list.inline.open.contains(id)
+                        };
+                        let path = if opened {
                             "M3 6L8 11L13 6"
                         } else {
                             "M6 3L11 8L6 13"
                         };
                         p.icon(path, 12., left + 6., cy, muted);
-                        let x = cell.x.max(view.x);
+                        let x = (left - 8.).max(view.x);
                         let w = (left + 16.).min(view.right()) - x;
                         if w > 0. {
+                            let prefix = if is_package {
+                                "expand"
+                            } else {
+                                "torrent-expand"
+                            };
                             hit(
                                 Rect::new(x, top, w, r.bottom().min(view.bottom()) - top),
-                                &format!("expand:{id}"),
+                                &format!("{prefix}:{id}"),
                             );
                         }
                     }
@@ -1546,6 +1666,13 @@ pub fn draw(
                     continue;
                 }
                 let c = match key {
+                    "status" if file.is_some() => {
+                        if label == "Done" {
+                            done
+                        } else {
+                            muted
+                        }
+                    }
                     "name" | "size" | "rate" | "up" => ink,
                     "status" if is_side && row.state() != "failed" => color(0xe0a93e, 0x8a5a00),
                     "status" => {
@@ -1639,6 +1766,11 @@ pub fn draw(
                     let gap = (width - p.measure(Face::Ui, 12., &label)).max(0.);
                     left += if col.right { gap } else { gap / 2. };
                 }
+                let c = if selected && let Some(theme) = contrast {
+                    theme.highlight_text
+                } else {
+                    c
+                };
                 p.text(Face::Ui, 12., left, cy, &label, c, width);
             }
         }

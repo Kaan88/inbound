@@ -4,15 +4,131 @@ use crate::list::{COLUMNS, List};
 use mdshared_ui::{
     a11y::{
         self, Tree,
-        accesskit::{Action, Node, NodeId, Role},
+        accesskit::{Action, Live, Node, NodeId, Role},
         id,
     },
     gfx::Rect,
 };
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
 
 type Hit = (Rect, String);
+
+/// Keep one per window; reset when switching hosts. Only fixed phrases and
+/// counts reach UIA. In particular, never interpolate a server error or job ID.
+#[derive(Default)]
+pub struct Announcements {
+    states: Option<HashMap<String, &'static str>>,
+    disconnected: bool,
+    notice: Option<u64>,
+    error_pending: bool,
+    message: String,
+    urgent: bool,
+    alternate: bool,
+}
+
+fn status(job: &Value) -> &'static str {
+    match job["state"].as_str() {
+        Some("queued") => "queued",
+        Some("connecting") => "connecting",
+        Some("downloading") => "in progress",
+        Some("retryWaiting") => "waiting to retry",
+        Some("verifying") => "verifying",
+        Some("paused") if job["failure"]["kind"] == "diskFull" => "paused, disk full",
+        Some("paused") => "paused",
+        Some("completed") => "completed",
+        Some("failed") => "failed",
+        Some("cancelled") => "cancelled",
+        _ => "updated",
+    }
+}
+
+impl Announcements {
+    /// Signal a command or validation failure once at the point of failure.
+    pub fn error(&mut self) {
+        self.error_pending = true;
+    }
+
+    /// Call after `build` on every accessibility frame with the full snapshot,
+    /// not the visible rows. The first online snapshot establishes a baseline.
+    pub fn attach(
+        &mut self,
+        tree: &mut Tree,
+        jobs: &[Value],
+        online: bool,
+        disconnected: bool,
+        notice: &str,
+    ) {
+        let mut parts = Vec::new();
+        let mut urgent = false;
+        if disconnected && !self.disconnected {
+            parts.push("Host disconnected.".into());
+            urgent = true;
+        } else if online && self.disconnected {
+            parts.push("Host reconnected.".into());
+        }
+        self.disconnected = disconnected || (self.disconnected && !online);
+        let fingerprint = (!notice.is_empty()).then(|| {
+            let mut hash = DefaultHasher::new();
+            notice.hash(&mut hash);
+            hash.finish()
+        });
+        if std::mem::take(&mut self.error_pending) {
+            parts.push("Action failed. Review the error.".into());
+            urgent = true;
+        } else if fingerprint.is_some() && fingerprint != self.notice {
+            parts.push("New message. Review the notification.".into());
+        }
+        self.notice = fingerprint;
+
+        if online && !disconnected {
+            let mut changes = std::collections::BTreeMap::new();
+            let mut next = HashMap::with_capacity(jobs.len());
+            for job in jobs {
+                let Some(key) = job["id"].as_str().filter(|s| !s.is_empty()) else {
+                    continue;
+                };
+                let state = status(job);
+                let previous = self.states.as_mut().and_then(|map| map.remove_entry(key));
+                if self.states.is_some() && previous.as_ref().map(|(_, s)| *s) != Some(state) {
+                    *changes.entry(state).or_insert(0usize) += 1;
+                    urgent |= matches!(state, "failed" | "paused, disk full");
+                }
+                next.insert(previous.map_or_else(|| key.to_owned(), |(k, _)| k), state);
+            }
+            self.states = Some(next);
+            for (state, count) in changes {
+                let noun = if count == 1 { "download" } else { "downloads" };
+                parts.push(format!("{count} {noun} {state}."));
+            }
+        }
+
+        if !parts.is_empty() {
+            let message = parts.join(" ");
+            // Two separate failures can have identical safe text. Only then
+            // replace the node so UIA sees a fresh event, even on adjacent frames.
+            if message == self.message {
+                self.alternate = !self.alternate;
+            }
+            self.message = message;
+            self.urgent = urgent;
+        }
+        if self.message.is_empty() {
+            return;
+        }
+        let author = if self.alternate { "live.alt" } else { "live" };
+        let mut node = a11y::live_text(&self.message, author, Rect::default());
+        if self.urgent {
+            node.set_live(Live::Assertive);
+        }
+        let root = tree.root();
+        if let Some(window) = tree.get_mut(root) {
+            window.push_child(id(author));
+            tree.add(id(author), node);
+        }
+    }
+}
 
 // The popup backdrop consists of four "cancel" rectangles. Only the last
 // Cancel in Delete is the actual button. Scroll thumbs are drag-only.
@@ -382,6 +498,75 @@ mod tests {
             .enumerate()
             .map(|(i, k)| (Rect::new(10., i as f32 * 30., 180., 30.), (*k).into()))
             .collect()
+    }
+
+    fn frame(
+        live: &mut Announcements,
+        tree: &mut Tree,
+        jobs: &[Value],
+        online: bool,
+        notice: &str,
+    ) -> Vec<(Live, String)> {
+        tree.begin();
+        let focus = build(tree, 1., &[], jobs, &List::default(), "", 0);
+        live.attach(tree, jobs, online, !online, notice);
+        tree.end(focus)
+            .nodes
+            .into_iter()
+            .filter_map(|(_, n)| Some((n.live()?, n.value()?.to_owned())))
+            .collect()
+    }
+
+    #[test]
+    fn live_updates_ignore_ticks_and_order_but_report_distinct_failures() {
+        let mut tree = Tree::new(id("root"));
+        let mut live = Announcements::default();
+        let mut jobs = [
+            json!({"id":"private","state":"downloading","fileName":"private.zip"}),
+            json!({"id":"second","state":"queued"}),
+        ];
+        assert!(frame(&mut live, &mut tree, &jobs, true, "").is_empty());
+        jobs.reverse();
+        jobs[1]["receivedBytes"] = json!(8192);
+        assert!(frame(&mut live, &mut tree, &jobs, true, "").is_empty());
+        for i in [0, 1] {
+            jobs[i]["state"] = json!("failed");
+            jobs[i]["failure"] = json!({"message":"secret URL"});
+            assert_eq!(
+                frame(&mut live, &mut tree, &jobs, true, ""),
+                [(Live::Assertive, "1 download failed.".into())]
+            );
+            assert!(frame(&mut live, &mut tree, &jobs, true, "").is_empty());
+        }
+        for job in &mut jobs {
+            job["state"] = json!("completed");
+        }
+        assert_eq!(
+            frame(&mut live, &mut tree, &jobs, true, ""),
+            [(Live::Polite, "2 downloads completed.".into())]
+        );
+    }
+
+    #[test]
+    fn errors_are_generic_and_disconnect_is_edge_triggered() {
+        let mut tree = Tree::new(id("root"));
+        let mut live = Announcements::default();
+        let secret = "https://example.invalid/?token=private";
+        live.error();
+        assert_eq!(
+            frame(&mut live, &mut tree, &[], true, secret),
+            [(Live::Assertive, "Action failed. Review the error.".into())]
+        );
+        assert!(frame(&mut live, &mut tree, &[], true, secret).is_empty());
+        assert_eq!(
+            frame(&mut live, &mut tree, &[], false, secret),
+            [(Live::Assertive, "Host disconnected.".into())]
+        );
+        assert!(frame(&mut live, &mut tree, &[], false, secret).is_empty());
+        assert_eq!(
+            frame(&mut live, &mut tree, &[], true, ""),
+            [(Live::Polite, "Host reconnected.".into())]
+        );
     }
 
     #[test]

@@ -425,100 +425,112 @@ impl SettingsModel {
     }
 
     fn validate(&self) -> Result<(), String> {
+        self.first_invalid(|_| 0)
+            .map_or(Ok(()), |(_, msg)| Err(msg))
+    }
+
+    /// Use the visible page order, independent of the DTO's serialization order.
+    pub(crate) fn first_invalid(&self, page: impl Fn(&str) -> usize) -> Option<(&str, String)> {
         let draft = &self.draft;
-        if draft["customCategories"] != self.original["customCategories"]
-            || draft["deleteCategoryIds"] != self.original["deleteCategoryIds"]
-        {
+        let Some(fields) = draft.as_object() else {
+            return Some(("", "Reload Options.".into()));
+        };
+        fields
+            .iter()
+            .filter(|(key, v)| self.original.get(key.as_str()) != Some(*v))
+            .filter_map(|(key, v)| {
+                self.validate_field(key, v)
+                    .err()
+                    .map(|msg| (key.as_str(), msg))
+            })
+            .min_by_key(|(key, _)| (page(key), *key))
+    }
+
+    fn validate_field(&self, key: &str, v: &Value) -> Result<(), String> {
+        let draft = &self.draft;
+        if matches!(key, "customCategories" | "deleteCategoryIds") {
             self.validate_categories()?;
         }
-        for (key, v) in draft.as_object().ok_or("Reload Options.")? {
-            if self.original.get(key) == Some(v) {
-                continue;
-            }
-            let range = |min, max| v.as_i64().is_some_and(|n| (min..=max).contains(&n));
-            let valid = match key.as_str() {
-                "maxConcurrentDownloads" => range(1, 16),
-                "defaultConnections" => range(1, 32),
-                "maxConnectionsPerHost" => range(1, 64),
-                "updateCheckIntervalHours" => range(1, 168),
-                "globalSpeedLimitBytesPerSecond" => v.is_null() || range(0, i64::MAX),
-                "defaultQueueId" => {
-                    range(0, i32::MAX as i64)
-                        && (v == 0
-                            || draft["queues"]
-                                .as_array()
-                                .is_some_and(|rows| rows.iter().any(|q| q["id"] == *v)))
-                }
-                "defaultDownloadDirectory" => nonempty(v),
-                "postDownloadCommand" | "torrentCategoryFoldersRoot" => {
-                    v.is_null() || v.is_string()
-                }
-                "theme" => matches!(v.as_str(), Some("System" | "Light" | "Dark")),
-                "torrentRoute" => matches!(v.as_str(), Some("ask" | "thisPc" | "provider")),
-                "torrentEncryption" => matches!(v.as_str(), Some("prefer" | "require" | "off")),
-                "torrentListenPort" => v == 0 || range(1024, 65535),
-                "torrentSeedsAtOnce" => range(0, 1000),
-                "torrentConnectionsPerTorrent" => v == 0 || range(2, 2000),
-                "torrentMaxConnections" => v == 0 || range(10, 20000),
-                "torrentUploadLimit" => range(0, i64::MAX),
-                "torrentSeedRatio" | "torrentSeedHours" => {
-                    let limit = if key == "torrentSeedRatio" {
-                        100.0
-                    } else {
-                        8760.0
-                    };
-                    v.as_f64().is_some_and(|n| (0.0..=limit).contains(&n))
-                        && !(draft["torrentSeedRatio"].as_f64() == Some(0.0)
-                            && draft["torrentSeedHours"].as_f64() == Some(0.0))
-                }
-                "connectionProfiles" => v.as_array().is_some_and(|rows| {
-                    rows.len() <= 50
-                        && rows.iter().all(|r| {
-                            nonempty(&r["pattern"])
-                                && matches!(r["maxConnections"].as_i64(), Some(1..=32))
-                        })
-                }),
-                "favoriteFolders" => {
-                    let windows =
-                        !matches!(self.hello["hostKind"].as_str(), Some("linux" | "server"));
-                    validate_favorites(v, windows)?;
-                    true
-                }
-                "excludedFileExtensions"
-                | "excludedHosts"
-                | "interceptedFileExtensions"
-                | "deleteCategoryIds" => v.as_array().is_some_and(|rows| rows.iter().all(nonempty)),
-                "categoryFolders" | "eventSoundFiles" => v
-                    .as_object()
-                    .is_some_and(|m| m.values().all(Value::is_string)),
-                "customCategories" => v.as_array().is_some_and(|rows| {
-                    rows.iter().all(|r| {
-                        let old = self.original[key.as_str()]
+        let range = |min, max| v.as_i64().is_some_and(|n| (min..=max).contains(&n));
+        let valid = match key {
+            "maxConcurrentDownloads" => range(1, 16),
+            "defaultConnections" => range(1, 32),
+            "maxConnectionsPerHost" => range(1, 64),
+            "updateCheckIntervalHours" => range(1, 168),
+            "globalSpeedLimitBytesPerSecond" => v.is_null() || range(0, i64::MAX),
+            "defaultQueueId" => {
+                range(0, i32::MAX as i64)
+                    && (v == 0
+                        || draft["queues"]
                             .as_array()
-                            .and_then(|a| a.iter().find(|c| c["id"] == r["id"]));
-                        nonempty(&r["name"])
-                            && nonempty(&r["id"])
-                            && r["extensions"]
-                                .as_array()
-                                .is_some_and(|a| a.iter().all(nonempty))
-                            && (!self.bridge()
-                                || r["destinationDirectory"]
-                                    == old.unwrap_or(&Value::Null)["destinationDirectory"])
-                    })
-                }),
-                "proxy" => {
-                    validate_proxy(&self.original[key.as_str()], v)?;
-                    true
-                }
-                "siteLogins" => {
-                    validate_logins(&self.original[key.as_str()], v)?;
-                    true
-                }
-                _ => v.is_boolean(),
-            };
-            if !valid {
-                return Err(format!("Check the value for {key}."));
+                            .is_some_and(|rows| rows.iter().any(|q| q["id"] == *v)))
             }
+            "defaultDownloadDirectory" => nonempty(v),
+            "postDownloadCommand" | "torrentCategoryFoldersRoot" => v.is_null() || v.is_string(),
+            "theme" => matches!(v.as_str(), Some("System" | "Light" | "Dark")),
+            "torrentRoute" => matches!(v.as_str(), Some("ask" | "thisPc" | "provider")),
+            "torrentEncryption" => matches!(v.as_str(), Some("prefer" | "require" | "off")),
+            "torrentListenPort" => v == 0 || range(1024, 65535),
+            "torrentSeedsAtOnce" => range(0, 1000),
+            "torrentConnectionsPerTorrent" => v == 0 || range(2, 2000),
+            "torrentMaxConnections" => v == 0 || range(10, 20000),
+            "torrentUploadLimit" => range(0, i64::MAX),
+            "torrentSeedRatio" | "torrentSeedHours" => {
+                let limit = if key == "torrentSeedRatio" {
+                    100.0
+                } else {
+                    8760.0
+                };
+                v.as_f64().is_some_and(|n| (0.0..=limit).contains(&n))
+                    && !(draft["torrentSeedRatio"].as_f64() == Some(0.0)
+                        && draft["torrentSeedHours"].as_f64() == Some(0.0))
+            }
+            "connectionProfiles" => v.as_array().is_some_and(|rows| {
+                rows.len() <= 50
+                    && rows.iter().all(|r| {
+                        nonempty(&r["pattern"])
+                            && matches!(r["maxConnections"].as_i64(), Some(1..=32))
+                    })
+            }),
+            "favoriteFolders" => {
+                let windows = !matches!(self.hello["hostKind"].as_str(), Some("linux" | "server"));
+                validate_favorites(v, windows)?;
+                true
+            }
+            "excludedFileExtensions"
+            | "excludedHosts"
+            | "interceptedFileExtensions"
+            | "deleteCategoryIds" => v.as_array().is_some_and(|rows| rows.iter().all(nonempty)),
+            "categoryFolders" | "eventSoundFiles" => v
+                .as_object()
+                .is_some_and(|m| m.values().all(Value::is_string)),
+            "customCategories" => v.as_array().is_some_and(|rows| {
+                rows.iter().all(|r| {
+                    let old = self.original[key]
+                        .as_array()
+                        .and_then(|a| a.iter().find(|c| c["id"] == r["id"]));
+                    nonempty(&r["name"])
+                        && nonempty(&r["id"])
+                        && r["extensions"]
+                            .as_array()
+                            .is_some_and(|a| a.iter().all(nonempty))
+                        && (!self.bridge()
+                            || r["destinationDirectory"]
+                                == old.unwrap_or(&Value::Null)["destinationDirectory"])
+                })
+            }),
+            "proxy" => {
+                validate_proxy(&self.original[key], v)?;
+                true
+            }
+            "siteLogins" => {
+                validate_logins(&self.original[key], v)?;
+                true
+            }
+            _ => v.is_boolean(),
+        };
+        if !valid {
+            return Err(format!("Check the value for {key}."));
         }
         Ok(())
     }

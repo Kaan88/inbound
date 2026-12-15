@@ -25,6 +25,7 @@ pub enum Update {
     Retire(tokio::sync::oneshot::Sender<()>),
     Activate(usize, Option<Box<dyn FnOnce() + Send>>),
     LocalOptions(u64, u64, Box<Update>),
+    ExitResult(bool),
     Scoped(u64, Box<Update>),
     Management(u64, String, Value),
     Ready {
@@ -165,6 +166,85 @@ impl Client {
             retry,
             _stop: stop,
         }
+    }
+}
+
+// Exit always targets this PC, including when the workspace shows a server.
+// Use a single verified, event-free connection. Never retry shutdown.
+#[cfg(windows)]
+pub(crate) fn exit_local(notify: impl Fn(Update) + Send + 'static) -> io::Result<()> {
+    let path = local_pipe()?;
+    std::thread::Builder::new()
+        .name("exit-local".into())
+        .spawn(move || {
+            let result = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .and_then(|rt| {
+                    rt.block_on(async {
+                        timeout(Duration::from_secs(5), async {
+                            let mut pipe = tokio::net::windows::named_pipe::ClientOptions::new()
+                                .open(format!("{path}-hello"))?;
+                            owner::verify(&pipe)?;
+                            shutdown(&mut pipe).await
+                        })
+                        .await?
+                    })
+                });
+            notify(Update::ExitResult(result.is_ok()));
+        })?;
+    Ok(())
+}
+
+async fn shutdown(pipe: &mut (impl AsyncRead + AsyncWrite + Unpin)) -> io::Result<()> {
+    write(
+        pipe,
+        &request("client.hello", json!({"events":false,"snapshot":false})),
+    )
+    .await?;
+    if read(pipe).await?["type"] != "server.hello" {
+        return Err(invalid());
+    }
+    let command = request("host.shutdown", json!({}));
+    write(pipe, &command).await?;
+    let reply = read(pipe).await?;
+    if reply["replyTo"] != command["id"]
+        || reply["type"] != "host.actionResult"
+        || reply["payload"]["ok"] != true
+    {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn exit_requires_a_correlated_local_acknowledgement() {
+    for valid in [false, true] {
+        let (mut ui, mut peer) = tokio::io::duplex(4096);
+        let mock = async {
+            assert_eq!(
+                read(&mut peer).await.unwrap()["payload"],
+                json!({"events":false,"snapshot":false})
+            );
+            write(&mut peer, &request("server.hello", json!({})))
+                .await
+                .unwrap();
+            let command = read(&mut peer).await.unwrap();
+            assert_eq!(command["type"], "host.shutdown");
+            let id = if valid {
+                command["id"].clone()
+            } else {
+                json!("other")
+            };
+            write(
+                &mut peer,
+                &json!({"v":1,"type":"host.actionResult","replyTo":id,"payload":{"ok":true}}),
+            )
+            .await
+            .unwrap();
+        };
+        let (result, ()) = tokio::join!(shutdown(&mut ui), mock);
+        assert_eq!(result.is_ok(), valid);
     }
 }
 

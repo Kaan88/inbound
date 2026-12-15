@@ -66,6 +66,38 @@ impl Desktop {
             return false;
         };
         match command {
+            _ if command.starts_with("sort:") || command.starts_with("choice:") => {
+                self.inspector.activate(id);
+            }
+            "startFiles" if self.online => {
+                if !self
+                    .pending
+                    .values()
+                    .any(|(kind, id)| kind == "torrent.setFiles" && id.as_ref() == Some(&key))
+                    && let Some(body) = self
+                        .jobs
+                        .iter()
+                        .find(|j| j["id"] == key)
+                        .and_then(|j| self.inspector.start_files(j))
+                {
+                    self.send("torrent.setFiles", body, false);
+                }
+            }
+            "startSeeding"
+                if self.online
+                    && self.supports("torrents")
+                    && self.settings["torrentsEnabled"] == true
+                    && torrent["seeding"] != true
+                    && torrent["repairing"] != true
+                    && torrent["seedGoal"] != "never"
+                    && self.jobs.iter().any(|j| {
+                        j["id"] == key
+                            && j["state"] == "completed"
+                            && j["fileRemovedAfterExtraction"] != true
+                    }) =>
+            {
+                self.send("torrent.seed", json!({"jobId":key,"on":true}), false);
+            }
             "copyHash" | "magnet" => {
                 let hash = torrent["infoHash"]
                     .as_str()

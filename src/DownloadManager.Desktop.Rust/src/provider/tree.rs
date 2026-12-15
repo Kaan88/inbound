@@ -1,4 +1,5 @@
-use super::{Value, text};
+use super::{Event, Provider, Rect, Value, text};
+use mdshared_ui::host::Button;
 use std::collections::HashSet;
 
 // Preorder, with a subtree ending at `end` (exclusive). Selection is by file
@@ -19,8 +20,56 @@ pub(super) struct Tree {
     pub nodes: Vec<Node>,
     pub selectable: usize,
     pub scroll: f32,
+    drag: Option<Drag>,
+}
+struct Drag {
+    anchor: (f32, f32),
+    keep: Vec<bool>,
+    region: Option<Rect>,
 }
 impl Tree {
+    pub fn visible(&self) -> Vec<usize> {
+        let mut v = vec![];
+        let mut i = 0;
+        while let Some(n) = self.nodes.get(i) {
+            v.push(i);
+            i = if n.folded { n.end } else { i + 1 };
+        }
+        v
+    }
+    pub fn region(&self) -> Option<Rect> {
+        self.drag.as_ref()?.region
+    }
+    fn drag_to(&mut self, r: Rect, x: f32, y: f32) -> bool {
+        let visible = self.visible();
+        let Some(d) = &mut self.drag else {
+            return false;
+        };
+        let (ax, ay) = d.anchor;
+        let top = r.y + ay - self.scroll;
+        if d.region.is_none() && (top - y).abs().max((ax - x).abs()) < 4. {
+            return false;
+        }
+        let end = y.clamp(r.y, r.bottom()) - r.y + self.scroll;
+        d.region = Some(Rect::new(
+            ax.min(x),
+            top.min(y),
+            (ax - x).abs(),
+            (top - y).abs(),
+        ));
+        let lo = (ay.min(end) / 25.) as usize;
+        let hi = (ay.max(end) / 25.) as usize;
+        for (n, keep) in self.nodes.iter_mut().zip(&d.keep) {
+            n.checked = *keep
+        }
+        for &i in visible.iter().skip(lo).take(hi - lo + 1) {
+            let end = self.nodes[i].end;
+            for n in &mut self.nodes[i..end] {
+                n.checked = n.id.is_some()
+            }
+        }
+        true
+    }
     pub fn new(files: &[Value], previous: Option<&Self>) -> Self {
         let keep = previous
             .filter(|t| t.selectable > 0)
@@ -130,5 +179,60 @@ impl Tree {
         for n in &mut self.nodes[start..end] {
             n.checked = on && n.id.is_some()
         }
+    }
+}
+
+impl Provider {
+    pub(super) fn tree_input(&mut self, event: &Event, ctrl: bool) -> bool {
+        let Some(r) = self.tree_rect else {
+            return false;
+        };
+        if !self.pending.is_empty()
+            || self.hosters
+            || self.menu.is_some()
+            || self.folder_menu
+            || self.confirm.is_some()
+        {
+            return false;
+        }
+        let tree = if let Some(w) = &mut self.waiting {
+            &mut w.tree
+        } else {
+            let page = &mut self.pages[self.tab];
+            let Some(row) = page.selected.and_then(|i| page.rows.get_mut(i)) else {
+                return false;
+            };
+            &mut row.tree
+        };
+        match *event {
+            Event::Press {
+                x,
+                y,
+                button: Button::Left,
+                ..
+            } if r.contains(x, y) && tree.selectable > 0 => {
+                let ay = y - r.y + tree.scroll;
+                if let Some(&i) = tree.visible().get((ay / 25.) as usize) {
+                    let n = &tree.nodes[i];
+                    let left = r.x + 12. * n.depth.min(7) as f32;
+                    if n.folder && (left..left + 16.).contains(&x) {
+                        return false;
+                    }
+                }
+                tree.drag = Some(Drag {
+                    anchor: (x, ay),
+                    keep: tree.nodes.iter().map(|n| ctrl && n.checked).collect(),
+                    region: None,
+                });
+            }
+            Event::PointerMove { x, y } if tree.drag.is_some() => return tree.drag_to(r, x, y),
+            Event::Release {
+                button: Button::Left,
+                ..
+            } => return tree.drag.take().is_some_and(|d| d.region.is_some()),
+            Event::PressLost { .. } | Event::Focus(false) | Event::Scale(_) => tree.drag = None,
+            _ => {}
+        }
+        false
     }
 }

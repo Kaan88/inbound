@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 use std::{collections::HashSet, time::Instant};
 
 type Request = (String, Value);
+pub mod server;
 
 #[derive(Default, Debug, PartialEq, Eq, Clone, Copy)]
 enum Step {

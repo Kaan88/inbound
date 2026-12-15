@@ -907,20 +907,26 @@ impl Queues {
             return 265.;
         };
         let s = self.schedules()[i].clone();
+        let locked = self.trigger_locked(&s);
+        let timing = can && !locked;
         let queue = text(&self.q()["name"]).to_owned();
         let r = |dx, dy, w| Rect::new(a.x + dx, a.y + dy, w, 30.);
         let row = |dy| area_row(a, dy);
         let start = form::minutes(&s["startTime"]);
         let stop = form::minutes(&s["stopTime"]);
         let days = text(&s["days"]);
-        let interval = if !s["startDate"].is_null() {
+        let interval = if !text(&s["startDate"]).trim().is_empty() {
             text(&s["startDate"])
         } else if days == DAYS.join(",") {
             "every day"
         } else {
             days
         };
-        let range = if s["stopTime"].is_null() {
+        let range = if s["enabled"] == false {
+            "disabled".to_owned()
+        } else if s["timedStartEnabled"] == false {
+            "on startup".to_owned()
+        } else if text(&s["stopTime"]).trim().is_empty() {
             format!("starts {}", text(&s["startTime"]))
         } else {
             format!("{}–{}", text(&s["startTime"]), text(&s["stopTime"]))
@@ -966,7 +972,7 @@ impl Queues {
             r(0., 133., a.w - 227.),
             "cycle",
             &format!("{} — {queue}", text(&s["name"])),
-            multiple,
+            can && multiple,
         );
         ui.button(
             Rect::new(a.right() - 219., a.y + 135., 95., 26.),
@@ -984,7 +990,11 @@ impl Queues {
         );
         ui.label(
             row(167.),
-            "Edits are preserved when you switch schedules. Apply saves them; Close discards unsaved changes.",
+            if locked {
+                "Edit this schedule’s completion actions and timing on its PC."
+            } else {
+                "Edits are preserved when you switch schedules. Apply saves them; Close discards unsaved changes."
+            },
             false,
         );
         let split = (a.w * 0.4).min(240.);
@@ -998,7 +1008,7 @@ impl Queues {
             r(0., 222., split),
             "target",
             &queue,
-            can && self.queues().len() > 1,
+            timing && self.queues().len() > 1,
         );
         ui.input(self, r(split + 8., 222., a.w - split - 8.), "name", can);
         let check = |ui: &mut Ui<'_, '_>, dy, key: &str, label: &str, enabled| {
@@ -1018,20 +1028,20 @@ impl Queues {
                 can && enabled,
             )
         };
-        check(ui, 257.5, "enabled", "Enable schedule", true);
+        check(ui, 257.5, "enabled", "Enable schedule", timing);
         for (dx, key, label) in [
             (0., "startTime", "Start time"),
             (148., "stopTime", "Stop time (optional)"),
         ] {
             ui.label(r(dx, 286., 140.), label, false);
-            ui.input(self, r(dx, 313., 140.), key, can);
+            ui.input(self, r(dx, 313., 140.), key, timing);
         }
         ui.button(
             Rect::new(a.x + 296., a.y + 317., 30., 26.),
             "clearStop",
             "×",
             false,
-            can,
+            timing,
         );
         ui.label(row(347.), "Days", false);
         let day_width = ((a.w - 70.) / 7.).min(54.4);
@@ -1041,7 +1051,7 @@ impl Queues {
                 &format!("day:{d}"),
                 d,
                 days.split(',').any(|v| v.trim() == *d),
-                can,
+                timing,
             );
         }
         let every = r(day_width * 7., 372., 64.);
@@ -1050,13 +1060,13 @@ impl Queues {
             12.,
             every,
             "Every day",
-            if can { ui.pal.accent } else { ui.pal.muted },
+            if timing { ui.pal.accent } else { ui.pal.muted },
         );
-        if can {
+        if timing {
             ui.register(every, "every");
         }
         ui.label(row(403.), "One-time date (optional, YYYY-MM-DD)", false);
-        ui.input(self, r(0., 430., 220.), "startDate", can);
+        ui.input(self, r(0., 430., 220.), "startDate", timing);
         check(
             ui,
             465.5,
@@ -1064,7 +1074,7 @@ impl Queues {
             "Also pause remote transfers at the stop time, and resume them at the start time",
             self.has("sites"),
         );
-        let system = self.has("completionActions");
+        let system = self.completion_actions();
         let power = system && s["shutdownWhenDone"] == true;
         ui.p.frame(
             Rect::new(a.x, a.y + 501., a.w, 206.),
@@ -1085,7 +1095,7 @@ impl Queues {
             ui,
             537.,
             "openFileWhenDone",
-            "Open a file when the queue finishes",
+            "Open the download that finishes the queue",
             system,
         );
         check(
@@ -1119,7 +1129,7 @@ impl Queues {
         ui.check(
             r(12., 670., a.w - 24.),
             "allow",
-            "Allow computer actions (shut down, restart, log off) when downloads finish",
+            "Allow exit and computer actions (shut down, restart, log off) when downloads finish",
             self.draft["allowSystemCompletionActions"] == true,
             can && system && self.has("programSettings"),
         );
@@ -1129,14 +1139,14 @@ impl Queues {
             740.,
             "startOnHostStartup",
             "Start this queue when Inbound starts",
-            true,
+            timing,
         );
         check(
             ui,
             770.,
             "timedStartEnabled",
             "Start this queue at the scheduled time",
-            true,
+            timing,
         );
         let repeat = !s["repeatEveryMinutes"].is_null();
         ui.check(
@@ -1144,13 +1154,13 @@ impl Queues {
             "repeat",
             "Periodically check completed files for changes",
             repeat,
-            can,
+            timing,
         );
         ui.input(
             self,
             r((a.w - 150.).min(288.), 810., 80.),
             "repeatEveryMinutes",
-            can && repeat,
+            timing && repeat,
         );
         ui.label(r((a.w - 62.).min(376.), 810., 62.), "minutes", false);
         ui.paragraph(

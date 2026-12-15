@@ -14,13 +14,113 @@ use std::{
     path::Path,
     sync::mpsc,
 };
+mod activity;
 mod compare;
+mod drops;
 mod form;
+mod local_navigation;
+mod mutation;
+mod second;
+mod setup;
+mod sync;
 #[cfg(test)]
 mod tests;
 mod transfer;
 mod trust;
 mod view;
+
+#[cfg(test)]
+#[test]
+fn local_preferences_survive_open_but_managed_browsing_stays_on_the_host() {
+    let mut s = Sites::default();
+    let folder = if cfg!(windows) { r"C:\Inbox" } else { "/Inbox" };
+    let site = json!({"id":"a","lastFolder":"/pub","localFolder":folder});
+    let mut hello = json!({"hostKind":"windows","capabilities":["sites","folderPicker","folders"]});
+    s.restore_local_navigation(
+        &json!({"sitesTwoPanes":true,"localStarredFolders":[folder]}),
+        "",
+    );
+    for managed in [false, true] {
+        hello["managed"] = json!(managed);
+        let cmd = s
+            .open("remote:a", &hello, std::slice::from_ref(&site))
+            .unwrap();
+        assert_eq!(cmd.0, "sites.list");
+        s.reply("sites.listResult", &json!({"sites":[site]}));
+        assert!(s.two);
+        assert_eq!(s.local_stars().is_empty(), managed);
+        if managed {
+            assert_eq!(s.next_command().unwrap().0, "sites.browse");
+            s.reply(
+                "sites.browseResult",
+                &json!({
+                    "ok":true,"path":"/pub","listing":"rev","total":0,"items":[]
+                }),
+            );
+            assert!(s.remote.ready && !s.local_pending());
+            assert_eq!(s.next_command().unwrap().0, "sites.transfer.list");
+            s.reply("sites.transfer.listResult", &json!({"transfers":[]}));
+            for action in ["sites.localPath", "sites.localStars", "sites.localLink"] {
+                assert!(s.action(action).is_none());
+                assert!(!s.modal() && !s.local_pending());
+            }
+            assert_eq!(s.action("sites.local").unwrap().0, "folders.browse");
+        }
+    }
+}
+
+#[cfg(test)]
+mod activity_dispatch {
+    use super::*;
+
+    #[test]
+    fn local_activation_requires_review_and_the_same_live_batch() {
+        let mut s = Sites {
+            visible: true,
+            expanded: true,
+            hello: json!({"hostKind":"windows","capabilities":["sites","folderPicker"]}),
+            transfers: vec![json!({"id":"a","direction":"download","state":"done",
+                "localFolder":"C:\\Inbox","filesDone":1,"files":1})],
+            detail: "a".into(),
+            files: vec![json!({"state":"done","path":"a.txt","target":"a (1).txt"})],
+            ..Sites::default()
+        };
+        for target in [
+            r"..\file",
+            "../file",
+            "C:/other",
+            "a:stream",
+            "NUL.txt",
+            "bad\u{202e}txt",
+        ] {
+            s.files[0]["target"] = json!(target);
+            assert!(s.action("sites.file:open:0").is_none());
+            assert!(!s.modal());
+        }
+        s.files[0]["target"] = json!("a (1).txt");
+        s.hello["managed"] = json!(true);
+        for action in [
+            "sites.file:open:0",
+            "sites.file:reveal:0",
+            "sites.batch:open:a",
+        ] {
+            assert!(s.action(action).is_none());
+            assert!(!s.modal());
+        }
+        s.hello["managed"] = json!(false);
+        assert!(s.action("sites.file:open:0").is_none());
+        assert_eq!(s.confirm.as_ref().unwrap().lines[0], r"C:\Inbox\a (1).txt");
+        // Before the review has been drawn the command is inert.
+        assert!(s.action("sites.confirm").is_none());
+        assert!(s.modal());
+        s.last_page = 0;
+        s.reply("sites.transfer.changed", &json!({"transfers":[]}));
+        assert!(s.action("sites.confirm").is_none());
+        assert!(!s.modal());
+        assert!(s.notice.contains("changed"));
+        assert!(s.queue.is_empty());
+    }
+}
 
 type Command = (String, Value);
 fn text<'a>(v: &'a Value, k: &str) -> &'a str {
@@ -89,6 +189,7 @@ fn identity(v: &Value) -> Value {
         v["provider"],
         v["region"],
         v["clientId"],
+        v["authorizationRevision"],
         v["remoteFolder"],
         v["localFolder"],
         v["hostKeys"],
@@ -126,6 +227,31 @@ struct Pane {
     desc: bool,
 }
 impl Pane {
+    fn load_page(&mut self, req: &Value, body: &Value) -> bool {
+        let path = text(body, "path");
+        let offset = num(req, "offset") as usize;
+        if !path.starts_with('/')
+            || num(body, "offset") as usize != offset
+            || offset > 0
+                && (offset != self.items.len()
+                    || path != self.path
+                    || body["listing"] != self.listing)
+        {
+            self.ready = false;
+            self.picked.clear();
+            return false;
+        }
+        if offset == 0 {
+            self.items.clear();
+        }
+        self.items.extend_from_slice(rows(body, "items"));
+        self.total = num(body, "total") as usize;
+        self.path = path.into();
+        self.listing = text(body, "listing").into();
+        self.ready = true;
+        self.sort();
+        true
+    }
     fn selection(&self) -> Vec<Value> {
         self.picked
             .iter()
@@ -165,12 +291,16 @@ enum Dialog {
     Confirm,
     Conflict,
     Copy,
+    Second,
+    SecondPath,
     Stars,
+    LocalStars,
     SignIn,
     Info,
     Sync,
 }
 struct Confirmation {
+    contents_checked: bool,
     title: String,
     lines: Vec<String>,
     label: String,
@@ -187,6 +317,10 @@ struct Editor {
 }
 #[derive(Default)]
 pub struct Sites {
+    activity: activity::Activity,
+    drops: drops::Drops,
+    nav: view::navigation::Navigation,
+    setup: setup::Setup,
     opening: Option<Value>,
     filters: compare::Filters,
     visible: bool,
@@ -196,6 +330,8 @@ pub struct Sites {
     site: Value,
     kinds: Vec<Value>,
     remote: Pane,
+    second: second::Second,
+    local_nav: local_navigation::LocalNavigation,
     local: Pane,
     two: bool,
     local_rx: Option<mpsc::Receiver<Result<Pane, String>>>,
@@ -226,6 +362,8 @@ pub struct Sites {
     pointer: (f32, f32),
     regions: [Rect; 4],
     add_after_status: bool,
+    preview: Option<view::preview::Preview>,
+    oauth: view::oauth::OAuth,
 }
 impl Sites {
     pub fn visible(&self) -> bool {
@@ -233,6 +371,9 @@ impl Sites {
     }
     pub fn local_pending(&self) -> bool {
         self.local_rx.is_some()
+            || self.local_follow_pending()
+            || self.preview_pending()
+            || self.drop_pending()
     }
     pub fn modal(&self) -> bool {
         self.dialog != Dialog::None
@@ -252,6 +393,9 @@ impl Sites {
         has(&self.hello, "sites") && self.status["enabled"] != false
     }
     fn reset_dialog(&mut self) {
+        self.oauth = Default::default();
+        self.setup = setup::Setup::default();
+        self.preview = None;
         self.dialog = Dialog::None;
         self.fields.clear();
         self.confirm = None;
@@ -267,6 +411,7 @@ impl Sites {
     }
     fn ask(&mut self, title: &str, lines: Vec<String>, label: &str, kind: &str, body: Value) {
         self.confirm = Some(Confirmation {
+            contents_checked: false,
             title: title.into(),
             lines,
             label: label.into(),
@@ -288,7 +433,10 @@ impl Sites {
         if self.pending.is_some() || !has(&self.hello, "sites") {
             return None;
         }
-        let (k, b) = self.queue.pop_front()?;
+        self.activity_next();
+        let Some((k, b)) = self.queue.pop_front() else {
+            return self.next_here();
+        };
         if !self.enabled()
             && !matches!(
                 k.as_str(),
@@ -308,10 +456,21 @@ impl Sites {
             _ => b.clone(),
         };
         self.pending = Some((k.clone(), safe));
-        Some((k, b))
+        // Keep the pane in correlation state only. Both panes can browse the same id.
+        let wire = match k.as_str() {
+            "left.list" => "sites.list".into(),
+            "left.browse" => "sites.browse".into(),
+            _ => k,
+        };
+        Some((wire, b))
     }
     pub fn open(&mut self, id: &str, hello: &Value, sites: &[Value]) -> Option<Command> {
-        *self = Self::default();
+        // The preferences outlive a page or Host switch; a disk probe never does.
+        self.cancel_local_follow();
+        *self = Self {
+            local_nav: std::mem::take(&mut self.local_nav),
+            ..Default::default()
+        };
         self.visible = matches!(id, "sites-home" | "sites-add") || id.starts_with("remote:");
         if !self.visible {
             return None;
@@ -353,18 +512,22 @@ impl Sites {
             return;
         };
         self.reset_dialog();
+        self.reset_navigation();
         self.site = site;
+        self.second = Default::default();
         self.remote = Pane::default();
         self.local = Pane::default();
         self.local_rx = None;
+        self.cancel_local_follow();
         self.remote.sort = text(&self.site, "sort").into();
         self.remote.desc = self.site["sortDescending"] == true;
-        self.two = self.local_allowed() || has(&self.hello, "folders");
+        self.apply_pane_choice();
         let path = text(&self.site, "lastFolder").to_owned();
         self.browse(&path, false);
         self.push("sites.transfer.list", json!({}));
     }
     fn browse(&mut self, path: &str, refresh: bool) {
+        self.navigation_started();
         self.push("sites.browse",json!({"id":self.id(),"path":path,"refresh":refresh,"includeFreeSpace":true,"limit":500}));
     }
     fn refresh(&mut self) {
@@ -372,11 +535,16 @@ impl Sites {
         self.browse(&path, true);
     }
     fn update_list(&mut self, body: &Value) {
+        self.update_second(rows(body, "sites"));
         if let Some(c) = &self.conflict
             && let Some(id) = c.request["targetSiteId"].as_str()
         {
             let target = |list: &[Value]| list.iter().find(|v| v["id"] == id).map(identity);
-            if target(&self.sites) != target(rows(body, "sites")) {
+            if target(&self.sites) != target(rows(body, "sites"))
+                || rows(body, "sites")
+                    .iter()
+                    .any(|v| v["id"] == id && v["readOnly"] == true)
+            {
                 self.reset_dialog();
                 self.notice = "Copy destination changed. Review the remote again.".into()
             }
@@ -391,6 +559,9 @@ impl Sites {
             .find(|v| v["id"] == self.id())
             .cloned()
             .unwrap_or_default();
+        if self.oauth_revision_changed(&current) {
+            return;
+        }
         if identity(&current) != identity(&self.site) {
             // Invalidate the pending request without permitting a second in-flight action.
             if let Some((k, _)) = &mut self.pending
@@ -408,16 +579,18 @@ impl Sites {
             }
             self.queue.clear();
             self.reset_dialog();
+            self.second = Default::default();
             self.remote = Pane::default();
             self.local = Pane::default();
             self.local_rx = None;
+            self.cancel_local_follow();
             self.notice = "Remote changed. Reopen it before continuing.".into();
             self.site = Value::Null;
         } else {
             self.site = current
         }
     }
-    pub fn reply(&mut self, kind: &str, body: &Value) {
+    fn reply_inner(&mut self, kind: &str, body: &Value) {
         match kind {
             "sites.changed" => {
                 if self.opening.as_ref().is_some_and(|selected| {
@@ -434,11 +607,14 @@ impl Sites {
                     self.status = body["status"].clone()
                 }
                 self.update_list(body);
+                self.oauth_changed();
                 if !self.enabled() {
+                    self.second = Default::default();
                     self.reset_dialog();
                     self.queue.clear();
                     self.site = Value::Null;
                     self.local_rx = None;
+                    self.cancel_local_follow();
                     self.local = Pane::default();
                     self.remote = Pane::default()
                 }
@@ -462,6 +638,19 @@ impl Sites {
         {
             return;
         }
+        if k == "left.list" || k == "left.browse" {
+            return self.second_reply(&k, kind, &req, body);
+        }
+        // OAuth owns its connection test until the sign-in dialog closes.
+        if self.oauth_reply(&k, kind, body) {
+            return;
+        }
+        if self.setup_reply(&k, kind, &req, body) {
+            return;
+        }
+        if k == "sites.preview" {
+            return self.preview_reply(kind, &req, body);
+        }
         if kind == "error" || body["ok"] == false {
             self.opening = None;
             self.queue.clear();
@@ -477,10 +666,9 @@ impl Sites {
                 self.draft_failure(body);
                 return;
             }
-            if k == "sites.browse" {
-                if req["offset"].is_null() {
-                    self.remote.ready = false;
-                    self.remote.picked.clear()
+            if matches!(k.as_str(), "sites.browse" | "sites.test") {
+                if k == "sites.browse" {
+                    self.navigation_failure(&req, body, std::time::Instant::now());
                 }
                 match text(body, "problem") {
                     "listingChanged" if num(&req, "offset") > 0 => self.refresh(),
@@ -498,12 +686,7 @@ impl Sites {
                     "passwordNeeded" if self.site["unsaved"] == true => {
                         self.single(Dialog::Password, "password", "Password", "")
                     }
-                    "signInNeeded" if has(&self.site, "signIn") => self.single(
-                        Dialog::SignIn,
-                        "token",
-                        "Authorization token (optional)",
-                        "",
-                    ),
+                    "signInNeeded" if has(&self.site, "signIn") => self.oauth_prompt(),
                     _ => {}
                 }
             }
@@ -562,27 +745,14 @@ impl Sites {
             "sites.browse" if body["ok"] == true && req["id"] == self.id() => {
                 let path = text(body, "path");
                 let offset = num(&req, "offset") as usize;
-                if !path.starts_with('/')
-                    || num(body, "offset") as usize != offset
-                    || offset > 0
-                        && (offset != self.remote.items.len()
-                            || path != self.remote.path
-                            || body["listing"] != self.remote.listing)
-                {
+                if !self.remote.load_page(&req, body) {
                     self.notice = "The listing changed. Refresh to continue.".into();
-                    self.remote.ready = false;
                     return;
                 }
+                self.navigation_loaded(body);
                 if offset == 0 {
-                    self.remote.items.clear()
+                    self.follow_local();
                 }
-                let pane = &mut self.remote;
-                pane.items.extend_from_slice(rows(body, "items"));
-                pane.total = num(body, "total") as usize;
-                pane.path = path.into();
-                pane.listing = text(body, "listing").into();
-                pane.ready = true;
-                pane.sort();
                 self.notice.clear();
                 if offset == 0 && self.site["unsaved"] != true && self.site["lastFolder"] != path {
                     self.push("sites.remember", json!({"id":self.id(),"lastFolder":path}))
@@ -681,31 +851,17 @@ impl Sites {
             {
                 self.refresh()
             }
-            "sites.signIn" if body["ok"] == true => {
-                if let Some(url) = body["url"].as_str() {
-                    self.ask(
-                        "Finish signing in in your browser",
-                        vec![
-                            "Open the following address on the Host, then refresh.".into(),
-                            url.into(),
-                        ],
-                        "",
-                        "",
-                        Value::Null,
-                    )
-                } else {
-                    self.refresh()
-                }
-            }
             "host.pickFolder" if body["ok"] == true => {
                 let path = text(body, "path");
                 if self.dialog == Dialog::Form {
-                    self.set_field("localFolder", path)
+                    self.set_field("localFolder", path);
+                    self.draft_changed()
                 } else {
                     self.read_local(path)
                 }
             }
             "folders.browse" if body["ok"] == true => self.host_folder(body),
+            "sites.sync.plan" if self.linked_sync() => self.review_linked_sync(kind, req, body),
             "sites.sync.plan" if body["ok"] == true => self.review_sync(req, body),
             _ if k.starts_with("sites.transfer.") || k == "sites.sync.run" => {
                 self.transfer_reply(&k, &req, body)
@@ -717,6 +873,18 @@ impl Sites {
         let id = id.strip_prefix("sites.")?;
         if !self.visible || !has(&self.hello, "sites") {
             return None;
+        }
+        if self.activity_action(id) {
+            return self.next_command();
+        }
+        if id == "cancel" && self.dialog == Dialog::SignIn {
+            if let Some((kind, _)) = &mut self.pending
+                && kind == "sites.test"
+            {
+                *kind = "obsolete".into();
+            }
+            self.oauth_dismiss();
+            return self.next_command();
         }
         if id == "cancel" {
             if self.modal() {
@@ -731,6 +899,8 @@ impl Sites {
                 if self.id().is_empty() {
                     self.visible = false
                 } else {
+                    self.cancel_local_follow();
+                    self.local_rx = None;
                     self.site = Value::Null
                 }
             }
@@ -749,8 +919,13 @@ impl Sites {
             }
             return self.next_command();
         }
+        if self.setup_action(id) {
+            return self.next_command();
+        }
         if self.modal() {
-            self.dialog_action(id);
+            if !self.second_dialog(id) && !self.local_dialog_action(id) {
+                self.dialog_action(id);
+            }
             return self.next_command();
         }
         if self.filter_action(id) {
@@ -759,6 +934,7 @@ impl Sites {
         match id {
             "home" => {
                 self.site = Value::Null;
+                self.cancel_local_follow();
                 self.local_rx = None;
                 self.push("sites.list", json!({}))
             }
@@ -790,16 +966,17 @@ impl Sites {
         self.next_command()
     }
     fn pane_action(&mut self, id: &str) {
+        if self.navigation_action(id) || self.second_action(id) || self.local_navigation_action(id)
+        {
+            return;
+        }
         let site = self.id().to_owned();
         let path = self.remote.path.clone();
         match id{
             "refresh"=>self.refresh(),
-            "two" if self.local_allowed()||has(&self.hello,"folders")=>{self.two=true},
-            "one"=>self.two=false,
             "remove"=>self.ask("Forget this remote?",vec![endpoint(&self.site),"Saved credentials will be removed. Remote files stay in place.".into()],"Forget",if self.site["unsaved"]==true{"sites.close"}else{"sites.remove"},json!({"id":site})),
             "keep" if self.site["unsaved"]==true=>{let n=name(&self.site).to_owned();self.single(Dialog::Keep,"name","Remote name",&n)}
-            "signIn" if has(&self.site,"signIn")=>self.single(Dialog::SignIn,"token","Authorization token (optional)",""),
-            "stopSignIn" if self.site["signingIn"]==true=>self.push("sites.signInCancel",json!({"id":site})),
+            "signIn" if has(&self.site,"signIn")=>self.oauth_prompt(),
             "local" if self.local_allowed()=>self.push("host.pickFolder",json!({"initialPath":self.local.path})),
             "localUp" if self.local_allowed()=>{
                 if let Some(parent)=Path::new(&self.local.path).parent().and_then(Path::to_str).map(str::to_owned){self.read_local(&parent)}
@@ -809,7 +986,7 @@ impl Sites {
             "local" if has(&self.hello,"folders")=>self.host_browse(""),
             "path"=>self.single(Dialog::Path,"path","Remote folder",&path),
             "stars"=>self.dialog=Dialog::Stars,
-            _ if !self.remote.ready=>{}
+            _ if !self.remote.ready && !(self.has_second() && (id.starts_with("lpick:") || id.starts_with("lsort:")))=>{}
             "up"=>self.browse(path.rsplit_once('/').map(|(p,_)|if p.is_empty(){"/"}else{p}).unwrap_or("/"),false),
             "more" if !self.remote.listing.is_empty()&&self.remote.total>self.remote.items.len()=>self.push("sites.browse",json!({"id":site,"path":path,"offset":self.remote.items.len(),"limit":500,"listing":self.remote.listing})),
             "star"=>self.push("sites.star",json!({"id":site,"path":path,"starred":!rows(&self.site,"stars").iter().any(|v|v==&path)})),
@@ -827,6 +1004,8 @@ impl Sites {
                 }
                 self.push("sites.count",json!({"id":site,"path":path,"items":items,"listing":self.remote.listing}))
             }
+            "linkedSync"=>self.open_linked_sync(),
+            "preview"=>self.start_preview(),
             "download"|"upload"|"copy"|"sync"=>self.prepare_transfer(id),
             _=>{
                 let Some((op,arg))=id.split_once(':')else{return};
