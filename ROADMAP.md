@@ -44,7 +44,9 @@ default stored at detach. G20 partial: global notices, local Browse,
 mixed-selection review and refreshed retry checks are in source. Installed
 Main Stop/Start and standalone ZIP Browse → Extract passed (PROGRESS).
 `docs/plans/mdshared-port-antigravity/usability-preview.html` is an
-interactive proposal; floating progress and compact intake await review.
+interactive proposal. Owner likes the direction; second pass covers the
+My TorBox workspace, main menu completeness, Options and Smart Add routing.
+Production adoption remains open.
 G09 partial: installed Delete/Shift+Delete defaults, safe Enter, grouped
 selection, completed list cleanup and explicit file deletion verified.
 Guest UI thread context switches sampled; physical wake-ups still open.

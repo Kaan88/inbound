@@ -1,5 +1,23 @@
 # Progress - session handoff
 
+## 2026-12-15 — Interactive redesign, second review
+
+`docs/plans/mdshared-port-antigravity/usability-preview.html` is a standalone
+offline design exercise. The main menu groups the Rust MENU inventory with
+preview commands. Settings opens Options directly. Smart Add demonstrates
+cache states, a cached-only batch shortcut, a magnet example, editable
+destinations and names, queue, duplicate and route policies, a simulated
+direct-only account and space remaining. Browser repair, updates, files,
+provider calls and OS actions are simulations. No native layout change.
+
+My TorBox has 16 torrents, six web downloads and four Usenet items, with
+file selection, folder choice, recovery, host status and account dialogs.
+Chromium exercised all 31 menu entries, checked menu and toolbar widths
+at seven sizes (480–1600 px), and verified that a single 1.92 GB selection
+from Alpine light appears paused in Downloads and resumes to Queued in
+Main. The cached-only sample batch routed one through TorBox and three
+direct, skipping one duplicate. No external requests or page errors observed.
+
 ## 2026-12-15 — Queue controls and archive actions
 
 The toolbar shows a queue number and name when space allows. Commands

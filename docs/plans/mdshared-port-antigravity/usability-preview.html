@@ -77,6 +77,9 @@ header #tips { width:auto; color:var(--quiet); font-size:12px; margin-right:10px
 #find:focus-within { border-bottom-color:var(--accent) }
 #search { padding:0; background:transparent; border:0; color:var(--ink); width:100%; outline:none }
 #search::placeholder { color:var(--dim) }
+#toolbar .stretch { flex:.35 }
+#toolbar .k { flex:none }
+#search { text-overflow:ellipsis }
 #toolbar .k { height:20px; font-size:11px }
 .split { display:flex; gap:0; flex:none }
 #queue { min-width:108px; border-radius:5px 0 0 5px; justify-content:flex-start }
@@ -197,6 +200,30 @@ footer canvas { width:107px; height:21px }
 #menu button:hover,.command:hover { background:var(--pressed) }
 #menu .hint,.command .hint { margin-left:auto; padding-left:12px }
 #menu .eyebrow { padding-top:6px }
+#menu:has(.menu-grid) { max-height:min(84vh,calc(100dvh - 96px)); width:min(578px,calc(100vw - 28px)) }
+.menu-grid { display:grid; grid-template-columns:1fr 1fr; padding:2px }
+.menu-grid>div { min-width:0; padding:0 5px }
+.menu-grid>div+div { border-left:1px solid var(--edge) }
+#menu .menu-grid button { height:clamp(28px,3.8vh,34px); gap:8px; padding:0 8px }
+#menu .menu-grid .hint { padding-left:2px }
+#menu .menu-grid .eyebrow { padding:7px 9px 3px; color:var(--accent) }
+@media (max-height:760px) {
+  #menu .menu-grid .eyebrow { padding:4px 9px 2px }
+  #menu .menu-grid hr { margin:3px 6px }
+}
+.pref { display:flex;align-items:center;gap:14px;min-height:43px;border-bottom:1px solid var(--fine);padding:6px 0 }
+.pref>:first-child { flex:1; min-width:0 }
+.pref select { width:auto; min-width:130px }
+.pref input[type=checkbox] { width:16px; height:16px }
+#dialog label.pref { display:flex; margin:0 }
+#commands { max-height:55vh; overflow:auto }
+#myBox { color:var(--accent) }
+@media (max-width:1150px) { #myBox span { display:none } #myBox { padding:0 7px } }
+@media (max-width:610px) {
+  .menu-grid { display:block }
+  #menu:has(.menu-grid) { width:min(314px,calc(100vw - 28px)); max-height:68vh }
+  .menu-grid>div+div { border:0 }
+}
 hr { margin:5px 6px; height:1px; background:var(--line); border:0 }
 dialog { margin:auto; padding:0; width:min(492px,95vw); max-height:91vh; background:var(--panel); font-size:13px }
 dialog[open],#menu:not([hidden]),#toast:not([hidden]),#mini:not([hidden]) { animation:show .14s ease-out }
@@ -222,6 +249,26 @@ dialog.wide { width:min(565px,95vw) }
 .batch .hint { display:block }
 .batch input { width:14px; height:14px; flex:none }
 #budget { margin-top:12px; font-size:12px }
+#addRoutes,#moreOptions .addGrid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(190px,100%),1fr)); gap:9px }
+#addRoutes { margin-top:12px }
+#addRoutes button { height:auto; padding:10px; justify-content:flex-start; text-align:left; white-space:normal; border:1px solid var(--edge) }
+#addRoutes button[aria-pressed=true] { border-color:var(--accent); background:var(--hover) }
+#addRoutes button[aria-pressed=true]::after { content:"✓"; color:var(--accent); margin-left:auto }
+#addRoutes small { display:block; margin-top:3px; font-size:12px }
+#addRoutes .cached { color:var(--good); background:color-mix(in srgb,var(--good) 9%,transparent) }
+#addRoutes .cached[aria-pressed=false] { border-color:var(--good) }
+#addSummary { margin-top:9px; flex-wrap:wrap }
+#addSummary #destination { overflow-wrap:anywhere; flex:1 1 190px }
+#moreOptions { border-top:1px solid var(--line); margin-top:6px }
+#moreOptions label :is(input.input,select) { margin-top:4px }
+#addNote { margin-top:6px; font-size:12px }
+#addNote .link { margin-left:6px; height:22px }
+#addRoutes .cached small { color:var(--good); font-weight:600 }
+#review .batch .hint.green { color:var(--good) }
+#review .batch .inline:has(.hint.green) { background:color-mix(in srgb,var(--good) 7%,transparent); box-shadow:inset 3px 0 var(--good) }
+#dialog .sample-actions { flex-wrap:wrap; gap:8px }
+#dialog:has(#links) { scroll-padding-bottom:62px }
+#dialog #links { white-space:pre; overflow-wrap:normal; overflow-x:auto }
 .guide { display:grid; grid-template-columns:100px 1fr; font-size:12.5px; gap:12px }
 .guide span { color:var(--quiet) }
 #mini { width:min(328px,95vw); padding:9px 12px 12px; bottom:50px; right:24px; z-index:10; background:var(--frost) }
@@ -294,7 +341,7 @@ body.still *,body.still *::before,body.still *::after { transition:none!importan
     <button data-act="mainMenu" id="menuButton" class="square" title="Main menu" aria-haspopup="true"><span data-icon="menu"></span></button>
     <button data-act="add" id="add" class="primary" title="Smart Add (Ctrl+N)"><span data-icon="plus"></span>Add</button>
     <div id="find" class="inline"><span data-icon="search"></span>
-      <input id="search" type="search" placeholder="Search downloads or paste a link" autocomplete="off" aria-label="Search downloads or paste a link">
+      <input id="search" type="search" placeholder="Search or paste a link" autocomplete="off" aria-label="Search downloads or paste a link">
       <button class="k" data-act="palette" title="Find a command">Ctrl+K</button>
     </div>
     <div class="split">
@@ -303,9 +350,10 @@ body.still *,body.still *::before,body.still *::after { transition:none!importan
     </div>
     <span class="grow stretch"></span>
     <button id="limit" class="frame" data-act="limits" aria-haspopup="true" title="Speed limit and meeting mode"></button>
+    <button id="myBox" class="frame" data-act="myTorbox" title="My TorBox" aria-label="My TorBox"><span data-icon="cloud"></span><span>My TorBox</span></button>
     <span class="sep"></span>
     <button id="inspectorButton" data-act="inspector" title="Toggle Inspector (I)"></button>
-    <button id="appearance" class="square" data-act="appearance" aria-haspopup="true" title="Appearance"><span data-icon="settings"></span></button>
+    <button class="square" data-act="options" title="Options (Ctrl+,)" aria-label="Options"><span data-icon="settings"></span></button>
     <div class="host" title="Connected to this PC · simulated host"><span data-icon="pc"></span><span class="label">This PC</span><i class="dot green"></i></div>
   </div>
   <div id="strip" class="inline"></div>
@@ -460,8 +508,10 @@ function controls() {
   html("#strip",chips+`<span class="grow"></span>`+(j?`<span id="selection">1 selected</span><i class="sep"></i>`+
     act("job",icon(actionIcon(j))+actionName(j),"",j.id)+act("pop",icon("pop")+"Pop out","",j.id)+
     (j.state==="done"?ib("remove","remove","Remove from list",j.id):""):""));
-  html("nav",`<h3>Workspace</h3>`+navButton("All","download","All downloads")+navButton("Unfinished","clock")+navButton("Completed","tick")+
-    navButton("Torrents","transfer")+navButton("Extractions","archive")+navButton("TorBox","cloud","From TorBox")+
+  html("#workspace nav",`<h3>Workspace</h3>`+navButton("All","download","All downloads")+navButton("Unfinished","clock")+navButton("Completed","tick")+
+    navButton("Torrents","transfer")+navButton("Extractions","archive")+
+    `<button data-act="myTorbox" title="My TorBox">${icon("cloud")}<span class="clip">My TorBox</span>${icon("right","sm")}</button>`+
+    navButton("TorBox","download","From TorBox")+
     `<h3>Queues</h3>`+Object.keys(queues).map(q=>navButton(q)).join("")+
     `<h3>Categories</h3>`+[["Compressed","archive"],["Documents","file"],["Music","music"],["Programs","window"],["Video","movie"]].map(([v,k])=>navButton(v,k)).join(""));
   showLimit();
@@ -490,6 +540,7 @@ function table(list) {
     <td class="queueCol">${j.q}</td><td class="desc">${j.route}</td>
     <td class="tools"><div class="inline actions">${ib("job",actionIcon(j),actionName(j),j.id)}${ib("pop","pop","Pop out progress",j.id)}</div></td>
   </tr>`).join(""));
+  applyColumns();
   $("#empty").hidden=!!list.length;
   if(!list.length) html("#empty",`<div>${view==="Needs attention"&&!$("#search").value?"Everything’s resolved.":"No downloads match this view."}</div>`+act("view","Show all downloads","frame","All"));
 }
@@ -673,6 +724,12 @@ function refresh() {
   schedule(); series[series.length-1]=sample(elapsed); render();
 }
 function tick() {
+  const now=new Date(), minute=now.toTimeString().slice(0,5);
+  for(const [name,q] of Object.entries(queues)) {
+    if(q.startAt!==minute || q.lastStart===now.toDateString())continue;
+    q.lastStart=now.toDateString();
+    if(!q.running)toggleQueue(name);
+  }
   if(until&&Date.now()>=until) { cap=oldCap; until=0; toast("Meeting ended · previous speed limit restored.") }
   let finished=false;
   for(const j of jobs.filter(active)) {
@@ -685,7 +742,7 @@ function tick() {
   if(finished) render();
   else if(!document.hidden) {
     showLimit();
-    for(const tr of $$("tbody tr")) {
+    for(const tr of $$("#workspace tbody tr")) {
       const j=row(tr.dataset.id); if(!j||!active(j)) continue;
       tr.querySelector(".rate").textContent=rate(j.speed); tr.querySelector(".eta").textContent=eta(j);
       tr.querySelector("[data-pct]").textContent=pct(j); tr.querySelector(".meter i").style.width=j.pct+"%";
@@ -812,7 +869,7 @@ const item=(action,k,label,hint="",value="")=>act(action,icon(k)+esc(label)+`<sp
 const heading=s=>`<div class="eyebrow">${s}</div>`;
 function dropdown(button,content) {
   if(anchor===button) return closeMenu(true);
-  closeMenu(); anchor=button; menu.innerHTML=content; menu.hidden=false;
+  closeMenu(); anchor=button; menu.innerHTML=content; menu.hidden=false; menu.scrollTop=0;
   const r=button.getBoundingClientRect(),right=r.left+menu.offsetWidth>innerWidth-12;
   menu.className=right?"right":"left"; menu.style.top=(r.bottom-1)+"px";
   menu.style.left=Math.max(0,right?r.right-menu.offsetWidth:r.left)+"px";
@@ -825,11 +882,115 @@ function menuFor(which,b) {
     `<hr>`+item("view","right","Show "+currentQueue+" downloads","",currentQueue));
   if(which==="limits") return dropdown(b,heading("Download speed")+[0,5,10,20].map(n=>item("limit",!until&&n===cap?"check":"speed",n?n+" MB/s":"Unlimited","",n)).join("")+
     `<hr>`+(until?item("endCap","reset","End meeting mode",oldCap?oldCap+" MB/s":"Unlimited"):item("meeting","clock","Meeting mode","2 MB/s · 15 min")));
-  if(which==="appearance") return dropdown(b,heading("Appearance")+item("theme","sun",document.documentElement.classList.contains("light")?"Use dark theme":"Use light theme")+
-    item("motion",media.matches||quiet?"check":"circle","Reduce motion",media.matches?"System":"")+item("graph",graph?"check":"chart","Speed graph","G"));
-  dropdown(b,item("add","plus","Smart Add","Ctrl+N")+item("palette","search","Find a command","Ctrl+K")+`<hr>`+
-    item("inspector","split","Toggle Inspector","I")+item("graph","chart","Speed graph","G")+item("view","warn","Needs attention","","Needs attention")+
-    `<hr>`+item("tips","help","Quick tour","?")+item("reset","reset","Reset preview"));
+  dropdown(b,`<div class="menu-grid">${menuGroups().map(side=>`<div>${side.map(([title,...entries])=>
+    heading(title)+entries.map(c=>item(...c)).join("")).join("<hr>")}</div>`).join("")}</div>`);
+}
+function menuGroups(){
+  const q=queues[currentQueue];
+  return [
+    [
+      ["Downloads",["add","plus","Add URL, links or torrent…","Ctrl+N"],["container","archive","Import link container…"],
+       ["palette","search","Find a command…","Ctrl+K"],["view","warn","Needs attention","","Needs attention"],
+       ["stopAll","stop","Stop all"],["clearDone","remove","Delete completed…"]],
+      ["TorBox",["myTorbox","cloud","My TorBox","Ctrl+T"],["hosters","link","TorBox hosters…"]],
+      ["Scheduling",["queueList","queue","Queues…"],["toggleQueue",q.running?"stop":"play",(q.running?"Stop ":"Start ")+currentQueue+" queue","",currentQueue],
+       ["schedule","clock","Scheduler…"],["stats","chart","Statistics…"]],
+      ["Archives",["archiveDisk","folder","Extract archive…"],["archiveRow","archive","Extract selected"]],
+      ["Lists",["importList","download","Import download list…"],["exportList","upload","Export download list…"]]
+    ],
+    [
+      ["View & settings",["options","settings","Options…","Ctrl+,"],["columns","split","Choose columns…"],["inspector",inspected?"check":"split","Inspector","I"],
+       ["graph",graph?"check":"chart","Speed graph","G"],["theme","sun",document.documentElement.classList.contains("light")?"Use dark theme":"Use light theme"]],
+      ["Maintenance",["orphans","remove","Clean up orphaned files…"],["diagnostics","folder","Open diagnostics folder"],["updates","download","Check for updates…"]],
+      ["Browser",["extension","window","Get the browser extension…"],["repair","reset","Repair browser integration…"]],
+      ["Help",["news","file","What’s new"],["about","help","About Inbound"],["tips","help","Quick tour","?"],["reset","reset","Reset preview"],["exitApp","x","Exit Inbound on this PC"]]
+    ]
+  ];
+}
+const optionalCols={size:"Size",eta:"Time left",rate:"Speed",queueCol:"Queue",desc:"Source"};
+const hiddenCols=new Set();
+function applyColumns(){
+  for(const key of Object.keys(optionalCols)) $$(`#workspace main table .${key}`).forEach(c=>c.hidden=hiddenCols.has(key));
+}
+function preferences(columns=false) {
+  if(columns) {
+    sheet("Choose columns",`<p>File name and status stay visible. At narrower widths, optional columns collapse first.</p>`+
+      Object.entries(optionalCols).map(([k,v])=>`<label class="pref"><span>${v}</span><input type="checkbox" data-col="${k}" ${hiddenCols.has(k)?"":"checked"}></label>`).join(""),
+      act("applyCols","Apply","primary"));
+    return;
+  }
+  const check=(id,text,flag,locked=false)=>`<label class="pref"><span>${text}</span><input type="checkbox" id="${id}" ${flag?"checked":""} ${locked?"disabled":""}></label>`;
+  sheet("Options",heading("Appearance")+`<label class="pref"><span>Theme</span><select id="themeChoice"><option>Dark</option><option ${document.documentElement.classList.contains("light")?"selected":""}>Light</option></select></label>`+
+    check("reduce",media.matches?"Reduce motion · system setting":"Reduce motion",media.matches||quiet,media.matches)+
+    check("denseRows","Compact download rows",document.body.classList.contains("compact-list"))+
+    `<br>`+heading("Workspace")+check("showInspector","Show Inspector",inspected)+check("showGraph","Show speed graph",graph)+
+    `<p>Preview settings last until you reset or close this page.</p>`,act("savePrefs","Apply","primary"));
+}
+function utility(action,j){
+  const complete=jobs.filter(x=>x.state==="done");
+  const info=(title,text)=>sheet(title,`<p>${text}</p>`,null,"Close");
+  const confirm=(title,text,verb,run)=>{
+    sheet(title,`<p>${text}</p>`,`<button class="primary" id="proceed">${verb}</button>`);
+    $("#proceed").onclick=()=>{dialog.close();run()};
+  };
+  const archive=x=>x&&kind(x.name)==="zip";
+  switch(action){
+    case "myTorbox": return window.openTorboxPreview();
+    case "options": return preferences();
+    case "columns": return preferences(true);
+    case "applyCols":
+      hiddenCols.clear(); $$("[data-col]").forEach(c=>{if(!c.checked)hiddenCols.add(c.dataset.col)});
+      applyColumns();dialog.close();return;
+    case "savePrefs":
+      if(($("#themeChoice").value==="Light")!==document.documentElement.classList.contains("light")) command("theme");
+      if(!media.matches && quiet!==$("#reduce").checked) command("motion");
+      if(inspected!==$("#showInspector").checked) command("inspector");
+      if(graph!==$("#showGraph").checked) command("graph");
+      document.body.classList.toggle("compact-list",$("#denseRows").checked);
+      if($("#denseRows").checked) document.body.style.setProperty("--row","31px");
+      else document.body.style.removeProperty("--row");
+      dialog.close();return;
+    case "queueList":
+      return sheet("Queues",Object.entries(queues).map(([name,q])=>`<div class="pref"><span><strong>${name}</strong><div class="hint">${q.running?"Running":"Stopped"} · ${running(name).length} active · ${waiting(name).length} waiting</div></span>`+
+        act("queueGo","Show","frame",name)+act("queueChange",q.running?"Stop":"Start","frame",name)+"</div>").join(""),null,"Close");
+    case "schedule":
+      return sheet("Scheduler",Object.entries(queues).map(([name,q])=>`<label class="pref"><span>${name}</span><input type="time" data-schedule="${name}" class="input" style="width:135px" value="${q.startAt||""}"></label>`).join("")+
+        `<p>Daily start time, in local time. Clear a time to disable it. Schedules run only while this demo is open.</p>`,act("saveSchedule","Save","primary"));
+    case "saveSchedule":
+      $$("[data-schedule]").forEach(el=>queues[el.dataset.schedule].startAt=el.value);
+      dialog.close();return toast("Preview schedule saved.");
+    case "stats":
+      return info("Statistics",`${jobs.length} downloads · ${jobs.filter(active).length} active · ${complete.length} completed<br><br>${size(jobs.reduce((n,x)=>n+x.size*x.pct/100,0))} downloaded across this list.<br>${size(free)} available on D:.`);
+    case "stopAll":
+      return confirm("Stop all downloads?",`${jobs.filter(active).length} active downloads will pause. All queues will stop.`,"Stop all",()=>{
+        Object.values(queues).forEach(q=>q.running=false);
+        jobs.filter(active).forEach(x=>{x.byQueue=true;x.state="paused"});refresh();
+      });
+    case "clearDone":
+      if(!complete.length)return toast("No completed downloads to remove.");
+      return confirm("Delete completed?",`Remove ${complete.length} completed entries from the list? Keep their files on disk.`,"Remove entries",()=>{
+        const before=jobs.slice(); jobs=jobs.filter(x=>!complete.includes(x));
+        if(!row(floating))closeMini(); render();
+        toast(`${complete.length} removed from the list.`,()=>{jobs=before.concat(jobs.filter(x=>!before.includes(x)));render()});
+      });
+    case "archiveDisk": return confirm("Extract archive","Example file: Field recordings.7z<br>Destination: D:\\Downloads\\Music","Try sample",()=>{const x=jobs.find(y=>y.state==="password");if(x)jobAction(x);else go("Extractions")});
+    case "archiveRow":
+      if(!archive(j)||!done(j))return info("Extract selected","Select a downloaded archive, such as Field recordings.7z, and try again.");
+      if(j.state==="password")return jobAction(j);
+      return confirm("Extract selected",esc(j.name)+" → "+esc(j.folder),"Extract",()=>{j.extracted=true;go("Extractions",j.id)});
+    case "importList":case "container":
+      return confirm(action==="container"?"Import link container":"Import download list","Open a sample set of links in Smart Add to review routes and duplicates.","Review sample",()=>smartAdd(sampleBatch));
+    case "exportList":return info("Export download list",`Preview of ${jobs.length} entries · JSON<br><textarea readonly style="height:130px">${esc(JSON.stringify(jobs.map(({name,folder,route})=>({name,folder,route})),null,2))}</textarea>`);
+    case "orphans":return info("Clean up orphaned files","Sample scan · No unattached partial downloads found. No disk files were scanned or changed.");
+    case "hosters": window.openTorboxPreview(); return $("#tb-hosts").click();
+    case "extension":return info("Get the browser extension","Available for Chrome, Edge and Firefox. The installed application opens the matching browser store.");
+    case "repair":return info("Repair browser integration","Chrome · Connected<br>Edge · Connected<br>Firefox · Not installed<br><br>Preview only. No registrations will be changed.");
+    case "diagnostics":return info("Diagnostics folder","Preview · Inbound Download Manager\\logs<br><br>Host.log<br>Desktop.log<br>NativeHost.log");
+    case "updates":return info("Check for updates","Offline preview · No update server contacted.");
+    case "news":return info("What’s new","Explore My TorBox, review cached links in Smart Add, or open Options to adjust the workspace.");
+    case "about":return info("Inbound Download Manager","Interactive desktop design preview. Downloads, account data and system changes are simulated.");
+    case "exitApp":return confirm("Exit Inbound on this PC?","Pause all simulated transfers and hide the window. You can restore the preview from the desktop.","Exit preview",()=>{Object.values(queues).forEach(q=>q.running=false);jobs.filter(active).forEach(x=>{x.state="paused";x.byQueue=true});closeMini();refresh();minimize(true)});
+  }
 }
 function palette() {
   sheet("Find a command",`<input class="input" id="cmd" placeholder="Type a command…" aria-label="Find a command"><div id="commands" style="margin-top:10px"></div>`,null,"Close");
@@ -838,7 +999,8 @@ function palette() {
     ...(row(selected)?[["pop","pop","Pop out selected download","P",selected]]:[]),
     ...Object.keys(queues).map(q=>["toggleQueue",queues[q].running?"stop":"play",(queues[q].running?"Stop ":"Start ")+q+" queue","",q]),
     [until?"endCap":"meeting","clock",until?"End meeting mode":"Meeting mode · 2 MB/s for 15 min"],["graph","chart","Toggle speed graph","G"],
-    ["theme","sun","Switch theme"],["tips","help","Quick tour","?"]
+    ["theme","sun","Switch theme"],["tips","help","Quick tour","?"],
+    ...menuGroups().flatMap(side=>side.flatMap(group=>group.slice(1))).filter(c=>!["add","palette","view","inspector","toggleQueue","graph","theme","tips"].includes(c[0]))
   ];
   const input=$("#cmd");
   input.oninput=()=>{
@@ -850,45 +1012,81 @@ function palette() {
 }
 function guide() {
   sheet("Quick tour",`<div class="guide">
+    <strong>My TorBox</strong><span>Open the cloud button to browse your library. From TorBox filters the downloads already on this PC. ${act("tryDemo","Open library","link","myTorbox")}</span>
+    <strong>Options</strong><span>Change theme, motion and row spacing together in Options (Ctrl+,).</span>
     <strong>Queues</strong><span>Stop Main beside search. Use its arrow to choose Overnight, then start it. The list stays put.</span>
     <strong>Waiting</strong><span>Click Queued · #2, then Download next. Undo in the message at the bottom.</span>
     <strong>Recovery</strong><span>Choose Needs attention. Click Password needed → Use sample → Extract, or refresh an expired link.</span>
     <strong>Pop out · P</strong><span>Drag the compact window, select another row, then minimize Inbound. The pin keeps the original transfer visible.</span>
-    <strong>Smart Add</strong><span>Try Sample batch to compare routes, skip a duplicate and check remaining space.</span>
+    <strong>Smart Add</strong><span>Compare routes, skip a duplicate and check remaining space.<br>${act("tryDemo","Cached link","link","sample")} · ${act("tryDemo","Mixed batch","link","batch")}</span>
     <strong>Speed limit</strong><span>Meeting mode caps downloads for 15 minutes and restores the previous limit.</span>
     <strong>Keyboard</strong><span>Ctrl+K commands · Ctrl+F search · ↑ ↓ select · Space pause or resume · I Inspector · G graph</span>
   </div><p>Everything runs in memory. Transfers, windows and file operations are simulated. Reset from the main menu.</p>`,null,"Got it",true);
 }
 
-// Smart Add intentionally works from filenames alone. No clipboard read,
-// metadata requests, provider lookups or storage of submitted addresses.
-const sampleBatch="https://media.example/Coastline%20plates%20%C2%B7%20[01-03].zip\nhttps://files.example/Studio-reel.mp4";
+// Smart Add uses synthetic results for sample hosts and the demo magnet.
+// It never sends pasted links to a provider or saves them in download rows.
+const sampleBatch="https://media.example/Coastline%20plates%20%C2%B7%20[01-02].zip\nhttps://files.example/Studio-reel.mp4\nhttps://archive.example/Notes.pdf\nhttps://direct.example/Credits.txt";
 const options=(items,current)=>items.map(s=>`<option ${s===current?"selected":""}>${esc(s)}</option>`).join("");
 const routes=["This PC","TorBox"];
 function smartAdd(prefill="") {
-  sheet("Smart Add",`<div class="inline"><label for="links" class="grow">Link or list of links</label>${act("sample","Sample link","link")}${act("batch","Sample batch","link")}</div>
+  sheet("Smart Add",`<div class="inline sample-actions"><label for="links" class="grow">Links or magnets</label>${act("sample","Sample link","link")}${act("magnetDemo","Magnet","link")}${act("batch","Sample batch","link")}</div>
     <textarea id="links" rows="1" autocomplete="off" spellcheck="false" placeholder="https://media.example/film.mp4"></textarea>
-    <div class="hint" style="margin-top:5px">Offline simulation · one link per line or a range like [01-05]</div>
+    <div class="hint" style="margin-top:5px">Offline simulation · use sample links only, one per line or [01-05]</div>
+    <div id="addRoutes" role="group" aria-label="Route selected downloads">
+      <button id="addDirect">${icon("pc")}<span><strong>This PC</strong><small id="directHint">Direct from source</small></span></button>
+      <button id="addCloud">${icon("cloud")}<span><strong>TorBox</strong><small id="addCache"></small></span></button>
+    </div>
+    <div id="addNote" aria-live="polite"></div>
     <div id="review"></div>
-    <div class="inline"><div class="grow"><label for="addQ">Queue</label><select id="addQ">${options(Object.keys(queues),currentQueue)}</select></div>
-    <div class="grow"><label for="route">Route</label><select id="route">${options(routes,"This PC")}</select></div></div>
-    <div class="inline" style="margin-top:9px"><span class="grow muted" id="destination"></span>${act("more","More options "+icon("down","sm"),"link")}</div>
-    <div id="moreOptions" hidden><label for="folder">Save to</label><select id="folder">${options(["By category","D:\\Downloads","D:\\Studio\\Incoming"],"By category")}</select>
-    <label class="inline"><input type="checkbox" id="paused"> Add paused</label></div>
-    <div id="budget" aria-live="polite"></div>`, `<button id="submit" class="primary" data-act="submit" disabled>Add</button>`,"Cancel",true);
+    <div class="inline" id="addSummary"><span class="muted" id="destination"></span>
+      <button class="link" data-act="more" aria-controls="moreOptions" aria-expanded="false">More options ${icon("down","sm")}</button></div>
+    <div id="moreOptions" hidden>
+      <label>Save to · sample drive D:
+        <input class="input" id="folder" list="addFolders" autocomplete="off" placeholder="By category · D:\\Downloads">
+      </label>
+      <datalist id="addFolders"><option value="D:\\Downloads"><option value="D:\\Studio\\Incoming"></datalist>
+      <label id="addNameField">File name<input class="input" id="addName" autocomplete="off"></label>
+      <div class="addGrid">
+        <label>Queue<select id="addQ">${options(Object.keys(queues),currentQueue)}</select></label>
+        <label>If a file already exists<select id="addConflict">${options(["Skip","Rename","Fail"],"Skip")}</select></label>
+        <label>Routing<select id="addPolicy">${options(["Choose per link","TorBox if cached, else direct","Direct only"],"Choose per link")}</select></label>
+        <label>Site login · simulation<select id="addAuth">${options(["None","Sample account · direct only"],"None")}</select></label>
+      </div>
+      <label>Category<select id="addCategory">${options(["Automatic","Compressed","Documents","Music","Programs","Video"],"Automatic")}</select></label>
+    </div>
+    <div id="budget" aria-live="polite"></div>`, `<button id="submit" class="primary" data-act="submit" disabled>Add</button><button id="paused" class="frame" data-act="submitPaused" disabled>Add paused</button>`,"Cancel",true);
   const input=$("#links"); input.value=prefill;
   input.oninput=parseLinks;
-  $("#route").onchange=()=>{
-    for(const d of draft) d.route=$("#route").value;
-    $$(".batch select").forEach(s=>s.value=$("#route").value); budget();
+  $("#addDirect").onclick=()=>chooseRoute("This PC");
+  $("#addCloud").onclick=()=>chooseRoute("TorBox");
+  $("#addPolicy").onchange=$("#addAuth").onchange=()=>{
+    for(const d of draft) d.route=defaultRoute(d);
+    budget();
   };
-  $("#addQ").onchange=$("#folder").onchange=$("#paused").onchange=budget;
+  $("#addQ").onchange=$("#addConflict").onchange=$("#addCategory").onchange=budget;
+  $("#folder").oninput=$("#addName").oninput=budget;
+  $("#review").onchange=e=>{
+    const d=draft[e.target.dataset.index];
+    if(e.target.type==="checkbox") d.checked=e.target.checked;
+    else { $("#addPolicy").selectedIndex=0; d.route=e.target.value }
+    budget();
+  };
   parseLinks(); input.focus();
+}
+function defaultRoute(d) {
+  return !$("#addAuth").selectedIndex && $("#addPolicy").selectedIndex===1 && d.cache==="Cached"?"TorBox":"This PC";
+}
+function chooseRoute(route) {
+  $("#addPolicy").selectedIndex=0;
+  for(const d of draft) if(d.checked&&!d.skipped&&d.cache!=="Unavailable") d.route=route;
+  budget();
+}
+function validPart(s) {
+  return s && !/[\\/:*?"<>|\x00-\x1f]|[. ]$/.test(s) && !/^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(s);
 }
 function parseLinks() {
   const input=$("#links"),lines=input.value.split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
-  const baseRoute=$("#route").value||"This PC";
-  const seen=new Set(jobs.map(j=>j.name.toLowerCase()));
   draft=[];
   let issue="";
   for(const l of lines) {
@@ -896,72 +1094,126 @@ function parseLinks() {
     if(!Number.isSafeInteger(hi)||lo>hi||hi-lo+draft.length>=50) { issue="Use an ascending range with up to 50 links in total."; break }
     for(let i=lo;i<=hi;i++) {
       const url=m?l.replace(m[0],String(i).padStart(m[1].length,"0")):l;
-      let name="",route=baseRoute;
+      let name="",cache;
       try {
         const u=new URL(url);
-        if(!["https:","http:"].includes(u.protocol)||u.username||u.password) throw Error();
-        name=decodeURIComponent(u.pathname.split("/").at(-1));
-        if(!name||/[\\/:*?"<>|\x00-\x1f]/.test(name)) throw Error();
-        if(u.hostname==="files.example") route="TorBox";
-      } catch { issue="Use a sample HTTP or HTTPS link with a filename."; break }
-      const duplicate=seen.has(name.toLowerCase());
-      seen.add(name.toLowerCase());
+        if(u.protocol==="magnet:"){
+          const xt=u.searchParams.get("xt")||"";
+          if(!/^urn:btih:(?:[a-f0-9]{40}|[a-z2-7]{32})$/i.test(xt)) throw Error();
+          name=u.searchParams.get("dn")||"Magnet download";
+          cache=xt===demoHash?"Cached":"Cache unknown";
+        }else{
+          if(!["https:","http:"].includes(u.protocol)||u.username||u.password) throw Error();
+          name=decodeURIComponent(u.pathname.split("/").at(-1));
+          cache=u.hostname==="files.example"?"Cached":u.hostname==="media.example"?"Not cached":
+            u.hostname==="direct.example"?"Unavailable":"Cache unknown";
+        }
+        if(!validPart(name)) throw Error();
+      } catch { issue="Use a sample magnet or an HTTP or HTTPS link with a filename."; break }
       const mb=({video:3264,zip:928,iso:6144,audio:218,app:196,pdf:42,file:128})[kind(name)];
-      draft.push({name,route,duplicate,checked:!duplicate,size:mb});
+      draft.push({name,original:name,cache,route:defaultRoute({cache}),checked:true,size:mb,torrent:/^magnet:/i.test(url)||/\.torrent$/i.test(name)});
     }
     if(issue) break;
   }
   input.style.height=lines.length>1?"64px":"37px";
   if(issue) draft=[];
-  const multiple=draft.length>1;
-  html("#review",issue?`<p class="amber">${issue}</p>`:draft.length&& (multiple||draft[0].duplicate)?
-    `<div class="batch">${draft.map((d,i)=>`<div class="inline">
-      <input type="checkbox" data-index="${i}" aria-label="Include ${esc(d.name)}" ${d.checked?"checked":""} ${d.duplicate?"disabled":""}>
-      ${file(d)}<div class="grow clip" title="${esc(d.name)}">${esc(d.name)}${d.duplicate?`<span class="hint amber">Same name · skipped</span>`:""}</div>
-      <small>${size(d.size)}</small><select data-index="${i}" aria-label="Route for ${esc(d.name)}" ${d.duplicate?"disabled":""}>${options(routes,d.route)}</select></div>`).join("")}</div>`:"");
-  $("#route").parentElement.querySelector("label").textContent=multiple?"Set all routes":"Route";
-  $("#review").onchange=e=>{
-    const d=draft[e.target.dataset.index];
-    if(e.target.type==="checkbox") d.checked=e.target.checked; else d.route=e.target.value;
-    budget();
-  };
+  $("#addAuth").disabled=draft.some(d=>d.torrent);
+  if($("#addAuth").disabled) $("#addAuth").selectedIndex=0;
+  $("#addNameField").hidden=draft.length!==1;
+  $("#addName").value=draft.length===1?draft[0].name:"";
+  html("#review",issue?`<p class="amber">${issue}</p>`:"");
   budget();
 }
+function reviewAdd(picks) {
+  const auth=$("#addAuth").selectedIndex!==0, multi=draft.length>1;
+  const eligible=picks.filter(d=>d.cache!=="Unavailable"),cached=eligible.filter(d=>d.cache==="Cached").length;
+  const cloud=picks.filter(d=>d.route==="TorBox").length;
+  set("#directHint",picks.some(d=>d.torrent)?(multi?"Direct or local torrent":"Local torrent engine"):"Direct from source");
+  $("#addDirect").setAttribute("aria-pressed",!cloud);
+  $("#addDirect").disabled=!picks.length;
+  $("#addCloud").setAttribute("aria-pressed",cloud>0&&cloud===eligible.length);
+  $("#addCloud").classList.toggle("cached",cached>0&&!auth);
+  $("#addCloud").disabled=auth||!eligible.length;
+  $("#addPolicy").disabled=auth;
+  set("#addCache",auth?"Site login · direct only":!draft.length?"Try Sample link":!picks.length?"No files selected":
+    !eligible.length?"Unavailable":multi?`${cached} cached · ${eligible.length} eligible`:
+    cached?"Cached · ready now":picks[0].cache);
+  const note=auth?"Sample login uses This PC only.":!eligible.length?"":
+    multi?`TorBox applies to eligible selections only. ${cloud} via TorBox · ${picks.length-cloud} direct.`:
+    cached?(cloud?"Ready to download from TorBox.":"Choose TorBox to use the cached copy."):
+    picks[0].cache==="Not cached"?"TorBox must fetch this file first.":"Cache status unknown. TorBox may need to fetch this file.";
+  set("#addNote",note);
+  if(multi && !auth && cached>0 && eligible.length>cached && $("#addPolicy").selectedIndex!==1)
+    $("#addNote").insertAdjacentHTML("beforeend",act("cachedOnly","Use TorBox for cached only","link"));
+  if(!draft.length) return;
+  const focus=document.activeElement,scroll=$("#review .batch")?.scrollTop||0;
+  html("#review",`<div class="batch">${draft.map((d,i)=>`<div class="inline">
+    ${multi?`<input type="checkbox" data-index="${i}" aria-label="Include ${esc(d.name)}" ${d.checked&&!d.skipped?"checked":""} ${d.skipped?"disabled":""}>`:""}
+    ${file(d)}<div class="grow clip" title="${esc(d.name)}">${esc(d.name)}
+    ${multi?`<span class="hint ${d.cache==="Cached"?"green":"muted"}">TorBox · ${d.cache}</span>`:""}
+    ${d.conflict?`<span class="hint amber">${d.conflict}</span>`:""}</div>
+    <small>${size(d.size)}</small>${multi?`<select data-index="${i}" aria-label="Route for ${esc(d.name)}" ${auth||!d.checked||d.skipped||d.cache==="Unavailable"?"disabled":""}>${options(routes,d.route)}</select>`:""}</div>`).join("")}</div>`);
+  $("#review .batch").scrollTop=scroll;
+  if(focus?.dataset.index!==undefined) $(`#review ${focus.tagName}[data-index="${focus.dataset.index}"]`)?.focus({preventScroll:true});
+}
 function budget() {
-  const picks=draft.filter(d=>d.checked),count=picks.length,volume=picks.reduce((n,d)=>n+d.size,0);
-  if(count) {
-    const mixed=picks.some(d=>d.route!==picks[0].route);
-    html("#route",(mixed?'<option value="" selected disabled>Mixed</option>':"")+options(routes,mixed?"":picks[0].route));
+  const folder=$("#folder").value.trim().replace(/\//g,"\\").replace(/\\+$/,""),q=$("#addQ").value;
+  const policy=$("#addConflict").value,seen=new Set(jobs.map(j=>(j.folder+"\\"+j.name).toLowerCase()));
+  let error=folder&&(!/^d:\\/i.test(folder)||!folder.slice(3).split("\\").every(validPart))?"Enter a folder such as D:\\Studio, or clear it for category folders.":"";
+  for(const d of draft) {
+    const name=draft.length===1?$("#addName").value:d.original;
+    if(!validPart(name)) error="Enter a valid Windows file name.";
+    d.category=$("#addCategory").selectedIndex?$("#addCategory").value:category(name);
+    d.folder=folder||"D:\\Downloads\\"+d.category;
+    const key=n=>(d.folder+"\\"+n).toLowerCase();
+    d.name=name; d.skipped=false; d.conflict="";
+    if(!d.checked) continue;
+    if(seen.has(key(name))) {
+      if(policy==="Skip") { d.skipped=true; d.conflict="Same name · skipped · change in More options"; continue }
+      if(policy==="Fail") error=d.conflict="File already exists. Change the name, folder or duplicate policy.";
+      else {
+        const dot=name.lastIndexOf("."),stem=dot>0?name.slice(0,dot):name;
+        for(let i=1;seen.has(key(d.name));i++) d.name=`${stem} (${i})${name.slice(stem.length)}`;
+        d.conflict="Renamed to keep both";
+      }
+    }
+    seen.add(key(d.name));
   }
-  const folder=$("#folder").value,q=$("#addQ").value,paused=$("#paused").checked;
-  const target=folder==="By category"?"D:\\Downloads\\"+(count===1?category(picks[0].name):"By category"):folder;
-  set("#destination",target);
-  const skipped=draft.filter(d=>d.duplicate).length;
+  const picks=draft.filter(d=>d.checked&&!d.skipped),count=picks.length,volume=picks.reduce((n,d)=>n+d.size,0);
+  reviewAdd(picks);
+  const sameFolder=count>0&&picks.every(d=>d.folder===picks[0].folder);
+  set("#destination",`${q} · ${folder||(sameFolder?picks[0].folder:"D:\\Downloads · by category")}`);
+  const skipped=draft.filter(d=>d.skipped).length;
   const reserved=jobs.reduce((sum,j)=>sum+j.size*(1-j.pct/100),0);
   const after=free-reserved-volume;
   const noRoom=after<0;
   html("#budget",count?`<div class="inline"><strong>${count} selected · ${size(volume)}</strong><span class="grow"></span><span class="${noRoom?"red":"muted"}">${noRoom?size(-after)+" short":size(after)+" left on D:"}</span></div>
     <div class="meter ${noRoom?"red":"blue"}"><i style="width:${Math.min(100,100*(volume+reserved)/free)}%"></i></div>
     <div class="hint" style="margin-top:5px">Sample estimate includes unfinished downloads${skipped?" · "+skipped+" same-name skipped":""}.</div>
-    ${!paused&&!queues[q].running?`<div class="amber">${q} is stopped. New downloads will wait.</div>`:""}`:"");
-  $("#submit").disabled=!count||noRoom;
-  set("#submit",!count?"Add":(paused?"Add paused":"Add to "+q)+(count>1?` (${count})`:""));
+    ${!queues[q].running?`<div class="amber">${q} is stopped. New downloads will wait.</div>`:""}`:"");
+  if(error) $("#budget").insertAdjacentHTML("afterbegin",`<p class="amber">${error}</p>`);
+  $("#paused").disabled=$("#submit").disabled=!count||noRoom||!!error;
+  const start=queues[q].running&&running(q).length+waiting(q).length+count<=queues[q].max;
+  set("#submit",!count?"Add":(start?"Start now":"Add to "+q)+(count>1?` (${count})`:(picks[0].route==="TorBox"?" via TorBox":"")));
 }
-function submit() {
+function submit(paused=false) {
   budget(); if($("#submit").disabled) return;
-  const q=$("#addQ").value,folder=$("#folder").value,paused=$("#paused").checked;
-  const additions=draft.filter(d=>d.checked).map(d=>{
-    const cat=category(d.name),id=nextId++;
-    return {id,name:d.name,route:d.route==="TorBox"?"TorBox":"Direct",size:d.size,pct:0,state:paused?"paused":"queued",q,base:6.2,category:cat,order:id,folder:folder==="By category"?"D:\\Downloads\\"+cat:folder};
+  const q=$("#addQ").value;
+  const additions=draft.filter(d=>d.checked&&!d.skipped).map(d=>{
+    const cat=d.category,id=nextId++;
+    return {id,name:d.name,route:d.route==="TorBox"?"TorBox":d.torrent?"Torrent":"Direct",size:d.size,pct:0,state:paused?"paused":"queued",q,base:6.2,category:cat,order:id,folder:d.folder};
   });
   jobs.unshift(...additions); currentQueue=q; sortKey=""; dialog.close();
   schedule(); series[series.length-1]=sample(elapsed); go("All",additions[0].id);
   toast(`${additions.length} added to ${q} · ${paused?"paused":queues[q].running?"queue running":"waiting for start"}`);
 }
+const demoHash="urn:btih:"+"1234abcd".repeat(5);
 function command(action,value,b) {
   const j=row(value||selected);
   switch(action) {
-    case "mainMenu": case "queues": case "limits": case "appearance": return menuFor(action,b);
+    case "mainMenu": case "queues": case "limits": return menuFor(action,b);
+    case "queueGo": dialog.close(); go(value); break;
+    case "queueChange": toggleQueue(value); utility("queueList"); break;
     case "pick": currentQueue=value; controls(); break;
     case "toggleQueue": toggleQueue(value||currentQueue); break;
     case "startQueue": if(dialog.open) dialog.close(); if(!queues[value].running) toggleQueue(value); break;
@@ -997,16 +1249,34 @@ function command(action,value,b) {
     case "endCap": if(until) { cap=oldCap; until=0; refresh(); toast("Previous limit restored.") } break;
     case "limit": until=0; cap=Number(value); dismiss(); refresh(); break;
     case "add": smartAdd(); break;
+    case "magnetDemo": $("#links").value=`magnet:?xt=${demoHash}&dn=Summit+timelapse.mkv`; parseLinks(); break;
+    case "cachedOnly": $("#addPolicy").selectedIndex=1; $("#addPolicy").onchange();break;
     case "sample": case "batch":
-      $("#links").value=action==="batch"?sampleBatch:"https://media.example/Harbor%20study.mp4"; parseLinks(); break;
-    case "more": $("#moreOptions").hidden=!$("#moreOptions").hidden; b.innerHTML="More options "+icon($("#moreOptions").hidden?"down":"up","sm"); break;
+      $("#links").value=action==="batch"?sampleBatch:"https://files.example/Harbor%20study.mp4"; parseLinks(); break;
+    case "more": {
+      const panel=$("#moreOptions"); panel.hidden=!panel.hidden;
+      b.setAttribute("aria-expanded",!panel.hidden);
+      b.innerHTML=(panel.hidden?"More":"Fewer")+" options "+icon(panel.hidden?"down":"up","sm");
+      if(!panel.hidden) {
+        $("#folder").focus({preventScroll:true});
+        dialog.scrollTop=dialog.scrollHeight;
+      } else dialog.scrollTop=0;
+      break;
+    }
     case "submit": submit(); break;
+    case "submitPaused": submit(true); break;
     case "cancel": dialog.close(); break;
     case "palette": palette(); break;
     case "tips": guide(); break;
+    case "tryDemo":
+      dialog.close();
+      if(value==="myTorbox") command(value);
+      else {smartAdd();command(value)}
+      break;
     case "reset": location.reload(); break;
     case "dismiss": dismiss(); break;
     case "undo": { const fn=undoAction; dismiss(); fn?.(); break }
+    default: return utility(action,j);
   }
 }
 document.addEventListener("pointerdown",e=>{
@@ -1029,16 +1299,24 @@ document.addEventListener("dblclick",e=>{
 $("#search").oninput=()=>{render(); $("main").scrollTop=0};
 $("#search").onpaste=e=>{
   const text=e.clipboardData.getData("text/plain");
-  if(/^https?:\/\//i.test(text.trim())) {e.preventDefault(); smartAdd(text.trim())}
+  if(/^(https?:\/\/|magnet:\?)/i.test(text.trim())) {e.preventDefault(); smartAdd(text.trim())}
 };
 document.addEventListener("keydown",e=>{
   if(e.isComposing) return;
   const key=e.key.toLowerCase(),control=e.ctrlKey||e.metaKey;
   if(key==="tab"||key.startsWith("arrow")) document.body.classList.add("keys");
-  if(dialog.open) return;
+  if(document.querySelector("dialog[open]") || e.defaultPrevented) return;
   if(!menu.hidden) {
     if(key==="escape") { e.preventDefault(); closeMenu(true); return }
     if(key==="tab") {closeMenu(true); return}
+    if(["arrowleft","arrowright"].includes(key)&&menu.querySelector(".menu-grid")) {
+      e.preventDefault();
+      const side=menu.querySelector(key==="arrowleft"?".menu-grid>div:first-child":".menu-grid>div:last-child");
+      const y=document.activeElement.getBoundingClientRect().top;
+      const dist=b=>Math.abs(b.getBoundingClientRect().top-y);
+      [...side.querySelectorAll("button")].sort((a,b)=>dist(a)-dist(b))[0]?.focus();
+      return;
+    }
     if(["arrowdown","arrowup"].includes(key)) {
       e.preventDefault();
       const choices=$$("#menu button"),idx=choices.indexOf(document.activeElement),step=key==="arrowdown"?1:-1;
@@ -1048,15 +1326,15 @@ document.addEventListener("keydown",e=>{
     closeMenu();
   }
   if($("#app").hidden) return;
-  if(control&&["f","k","n"].includes(key)) {
+  if(control&&["f","k","n","t",","].includes(key)) {
     e.preventDefault();
     if(key==="f") { $("#search").focus(); $("#search").select() }
-    else command(key==="k"?"palette":"add");
+    else command(({k:"palette",n:"add",t:"myTorbox",",":"options"})[key]);
     return;
   }
   if(e.target===$("#search")) {
     if(key==="escape") { e.preventDefault(); $("#search").value=""; render(); $("#search").blur() }
-    if(key==="enter"&&/^https?:\/\//i.test($("#search").value)) smartAdd($("#search").value);
+    if(key==="enter"&&/^(https?:\/\/|magnet:\?)/i.test($("#search").value)) smartAdd($("#search").value);
     if(key==="arrowdown") { e.preventDefault(); $("tr.selected")?.focus() }
     return;
   }
@@ -1079,6 +1357,895 @@ media.addEventListener("change",paint);
 for(let i=-301;i<=0;i++) series.push(sample(i));
 render();
 setInterval(tick,1000);
+// Both views use the same scheduler. A catalog item is one local package.
+const localTransfers={
+  find:name=>jobs.find(j=>j.route==="TorBox"&&j.name===name),
+  add(name,folder,volume,existing) {
+    let j=existing;
+    if(j&&jobs.includes(j)) {
+      j.pct*=j.size/(j.size+volume);
+      j.size+=volume;
+      if(j.state==="done") j.state="queued";
+    } else {
+      const id=nextId++;
+      j={id,name,folder,size:volume,route:"TorBox",pct:0,state:"queued",q:currentQueue,base:8.4,category:category(name),order:id};
+      jobs.unshift(j);
+    }
+    refresh(); go("All",j.id); return j;
+  },
+  pause(j,paused) {
+    if(!j||done(j)) return;
+    j.byQueue=false; j.state=paused?"paused":"queued"; refresh();
+  }
+};
 </script>
+<style>
+#ibTbx {
+  --tb-text:var(--ink,#ededf0); --tb-muted:var(--quiet,#b1b5bf); --tb-dim:var(--dim,#9198a5);
+  --tb-base:var(--page,#191a1c); --tb-pane:var(--panel,#202125); --tb-field:var(--field,#191b1f);
+  --tb-bg:var(--mica,linear-gradient(112deg,#252932,#212328 55%,#272631));
+  --tb-stroke:var(--line,#ffffff16); --tb-edge:var(--edge,#ffffff25); --tb-hover:var(--hover,#ffffff0f);
+  --tb-fill:var(--tile,#2b2d32); --tb-selected:var(--selected,#2b3d51);
+  --tb-blue:var(--accent,#79c4ff); --tb-green:var(--good,#76d5ac); --tb-yellow:var(--warn,#f3c475);
+  --tb-red:var(--bad,#ff9993); --tb-purple:var(--violet,#ba9bf8);
+  --tb-height:35px;
+  position:fixed; inset:0; border:0; border-radius:0; padding:0; margin:0;
+  width:100vw; height:100dvh; max-height:none; max-width:none; overflow:hidden;
+  background:var(--tb-bg); color:var(--tb-text); color-scheme:dark; user-select:none;
+  font:13px/1.4 "Segoe UI Variable Text","Segoe UI",sans-serif; font-variant-numeric:tabular-nums;
+  box-shadow:none; backdrop-filter:none; animation:none;
+}
+:root.light #ibTbx { color-scheme:light }
+#ibTbx[open] { display:grid; grid-template-rows:auto auto auto minmax(0,1fr) auto }
+#ibTbx,#ibTbx * { box-sizing:border-box; scrollbar-width:thin; scrollbar-color:var(--tb-edge) transparent }
+#ibTbx [hidden] { display:none!important }
+#ibTbx :is(button,input,select) { min-width:0; font:inherit; font-size:12.5px; color:inherit; margin:0; outline:none; accent-color:var(--tb-blue) }
+#ibTbx button {
+  height:29px; border:1px solid var(--tb-stroke); border-bottom-color:var(--tb-edge); background:var(--tb-fill);
+  display:inline-flex; align-items:center; justify-content:center; gap:6px; padding:0 10px; white-space:nowrap;
+  border-radius:5px; cursor:default; transition:background-color .13s,border-color .13s,color .13s;
+}
+#ibTbx button.tb-flat { background:transparent; border-color:transparent }
+#ibTbx button:not(:disabled):hover { background:color-mix(in srgb,var(--tb-fill),var(--tb-text) 7%) }
+#ibTbx button:not(:disabled):active { background:var(--tb-selected) }
+#ibTbx button.tb-primary { background:var(--tb-blue); color:var(--onBlue,#071e30); font-weight:600; border-color:transparent }
+#ibTbx button.tb-primary:not(:disabled):hover { background:color-mix(in srgb,var(--tb-blue),white 14%) }
+#ibTbx button:disabled { opacity:.43 }
+#ibTbx button.tb-danger { background:#b22c30; color:#fff }
+#ibTbx button.tb-danger:hover { background:#c1383a }
+#ibTbx button.tb-small { height:25px; padding:0 7px; font-size:12px }
+#ibTbx .tb-square { width:28px; padding:0; flex:none }
+#ibTbx button.tb-link { border-color:transparent; background:transparent; color:var(--tb-blue); padding:0 5px }
+#ibTbx button.tb-link:hover { text-decoration:underline; text-underline-offset:3px }
+#ibTbx :is(input[type=search],input[type=text],select) {
+  height:30px; padding:0 9px; border:1px solid var(--tb-edge); border-radius:5px; background:var(--tb-field);
+}
+#ibTbx :is(input[type=search],input[type=text]):focus { border-bottom-color:var(--tb-blue) }
+#ibTbx input::placeholder { color:var(--tb-dim) }
+#ibTbx input[type=checkbox] { width:14px; height:14px; flex:none }
+#ibTbx label { margin:0; font-size:12.5px; color:inherit }
+#ibTbx.tb-keys :focus-visible { outline:1.5px solid var(--tb-blue); outline-offset:-2px }
+#ibTbx svg { width:16px; height:16px; stroke:currentColor; fill:none; stroke-width:1.6; stroke-linecap:round; stroke-linejoin:round; flex:none }
+#ibTbx strong { font-weight:600 }
+#ibTbx .tb-flex { display:flex; align-items:center; gap:8px; min-width:0 }
+#ibTbx .tb-stack { display:flex; flex-direction:column; min-height:0; min-width:0 }
+#ibTbx .tb-rest { flex:1; min-width:0; min-height:0 }
+#ibTbx .tb-trunc { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; min-width:0 }
+#ibTbx .tb-quiet { color:var(--tb-muted); font-size:12px }
+#ibTbx .tb-dim { color:var(--tb-dim); font-size:11.5px }
+#ibTbx .tb-blue { color:var(--tb-blue) }
+#ibTbx .tb-ok { color:var(--tb-green) }
+#ibTbx .tb-red { color:var(--tb-red) }
+#ibTbx .tb-warn { color:var(--tb-yellow) }
+#ibTbx .tb-violet { color:var(--tb-purple) }
+#ibTbx .tb-dot { width:6px; height:6px; border-radius:50%; background:currentColor; flex:none }
+#ibTbx .tb-vline { width:1px; height:15px; background:var(--tb-edge); margin:0 3px }
+#ibTbx .tb-chrome { height:36px; padding:0 11px; font-size:12px; border-bottom:1px solid var(--tb-stroke) }
+#ibTbx .tb-chrome button { font-size:12px; height:26px; padding:0 6px }
+#ibTbx .tb-title { padding:12px 16px 8px; gap:9px }
+#ibTbx .tb-title>.tb-heading { gap:11px }
+#ibTbx .tb-heading>svg { width:30px; height:30px; stroke-width:1.35; color:var(--tb-blue) }
+#ibTbx .tb-heading strong { font-size:17px }
+#ibTbx #tb-query { width:clamp(160px,21vw,320px); padding-left:12px; border-radius:16px }
+#ibTbx .tb-switch { padding:0 14px; gap:6px; border-bottom:1px solid var(--tb-stroke); background:var(--tb-pane) }
+#ibTbx .tb-switch [role=tab] { position:relative; border:0; background:transparent; border-radius:0; height:39px; color:var(--tb-muted); padding:0 11px }
+#ibTbx .tb-switch [role=tab][aria-selected=true] { color:var(--tb-text) }
+#ibTbx [role=tab][aria-selected=true]::after {
+  content:""; position:absolute; bottom:0; height:3px; border-radius:2px; left:10px; right:10px; background:var(--tb-blue)
+}
+#ibTbx .tb-switch [role=tablist] { gap:1px }
+#ibTbx .tb-filters { gap:5px }
+#ibTbx .tb-filters button { background:transparent; border:1px solid var(--tb-edge); border-radius:15px; height:25px; padding:0 11px; font-size:12px; color:var(--tb-muted) }
+#ibTbx .tb-filters button[aria-pressed=true] { background:var(--tb-selected); color:var(--tb-text); border-color:color-mix(in srgb,var(--tb-blue) 47%,transparent) }
+#ibTbx .tb-work { display:grid; grid-template-columns:minmax(0,1fr) clamp(336px,29vw,440px); min-height:0; min-width:0; background:var(--tb-base) }
+#ibTbx .tb-catalog { min-height:0; overflow:auto; container-type:inline-size }
+#ibTbx .tb-row {
+  display:grid; align-items:stretch; grid-template-columns:minmax(157px,1fr) 74px 177px 89px 60px 104px 67px;
+  min-width:100%; width:max(100%,var(--tb-min,728px)); height:var(--tb-height); position:relative;
+  border-bottom:1px solid var(--tb-stroke); font-size:12.5px; transition:background-color .11s;
+}
+#ibTbx .tb-row>div { min-width:0; display:flex; align-items:center; gap:7px; padding:0 9px; white-space:nowrap; overflow:hidden }
+#ibTbx .tb-row>div:first-child { padding-left:15px }
+#ibTbx .tb-row>div:not(:first-child) { color:var(--tb-muted); font-size:12px }
+#ibTbx .tb-row .tb-num { justify-content:flex-end }
+#ibTbx .tb-row.tb-hdr { position:sticky; top:0; z-index:1; background:var(--tb-pane); height:31px }
+#ibTbx .tb-hdr button { border-radius:0; border:0; height:30px; justify-content:flex-start; background:transparent; font-size:12px; color:var(--tb-muted); padding:0 8px; gap:3px; position:relative }
+#ibTbx .tb-hdr button:not(:first-child)::before { content:""; position:absolute; left:0; height:13px; width:1px; background:var(--tb-stroke) }
+#ibTbx .tb-hdr button:first-child { padding-left:15px }
+#ibTbx .tb-hdr button.tb-num { justify-content:flex-end }
+#ibTbx .tb-hdr svg { width:12px; height:12px }
+#ibTbx .tb-row[data-tbi]:hover { background:var(--tb-hover) }
+#ibTbx .tb-row[data-tbi][aria-selected=true] { background:var(--tb-selected) }
+#ibTbx .tb-row[data-tbi][aria-selected=true]::before { content:""; position:absolute; left:0; top:6px; bottom:6px; width:3px; border-radius:3px; background:var(--tb-blue) }
+#ibTbx .tb-badge { border-radius:4px; background:color-mix(in srgb,var(--tb-blue),transparent 88%); color:var(--tb-blue); font-size:11px; padding:1px 5px; flex:none }
+#ibTbx .tb-track { height:3px; border-radius:3px; background:var(--tb-stroke); overflow:hidden; margin-top:3px }
+#ibTbx .tb-track i { height:100%; display:block; background:var(--tb-blue); transition:width .85s linear }
+#ibTbx .tb-load { height:39px; border-top:1px solid var(--tb-stroke); padding:0 12px; flex:none }
+#ibTbx .tb-empty { display:grid; justify-items:center; gap:10px; text-align:center; color:var(--tb-muted); padding:40px 14px; font-size:13px }
+#ibTbx .tb-empty svg { width:28px; height:28px }
+#ibTbx #tb-side { background:var(--tb-pane); padding:13px 14px 10px; border-left:1px solid var(--tb-stroke); gap:9px; overflow:auto }
+#ibTbx #tb-side>* { flex-shrink:0 }
+#ibTbx #tb-name { font-size:14px; line-height:20px; overflow-wrap:anywhere; user-select:text }
+#ibTbx .tb-meta { gap:6px; margin-top:4px; font-size:12px; color:var(--tb-muted) }
+#ibTbx .tb-card { border:1px solid var(--tb-stroke); border-radius:6px; background:var(--tb-hover); padding:9px 10px; font-size:12px }
+#ibTbx .tb-card .tb-track { height:4px; margin:6px 0 }
+#ibTbx .tb-card .tb-flex+.tb-flex { margin-top:5px }
+#ibTbx .tb-tree-top { gap:5px; flex-wrap:wrap }
+#ibTbx #tb-tree { min-height:95px; overflow:auto; border:1px solid var(--tb-stroke); border-radius:6px; background:var(--tb-base); padding:3px 2px; flex:1 0 95px }
+#ibTbx .tb-node { gap:5px; padding:0 7px 0 2px; height:27px; font-size:12px; border-radius:4px }
+#ibTbx .tb-node:hover { background:var(--tb-hover) }
+#ibTbx .tb-node label { height:100%; gap:7px; font-size:12px }
+#ibTbx .tb-node svg { width:14px; height:14px }
+#ibTbx .tb-node button { padding:0; width:19px; height:23px }
+#ibTbx #tb-dest { width:100%; height:29px; font-size:12px }
+#ibTbx #tb-dest:disabled { color:var(--tb-muted) }
+#ibTbx #tb-pathInfo { margin-top:4px; font-size:11.7px }
+#ibTbx .tb-go { gap:6px }
+#ibTbx .tb-go button { flex:auto; font-size:12.5px }
+#ibTbx .tb-actions { flex-wrap:wrap; gap:3px; border-top:1px solid var(--tb-stroke); padding-top:6px }
+#ibTbx .tb-actions button { padding:0 5px; font-size:12px; height:25px }
+#ibTbx .tb-footer { padding:0 13px; height:34px; border-top:1px solid var(--tb-stroke); background:var(--tb-pane); font-size:12px }
+#ibTbx .tb-footer button { height:27px; font-size:12px }
+#ibTbx #tb-sheet {
+  width:min(510px,94vw); max-width:95vw; max-height:88dvh; padding:0; border-radius:9px; margin:auto;
+  background:var(--tb-pane); color:var(--tb-text); border:1px solid var(--tb-edge); box-shadow:0 12px 50px #0006; overflow:auto;
+}
+#ibTbx #tb-sheet.tb-wide { width:min(685px,95vw) }
+#ibTbx #tb-sheet::backdrop { background:var(--shade,#07090d80) }
+#ibTbx .tb-sheetTitle { padding:17px 20px 12px; font-size:17px; font-weight:600 }
+#ibTbx #tb-body { padding:0 20px 17px; font-size:13px }
+#ibTbx #tb-body p { color:var(--tb-muted); margin:6px 0 14px; line-height:1.5; overflow-wrap:anywhere }
+#ibTbx .tb-sheetFoot { gap:8px; justify-content:flex-end; padding:12px 20px; border-top:1px solid var(--tb-stroke); background:var(--bar,#25272b); position:sticky; bottom:0 }
+#ibTbx .tb-sheetFoot button { min-width:88px }
+#ibTbx #tb-sheet.tb-options { width:min(390px,95vw); background:var(--glass,var(--tb-pane)); backdrop-filter:blur(25px) saturate(145%) }
+#ibTbx #tb-sheet.tb-options #tb-body button { width:100%; justify-content:flex-start; height:34px }
+#ibTbx .tb-sheetTitle { overflow-wrap:anywhere }
+#ibTbx .tb-sublist { max-height:51vh; overflow:auto; margin-top:10px; border:1px solid var(--tb-stroke); border-radius:6px; background:var(--tb-base) }
+#ibTbx .tb-subitem { padding:9px 10px; border-bottom:1px solid var(--tb-stroke); font-size:12.5px }
+#ibTbx .tb-subitem:last-child { border-bottom:none }
+#ibTbx .tb-subitem .tb-track { margin-top:5px }
+#ibTbx .tb-fileDetail { padding:3px 6px 3px 20px; font-size:12px; gap:10px }
+#ibTbx .tb-gridStats { display:grid; grid-template-columns:1fr 1fr; gap:6px 16px; padding:12px; font-size:12.5px; margin:12px 0 }
+#ibTbx .tb-gridStats span:nth-child(odd) { color:var(--tb-muted) }
+@container (max-width:850px) {
+  #ibTbx .tb-row { grid-template-columns:minmax(145px,1fr) 63px 150px 76px 50px 80px 56px; --tb-min:620px }
+  #ibTbx .tb-row>div { padding:0 6px; gap:5px }
+  #ibTbx .tb-row>div:first-child { padding-left:10px }
+  #ibTbx .tb-row .tb-badge { display:none }
+  #ibTbx .tb-year { display:none }
+  #ibTbx .tb-hdr button { padding:0 5px }
+}
+@media(max-height:730px) {
+  #ibTbx { --tb-height:33px }
+  #ibTbx .tb-title { padding-block:7px 5px }
+  #ibTbx #tb-side { gap:7px; padding:10px 12px 7px }
+  #ibTbx .tb-node { height:25px }
+}
+@media(max-width:980px) {
+  #ibTbx .tb-work { grid-template-columns:minmax(0,1fr) 320px }
+  #ibTbx .tb-title { flex-wrap:wrap }
+  #ibTbx .tb-title button { padding:0 7px }
+  #ibTbx .tb-switch { overflow:auto }
+  #ibTbx .tb-switch [role=tablist] { flex:none }
+  #ibTbx .tb-heading>svg,#ibTbx .tb-optional { display:none }
+}
+@media(max-width:790px) {
+  #ibTbx .tb-work { grid-template-columns:minmax(0,1fr); grid-template-rows:minmax(145px,40%) minmax(0,1fr) }
+  #ibTbx #tb-side { border:0; border-top:1px solid var(--tb-edge) }
+  #ibTbx .tb-title { gap:6px; padding:6px 9px }
+  #ibTbx .tb-switch { padding:0 5px }
+  #ibTbx .tb-footer { overflow:auto; white-space:nowrap }
+  #ibTbx .tb-load { height:31px }
+}
+@media(prefers-reduced-motion:reduce) { #ibTbx *,#ibTbx *::before,#ibTbx *::after { animation:none!important; transition:none!important } }
+</style>
+<dialog id="ibTbx" aria-labelledby="tb-heading">
+  <div class="tb-flex tb-chrome">
+    <button class="tb-flat" data-tb="back" title="Back to downloads (Esc)"><span data-svg="back"></span>Downloads</button>
+    <i class="tb-vline"></i><span class="tb-trunc">Inbound Download Manager</span><span class="tb-rest"></span>
+    <span class="tb-dim tb-optional">Offline preview</span><i class="tb-vline"></i>
+    <button data-tb="account" class="tb-flat"><span data-svg="user"></span>TorBox account</button>
+    <button data-tb="back" class="tb-flat tb-square" title="Close My TorBox" aria-label="Close My TorBox"><span data-svg="x"></span></button>
+  </div>
+  <div class="tb-flex tb-title">
+    <div class="tb-flex tb-heading"><span data-svg="cloud"></span><div><strong id="tb-heading">My TorBox</strong><div class="tb-quiet" id="tb-plan"></div></div></div>
+    <span class="tb-rest"></span>
+    <input type="search" id="tb-query" placeholder="Filter My TorBox…" aria-label="Filter My TorBox" autocomplete="off">
+    <button data-tb="refresh" title="Refresh catalog (F5)"><span data-svg="refresh"></span>Refresh</button>
+    <button data-tb="check" title="Check transfers waiting for TorBox">Check now</button>
+    <button data-tb="hosts" id="tb-hosts"></button>
+  </div>
+  <div class="tb-flex tb-switch">
+    <div id="tb-tabs" class="tb-flex" role="tablist" aria-label="TorBox categories"></div>
+    <span class="tb-rest"></span>
+    <div id="tb-filters" class="tb-flex tb-filters" role="group" aria-label="Catalog filters"></div>
+    <button data-tb="columns" title="Choose columns" aria-label="Choose columns" class="tb-flat tb-square"><span data-svg="columns"></span></button>
+  </div>
+  <div class="tb-work">
+    <div class="tb-stack">
+      <div class="tb-catalog tb-rest" id="tb-catalog" role="grid" aria-label="TorBox catalog"></div>
+      <div class="tb-flex tb-load"><span class="tb-quiet tb-rest tb-trunc" id="tb-count"></span><button data-tb="more" class="tb-small">Load more</button></div>
+    </div>
+    <div id="tb-side" class="tb-stack" role="region" aria-label="Item files and downloads"></div>
+  </div>
+  <div class="tb-flex tb-footer">
+    <i class="tb-dot tb-ok" id="tb-connected"></i><span id="tb-notice" class="tb-rest tb-trunc" aria-live="polite"></span>
+    <span class="tb-quiet tb-optional" id="tb-waiting"></span><i class="tb-vline"></i>
+    <button class="tb-flat tb-blue" data-tb="transfers"><span data-svg="download"></span><span id="tb-transfers"></span><span data-svg="right"></span></button>
+  </div>
+  <dialog id="tb-sheet" aria-labelledby="tb-sheetTitle">
+    <div class="tb-sheetTitle" id="tb-sheetTitle"></div><div id="tb-body"></div><div class="tb-flex tb-sheetFoot" id="tb-foot"></div>
+  </dialog>
+</dialog>
+<script>
+(() => {
+  "use strict";
+  const root=document.getElementById("ibTbx");
+  const $=s=>root.querySelector(s), all=s=>[...root.querySelectorAll(s)];
+  const sheet=$("#tb-sheet"), catalog=$("#tb-catalog"), side=$("#tb-side");
+  const h=(s,v)=>{$(s).innerHTML=v};
+  const text=(s,v)=>{const n=$(s); if(n&&n.textContent!==v) n.textContent=v};
+  const esc=v=>String(v).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+  const paths={
+    back:"M20 12H4m7-7-7 7 7 7",x:"M5 5l14 14M5 19 19 5",right:"m9 6 6 6-6 6",down:"m6 9 6 6 6-6",up:"m6 15 6-6 6 6",
+    cloud:"M6 18a4 4 0 1 1 0-8 6 6 0 0 1 12-1 4.5 4.5 0 1 1 0 9z",user:"M16 8a4 4 0 1 1-8 0 4 4 0 1 1 8 0ZM4 21a8 7 0 1 1 16 0",
+    refresh:"M4 11a8 8 0 1 1 1 6M4 4v7h7",columns:"M3 4h18v16H3zM9 4v16M15 4v16",
+    download:"M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4",folder:"M3 5h7l2 3h9v12H3zM3 10h18",
+    file:"M5 3h9l5 5v13H5zM14 3v5h5M8 12h8m-8 4h6",play:"M7 4v16l12-8z",pause:"M8 5v14M16 5v14",
+    torrent:"M3 7h17l-4-4m5 14H4l4 4",web:"M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0ZM12 3q-8 9 0 18 8-9 0-18M3 12h18",
+    usenet:"M3 4h18v16H3zM7 8h4v4H7zM15 8h2m-2 4h2M7 16h10",star:"M12 2l3 6 7 1-5 5 1 7-6-3-6 3 1-7-5-5 7-1z",
+    tick:"M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0ZM8 12l3 3 5-6",clock:"M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0ZM12 6v6l4 2",
+    arrow:"M12 4v16m-6-6 6 6 6-6",trash:"M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7"
+  };
+  const icon=(key,cls="")=>`<svg class="${cls}" aria-hidden="true" viewBox="0 0 24 24"><path d="${paths[key]}"/></svg>`;
+  all("[data-svg]").forEach(n=>n.outerHTML=icon(n.dataset.svg));
+  const btn=(action,label,cls="",value="",extra="")=>`<button data-tb="${action}" data-tbv="${esc(value)}" class="${cls}" ${extra}>${label}</button>`;
+  const disabled=condition=>condition?"disabled":"";
+  const mb=n=>n===0?"0 B":n>=1024?(n/1024).toFixed(1)+" GB":n>=1?Math.round(n)+" MB":Math.max(1,Math.round(n*1024))+" KB";
+  const sum=arr=>arr.reduce((a,f)=>a+f.mb,0);
+  const plural=n=>n+(n===1?" file":" files");
+  const folders=["D:\\Downloads\\TorBox","D:\\Studio\\Incoming","C:\\Downloads","E:\\Archive"];
+  const tabs=["Torrents","Web Downloads","Usenet"],types=["Torrent","Web","Usenet"];
+  const glyphs=["torrent","web","usenet"],tones=["tb-violet","tb-blue","tb-warn"];
+  const headings=["Name","Type","Status","Size","Files","Added","Exp"];
+  const hosters=[
+    ["Atlas Drive","0/50 links · 2 TB/day · up to 200 GB/file",true],
+    ["Blue Vault","6/100 links · 500 GB/day",true],
+    ["Cloud Pier","0/5 links · 100 GB/day",false],
+    ["Daylight","3/15 links · 200 GB/day · up to 20 GB/file",true],
+    ["File Mountain","0/100 links · 1 TB/day",true],
+    ["Frame Store","0/10 links · 500 GB/day",false],
+    ["Relay Box","1/20 links · 250 GB/day",true],
+    ["Sunset Files","0/50 links · 1 TB/day",true]
+  ];
+  let serial=0;
+  const items=[], transfers=[];
+  function create(tab,name,state,expires,entries) {
+    const files=entries.map(([path,mb,off=false,note=""],i)=>({id:i,path,mb,pick:!off&&!note,note}));
+    const item={id:++serial,tab,name,state,expires,files,size:sum(files),added:15-(serial%14),folded:new Set(),
+      cached:state==="cached"||state==="choose",listed:["choose","queued","processing","blocked","approval","password"].includes(state),
+      folder:"",auto:false,percent:state==="processing"?63:0,deleted:false};
+    if(item.listed) item.folder=folders[0];
+    items.push(item);
+    return item;
+  }
+  const pack=(name,n,ext="mp4",weight=1050)=>Array.from({length:n},(_,i)=>[`${name}/${name} ${String(i+1).padStart(2,"0")}.${ext}`,weight+(i*317)%872]);
+  const textures=create(0,"Studio textures Vol. 03.zip","cached",24,[["Studio textures Vol. 03.zip",8256]]);
+  const collection=create(0,"Alpine light · production collection","cached",19,[
+    ...pack("Footage",5,"mov",1970),["Audio/Field mix.wav",365],["Audio/Wind.flac",98],
+    ["Extras/Contact sheet.pdf",12,true],["Extras/Color reference.zip",338,true],["License.txt",.02]
+  ]);
+  create(0,"Northwind Linux · mirror set","processing",28,[["Northwind 26.1.iso",6144],["SHA256SUMS",.03]]);
+  create(0,"River delta · restored negatives","choose",5,[...pack("Scans",7,"tif",255),["Preview.jpg",6],["Metadata.xml",.14]]);
+  create(0,"Open audio library · winter","queued",30,[...pack("Sessions",6,"wav",90)]);
+  create(0,"Railway atlas · 1978–1991","cached",2,[...pack("Volumes",4,"pdf",160),["Index.csv",1.2]]);
+  create(0,"Salt flats · time lapse","failed",11,[["Salt flats.mp4",3200]]);
+  create(0,"Gallery stills.zip","cached",14,[["Gallery stills.zip",1840]]);
+  create(0,"Working with color · workshop","ready",17,[...pack("Lessons",6),["Exercises.zip",720]]);
+  create(0,"Field maps · contour layers","cached",9,[["Atlas.zip",1804],["Legend.pdf",4],["Incomplete layer.zip",13,true,"Unavailable"]]);
+  create(0,"Architecture studies · dusk","cached",20,pack("Plates",12,"tif",150));
+  create(0,"Regional survey · elevation","cached",10,[["Elevation.zip",4608]]);
+  create(0,"Estuary · film scan","ready",13,pack("Reels",8,"mkv",1650));
+  create(0,"Spring catalogue · proofs","cached",7,[["Proofs.pdf",326]]);
+  create(0,"Tide charts · complete set","cached",16,pack("Charts",24,"pdf",22));
+  create(0,"Three valleys · raw footage","cached",26,pack("Camera A",22,"mov",3510));
+  create(1,"Design resources 2026.zip","cached",12,[["Design resources 2026.zip",3160]]);
+  create(1,"Studio session · originals","password",9,[["Session.zip",2506]]);
+  create(1,"Lumen Editor · installer and help","cached",21,[["Lumen Editor 5.4 x64.exe",264],["Manual.pdf",18]]);
+  create(1,"Bird song · stems","approval",28,pack("Tracks",5,"wav",31));
+  create(1,"Motion reference pack","blocked",18,[["Motion.zip",590]]);
+  create(1,"Harbor study · prints","ready",14,pack("Prints",4,"tif",175));
+  create(2,"Seascapes · December.nzb","ready",4,[["Seascapes.mkv",6532],["Captions/English.srt",.12],["Notes.txt",.004]]);
+  create(2,"Remote islands · field notes.nzb","processing",29,pack("Recordings",3,"flac",135));
+  create(2,"Atlas offline maps.nzb","cached",8,[["Maps.zip",9808],["Guide.pdf",18]]);
+  create(2,"Lightroom archive.nzb","failed",2,[["Collection.rar",3378]]);
+  const byId=id=>items.find(i=>i.id===Number(id));
+  const transferFor=i=>transfers.find(t=>t.item===i);
+  const eligible=i=>i.files.filter(f=>!f.note);
+  const remaining=i=>eligible(i).filter(f=>!transferFor(i)?.files.includes(f));
+  const chosen=i=>remaining(i).filter(f=>f.pick);
+  const ready=i=>["ready","cached","choose"].includes(i.state);
+  const linked=i=>i.listed||!!transferFor(i);
+  function addFiles(i,files,progress=0,paused=false) {
+    let t=transferFor(i);
+    if(!t) { t={item:i,files:[],saved:0,paused,rate:0}; transfers.unshift(t) }
+    const fresh=files.filter(f=>!t.files.includes(f)&&!f.note);
+    t.files.push(...fresh); t.saved+=sum(fresh)*progress; t.total=sum(t.files);
+    t.rate=t.paused||t.saved>=t.total?0:8.4+i.id%7;
+    i.listed=true; i.auto=false; i.folder ||= folders[0];
+    if(i.state==="choose") i.state="cached";
+  }
+  addFiles(textures,textures.files,.386);
+  addFiles(byId(8),byId(8).files,1);
+  addFiles(byId(17),byId(17).files,.285,true);
+  for(const t of transfers) {
+    t.job=localTransfers.find(t.item.name);
+    if(t.job) t.item.folder=t.job.folder;
+  }
+  function syncLocal(t) {
+    const j=t.job;
+    if(!j) return;
+    t.saved=t.total*j.pct/100;
+    t.paused=j.state==="paused";
+    t.queued=j.state==="queued";
+    t.rate=j.speed;
+  }
+  let tab=0,filter=0,sort=-1,asc=true,folder=folders[0],connected=true,mode="",timer=null,
+    query="",sheetItem=null,hostRevision=0,notice="Connected to TorBox · This PC",validation="Checked just now";
+  const selected=[collection.id,17,23],shown=[10,10,10],hidden=new Set(),expanded=new Set(),starred=new Set([folders[0]]);
+  const current=()=>byId(selected[tab]);
+  const listed=()=>items.filter(i=>!i.deleted&&connected);
+  const inTab=()=>listed().filter(i=>i.tab===tab);
+  const onDisk=t=>t.saved>=t.total;
+  const pct=t=>Math.floor(t.saved/t.total*100);
+  const statusLabels={cached:"Cached on TorBox",ready:"Ready to download",choose:"Select files",queued:"Queued on TorBox",
+    processing:"Processing on TorBox",failed:"Failed on TorBox",approval:"Approval needed",password:"Link password needed",blocked:"Blocked"};
+  function status(i) {
+    const t=transferFor(i);
+    return t?onDisk(t)?"Downloaded locally":t.paused?"Paused locally":t.queued?"Queued locally":"Downloading locally":statusLabels[i.state];
+  }
+  function tone(i) {
+    const t=transferFor(i);
+    if(t) return onDisk(t)?"tb-ok":t.paused?"tb-quiet":"tb-blue";
+    if(i.state==="failed") return "tb-red";
+    if(["approval","password","blocked","choose"].includes(i.state)) return "tb-warn";
+    return ready(i)?"tb-quiet":"tb-blue";
+  }
+  function matches(i) {
+    return (!filter||(filter===1?i.cached:linked(i)))&&i.name.toLowerCase().includes(query.trim().toLowerCase());
+  }
+  function visible() {
+    const list=inTab().filter(matches);
+    const key=i=>[i.name,i.tab,status(i),i.size,i.files.length,i.added,i.expires][sort];
+    if(sort>=0) list.sort((a,b)=>(asc?1:-1)*(typeof key(a)==="string"?key(a).localeCompare(key(b)):key(a)-key(b)));
+    return list;
+  }
+  const shownRows=()=>visible().slice(0,shown[tab]);
+  function notify(msg) { notice=msg; text("#tb-notice",msg); $("#tb-notice").title=msg }
+  function summary() {
+    text("#tb-plan",connected?`${listed().length} items · Pro plan · 12 active slots`:"No linked account");
+    text("#tb-hosts",`Hosters (${hosters.filter(a=>a[2]).length}/${hosters.length})`);
+    $("#tb-connected").className="tb-dot "+(connected?"tb-ok":"tb-warn");
+    const waiting=listed().filter(i=>i.listed&&!transferFor(i)).length;
+    text("#tb-waiting",connected?waiting+" waiting for TorBox":"");
+    const rate=transfers.reduce((n,t)=>n+t.rate,0);
+    text("#tb-transfers",`Transfers (${transfers.length})`+(rate?` · ${rate.toFixed(1)} MB/s`:""));
+    notify(notice);
+  }
+  function tabsAndFilters() {
+    h("#tb-tabs",tabs.map((t,k)=>btn("tab",`${t} <span class="tb-dim">(${listed().filter(i=>i.tab===k).length})</span>`,"",k,
+      `role="tab" aria-selected="${tab===k}" tabindex="${tab===k?0:-1}" aria-controls="tb-catalog"`)).join(""));
+    h("#tb-filters",["All","Cached","On list"].map((s,k)=>btn("filter",s,"",k,`aria-pressed="${filter===k}"`)).join(""));
+    all('[data-tb="hosts"],[data-tb="refresh"],[data-tb="check"],[data-tb="tab"],[data-tb="filter"],#tb-query').forEach(b=>b.disabled=!connected);
+  }
+  function meter(p) { return `<div class="tb-track"><i style="width:${p}%"></i></div>` }
+  function rowStatus(i) {
+    const t=transferFor(i),progress=t&&!onDisk(t)?pct(t):i.state==="processing"?Math.floor(i.percent):null;
+    const label=progress===null?status(i):status(i).replace(/ (locally|on TorBox)$/,`<span class="tb-year"> $1</span>`);
+    return `<div class="tb-rest ${tone(i)}" title="${status(i)}"><div class="tb-flex"><span class="tb-rest tb-trunc">${label}</span>${progress!==null?`<span>${progress}%</span>`:""}</div>${progress!==null?meter(progress):""}</div>`;
+  }
+  function rowMarkup(i) {
+    const checked=i.id===selected[tab];
+    const cells=[
+      `${icon(glyphs[i.tab],tones[i.tab])}<span class="tb-trunc" title="${esc(i.name)}">${esc(i.name)}</span>${linked(i)?`<span class="tb-badge">On list</span>`:""}`,
+      types[i.tab],rowStatus(i),mb(i.size),i.files.length,`<span>Dec ${String(i.added).padStart(2,"0")}<span class="tb-year"> 2026</span></span>`,
+      `<span class="${i.expires<=3?"tb-warn":""}">${i.expires} d</span>`];
+    return `<div role="row" class="tb-row" data-tbi="${i.id}" aria-selected="${checked}" tabindex="${checked?0:-1}">${cells.map((s,k)=>hidden.has(k)?"":`<div role="gridcell" class="${[3,4].includes(k)?"tb-num":""}" ${k===2?`data-tbs="${i.id}"`:""}>${s}</div>`).join("")}</div>`;
+  }
+  function catalogView() {
+    const rows=visible(),list=rows.slice(0,shown[tab]);
+    if(!list.some(i=>i.id===selected[tab])) selected[tab]=list[0]?.id;
+    const header=headings.map((name,k)=>hidden.has(k)?"":btn("sort",name+(sort===k?icon(asc?"up":"down"):""),[3,4].includes(k)?"tb-num":"",k,
+      `role="columnheader" aria-sort="${sort===k?asc?"ascending":"descending":"none"}" title="Sort by ${k===6?"expiry":name}"`)).join("");
+    const empty=connected?`No matching items.${btn("clear","Clear filters")}`:`${icon("cloud")}Connect the sample TorBox account to view the catalog.${btn("account","TorBox account","tb-primary")}`;
+    catalog.innerHTML=`<div role="row" class="tb-row tb-hdr">${header}</div>`+(list.length?list.map(rowMarkup).join(""):`<div class="tb-empty">${empty}</div>`);
+    layout();
+    text("#tb-count",`${list.length} of ${rows.length} items · ${list.length?mb(list.reduce((a,i)=>a+i.size,0)):"0 MB"} shown`);
+    $('[data-tb="more"]').hidden=rows.length<=list.length;
+  }
+  function layout() {
+    const widths=catalog.clientWidth<=850?[145,63,150,76,50,80,56]:[157,74,177,89,60,104,67];
+    const keep=widths.filter((w,k)=>!hidden.has(k));
+    const grid=keep.map((w,k)=>k?w+"px":`minmax(${w}px,1fr)`).join(" ");
+    all(".tb-row").forEach(n=>{ n.style.gridTemplateColumns=grid; n.style.setProperty("--tb-min",keep.reduce((a,n)=>a+n,0)+"px") });
+  }
+  function selectItem(i,focus=false) {
+    selected[tab]=i.id;
+    all("[data-tbi]").forEach(n=>{
+      const checked=+n.dataset.tbi===i.id;
+      n.setAttribute("aria-selected",checked); n.tabIndex=checked?0:-1;
+      if(checked&&focus) { n.focus({preventScroll:true}); reveal(n) }
+    });
+    detail();
+  }
+  function reveal(n) {
+    if(!n) return;
+    const r=n.getBoundingClientRect(),p=catalog.getBoundingClientRect();
+    if(r.top<p.top+31) catalog.scrollTop+=r.top-p.top-31;
+    if(r.bottom>p.bottom) catalog.scrollTop+=r.bottom-p.bottom;
+  }
+  function drill(i) {
+    if(!i||i.deleted||!connected) return;
+    tab=i.tab; filter=0; query=""; $("#tb-query").value=""; selected[tab]=i.id;
+    shown[tab]=Math.max(shown[tab],visible().indexOf(i)+1);
+    render(); selectItem(i,true);
+  }
+  function render() { tabsAndFilters(); catalogView(); detail(); summary() }
+  function resetFilter() { filter=0; query=""; $("#tb-query").value=""; catalog.scrollTop=0 }
+  function drawTree(i) {
+    const tree=$("#tb-tree"); if(!tree) return;
+    const top=tree.scrollTop,needle=$("#tb-fileQuery").value.trim().toLowerCase();
+    const included=i.files.filter(f=>f.path.toLowerCase().includes(needle));
+    const groups=[...new Set(included.map(f=>f.path.includes("/")?f.path.split("/")[0]:""))];
+    const pending=remaining(i);
+    tree.innerHTML=groups.map(group=>{
+      const members=included.filter(f=>group?f.path.startsWith(group+"/"):!f.path.includes("/"));
+      const candidates=members.filter(f=>pending.includes(f)),picked=candidates.filter(f=>f.pick);
+      const collapsed=i.folded.has(group)&&!needle;
+      const folder=group?`<div class="tb-flex tb-node">
+        ${btn("fold",icon(collapsed?"right":"down"),"tb-flat",group,`aria-label="Toggle ${esc(group)}" aria-expanded="${!collapsed}" ${disabled(!!needle)}`)}
+        <label class="tb-flex tb-rest"><input type="checkbox" data-tbg="${esc(group)}" ${disabled(!candidates.length)} ${picked.length===candidates.length&&picked.length?"checked":""} ${picked.length&&picked.length<candidates.length?"data-partial":""}>
+          ${icon("folder","tb-warn")}<span class="tb-trunc tb-rest">${esc(group)}</span><span class="tb-dim">${mb(sum(members))}</span></label></div>`:"";
+      return folder+(collapsed?"":members.map(f=>{
+        const added=transferFor(i)?.files.includes(f);
+        return `<label class="tb-flex tb-node" style="padding-left:${group?44:23}px" title="${esc(f.path)}">
+          <input type="checkbox" data-tbf="${f.id}" ${disabled(!pending.includes(f))} ${f.pick||added?"checked":""}>
+          ${icon(added?"tick":"file",added?"tb-ok":"tb-dim")}<span class="tb-trunc tb-rest">${esc(f.path.split("/").pop())}</span>
+          ${added?`<span class="tb-dim">On list</span>`:""}<span class="${f.note?"tb-warn":"tb-quiet"}">${f.note||mb(f.mb)}</span></label>`;
+      }).join(""));
+    }).join("")||`<div class="tb-empty">No matching files.</div>`;
+    all("[data-partial]").forEach(n=>n.indeterminate=true);
+    tree.scrollTop=top;
+    updateChoice(i);
+  }
+  const dest=i=>i.folder||folder||folders[0];
+  const freeAt=p=>({C:4000,D:64180,E:441085}[p[0]?.toUpperCase()]??64180)-transfers.filter(t=>t.item.folder[0]?.toLowerCase()===p[0]?.toLowerCase()).reduce((v,t)=>v+t.total,0);
+  function updateChoice(i) {
+    const picks=chosen(i),rest=remaining(i),space=freeAt(dest(i)),invalid=!/^[a-z]:[\\/]/i.test(dest(i)),full=space<sum(picks);
+    text("#tb-size",`${picks.length}/${rest.length} files · ${picks.length?mb(sum(picks)):"0 MB"}`);
+    const info=$("#tb-pathInfo");
+    info.className=invalid||full?"tb-warn":"tb-quiet";
+    info.textContent=invalid?"Enter a full folder path or leave blank.":full?mb(sum(picks)-space)+" more space needed.":i.folder?"On list · new files use this folder.":`${mb(space)} free · ${mb(space-sum(picks))} after selection`;
+    $('[data-tb="selected"]').disabled=!picks.length||invalid||full;
+    $('[data-tb="downloadAll"]').disabled=!rest.length||invalid||space<sum(rest);
+    for(const a of ["all","none"]) $(`[data-tb="${a}"]`).disabled=!rest.length;
+    const star=$('[data-tb="star"]');
+    star.setAttribute("aria-pressed",starred.has(dest(i))); star.classList.toggle("tb-warn",starred.has(dest(i)));
+    star.title=starred.has(dest(i))?"Remove favorite":"Favorite this folder"; star.disabled=invalid;
+  }
+  function progress(t) {
+    return `<div class="tb-flex"><strong class="${onDisk(t)?"tb-ok":"tb-blue"}">${onDisk(t)?"Complete":t.paused?"Paused":t.queued?"Queued · "+esc(t.job.q):"Downloading"}</strong><span class="tb-rest"></span>${pct(t)}% · ${mb(t.saved)} / ${mb(t.total)}</div>
+      ${meter(pct(t))}<div class="tb-flex tb-quiet"><span class="tb-rest">${plural(t.files.length)} ${onDisk(t)?"on this PC":"in transfer"}</span>${t.rate?t.rate.toFixed(1)+" MB/s · "+Math.ceil((t.total-t.saved)/t.rate)+"s left":""}</div>`;
+  }
+  function special(i) {
+    const t=transferFor(i);
+    if(t) return `<div class="tb-card"><div id="tb-local">${progress(t)}</div><div class="tb-flex" style="margin-top:7px">
+      ${!onDisk(t)?btn("pause",icon(t.paused?"play":"pause")+(t.paused?"Resume":"Pause"),"tb-small",i.id):""}
+      ${btn("show","Show in download list "+icon("right"),"tb-small tb-link",i.id)}</div></div>`;
+    if(ready(i)) return "";
+    const [message,action,label]={
+      queued:["Waiting for a TorBox slot.","start","Start now"],
+      processing:["The file list will be available when processing finishes.","checkOne","Check now"],
+      blocked:["The previous submission was blocked. Try sending it again.","retry","Retry"],
+      failed:["TorBox could not retrieve this item.","retry","Retry"],
+      password:["This source requires a link password.","password","Enter link password…"],
+      approval:["This link needs approval before submission.","approve","Add to TorBox"]
+    }[i.state];
+    return `<div class="tb-card">${message}${i.state==="processing"?`<div id="tb-processing">${meter(i.percent)}</div>`:""}
+      <div class="tb-flex" style="margin-top:8px">${btn(action,label,"tb-small",i.id)}
+      ${["processing","queued"].includes(i.state)?btn("auto",i.auto?"Cancel auto-download":"Download all when ready","tb-small",i.id):""}</div></div>`;
+  }
+  function detail() {
+    const i=current();
+    if(!i) { side.innerHTML=`<div class="tb-empty">${icon("folder")}Select an item to see its files.</div>`; return }
+    const locked=!!i.folder;
+    side.innerHTML=`<div><strong id="tb-name">${esc(i.name)}</strong>
+      <div class="tb-flex tb-meta"><span class="${tone(i)}">${status(i)}</span><span>·</span>${plural(i.files.length)} · ${mb(i.size)}</div></div>
+      ${special(i)}
+      ${ready(i)?`<div class="tb-flex tb-tree-top">${btn("all","Select all","tb-small")}${btn("none","Select none","tb-small")}<span class="tb-rest"></span><span class="tb-quiet" id="tb-size"></span></div>
+        <input type="search" id="tb-fileQuery" aria-label="Filter files" placeholder="Filter files…" autocomplete="off">
+        <div id="tb-tree"></div>
+        <div><div class="tb-flex"><input id="tb-dest" type="text" aria-label="Destination folder" placeholder="Default folder" value="${esc(i.folder||folder)}" ${disabled(locked)} autocomplete="off">
+        ${btn("browse","Browse…","","",disabled(locked))}${btn("star",icon("star"),"tb-square","","aria-label='Favorite folder'")}</div><div id="tb-pathInfo"></div></div>
+        <div class="tb-flex tb-go">${btn("selected",icon("download")+"Download selected","tb-primary")}${btn("downloadAll","Download all")}</div>`:
+        `<div class="tb-rest tb-empty">${icon("clock")}Files pending</div>`}
+      <div class="tb-flex tb-actions">
+      ${linked(i)&&!transferFor(i)?btn("remove","Remove from list","tb-flat",i.id):""}
+      <span class="tb-rest"></span>${i.state==="queued"?btn("dequeue","Remove from queue…","tb-flat tb-red",i.id):
+        i.state!=="approval"?btn("delete",icon("trash")+"Delete from TorBox…","tb-flat tb-red",i.id):""}</div>`;
+    if(ready(i)) drawTree(i);
+    side.scrollTop=0;
+  }
+  function panel(kind,title,body,actions="",wide=false,close="Close") {
+    mode=kind; sheet.classList.toggle("tb-wide",wide);
+    sheet.classList.toggle("tb-options",kind==="options");
+    text("#tb-sheetTitle",title); h("#tb-body",body);
+    h("#tb-foot",actions+btn("close",close,"","","autofocus"));
+    if(!sheet.open) sheet.showModal();
+    sheet.scrollTop=0; $('#tb-foot [data-tb="close"]').focus();
+  }
+  function itemOptions(i) {
+    selectItem(i);
+    const option=(key,symbol,label,red=false)=>btn("option",icon(symbol)+label,"tb-flat"+(red?" tb-red":""),key);
+    const pending=remaining(i);
+    panel("options",i.name,
+      (ready(i)&&pending.length?option("choose","folder","Choose files and download…")+
+        (sum(pending)<=freeAt(dest(i))?option("downloadAll","download","Download all"):""):"")+
+      (transferFor(i)?option("show","right","Show in download list"):"")+
+      (i.state==="processing"?option("checkOne","clock","Check now"):"")+
+      option("refresh","refresh","Refresh list")+
+      (i.state==="queued"?option("dequeue","trash","Remove from TorBox queue…",true):
+        i.state==="approval"?option("remove","trash","Remove from list…",true):option("delete","trash","Delete from TorBox…",true)),
+      "",false,"Cancel");
+  }
+  function columns() {
+    panel("columns","TorBox columns",headings.map((label,k)=>`<label class="tb-flex tb-subitem"><input type="checkbox" data-tbc="${k}" ${hidden.has(k)?"":"checked"} ${k===0?"disabled":""}>${k===6?"Expiration":label}</label>`).join(""),
+      btn("resetColumns","Reset columns"),false,"Done");
+  }
+  function browse() {
+    panel("browse","Destination folder",`<p>Choose a folder on this PC.</p>`+
+      [...new Set([...starred,...folders])].map(p=>btn("folder",icon(starred.has(p)?"star":"folder","tb-warn")+`<span class="tb-trunc tb-rest" style="text-align:left">${esc(p)}</span><span class="tb-quiet">${mb(freeAt(p))} free</span>`,
+        "tb-flat",p,'style="width:100%;height:37px"')).join(""),"",false,"Cancel");
+  }
+  function account() {
+    panel("account","TorBox account",`<div class="tb-flex">${icon(connected?"tick":"user",connected?"tb-ok":"tb-quiet")}
+      <strong>${connected?"Sample account connected":"No account connected"}</strong></div>
+      <p>${connected?"A demo key is linked to this PC.":"Connect the demo account to browse your cloud library."} No credentials or network connection are used.</p>
+      ${connected?`<div class="tb-card tb-gridStats"><span>Plan</span><strong>Pro</strong><span>Premium until</span><span>3 Mar 2027</span>
+        <span>Active slots</span><span>${listed().filter(i=>i.state==="processing").length} of 12</span>
+        <span>API key</span><span>Saved · hidden</span><span>Account check</span><span class="tb-ok" id="tb-validation">${validation}</span></div>`:""}`,
+      connected?btn("validate","Validate")+btn("clearKey","Clear key…","tb-red"):btn("connect","Connect demo account","tb-primary"));
+  }
+  function hosts() {
+    panel("hosts","TorBox Hosters",`<div class="tb-flex">
+      <input type="search" class="tb-rest" id="tb-hostQuery" placeholder="Search hosts…" aria-label="Search hosts" autocomplete="off">
+      <label class="tb-flex"><input type="checkbox" id="tb-hostDown">Down only</label>${btn("reload","Reload")}</div>
+      <div class="tb-sublist" id="tb-hostList"></div><p id="tb-hostNote">Sample availability and daily limits. Availability does not guarantee a cached copy.</p>`,"",true);
+    hostList(); $("#tb-hostQuery").focus();
+  }
+  function hostList() {
+    const needle=$("#tb-hostQuery").value.toLowerCase().trim();
+    const list=hosters.filter(([name,,up])=>(!$("#tb-hostDown").checked||!up)&&name.toLowerCase().includes(needle));
+    text("#tb-sheetTitle",`TorBox Hosters (${hosters.filter(a=>a[2]).length} of ${hosters.length} up)`);
+    h("#tb-hostList",list.map(([name,limits,up])=>`<div class="tb-flex tb-subitem"><div class="tb-rest"><strong>${name}</strong>
+      <div class="tb-quiet">${limits}</div></div><span class="tb-flex ${up?"tb-ok":"tb-red"}"><i class="tb-dot"></i>${up?"Up":"Down"}</span></div>`).join("")||`<div class="tb-empty">No host matches.</div>`);
+  }
+  function confirmAction(kind,i) {
+    sheetItem=i;
+    const [title,desc,yes]={
+      delete:["Delete from TorBox?","This cannot be undone. Files already on this PC are kept. Any unfinished local transfer will stop.","Delete from TorBox"],
+      remove:["Remove from the download list?","Only the list entry is removed. TorBox keeps the item and its queue entry.","Remove from list"],
+      dequeue:["Remove from the TorBox queue?","Remove this pending item from the TorBox queue and this list.","Remove from queue"],
+      clearKey:["Clear the TorBox key?","Disconnect this sample account on this PC. Local transfers stay in the list. Reconnect to see the same library.","Clear key"]
+    }[kind];
+    panel(kind,title,`${i?`<strong>${esc(i.name)}</strong>`:""}<p>${desc}</p>`,btn("confirm",yes,"tb-danger"),false,"Cancel");
+  }
+  function confirm() {
+    const i=sheetItem;
+    sheet.close();
+    if(mode==="clearKey") {
+      connected=false; resetFilter(); notify("TorBox disconnected · local files kept");
+    } else if(i&&!i.deleted) {
+      if(mode==="remove") {
+        i.listed=false; i.auto=false; i.folder="";
+        if(i.state==="choose") i.state="cached";
+        if(i.state==="approval") i.deleted=true;
+        notify("Removed from list · cloud copies kept");
+      } else if(mode==="delete"||mode==="dequeue") {
+        i.deleted=true;
+        const t=transferFor(i);
+        if(t) {localTransfers.pause(t.job,true); syncLocal(t)}
+        notify(mode==="delete"?"Deleted from TorBox · local files kept":"Removed from the TorBox queue");
+      }
+    }
+    render();
+  }
+  function password(i) {
+    sheetItem=i;
+    panel("password","Enter the link’s password",`<strong>${esc(i.name)}</strong>
+      <p>The source site requires a password. This offline demo uses a sample only.</p>
+      <label class="tb-flex"><input type="checkbox" id="tb-sameKey">Use for this item’s archives too</label>`,
+      btn("retryPassword","Retry with sample password","tb-primary"),false,"Cancel");
+  }
+  function transferLine(t) {
+    if(t.queued) return `Queued · ${esc(t.job.q)} · ${mb(t.saved)} of ${mb(t.total)}`;
+    const remainingBytes=t.total-t.saved;
+    return `${onDisk(t)?"Completed":t.item.deleted?"Stopped · cloud copy deleted":t.paused?"Paused":t.rate.toFixed(1)+" MB/s · "+Math.ceil(remainingBytes/t.rate)+"s left"} · ${mb(t.saved)} of ${mb(t.total)}`;
+  }
+  function showTransfers(target) {
+    if(target) expanded.add(target.id);
+    panel("transfers","TorBox transfers",`<div class="tb-quiet">This PC · ${transfers.length} downloads</div><div class="tb-sublist" id="tb-localList"></div>`,"",true);
+    transferList();
+    if(target) $(`[data-tbtransfer="${target.id}"]`)?.scrollIntoView({block:"nearest"});
+  }
+  function transferList() {
+    const list=$("#tb-localList"),top=list.scrollTop;
+    list.innerHTML=transfers.map(t=>{
+      const i=t.item,open=expanded.has(i.id);
+      return `<div class="tb-subitem" data-tbtransfer="${i.id}">
+        <div class="tb-flex">${btn("expand",icon(open?"down":"right"),"tb-flat tb-square",i.id,`aria-label="Show files for ${esc(i.name)}" aria-expanded="${open}"`)}
+          <div class="tb-rest"><div class="tb-trunc" title="${esc(i.name)}">${esc(i.name)}</div><div class="tb-quiet" data-tbline="${i.id}">${transferLine(t)}</div></div>
+          ${onDisk(t)?icon("tick","tb-ok"):!i.deleted?btn("pause",t.paused?"Resume":"Pause","tb-small",i.id):""}
+          ${btn("drill","My TorBox "+icon("right"),"tb-small tb-link",i.id,disabled(i.deleted||!connected))}
+        </div><div data-tbmeter="${i.id}">${meter(pct(t))}</div>
+        ${open?`<div class="tb-fileDetail tb-quiet tb-trunc" style="margin-top:6px" title="${esc(i.folder)}">${esc(i.folder)}</div>`+
+          t.files.map(f=>`<div class="tb-fileDetail tb-flex">${icon("file","tb-dim")}<span class="tb-rest tb-trunc">${esc(f.path)}</span><span class="tb-quiet">${mb(f.mb)}</span></div>`).join(""):""}</div>`;
+    }).join("");
+    list.scrollTop=top;
+  }
+  function send(i,files) {
+    if(!connected||i.deleted||!files.length) return;
+    if(sum(files)>freeAt(dest(i))) { notify("Not enough space. Choose another folder."); return }
+    i.folder=dest(i); addFiles(i,files);
+    notify(`Added ${plural(files.length)} from ${i.name}`);
+    const t=transferFor(i);
+    t.job=localTransfers.add(i.name,i.folder,sum(files),t.job);
+    syncLocal(t);
+  }
+  function pause(i) {
+    const t=transferFor(i); if(!t||i.deleted||onDisk(t)) return;
+    localTransfers.pause(t.job,!t.paused); syncLocal(t);
+    notify(`${t.paused?"Paused":"Resumed"} · ${i.name}`); render();
+    if(sheet.open&&mode==="transfers") transferList();
+  }
+  function begin(i,msg) {
+    i.state="processing"; i.listed=true; i.folder=dest(i); i.percent=12;
+    notify(msg||"Sent to TorBox · Check now to update progress"); render();
+  }
+  function advance(i,step) {
+    i.percent=Math.min(100,i.percent+step);
+    if(i.percent!==100) return false;
+    i.state=i.listed?"choose":"cached"; i.cached=true;
+    if(i.auto) { i.auto=false; send(i,remaining(i)) }
+    else notify(`${i.name} · ready to choose files`);
+    return true;
+  }
+  function check(i) {
+    const active=listed().filter(a=>a.state==="processing"&&(!i||a===i));
+    notify(active.length?`Checked ${active.length} processing · catalog updated`:"Checked just now · no changes");
+    active.forEach(a=>advance(a,50)); render();
+  }
+  function refresh() {
+    const time=new Date().toLocaleTimeString([],{hour:"2-digit",minute:"2-digit",second:"2-digit"});
+    notify(`Catalog refreshed at ${time} · ${listed().length} items`); render();
+  }
+  function tick() {
+    if(!root.open||document.hidden) return;
+    let updated=false;
+    for(const t of transfers) {
+      if(onDisk(t)) continue;
+      const queued=t.queued;
+      syncLocal(t);
+      if(queued!==t.queued) updated=true;
+      if(onDisk(t)) { t.rate=0; updated=true; notify(`Download complete · ${t.item.name}`) }
+      const id=t.item.id;
+      if(sheet.open&&mode==="transfers") {
+        text(`[data-tbline="${id}"]`,transferLine(t));
+        const bar=$(`[data-tbmeter="${id}"] i`); if(bar) bar.style.width=pct(t)+"%";
+      }
+      if(current()===t.item&&$("#tb-local")) h("#tb-local",progress(t));
+    }
+    summary();
+    for(const i of listed()) {
+      if(i.state==="processing") {
+        if(advance(i,.25)) updated=true;
+        if(i===current()&&$("#tb-processing i")) $("#tb-processing i").style.width=i.percent+"%";
+      }
+      if(transferFor(i)||i.state==="processing") {
+        const cell=$(`[data-tbs="${i.id}"]`); if(cell) cell.innerHTML=rowStatus(i);
+      }
+    }
+    if(updated) {
+      const viewing=catalog.contains(document.activeElement);
+      const needle=$("#tb-fileQuery")?.value,top=$("#tb-tree")?.scrollTop;
+      const focusId=side.contains(document.activeElement)?document.activeElement.id:"";
+      render();
+      if(viewing) $('[data-tbi][aria-selected="true"]')?.focus({preventScroll:true});
+      if($("#tb-fileQuery")&&needle) { $("#tb-fileQuery").value=needle; drawTree(current()) }
+      if($("#tb-tree")) $("#tb-tree").scrollTop=top||0;
+      if(focusId) $(`#${focusId}`)?.focus({preventScroll:true});
+      if(sheet.open&&mode==="transfers") transferList();
+    }
+  }
+  function action(a,v) {
+    const i=current();
+    switch(a) {
+      case "back": root.close(); break;
+      case "close": sheet.close(); break;
+      case "option":
+        sheet.close();
+        if(v==="choose") $("#tb-fileQuery")?.focus();
+        else action(v,i.id);
+        break;
+      case "tab":
+        tab=+v; resetFilter(); render(); $(`[data-tb="tab"][data-tbv="${tab}"]`).focus(); break;
+      case "filter": filter=+v; catalog.scrollTop=0; render(); $(`[data-tb="filter"][data-tbv="${filter}"]`).focus(); break;
+      case "clear": resetFilter(); render(); break;
+      case "sort":
+        if(sort===+v&&!asc) sort=-1;
+        else { asc=sort===+v?!asc:true; sort=+v }
+        catalogView(); reveal($('[data-tbi][aria-selected="true"]')); break;
+      case "columns": columns(); break;
+      case "resetColumns": hidden.clear(); catalogView(); columns(); break;
+      case "more": shown[tab]+=10; catalogView(); notify(`Showing ${shownRows().length} items`); break;
+      case "refresh": refresh(); break;
+      case "check": check(); break;
+      case "checkOne": check(i); break;
+      case "account": account(); break;
+      case "validate": validation="Valid · "+new Date().toLocaleTimeString(); text("#tb-validation",validation); break;
+      case "clearKey": confirmAction(a,null); break;
+      case "connect": connected=true; validation="Just connected"; sheet.close(); notify("Connected to demo account"); render(); break;
+      case "hosts": hosts(); break;
+      case "reload":
+        hosters[2][2]=!hosters[2][2]; hostList(); summary();
+        text("#tb-hostNote",`Refresh ${++hostRevision} · Cloud Pier is now ${hosters[2][2]?"up":"down"}.`); break;
+      case "fold":
+        if(i.folded.has(v)) i.folded.delete(v); else i.folded.add(v);
+        drawTree(i); all('[data-tb="fold"]').find(n=>n.dataset.tbv===v)?.focus({preventScroll:true}); break;
+      case "all": case "none":
+        for(const f of remaining(i)) f.pick=a==="all";
+        drawTree(i); break;
+      case "browse": browse(); break;
+      case "folder": folder=v; sheet.close(); $("#tb-dest").value=folder; updateChoice(i); break;
+      case "star": {
+        const path=dest(i);
+        if(starred.has(path)) {starred.delete(path); notify("Removed from favorites")}
+        else {starred.add(path); notify("Folder saved in Browse favorites")}
+        updateChoice(i); break;
+      }
+      case "selected": case "downloadAll": {
+        const files=a==="selected"?chosen(i):remaining(i);
+        send(i,files); render(); break;
+      }
+      case "transfers": showTransfers(); break;
+      case "show": showTransfers(byId(v)); break;
+      case "expand": if(expanded.has(+v)) expanded.delete(+v); else expanded.add(+v); transferList(); break;
+      case "drill": sheet.close(); drill(byId(v)); break;
+      case "pause": pause(byId(v)); break;
+      case "start": case "retry": case "approve": begin(i); break;
+      case "password": password(i); break;
+      case "retryPassword": {
+        const archives=$("#tb-sameKey").checked; sheet.close();
+        begin(sheetItem,"Sample link password accepted"+(archives?" · also applied to archives":"")); break;
+      }
+      case "auto":
+        i.auto=!i.auto; i.listed=true; i.folder=dest(i); notify(i.auto?"All available files will download when ready.":"Auto-download canceled."); render(); break;
+      case "delete": case "dequeue": case "remove": confirmAction(a,byId(v)); break;
+      case "confirm": confirm(); break;
+    }
+  }
+  root.addEventListener("click",e=>{
+    e.stopPropagation();
+    const b=e.target.closest("[data-tb]"),r=e.target.closest("[data-tbi]");
+    if(b) action(b.dataset.tb,b.dataset.tbv);
+    else if(r) selectItem(byId(r.dataset.tbi),true);
+  });
+  root.addEventListener("dblclick",e=>{
+    e.stopPropagation();
+    if(e.target.closest("[data-tbi]")) {
+      if(transferFor(current())) showTransfers(current());
+      else ($("#tb-fileQuery")||side.querySelector("button"))?.focus();
+    }
+  });
+  catalog.addEventListener("contextmenu",e=>{
+    const row=e.target.closest("[data-tbi]");
+    if(!row&&!e.target.closest(".tb-hdr")) return;
+    e.preventDefault();
+    if(row) itemOptions(byId(row.dataset.tbi)); else columns();
+  });
+  root.addEventListener("pointerdown",e=>{e.stopPropagation(); root.classList.remove("tb-keys")});
+  root.addEventListener("input",e=>{
+    const n=e.target;
+    if(n.id==="tb-query") { query=n.value; catalog.scrollTop=0; catalogView(); detail() }
+    if(n.id==="tb-fileQuery") drawTree(current());
+    if(n.id==="tb-dest") { folder=n.value.trim(); updateChoice(current()) }
+    if(n.id==="tb-hostQuery") hostList();
+  });
+  root.addEventListener("change",e=>{
+    const n=e.target,i=current();
+    if(n.id==="tb-hostDown") hostList();
+    if(n.hasAttribute("data-tbc")) {
+      const k=+n.dataset.tbc; if(n.checked) hidden.delete(k); else hidden.add(k);
+      catalogView();
+    }
+    if(n.hasAttribute("data-tbf")||n.hasAttribute("data-tbg")) {
+      const needle=$("#tb-fileQuery").value.toLowerCase().trim(),group=n.dataset.tbg;
+      for(const f of remaining(i)) {
+        if(group?f.path.startsWith(group+"/")&&f.path.toLowerCase().includes(needle):f.id===+n.dataset.tbf) f.pick=n.checked;
+      }
+      drawTree(i);
+      const replacement=all(group?"[data-tbg]":"[data-tbf]").find(b=>group?b.dataset.tbg===group:b.dataset.tbf===n.dataset.tbf);
+      replacement?.focus({preventScroll:true});
+    }
+  });
+  root.addEventListener("keydown",e=>{
+    e.stopPropagation();
+    const k=e.key;
+    if(k==="Tab"||k.startsWith("Arrow")) root.classList.add("tb-keys");
+    if(e.isComposing||sheet.open) return;
+    if((e.ctrlKey||e.metaKey)&&k.toLowerCase()==="f") { e.preventDefault(); $("#tb-query").focus(); $("#tb-query").select(); return }
+    if(k==="F5"&&connected) {e.preventDefault(); refresh(); return}
+    if(e.target.matches("input")) {
+      if(k==="Escape"&&e.target.type==="search"&&e.target.value) {
+        e.preventDefault(); e.target.value=""; e.target.dispatchEvent(new Event("input",{bubbles:true}));
+      }
+      if(k==="ArrowDown"&&e.target.id==="tb-query") { e.preventDefault(); $('[data-tbi][aria-selected="true"]')?.focus() }
+      return;
+    }
+    if(e.target.matches('[role="tab"]')&&["ArrowRight","ArrowLeft"].includes(k)) {
+      e.preventDefault(); action("tab",(tab+(k==="ArrowRight"?1:2))%3); return;
+    }
+    if(!e.target.closest("[data-tbi]")) return;
+    if(k==="ContextMenu"||(e.shiftKey&&k==="F10")) {
+      e.preventDefault(); itemOptions(current()); return;
+    }
+    if(["ArrowDown","ArrowUp","Home","End"].includes(k)) {
+      e.preventDefault(); const list=shownRows(),index=list.indexOf(current());
+      selectItem(list[k==="Home"?0:k==="End"?list.length-1:Math.max(0,Math.min(list.length-1,index+(k==="ArrowDown"?1:-1)))],true);
+    }
+    if(k==="Enter") {
+      e.preventDefault();
+      if(transferFor(current())) showTransfers(current());
+      else ($("#tb-fileQuery")||side.querySelector("button"))?.focus();
+    }
+    if(k==="Delete"&&current()) side.querySelector('[data-tb="delete"],[data-tb="dequeue"]')?.click();
+  });
+  new ResizeObserver(()=>{if(root.open) layout()}).observe(catalog);
+  root.addEventListener("close",()=>{
+    if(!root.open) {clearInterval(timer); timer=null}
+  });
+  window.openTorboxPreview=function(catalogName) {
+    transfers.forEach(syncLocal);
+    if(sheet.open) sheet.close();
+    if(!root.open) root.showModal();
+    const target=typeof catalogName==="string"?listed().find(i=>i.name.toLowerCase()===catalogName.toLowerCase()):null;
+    if(target) drill(target); else render();
+    if(!timer) timer=setInterval(tick,1000);
+  };
+  // A file opened directly has no Inbound shell or launch button.
+  if(!document.getElementById("app")&&document.body.children.length<=2) window.openTorboxPreview();
+})();
+</script>
+
 </body>
 </html>
