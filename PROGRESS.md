@@ -1,5 +1,13 @@
 # Progress - session handoff
 
+## 2026-12-16 - Keep an update warning visible
+
+G27: scrolling through long notes does not move the footer. If downloads
+become active while the installer is ready, return to the new warning
+once, without fighting subsequent scrolling. tests/update_workflow.rs
+failed at “new warning must be in view” before the fix and passed after.
+Offscreen only; no actual update was requested or installed.
+
 ## 2026-12-16 - Physical display observation and idle thread sampling
 
 Owner ran Inbound-Display-Check.cmd (58) and reported no issue. Log shows

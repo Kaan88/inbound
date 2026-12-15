@@ -366,6 +366,7 @@ impl Updates {
     /// Feed the initial jobs.snapshot before moving its jobs/settings out,
     /// then local pushes and request-correlated replies (including while hidden).
     pub fn reply(&mut self, kind: &str, body: &Value) {
+        let had_warning = self.warning();
         match kind {
             "jobs.snapshot" => {
                 let status = &body["status"];
@@ -485,6 +486,9 @@ impl Updates {
                 }
             }
             _ => {}
+        }
+        if self.shown && !had_warning && self.warning() && self.installable() {
+            self.scroll = 0.;
         }
     }
 
