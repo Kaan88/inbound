@@ -366,6 +366,8 @@ public sealed class SitesSetEnabledRequest
 /// <summary>A saved site as clients see it: never a secret, only whether one is stored.</summary>
 public sealed class SiteDto
 {
+    public int? DeviceCreateLimitBytes { get; set; }
+    public bool? DeviceReadListingGuard { get; set; }
     /// <summary>Changes on explicit sign-in, not automatic token renewal.</summary>
     public string? AuthorizationRevision { get; set; }
     public long? FreeBytes { get; set; }
@@ -1126,6 +1128,7 @@ public static class SiteHereStates
 
 public sealed class SiteBrowseResultDto
 {
+    public int? DeviceCreateLimitBytes { get; set; }
     public long? FreeBytes { get; set; }
     public bool Ok { get; set; }
     public string? Message { get; set; }

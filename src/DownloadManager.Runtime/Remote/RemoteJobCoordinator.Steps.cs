@@ -637,6 +637,7 @@ public sealed partial class RemoteJobCoordinator
                 {
                     State = RemoteJobState.Waiting,
                     ItemId = reference.ItemId,
+                    ConfirmedSubmissionItem = reference.ItemId,
                     PredictedHash = result.Hash ?? hash,
                     NextCheckAt = now,
                 };

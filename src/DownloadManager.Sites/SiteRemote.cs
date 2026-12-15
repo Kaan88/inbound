@@ -213,7 +213,8 @@ public static class SiteRemote
     {
         var fs = await BuildAsync(site, client, cancellationToken).ConfigureAwait(false);
         if (fs["_name"]?.GetValue<string>() is { } named) return named;
-        var name = RemoteName(site);
+        // Non-OAuth named remotes must not be rebound by a concurrent edit.
+        var name = $"{RemoteName(site)}-{site.Revision:N}";
         var parameters = new JsonObject();
         foreach (var (key, value) in fs)
             if (key is not ("type" or "_root")) parameters[key] = value?.DeepClone();

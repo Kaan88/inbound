@@ -20,6 +20,22 @@ stuck remote preview: immutable raw state now preserves request identity
 and the test reads the returned text. Extension worker: 406 tests passed,
 typecheck and Chrome/Firefox builds passed; store links not opened live.
 
+### Managed device and provider safeguards, 2026-12-15
+
+`sites.device.readOpen` can check a reviewed listing, unique filename, size,
+timestamp and site revision. Non-OAuth rclone names include the site revision.
+Conditional creation uses rclone 1.76.0 and a bounded S3 PUT, up to 1 MiB,
+default AWS endpoint only outside disposable loopback fixtures. See
+[IPC](docs/ipc-protocol.md). No live AWS account used.
+
+Local provider intake binds source bytes and file identity, requires a direct
+provider response, rechecks acceptance after row removal, and requests deletion
+on the exclusive source handle. Failed, adopted and duplicate submissions do not
+authorize deletion. A partial result calls for checking both the file and row.
+Release integration filters: 87 passed including device round trips and S3
+competing writer, 4 separate synthetic torrent provider checks passed including
+direct submission, adoption and rejection. No real provider credentials used.
+
 ### Native desktop flow checkpoint, 2026-12-15
 
 Rust desktop: classified Smart Add, provider waiting decisions and account

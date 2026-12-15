@@ -39,7 +39,13 @@ public sealed partial class SiteTransfersEndToEndTests
         // To this device: more than one piece.
         var big = RandomNumberGenerator.GetBytes(SiteDeviceLimits.ChunkBytes * 2 + 12345);
         await File.WriteAllBytesAsync(Path.Combine(Served, "pub", "device.bin"), big);
-        var read = await Call<SiteDeviceStreamDto>(commands, SitesMessageTypes.DeviceReadOpen, new SiteDeviceOpenRequest { Id = id, Path = "/pub/device.bin" });
+        var browse = await Call<SiteBrowseResultDto>(commands, SitesMessageTypes.Browse, new SiteBrowseRequest { Id = id, Path = "/pub", Refresh = true });
+        Assert.True(browse.Ok, browse.Message);
+        Assert.NotNull(browse.Listing);
+        var stale = await Call<SiteDeviceStreamDto>(commands, SitesMessageTypes.DeviceReadOpen,
+            new SiteDeviceOpenRequest { Id = id, Path = "/pub/device.bin", Listing = "expired" });
+        Assert.Equal(SiteProblems.ListingChanged, stale.Problem);
+        var read = await Call<SiteDeviceStreamDto>(commands, SitesMessageTypes.DeviceReadOpen, new SiteDeviceOpenRequest { Id = id, Path = "/pub/device.bin", Listing = browse.Listing });
         Assert.True(read.Ok, read.Message);
         Assert.Equal("device.bin", read.Name);
         Assert.Equal(big.Length, read.Size);

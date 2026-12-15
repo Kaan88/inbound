@@ -1938,6 +1938,75 @@ public sealed partial class RuntimeServiceTests
     }
 
     [Fact]
+    public async Task OnlyTheOriginalDirectTorrentSubmissionCanConfirmSourceCleanup()
+    {
+        await using var rig = await RemoteRig.CreateAsync(_server);
+        using var remote = new RemoteCommands(rig.Box.Registry, rig.Jobs);
+        var (bytes, hash) = Torrent();
+        rig.Mock.ScriptTorrentUpload(bytes, hash);
+        rig.Mock.ScriptSubmission(hash, [MockTorBoxFile.Of(rig.Mock.NextFileId(), "from-file/a.bin", Kb, 2)],
+            [MockTorBoxState.Downloading(), MockTorBoxState.Downloading()]);
+        var request = new RemoteAddRequestDto { Destination = rig.Destination, ApproveUncached = true };
+        var added = await remote.AddAsync(request, source: bytes);
+        Assert.True(added.Ok, added.Error);
+        var confirmation = remote.ConfirmSourceAsync(added, CancellationToken.None);
+        Assert.False(confirmation.IsCompleted);
+        Assert.False(remote.StillAccepted(added));
+
+        await rig.RunAsync();
+        Assert.Equal(bytes.Length, Assert.Single(rig.Mock.Submissions).FileBytes);
+        Assert.True(await confirmation);
+        Assert.True(remote.StillAccepted(added));
+        Assert.True(await remote.ConfirmSourceAsync(added, CancellationToken.None));
+
+        var duplicate = await remote.AddAsync(request, source: bytes);
+        Assert.True(duplicate.Existing, duplicate.Error);
+        Assert.Equal(added.Job!.Id, duplicate.Job!.Id);
+        Assert.False(await remote.ConfirmSourceAsync(duplicate, CancellationToken.None));
+
+        Assert.True((await rig.Jobs.RemoveAsync(added.Job.Id)).Ok);
+        Assert.False(remote.StillAccepted(added));
+    }
+
+    [Fact]
+    public async Task AdoptingAnAccountTorrentDoesNotConfirmSourceCleanup()
+    {
+        await using var rig = await RemoteRig.CreateAsync(_server);
+        using var remote = new RemoteCommands(rig.Box.Registry, rig.Jobs);
+        var (bytes, hash) = Torrent();
+        var item = rig.Mock.AddItem(RemoteItemKind.Torrent, "from-file",
+            [MockTorBoxFile.Of(rig.Mock.NextFileId(), "from-file/a.bin", Kb, 2)], MockTorBoxState.Downloading());
+        item.Hash = hash;
+        var added = await remote.AddAsync(new RemoteAddRequestDto { Destination = rig.Destination, ApproveUncached = true }, source: bytes);
+        Assert.True(added.Ok, added.Error);
+        Assert.False(added.Existing);
+        await rig.RunAsync();
+
+        Assert.Equal(item.Id.ToString(), rig.View(added.Job!.Id).ItemId);
+        Assert.Empty(rig.Mock.Submissions);
+        Assert.False(await remote.ConfirmSourceAsync(added, CancellationToken.None));
+        Assert.False(remote.StillAccepted(added));
+    }
+
+    [Fact]
+    public async Task RejectedTorrentSubmissionDoesNotConfirmSourceCleanup()
+    {
+        await using var rig = await RemoteRig.CreateAsync(_server);
+        using var remote = new RemoteCommands(rig.Box.Registry, rig.Jobs);
+        var (bytes, hash) = Torrent();
+        rig.Mock.ScriptTorrentUpload(bytes, hash);
+        rig.Mock.Fail(CreateTorrent, MockFault.Error("PLAN_RESTRICTED_FEATURE", "Your plan does not allow this."));
+        var added = await remote.AddAsync(new RemoteAddRequestDto { Destination = rig.Destination, ApproveUncached = true }, source: bytes);
+        Assert.True(added.Ok, added.Error);
+        var confirmation = remote.ConfirmSourceAsync(added, CancellationToken.None);
+        await rig.RunAsync();
+
+        Assert.Equal(RemoteJobState.Failed, rig.View(added.Job!.Id).State);
+        Assert.False(await confirmation);
+        Assert.False(remote.StillAccepted(added));
+    }
+
+    [Fact]
     public async Task ATorrentFileIsFoundByItsRawInfoHashAndUploadedOnlyWhenAbsent()
     {
         await using var rig = await RemoteRig.CreateAsync(_server);

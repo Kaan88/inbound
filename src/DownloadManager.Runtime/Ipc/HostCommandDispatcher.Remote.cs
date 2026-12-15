@@ -70,9 +70,9 @@ public sealed partial class HostCommandDispatcher
                 MessageTypes.RemoteAccountSetKey => await remote.SetKeyAsync(message.GetPayload<RemoteSetKeyRequest>(), cancellationToken).ConfigureAwait(false),
                 MessageTypes.RemoteAccountClearKey => await remote.ClearKeyAsync(Payload<RemoteAccountRequest>(message), cancellationToken).ConfigureAwait(false),
                 MessageTypes.RemoteAccountValidate => await remote.ValidateAsync(Payload<RemoteAccountRequest>(message), cancellationToken).ConfigureAwait(false),
-                MessageTypes.RemoteClassify => await remote.ClassifyAsync(message.GetPayload<RemoteClassifyRequest>(), cancellationToken).ConfigureAwait(false),
+                MessageTypes.RemoteClassify => await ClassifySourceAsync(rights, message.GetPayload<RemoteClassifyRequest>(), cancellationToken).ConfigureAwait(false),
                 MessageTypes.RemoteHosters => await remote.GetHostersAsync(cancellationToken).ConfigureAwait(false),
-                MessageTypes.RemoteAdd => await remote.AddAsync(message.GetPayload<RemoteAddRequestDto>(), cancellationToken).ConfigureAwait(false),
+                MessageTypes.RemoteAdd => await AddSourceAsync(rights, message.GetPayload<RemoteAddRequestDto>(), cancellationToken).ConfigureAwait(false),
                 MessageTypes.RemoteList => remote.List(),
                 MessageTypes.RemoteItemGet => await remote.GetItemsAsync(message.GetPayload<RemoteItemRequest>(), cancellationToken).ConfigureAwait(false),
                 MessageTypes.RemoteFiles => await remote.GetFilesAsync(message.GetPayload<RemoteJobIdRequest>(), cancellationToken).ConfigureAwait(false),
@@ -104,6 +104,39 @@ public sealed partial class HostCommandDispatcher
         }
 
         return true;
+    }
+
+    private Task<RemoteClassifyResult> ClassifySourceAsync(SessionRights rights, RemoteClassifyRequest request, CancellationToken ct)
+    {
+        var remote = rights.Remote!;
+        if (request.FromJobId is not { } id) return remote.ClassifyAsync(request, ct);
+        if (rights.Scope is not null || rights.Role != ClientRoles.Desktop || !rights.Capabilities.SupportsFileDrag)
+            return Task.FromResult(new RemoteClassifyResult { Error = "This Host cannot review a local download." });
+        return _service.WithProviderSourceAsync<RemoteClassifyResult>(id, request.Text, null, async (bytes, token) =>
+        {
+            var answer = await remote.ClassifyAsync(request, ct, bytes).ConfigureAwait(false);
+            if (answer.Ok && answer.Kind == "torrentFile") answer.SourceToken = token;
+            return answer;
+        }, _ => false, (_, _) => { }, error => new() { Error = error }, ct);
+    }
+
+    private Task<RemoteAddResultDto> AddSourceAsync(SessionRights rights, RemoteAddRequestDto request, CancellationToken ct)
+    {
+        var remote = rights.Remote!;
+        if (request.FromJobId is null && request.SourceToken is null) return remote.AddAsync(request, ct);
+        if (rights.Scope is not null || rights.Role != ClientRoles.Desktop || !rights.Capabilities.SupportsFileDrag
+            || request.FromJobId is not { } id || request.SourceToken is not { Length: 64 }
+            || request.Input is null || request.ItemId is not null)
+            return Task.FromResult(new RemoteAddResultDto { Error = "Review the original download again." });
+        return _service.WithProviderSourceAsync<RemoteAddResultDto>(id, request.Input, request.SourceToken, async (bytes, _) =>
+        {
+            var answer = await remote.AddAsync(request, ct, bytes).ConfigureAwait(false);
+            answer.SourceRemoved = false;
+            if (await remote.ConfirmSourceAsync(answer, ct).ConfigureAwait(false)) answer.SourceRemoved = null;
+            return answer;
+        }, result => result.SourceRemoved is null && remote.StillAccepted(result),
+            (result, removed) => result.SourceRemoved = removed ? true : null,
+            error => new() { Error = error }, ct);
     }
 
     private static T Payload<T>(IpcMessage message) where T : new()

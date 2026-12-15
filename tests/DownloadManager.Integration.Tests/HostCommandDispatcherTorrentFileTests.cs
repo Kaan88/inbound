@@ -270,6 +270,114 @@ public sealed partial class HostCommandDispatcherTests
         Assert.Equal(["--from-download", "--open-torrent", "a.torrent", "--open-torrent", "b.torrent"], TorrentFileOffers.Arguments(["a.torrent", "b.torrent"]));
     }
 
+    private async Task<(DownloadManagerService Service, JobDto Job, byte[] Bytes, string Token)> ClassifiedProviderSourceAsync()
+    {
+        var service = await TorrentServiceAsync();
+        var (bytes, _) = SingleFileTorrent("ubuntu.iso", 40_000);
+        var server = await TorrentFileServerAsync(bytes);
+        var job = await DownloadFromBrowserAsync(service, server, "", "private-source.torrent", TorrentFileRule.ContentType);
+        Assert.True(job.TorrentFileReady);
+
+        // Even a positive classification must leave the source for the later submission.
+        var token = await service.WithProviderSourceAsync<string>(job.Id, job.FinalFilePath, null,
+            (source, identity) =>
+            {
+                Assert.Equal(bytes, source);
+                return Task.FromResult(identity);
+            }, _ => true, (_, _) => { }, error => throw new InvalidOperationException(error), CancellationToken.None);
+        Assert.False(string.IsNullOrWhiteSpace(token));
+        AssertNoProviderSourcePath(job, token);
+        Assert.NotNull(service.GetJob(job.Id));
+        Assert.Equal(bytes, await File.ReadAllBytesAsync(job.FinalFilePath));
+        return (service, job, bytes, token);
+    }
+
+    private static void AssertNoProviderSourcePath(JobDto job, string text)
+    {
+        Assert.DoesNotContain(Path.GetDirectoryName(job.FinalFilePath)!, text, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain(Path.GetFileName(job.FinalFilePath), text, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Provider_submission_removes_the_download_and_file_only_after_acceptance(bool accepted)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var (service, job, bytes, token) = await ClassifiedProviderSourceAsync();
+        var calls = 0;
+        var result = await service.WithProviderSourceAsync<bool>(job.Id, job.FinalFilePath, token,
+            (source, _) =>
+            {
+                calls++;
+                Assert.Equal(bytes, source);
+                Assert.True(File.Exists(job.FinalFilePath));
+                return Task.FromResult(accepted);
+            }, ok => ok, (_, _) => { }, error => throw new InvalidOperationException(error), CancellationToken.None);
+
+        Assert.Equal(1, calls);
+        Assert.Equal(accepted, result);
+        if (accepted)
+        {
+            Assert.Null(service.GetJob(job.Id));
+            Assert.False(File.Exists(job.FinalFilePath));
+        }
+        else
+        {
+            Assert.NotNull(service.GetJob(job.Id));
+            Assert.Equal(bytes, await File.ReadAllBytesAsync(job.FinalFilePath));
+        }
+    }
+
+    [Theory]
+    [InlineData("changed-bytes")]
+    [InlineData("identical-copy")]
+    [InlineData("missing-job")]
+    [InlineData("missing-file")]
+    public async Task Stale_provider_sources_are_refused_without_submission_deletion_or_path_disclosure(string change)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var (service, job, bytes, token) = await ClassifiedProviderSourceAsync();
+        var path = job.FinalFilePath;
+        var modified = File.GetLastWriteTimeUtc(path);
+        switch (change)
+        {
+            case "changed-bytes":
+                // Keep the same file identity, length and last-write time.
+                (bytes, _) = SingleFileTorrent("debian.iso", 40_000);
+                await File.WriteAllBytesAsync(path, bytes);
+                File.SetLastWriteTimeUtc(path, modified);
+                break;
+            case "identical-copy":
+                // Create the replacement while the original still exists so its file ID cannot be reused.
+                File.Copy(path, path + ".copy");
+                File.Move(path + ".copy", path, overwrite: true);
+                File.SetLastWriteTimeUtc(path, modified);
+                break;
+            case "missing-job":
+                var removed = await service.RemoveAsync(job.Id, deleteFile: false, CancellationToken.None);
+                Assert.True(removed.Ok, removed.Error);
+                break;
+            case "missing-file":
+                File.Delete(path);
+                break;
+        }
+
+        var called = false;
+        var error = await service.WithProviderSourceAsync<string>(job.Id, path, token,
+            (_, _) =>
+            {
+                called = true;
+                return Task.FromResult("submitted");
+            }, _ => true, (_, _) => { }, message => message, CancellationToken.None);
+
+        Assert.False(called);
+        Assert.False(string.IsNullOrWhiteSpace(error));
+        AssertNoProviderSourcePath(job, error);
+        Assert.Equal(change != "missing-job", service.GetJob(job.Id) is not null);
+        if (change != "missing-file") Assert.Equal(bytes, await File.ReadAllBytesAsync(path));
+    }
+
     [Fact]
     public async Task Adding_from_the_finished_download_removes_it_and_its_file()
     {

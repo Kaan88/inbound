@@ -78,22 +78,26 @@ public sealed partial class SitesCommands
         }
     }
 
+    private bool SupportsDeviceCreate(SiteRecord site) =>
+        site.Kind == SiteKinds.S3 && (site.Provider == SiteKindCatalog.AwsProvider && string.IsNullOrEmpty(site.Endpoint)
+            || _allowWebDavUploadProbe && site.Provider == "Other"
+            && Uri.TryCreate(site.Endpoint, UriKind.Absolute, out var endpoint)
+            && endpoint.Scheme == Uri.UriSchemeHttp && endpoint.Host == "127.0.0.1");
+
     private async Task<SiteDeviceStreamDto> DeviceCreateOpenAsync(SiteDeviceOpenRequest request, CancellationToken cancellationToken)
     {
-        if (!_allowWebDavUploadProbe)
-            return new SiteDeviceStreamDto { Message = "This Host does not support uploads that guarantee no replacement." };
         int session = Volatile.Read(ref _uploadProbeSession);
-        if (_disposing || !_config.Enabled || request.Replace || request.Size < 0 || request.Size > MaxUploadProbeBytes
+        if (_disposing || !_config.Enabled || request.Replace || request.Size < 0 || request.Size > RcloneClient.MaxConditionalS3UploadBytes
             || !SiteStore.IsId(request.Id) || SitePaths.Normalize(request.Folder) is not { } folder
             || request.Name is not { } name || await _sites.GetAsync(request.Id, cancellationToken).ConfigureAwait(false) is not { } site)
             return new SiteDeviceStreamDto { Message = "The upload destination or file size cannot be used." };
         if (CachedListing(site.Id, folder, request.Listing) is not { } listing || listing.SiteRevision != site.Revision)
             return new SiteDeviceStreamDto { Problem = SiteProblems.ListingChanged, Message = "Refresh the destination folder and confirm it again." };
-        bool s3Fixture = site.Kind == SiteKinds.S3 && site.Provider == "Other" && folder != "/"
-            && SitePaths.NameProblem(name) is null && !name.Contains('\\')
-            && Uri.TryCreate(site.Endpoint, UriKind.Absolute, out var endpoint)
-            && endpoint.Scheme == Uri.UriSchemeHttp && endpoint.Host == "127.0.0.1";
-        if (!WebDavConditionalUpload.TryTarget(site, folder, name, out var target) && !s3Fixture)
+        Uri? target = null;
+        bool s3 = SupportsDeviceCreate(site) && _rcloneVersion == "1.76.0" && folder != "/"
+            && SitePaths.NameProblem(name) is null && !name.Contains('\\') && !name.Contains('"');
+        if (!s3 && (!_allowWebDavUploadProbe || request.Size > MaxUploadProbeBytes
+            || !WebDavConditionalUpload.TryTarget(site, folder, name, out target)))
             return new SiteDeviceStreamDto { Message = "This location does not support uploads without replacing an existing file." };
 
         var id = Guid.NewGuid().ToString("N");
@@ -131,6 +135,19 @@ public sealed partial class SitesCommands
             remotePath = SitePaths.Normalize(request.Path);
             if (remotePath is null or "/") return new SiteDeviceStreamDto { Message = "That file can't be read." };
             name = remotePath[(remotePath.LastIndexOf('/') + 1)..];
+            if (request.Listing is { } token)
+            {
+                var parent = remotePath[..remotePath.LastIndexOf('/')];
+                if (CachedListing(site.Id, parent.Length == 0 ? "/" : parent, token) is not { } reviewed
+                    || reviewed.SiteRevision != site.Revision)
+                    return new SiteDeviceStreamDto { Problem = SiteProblems.ListingChanged, Message = "Refresh the folder and review the file again." };
+                var before = reviewed.Items.Where(x => x.Name == name).Take(2).ToArray();
+                var (fresh, _) = await ListFolderAsync(site, reviewed.Path, cancellationToken).ConfigureAwait(false);
+                var after = fresh?.Where(x => x.Name == name).Take(2).ToArray();
+                if (before is not [{ IsFolder: false }] || after is not [{ IsFolder: false }]
+                    || before[0].Size != after[0].Size || before[0].Modified != after[0].Modified)
+                    return new SiteDeviceStreamDto { Problem = SiteProblems.ListingChanged, Message = "The file changed or its name is ambiguous. Refresh and review it again." };
+            }
         }
 
         RcloneLease lease;
@@ -167,6 +184,12 @@ public sealed partial class SitesCommands
             }
             else
             {
+                if (request.Listing is not null && (!_config.Enabled
+                    || (await _sites.GetAsync(site.Id, cancellationToken).ConfigureAwait(false))?.Revision != site.Revision))
+                {
+                    lease.Dispose();
+                    return new SiteDeviceStreamDto { Problem = SiteProblems.ListingChanged, Message = "The remote changed. Review the file again." };
+                }
                 var response = await lease.Client.OpenFileAsync(remote, remotePath, cancellationToken).ConfigureAwait(false);
                 stream = new DeviceStream(site.Id, lease) { Response = response };
                 stream.Body = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
@@ -291,6 +314,7 @@ public sealed partial class SitesCommands
                     try
                     {
                         if (!_config.Enabled || create.Session != _uploadProbeSession
+                            || (create.DavTarget is null && _rcloneVersion != "1.76.0")
                             || await _sites.GetAsync(stream.SiteId, piece.Token).ConfigureAwait(false) is not { } current
                             || current.Revision != create.Site.Revision)
                             return new SiteDeviceChunkDto { Message = "The destination changed. Refresh the folder and confirm it again." };

@@ -104,6 +104,7 @@ public sealed record RemoteChosenPath(string Path, long Size);
 /// <summary>A remote job as a client may see it: no input, no link and no password, in any form.</summary>
 public sealed record RemoteJobView
 {
+    internal bool DirectAcceptance { get; init; }
     public required Guid Id { get; init; }
     public required string Provider { get; init; }
     public required string ProviderName { get; init; }
@@ -448,6 +449,7 @@ public sealed partial class RemoteJobCoordinator : IAsyncDisposable
         var local = record is { State: RemoteJobState.LocalStarted, PackageId: { } package } ? _host.GetLocalSummary(package) : null;
         return new RemoteJobView
         {
+            DirectAcceptance = !string.IsNullOrEmpty(record.ItemId) && record.ConfirmedSubmissionItem == record.ItemId,
             Id = record.Id,
             Provider = record.Provider,
             ProviderName = name,
@@ -862,6 +864,9 @@ public sealed partial class RemoteJobCoordinator : IAsyncDisposable
                 return (null, "This is an ordinary link, which downloads directly rather than through a provider.", classification.Kind);
         }
     }
+
+    internal async Task<RemoteInputClassification> ClassifySourceAsync(byte[] bytes, CancellationToken ct) =>
+        RemoteInputClassifier.ClassifyTorrent(bytes, await ClassifierProvidersAsync(false, ct).ConfigureAwait(false), withFiles: true);
 
     private (RemoteJobRecord? Record, string? Error, RemoteInputKind? Kind) BuildTorrentRecord(
         RemoteAddRequest request,

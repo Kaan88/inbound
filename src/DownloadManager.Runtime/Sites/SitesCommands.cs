@@ -100,7 +100,7 @@ public sealed partial class SitesCommands : ISitesCommands, IAsyncDisposable
     /// <param name="transferRetryDelay">The wait before a failed file's second try (tests); 2 s by default.</param>
     /// <param name="sleepPrevention">Keeps the PC awake while a transfer runs: a share of the Host's power request.</param>
     /// <param name="preventSleep">Options › "Prevent sleep while downloading".</param>
-    /// <param name="allowWebDavUploadProbe">Test-only WebDAV experiment. Production has no proven atomic create backend.</param>
+    /// <param name="allowWebDavUploadProbe">Enable the test-only WebDAV and loopback S3 fixtures.</param>
     /// <param name="transferConnectionDelays">The waits after a connection failure, one per failed connection in a row (about ten minutes by default).</param>
     /// <param name="copyAnswerTimeout">How long rclone gets to answer <c>operations/copyfile</c> before its job is stopped and the file retried (30 s by default).</param>
     public SitesCommands(string stateDirectory, Action<string> log, Func<string?, string?>? findRclone = null,
@@ -1180,6 +1180,7 @@ public sealed partial class SitesCommands : ISitesCommands, IAsyncDisposable
             Total = listing.Items.Count,
             Offset = offset,
             Listing = listing.Token,
+            DeviceCreateLimitBytes = SupportsDeviceCreate(site) && _rcloneVersion == "1.76.0" ? RcloneClient.MaxConditionalS3UploadBytes : null,
             FreeBytes = listing.FreeBytes,
             // "On this PC" is read for the page only, so a long folder costs one look per item shown.
             Items = page,
@@ -1792,6 +1793,8 @@ public sealed partial class SitesCommands : ISitesCommands, IAsyncDisposable
 
     private SiteDto ToDtoOfFile(SiteRecord site) => new()
     {
+        DeviceReadListingGuard = true,
+        DeviceCreateLimitBytes = SupportsDeviceCreate(site) && _rcloneVersion == "1.76.0" ? RcloneClient.MaxConditionalS3UploadBytes : null,
         AuthorizationRevision = site.AuthorizationRevision,
         Id = site.Id,
         FreeBytes = RecentFreeBytes(site),

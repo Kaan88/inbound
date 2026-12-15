@@ -51,6 +51,7 @@ public sealed class RemoteAccountResult
 
 public sealed class RemoteClassifyRequest
 {
+    public Guid? FromJobId { get; set; }
     /// <summary>One pasted string or the full path of a local .torrent file. Not repeated in the reply.</summary>
     public string Text { get; set; } = string.Empty;
 
@@ -66,6 +67,7 @@ public sealed class RemoteClassifyRequest
 
 public sealed class RemoteClassifyResult
 {
+    public string? SourceToken { get; set; }
     public bool Ok { get; set; }
     public string? Error { get; set; }
     /// <summary>folderLink, magnet, torrentFile, hosterLink, providerDirectLink, ordinaryLink, undetermined (no list of supported sites to tell, so don't treat it as ordinary) or unsupported.</summary>
@@ -106,6 +108,8 @@ public sealed class RemoteClassifyResult
 
 public sealed class RemoteAddRequestDto
 {
+    public Guid? FromJobId { get; set; }
+    public string? SourceToken { get; set; }
     /// <summary>A folder link, magnet, hoster link or the full path of a local .torrent file.</summary>
     public string? Input { get; set; }
     /// <summary>With <see cref="ItemKind"/> and <see cref="ItemId"/> instead of <see cref="Input"/>: an item from <c>remote.item.get</c>.</summary>
@@ -198,6 +202,7 @@ public sealed class RemoteJobDto
 
 public sealed class RemoteAddResultDto
 {
+    public bool? SourceRemoved { get; set; }
     public bool Ok { get; set; }
     public string? Error { get; set; }
     /// <summary>Something asked for that didn't happen, because an active job already covers this input. Worth showing.</summary>

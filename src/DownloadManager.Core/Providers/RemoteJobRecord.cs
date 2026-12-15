@@ -69,6 +69,10 @@ public sealed record RemoteFileKey(string Path, long Size)
 // running its property initializers, so a member missing from an old file would read as 0 or null instead of its default.
 public sealed record RemoteJobRecord
 {
+    // Only a positive reply to this submission can authorize source cleanup.
+    // Never infer this from a catalog match or restore it after restart.
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? ConfirmedSubmissionItem { get; init; }
     public const int CurrentSchemaVersion = 1;
 
     public int SchemaVersion { get; set; } = CurrentSchemaVersion;

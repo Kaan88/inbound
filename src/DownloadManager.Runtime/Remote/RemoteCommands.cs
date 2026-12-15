@@ -266,9 +266,9 @@ public sealed class RemoteCommands : IDisposable
         };
     }
 
-    public async Task<RemoteClassifyResult> ClassifyAsync(RemoteClassifyRequest request, CancellationToken cancellationToken = default)
+    public async Task<RemoteClassifyResult> ClassifyAsync(RemoteClassifyRequest request, CancellationToken cancellationToken = default, byte[]? source = null)
     {
-        var classified = request.WithFiles
+        var classified = source is not null ? await _jobs.ClassifySourceAsync(source, cancellationToken).ConfigureAwait(false) : request.WithFiles
             ? await _jobs.ClassifyWithFilesAsync(request.Text, cancellationToken, _jobRoots).ConfigureAwait(false)
             : await _jobs.ClassifyAsync(request.Text, cancellationToken).ConfigureAwait(false);
         return new RemoteClassifyResult
@@ -295,7 +295,7 @@ public sealed class RemoteCommands : IDisposable
         };
     }
 
-    public async Task<RemoteAddResultDto> AddAsync(RemoteAddRequestDto request, CancellationToken cancellationToken = default)
+    public async Task<RemoteAddResultDto> AddAsync(RemoteAddRequestDto request, CancellationToken cancellationToken = default, byte[]? source = null)
     {
         if (!TryReadSelection(request, out var selection))
         {
@@ -325,7 +325,8 @@ public sealed class RemoteCommands : IDisposable
 
         var result = await _jobs.AddAsync(new Remote.RemoteAddRequest
         {
-            Input = request.Input,
+            Input = source is null ? request.Input : null,
+            TorrentFile = source,
             ExistingItem = existing,
             Destination = request.Destination,
             QueueId = request.QueueId,
@@ -352,6 +353,36 @@ public sealed class RemoteCommands : IDisposable
             InputKind = result.Kind is { } inputKind ? Word(inputKind) : null,
             Job = result.Job is { } job ? ToDto(job) : null,
         };
+    }
+
+    // An intended job isn't acceptance. Subscribe before rereading the saved
+    // view, so an immediate answer can't get lost. No retry after a timeout.
+    internal bool StillAccepted(RemoteAddResultDto result) =>
+        result.Job is { } job && _jobs.Find(job.Id) is { DirectAcceptance: true, Stage: not RemoteStage.Failed,
+            State: RemoteJobState.Waiting or RemoteJobState.AwaitingSelection or RemoteJobState.LocalStarted };
+
+    internal async Task<bool> ConfirmSourceAsync(RemoteAddResultDto result, CancellationToken ct)
+    {
+        if (!result.Ok || result.Job is not { Kind: "torrents" } job || result.Existing) return false;
+        var completion = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        void Observe(object? sender, RemoteJobView current)
+        {
+            if (current.Id != job.Id) return;
+            if (current.ApprovalNeeded || current.State is RemoteJobState.Failed or RemoteJobState.Blocked
+                or RemoteJobState.Removed or RemoteJobState.SubmissionUnknown) completion.TrySetResult(false);
+            else if (!string.IsNullOrWhiteSpace(current.ItemId)
+                && current.State is RemoteJobState.Waiting or RemoteJobState.AwaitingSelection or RemoteJobState.LocalStarted)
+                completion.TrySetResult(current.DirectAcceptance && current.Stage != RemoteStage.Failed);
+        }
+        _jobs.Changed += Observe;
+        try
+        {
+            if (_jobs.Find(job.Id) is not { } current) return false;
+            Observe(null, current);
+            return await completion.Task.WaitAsync(TimeSpan.FromSeconds(15), ct).ConfigureAwait(false);
+        }
+        catch (TimeoutException) { return false; }
+        finally { _jobs.Changed -= Observe; }
     }
 
     /// <param name="selection">Null when nothing was asked for, which leaves it to the input.</param>

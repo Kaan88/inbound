@@ -219,6 +219,21 @@ its name percent-encoded in `X-File-Name`, its `Content-Length` required; `409` 
 with a paired desktop app's token; both go through the same backend as `/api/ipc`, so through the pipe in the Windows
 app's bridge.
 
+Managed Rust desktop: a site with `deviceReadListingGuard` accepts the reviewed `listing` in
+`sites.device.readOpen`. The Host checks the remote revision and a unique, unchanged name, size
+and modification time against a fresh listing. This is not a content checksum. When browse returns
+`deviceCreateLimitBytes`, `sites.device.createOpen {id,folder,name,size,listing,replace:false}`
+uses the same chunk/close protocol but requires conditional publication. Production supports the
+default AWS S3 endpoint with rclone 1.76.0 and at most 1 MiB. The final PUT uses `If-None-Match: *`;
+there is no fallback to `writeOpen`, whose existence check alone cannot prevent a competing write.
+
+Local Windows desktop `remote.classify` can bind a completed torrent download with `fromJobId`
+and its current path. The returned `sourceToken` binds file identity and bytes for this Host lifetime.
+After explicit cleanup consent, `remote.add` carries both fields. A direct provider acknowledgment
+is required for cleanup; `ok` alone means the job was saved or found. `sourceRemoved:true` means
+the original row was removed and Windows accepted file deletion. False means retained; missing
+on a guarded request means check both (cleanup may be partial). No automatic retry.
+
 Off: when the switch is off, rclone never starts and nothing runs on a timer. Only `sites.get` and
 `sites.setEnabled` are answered in full. The other requests get:
 
