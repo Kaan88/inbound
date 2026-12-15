@@ -1,5 +1,17 @@
 # Progress - session handoff
 
+## 2026-12-16 - Preview `c2d49190`
+
+Rechecked the Time/order layout with four swarm tests and 55 renders at
+each scale. Installed `InboundSetup-RustPreview-0.9.3-57DE40AC.exe`
+(SHA-256 `8CFF5ABC2F9C521E144A84E7129928EA9DFE543B354ED330AF93DF51B691B13A`)
+on the disposable VM. The fixture verified the installed exe hash before
+launch. `artifacts/desktop-parity/check42.png`: CLI reported 10.0% for
+Live.bin, then Inspector showed 10.5%, 13.5 MB of 128 MB with eight
+connections. This was a live progress check, not a completion check.
+Prepared `Downloads\Inbound-Display-Check.cmd` and its synthetic window
+probe for physical 150% observation. No physical result recorded yet.
+
 ## 2026-12-16 - Installed editor checks and workflow coverage
 
 Installed preview `4FD16A84` on disposable Windows 11, 150%, isolated
