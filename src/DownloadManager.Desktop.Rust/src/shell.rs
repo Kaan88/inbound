@@ -102,6 +102,16 @@ pub fn draw(
     state: &Shell<'_>,
     hit: &mut dyn FnMut(Rect, &str),
 ) -> Rect {
+    draw_with_banners(p, bounds, state, hit, |_, r, _| r)
+}
+
+pub fn draw_with_banners(
+    p: &mut Painter<'_>,
+    bounds: Rect,
+    state: &Shell<'_>,
+    hit: &mut dyn FnMut(Rect, &str),
+    banners: impl FnOnce(&mut Painter<'_>, Rect, &mut dyn FnMut(Rect, &str)) -> Rect,
+) -> Rect {
     let clip = p.clip(bounds);
     let mut ui = Chrome {
         p,
@@ -119,11 +129,6 @@ pub fn draw(
     };
     let top = bounds.h.min(46.);
     let bottom = (bounds.h - top).min(28.);
-    let graph = if state.speed_open && bounds.h >= 210. && bounds.w >= 240. {
-        82.
-    } else {
-        0.
-    };
     let compact = state.collapsed || bounds.w < 720.;
     let rail = if bounds.w < 240. {
         0.
@@ -132,25 +137,23 @@ pub fn draw(
     } else {
         196.
     };
-    let body = Rect::new(
-        bounds.x + rail,
-        bounds.y + top,
-        bounds.w - rail,
-        bounds.h - top - bottom - graph,
-    );
     ui.p.fill(bounds, ui.win);
     if top == 46. {
         ui.toolbar(Rect::new(bounds.x, bounds.y, bounds.w, top));
     }
+    let rest = banners(
+        ui.p,
+        Rect::new(
+            bounds.x,
+            bounds.y + top,
+            bounds.w,
+            (bounds.h - top - bottom).max(0.),
+        ),
+        ui.hit,
+    );
+    let body = Rect::new(rest.x + rail, rest.y, rest.w - rail, rest.h.max(0.));
     if rail > 0. && body.h > 0. {
         ui.rail(Rect::new(bounds.x, body.y, rail, body.h), bounds.w < 720.);
-    }
-    if graph > 0. {
-        ui.p.fill(Rect::new(bounds.x, body.bottom(), bounds.w, 1.), ui.line);
-        ui.plot(
-            Rect::new(bounds.x + 14., body.bottom() + 9., bounds.w - 28., 64.),
-            true,
-        );
     }
     if bottom == 28. {
         ui.status(Rect::new(

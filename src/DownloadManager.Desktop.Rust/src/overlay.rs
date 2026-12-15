@@ -3,7 +3,7 @@ use crate::list::{COLUMNS, List};
 use mdshared_ui::{
     gfx::{
         Face::{Semibold, Ui},
-        Painter, Rect, Rgb, mix,
+        Painter, Rect, Rgb, Shade, mix,
     },
     host::{Cx, Event},
     keys::KeyName,
@@ -13,6 +13,25 @@ use mdshared_ui::{
 use serde_json::Value;
 
 type Command = (&'static str, &'static str, &'static str);
+const JOBS: &[Command] = &[
+    ("open", "Open", "Enter"),
+    ("inspector.folder", "Open folder", ""),
+    ("resume", "Resume", ""),
+    ("stop", "Stop", ""),
+    ("inspector.retry", "Retry", ""),
+    ("inspector.refreshUrl", "Refresh download address…", ""),
+    ("properties", "Properties…", ""),
+    ("moveRename", "Move or rename…", ""),
+    ("redownload", "Redownload…", ""),
+    ("group", "Group into package…", ""),
+    ("ungroup", "Remove from package…", ""),
+    ("renamePackage", "Rename package…", ""),
+    ("changeCategory", "Change category…", ""),
+    ("priority", "Set priority…", ""),
+    ("assignQueue", "Move to queue…", ""),
+    ("detachQueue", "Remove from queue…", ""),
+    ("delete", "Delete…", "Delete"),
+];
 const MENU: &[Command] = &[
     ("add", "Add URL / Links / Torrent…", "Ctrl+N"),
     ("container-import", "Import Link Container…", ""),
@@ -28,7 +47,13 @@ const MENU: &[Command] = &[
     ("update", "Check for Updates…", ""),
     ("browser-ext", "Get the Browser Extension…", ""),
     ("about", "About", ""),
+    ("stop-all", "Stop All", ""),
+    ("delete-completed", "Delete Completed…", ""),
     ("theme", "Toggle Dark / Light Mode", ""),
+    ("export-list", "Export download list…", ""),
+    ("import-list", "Import download list…", ""),
+    ("clean-orphans", "Clean up orphaned files…", ""),
+    ("archive.file", "Extract archive…", ""),
 ];
 const PALETTE: &[Command] = &[
     ("add", "Add URL, Links, Magnet or Torrent…", "Ctrl+N"),
@@ -43,6 +68,8 @@ const PALETTE: &[Command] = &[
     ("server", "Show downloads of another server…", "Servers"),
     ("options", "Open Options", "Ctrl+,"),
     ("whats-new", "What's New…", "Help"),
+    ("stop-all", "Stop All", "Downloads"),
+    ("delete-completed", "Delete Completed…", "Downloads"),
 ];
 
 #[derive(Default, PartialEq, Eq, Clone, Copy)]
@@ -52,14 +79,69 @@ enum Kind {
     Menu,
     Palette,
     Columns,
+    Limit,
+    LimitEdit,
+    Jobs,
     Delete,
+    CancelPackage,
+}
+
+impl Kind {
+    fn confirmation(self) -> bool {
+        matches!(self, Self::Delete | Self::CancelPackage)
+    }
 }
 
 struct Row {
     id: String,
-    label: &'static str,
-    hint: &'static str,
+    label: String,
+    hint: String,
     active: bool,
+}
+
+pub(crate) struct LimitSpec {
+    pub prefix: &'static str,
+    pub key: &'static str,
+    pub title: &'static str,
+    pub presets: &'static [u64],
+    pub range: &'static str,
+}
+
+pub(crate) const LIMITS: &[LimitSpec] = &[
+    LimitSpec {
+        prefix: "limit",
+        key: "globalSpeedLimitBytesPerSecond",
+        title: "Global speed limit",
+        presets: &[0, 1, 2, 5, 10, 20, 25, 30, 50, 70, 100, 200, 500],
+        range: "0.1–100000 MB/s",
+    },
+    LimitSpec {
+        prefix: "limit:downloads",
+        key: "maxConcurrentDownloads",
+        title: "Simultaneous downloads",
+        presets: &[1, 2, 3, 4, 5, 6, 8, 10, 12, 16],
+        range: "Whole number · 1–16",
+    },
+    LimitSpec {
+        prefix: "limit:server",
+        key: "maxConnectionsPerHost",
+        title: "Connections per server",
+        presets: &[1, 2, 4, 8, 16, 32, 64],
+        range: "Whole number · 1–64",
+    },
+    LimitSpec {
+        prefix: "limit:download",
+        key: "defaultConnections",
+        title: "Connections per download",
+        presets: &[1, 2, 4, 6, 8, 12, 16, 24, 32],
+        range: "Whole number · 1–32",
+    },
+];
+
+impl LimitSpec {
+    pub fn speed(&self) -> bool {
+        self.prefix == "limit"
+    }
 }
 
 #[derive(Default)]
@@ -76,16 +158,121 @@ pub struct Overlay {
     scroll: f32,
     reveal: bool,
     files: bool,
+    completed_only: bool,
     summary: Option<(usize, String, String)>,
+    limit_x: f32,
+    limit_spec: Option<&'static LimitSpec>,
+    limit_original: Option<u64>,
+    limit_error: bool,
+    checked: Option<usize>,
+    anchor: (f32, f32),
 }
 
 impl Overlay {
+    pub fn completed_only(&self) -> bool {
+        self.kind == Kind::Delete && self.completed_only
+    }
+    pub fn delete(&mut self, files: bool) {
+        self.open("delete");
+        self.files = files;
+    }
+    pub fn jobs(&mut self, x: f32, y: f32) {
+        self.open("jobs");
+        self.anchor = (x, y);
+    }
+    pub(crate) fn limit(
+        &mut self,
+        x: Option<f32>,
+        spec: &'static LimitSpec,
+        settings: &Value,
+        current: &str,
+        edit: bool,
+    ) {
+        let anchor = x.unwrap_or(self.limit_x);
+        self.close();
+        self.limit_x = anchor;
+        self.limit_spec = Some(spec);
+        let mut add = |id: String, label: String, hint: String| {
+            self.rows.push(Row {
+                id,
+                label,
+                hint,
+                active: true,
+            });
+        };
+        if edit {
+            self.kind = Kind::LimitEdit;
+            self.limit_original = settings[spec.key].as_u64();
+            self.editor = FieldInput::new().timer_name("inbound.limit.input");
+            self.query.set_text(current);
+            self.query.select_all();
+            add(
+                format!("{}:apply", spec.prefix),
+                "Set".into(),
+                "Enter".into(),
+            );
+            add("cancel".into(), "Cancel".into(), "Esc".into());
+            return;
+        }
+        self.kind = Kind::Limit;
+        let checked = spec.presets.iter().position(|n| {
+            (spec.speed() && *n == 0 && current.is_empty()) || n.to_string() == current
+        });
+        for &n in spec.presets {
+            let label = if n == 0 {
+                "Unlimited".into()
+            } else if spec.speed() {
+                format!("{n} MB/s")
+            } else {
+                n.to_string()
+            };
+            add(format!("{}:{n}", spec.prefix), label, String::new());
+        }
+        add(
+            format!("{}:custom", spec.prefix),
+            "Custom…".into(),
+            if checked.is_none() {
+                current.into()
+            } else {
+                String::new()
+            },
+        );
+        if spec.speed() {
+            for other in &LIMITS[1..] {
+                let value = settings[other.key]
+                    .as_u64()
+                    .map_or_else(String::new, |n| n.to_string());
+                add(
+                    other.prefix.into(),
+                    other.title.into(),
+                    format!("{value} ›"),
+                );
+            }
+        } else {
+            add("limit".into(), "‹ All limits".into(), String::new());
+        }
+        self.checked = checked.or_else(|| (!current.is_empty()).then_some(spec.presets.len()));
+        self.focus = self.checked.unwrap_or(0);
+        self.reveal = true;
+    }
+    pub(crate) fn limit_input(&self, spec: &LimitSpec) -> Option<&str> {
+        (self.kind == Kind::LimitEdit && self.limit_spec?.prefix == spec.prefix)
+            .then(|| self.query.text().trim())
+    }
+    pub(crate) fn invalid_limit(&mut self) {
+        self.query.select_all();
+        self.first();
+        self.limit_error = true;
+    }
+    pub(crate) fn limit_changed(&self, settings: &Value) -> bool {
+        self.limit_spec
+            .is_some_and(|spec| settings[spec.key].as_u64() != self.limit_original)
+    }
     pub fn focused(&self) -> &str {
         match self.kind {
-            Kind::Delete => match self.focus {
-                0 => "confirm.toggleFiles",
-                1 if self.files => "confirm.deleteFiles",
-                1 => "confirm.remove",
+            Kind::Delete | Kind::CancelPackage => match self.focus {
+                0 if self.kind == Kind::Delete => "confirm.toggleFiles",
+                1 => self.primary(),
                 _ => "cancel",
             },
             Kind::Palette if !self.keyboard => "palette.query",
@@ -94,39 +281,47 @@ impl Overlay {
     }
     pub fn open(&mut self, id: &str) {
         if id == "confirm.toggleFiles" && self.kind == Kind::Delete {
+            if self.completed_only {
+                return;
+            }
             self.files = !self.files;
             self.focus = 0;
             return;
         }
         self.close();
+        self.completed_only = id == "delete-completed";
         self.kind = match id {
             "menu" => Kind::Menu,
             "palette" => Kind::Palette,
             "columns" => Kind::Columns,
-            "delete" => Kind::Delete,
+            "jobs" => Kind::Jobs,
+            "delete" | "delete-completed" => Kind::Delete,
+            "cancel-package" => Kind::CancelPackage,
             _ => return,
         };
-        if self.kind == Kind::Delete {
-            self.focus = 2; // checkbox, Delete, Cancel
+        if self.kind.confirmation() {
+            self.focus = 2; // Optional checkbox, destructive action, safe action.
             return;
         }
         if self.kind == Kind::Columns {
             for col in &COLUMNS {
                 self.rows.push(Row {
                     id: format!("column:{}", col.key),
-                    label: col.label,
-                    hint: "",
+                    label: col.label.into(),
+                    hint: String::new(),
                     active: !matches!(col.key, "name" | "icon"),
                 });
             }
             self.rows.push(Row {
                 id: "column:reset".into(),
-                label: "Reset columns",
-                hint: "",
+                label: "Reset columns".into(),
+                hint: String::new(),
                 active: true,
             });
         } else {
-            let commands = if self.kind == Kind::Menu {
+            let commands = if self.kind == Kind::Jobs {
+                JOBS
+            } else if self.kind == Kind::Menu {
                 MENU
             } else {
                 PALETTE
@@ -135,8 +330,8 @@ impl Overlay {
                 .iter()
                 .map(|&(id, label, hint)| Row {
                     id: id.into(),
-                    label,
-                    hint,
+                    label: label.into(),
+                    hint: hint.into(),
                     active: false,
                 })
                 .collect();
@@ -178,6 +373,9 @@ impl Overlay {
 
     /// For `add` dispatch, copy into Add::set_links before closing the palette.
     pub fn pasted_link(&self) -> Option<&str> {
+        if self.kind != Kind::Palette {
+            return None;
+        }
         let text = self.query.text().trim();
         let (scheme, _) = text.split_once(':')?;
         ["http", "https", "magnet"]
@@ -187,6 +385,9 @@ impl Overlay {
     }
 
     fn shown(&self) -> Vec<usize> {
+        if self.kind != Kind::Palette {
+            return (0..self.rows.len()).collect();
+        }
         if self.pasted_link().is_some() {
             return self
                 .rows
@@ -206,6 +407,7 @@ impl Overlay {
     }
 
     fn first(&mut self) {
+        self.limit_error = false;
         self.focus = self
             .shown()
             .into_iter()
@@ -216,9 +418,12 @@ impl Overlay {
     }
 
     fn capabilities(&mut self, enabled: &dyn Fn(&str) -> bool) {
-        if matches!(self.kind, Kind::Menu | Kind::Palette) {
+        if matches!(
+            self.kind,
+            Kind::Menu | Kind::Palette | Kind::Limit | Kind::LimitEdit | Kind::Jobs
+        ) {
             for row in &mut self.rows {
-                row.active = enabled(&row.id);
+                row.active = row.id == "cancel" || enabled(&row.id);
             }
             if !self.rows.get(self.focus).is_some_and(|r| r.active) {
                 self.first();
@@ -227,7 +432,9 @@ impl Overlay {
     }
 
     fn primary(&self) -> &'static str {
-        if self.files {
+        if self.kind == Kind::CancelPackage {
+            "confirm.cancelPackage"
+        } else if self.files {
             "confirm.deleteFiles"
         } else {
             "confirm.remove"
@@ -240,7 +447,8 @@ impl Overlay {
             return None;
         }
         let palette = self.kind == Kind::Palette;
-        let delete = self.kind == Kind::Delete;
+        let editing = palette || self.kind == Kind::LimitEdit;
+        let confirmation = self.kind.confirmation();
         let k = match event {
             Event::PointerMove { x, y } => {
                 self.pointer = Some((*x, *y));
@@ -255,13 +463,13 @@ impl Overlay {
                 self.reveal = false;
                 return None;
             }
-            Event::Text(text) if palette => {
+            Event::Text(text) if editing => {
                 if self.query.commit_ime(text) {
                     self.first();
                 }
                 return None;
             }
-            Event::Preedit(preedit) if palette => {
+            Event::Preedit(preedit) if editing => {
                 self.query.set_preedit(preedit.clone());
                 return None;
             }
@@ -271,16 +479,16 @@ impl Overlay {
         let key = k.name.as_ref()?;
         match key {
             Escape => return Some("cancel".into()),
-            Char('k') if k.mods.ctrl && !delete && !k.repeat => {
+            Char('k') if k.mods.ctrl && !confirmation && !k.repeat => {
                 return Some(if palette { "cancel" } else { "palette" }.into());
             }
-            Enter | Space if *key == Enter || !palette => {
+            Enter | Space if *key == Enter || !editing => {
                 if k.repeat || k.mods.ctrl || k.mods.alt {
                     return None;
                 }
-                if delete {
+                if confirmation {
                     return match self.focus {
-                        0 => {
+                        0 if self.kind == Kind::Delete => {
                             self.open("confirm.toggleFiles");
                             None
                         }
@@ -297,9 +505,9 @@ impl Overlay {
                     .map(|r| r.id.clone());
             }
             Up | Down | Tab => {}
-            Left | Right if delete => {}
-            Home | End if !palette => {}
-            _ if palette => {
+            Left | Right if confirmation => {}
+            Home | End if !editing => {}
+            _ if editing => {
                 if self.query.handle_key(key, k.mods, k.text.as_deref(), true) == Some(true) {
                     self.first();
                 }
@@ -307,13 +515,15 @@ impl Overlay {
             }
             _ => return None,
         }
-        let choices: Vec<_> = if delete {
-            vec![0, 1, 2]
-        } else {
-            self.shown()
+        let choices: Vec<_> = match self.kind {
+            Kind::Delete if self.completed_only => vec![1, 2],
+            Kind::Delete => vec![0, 1, 2],
+            Kind::CancelPackage => vec![1, 2],
+            _ => self
+                .shown()
                 .into_iter()
                 .filter(|&i| self.rows[i].active)
-                .collect()
+                .collect(),
         };
         let n = choices.len();
         if n == 0 {
@@ -324,7 +534,12 @@ impl Overlay {
         let next = match key {
             Home => 0,
             End => n - 1,
-            _ if !self.keyboard && matches!(self.kind, Kind::Menu | Kind::Columns) => {
+            _ if !self.keyboard
+                && matches!(
+                    self.kind,
+                    Kind::Menu | Kind::Columns | Kind::Limit | Kind::Jobs
+                ) =>
+            {
                 if backwards {
                     n - 1
                 } else {
@@ -359,10 +574,16 @@ impl Overlay {
             return;
         }
         let c = Colors::new(dark);
-        let clip = p.clip(bounds);
+        // The mockup's scrims are children of .workspace, between the shell bars.
+        let workspace = Rect::new(bounds.x, bounds.y + 46., bounds.w, (bounds.h - 74.).max(0.));
+        let clip = p.clip(if self.kind == Kind::Menu {
+            bounds
+        } else {
+            workspace
+        });
         self.capabilities(enabled);
-        if self.kind == Kind::Delete {
-            self.confirm(p, bounds, jobs, &c, hit);
+        if self.kind.confirmation() {
+            self.confirm(p, bounds, workspace, jobs, &c, hit);
             p.restore(clip);
             return;
         }
@@ -373,7 +594,7 @@ impl Overlay {
         let mut height = 0.;
         for i in shown {
             let reset = columns && i == COLUMNS.len();
-            let gap = if reset {
+            let gap = if reset || self.limit_spec.is_some_and(|s| i == s.presets.len() + 1) {
                 9.
             } else if self.kind == Kind::Menu && matches!(i, 5 | 10) {
                 7.
@@ -392,8 +613,19 @@ impl Overlay {
             height += h;
         }
         let (width, pad, header, top): (f32, f32, f32, f32) = if palette {
-            p.fill_a(bounds, [0; 3], 0.35);
-            (600_f32.min(bounds.w * 0.92), 1., 46., 52.)
+            p.fill_a(workspace, [0; 3], 0.35);
+            (600_f32.min(bounds.w * 0.92), 1., 46., 98.)
+        } else if self.limit_spec.is_some() {
+            (
+                286.,
+                5.,
+                if self.kind == Kind::LimitEdit {
+                    92.
+                } else {
+                    30.
+                },
+                46.,
+            )
         } else if columns {
             (236., 6., 26., 76.)
         } else {
@@ -402,17 +634,70 @@ impl Overlay {
         let w = width.min((bounds.w - 20.).max(0.));
         let x = if palette {
             (bounds.w - w) / 2.
+        } else if self.limit_spec.is_some() {
+            (self.limit_x - bounds.x).clamp(0., (bounds.w - w).max(0.))
         } else if columns {
             (bounds.w - w - 18.).max(0.)
         } else {
             10.
         };
-        let h = (height + header + 2. * pad).min((bounds.h - top - 10.).max(0.));
-        let card = Rect::new(bounds.x + x, bounds.y + top, w, h);
-        popup(p, bounds, card, if palette { 10. } else { 8. }, &c, hit);
+        let bottom = if self.kind == Kind::Menu {
+            bounds.bottom()
+        } else {
+            workspace.bottom()
+        };
+        let h = (height + header + 2. * pad).min((bottom - bounds.y - top - 10.).max(0.));
+        let card = if self.kind == Kind::Jobs {
+            Rect::new(
+                self.anchor
+                    .0
+                    .clamp(workspace.x, (workspace.right() - w).max(workspace.x)),
+                self.anchor
+                    .1
+                    .clamp(workspace.y, (workspace.bottom() - h).max(workspace.y)),
+                w,
+                h,
+            )
+        } else {
+            Rect::new(bounds.x + x, bounds.y + top, w, h)
+        };
+        popup(p, bounds, card, self.kind, &c, hit);
         let inside = p.clip(card.inset(1.));
-        if palette {
-            let frame = Rect::new(card.x + 1., card.y + 1., w - 2., 45.);
+        if let Some(spec) = self.limit_spec {
+            p.text(
+                Semibold,
+                13.,
+                card.x + 15.,
+                card.y + 18.,
+                spec.title,
+                c.text,
+                w - 30.,
+            );
+            if self.kind == Kind::LimitEdit {
+                let hint = if self.limit_error {
+                    format!("Enter {}", spec.range)
+                } else {
+                    spec.range.into()
+                };
+                p.text(
+                    Ui,
+                    12.,
+                    card.x + 15.,
+                    card.y + 81.,
+                    &hint,
+                    if self.limit_error { c.hi } else { c.muted },
+                    w - 30.,
+                );
+            }
+        }
+        if palette || self.kind == Kind::LimitEdit {
+            let frame = if palette {
+                Rect::new(card.x + 1., card.y + 1., w - 2., 45.)
+            } else {
+                let r = Rect::new(card.x + 12., card.y + 33., w - 24., 34.);
+                p.frame(r, 5., c.card, c.accent);
+                r
+            };
             let text = FieldHit {
                 area: Rect::new(frame.x + 16., frame.y, (frame.w - 32.).max(0.), frame.h),
                 face: Ui,
@@ -427,15 +712,19 @@ impl Overlay {
                 text.size,
                 &FieldColors {
                     text: c.text,
-                    placeholder: c.muted,
+                    placeholder: [117; 3],
                     selection: c.accent,
                     caret: c.text,
                 },
-                "Type a command, server or remote, or paste a URL…",
+                if palette {
+                    "Type a command, server or remote, or paste a URL…"
+                } else {
+                    "Enter a value"
+                },
                 true,
                 true,
             ));
-            p.fill(Rect::new(card.x + 1., card.y + 46., w - 2., 1.), c.line);
+            p.fill(Rect::new(card.x + 1., card.y + header, w - 2., 1.), c.line);
         } else if columns {
             p.text(
                 Ui,
@@ -479,7 +768,10 @@ impl Overlay {
             let target = Rect::new(r.x, start, r.w, end - start);
             if row.active {
                 hit(target, &row.id);
-                if self.hot(target) || (self.focus == i && (palette || self.keyboard)) {
+                if self.hot(target)
+                    || (self.focus == i
+                        && (palette || self.keyboard || self.kind == Kind::LimitEdit))
+                {
                     if palette {
                         p.fill(r, c.on);
                     } else {
@@ -494,20 +786,31 @@ impl Overlay {
                     mix(c.popup, color, 0.55)
                 }
             };
-            let margin = if palette { 14. } else { 10. };
+            let margin = if palette && self.focus == i {
+                15.
+            } else if palette {
+                14.
+            } else {
+                10.
+            };
             let mut left = r.x + margin;
             let mut right = r.right() - margin;
-            if columns && i < COLUMNS.len() {
+            if self.kind == Kind::Limit {
+                if self.checked == Some(i) {
+                    p.text(Ui, 12.5, left, r.cy(), "✓", fade(c.accent), 18.);
+                }
+                left += 18.;
+            } else if columns && i < COLUMNS.len() {
                 if list.visible(COLUMNS[i].key) {
                     p.text(Ui, 12.5, left, r.cy(), "✓", fade(c.accent), 18.);
                 }
                 left += 18.;
             }
             if !row.hint.is_empty() {
-                let kw = p.measure(Ui, 10.5, row.hint) + 14.;
+                let kw = p.measure(Ui, 10.5, &row.hint) + 14.;
                 let key = Rect::new(right - kw, r.cy() - 9., kw, 18.);
                 p.frame(key, 4., fade(c.card), fade(c.line));
-                p.text_center(Ui, 10.5, key, row.hint, fade(c.muted));
+                p.text_center(Ui, 10.5, key, &row.hint, fade(c.muted));
                 right -= kw + 4.;
             }
             p.text(
@@ -515,24 +818,137 @@ impl Overlay {
                 if palette { 13. } else { 12.5 },
                 left,
                 r.cy(),
-                row.label,
+                &row.label,
                 fade(c.text),
                 (right - left).max(0.),
             );
         }
         p.restore(clip_rows);
         p.restore(inside);
-        if palette {
+        p.restore(clip);
+        if palette || self.kind == Kind::LimitEdit {
             let theme = if dark { DARK } else { LIGHT };
             self.editor.draw_menu(p, &theme, bounds);
         }
-        p.restore(clip);
     }
 
     fn confirm(
         &mut self,
         p: &mut Painter<'_>,
         b: Rect,
+        workspace: Rect,
+        jobs: &[Value],
+        c: &Colors,
+        hit: &mut dyn FnMut(Rect, &str),
+    ) {
+        let package = self.kind == Kind::CancelPackage;
+        let max_width: f32 = if package { 520. } else { 500. };
+        let w = max_width.min((workspace.w - 36.).max(0.) * 0.94);
+        let mut lines = Vec::new();
+        if package {
+            // Preserve the reference break across font backends; wrap further on narrow windows.
+            for mut remaining in [
+                "Cancel the unfinished files in this package? Completed files and partial data are",
+                "kept. Resume can undo this only if the cancel stopped every file in the package.",
+            ] {
+                while !remaining.is_empty() {
+                    let mut end = remaining.len();
+                    while p.measure(Ui, 13., &remaining[..end]) > w - 38. {
+                        let Some(space) = remaining[..end].rfind(' ') else {
+                            break;
+                        };
+                        end = space;
+                    }
+                    lines.push(&remaining[..end]);
+                    remaining = remaining[end..].trim_start();
+                }
+            }
+        }
+        let h = if package {
+            144. + 17. * lines.len() as f32
+        } else {
+            192.
+        };
+        let r = Rect::new(
+            workspace.x + (workspace.w - w) / 2.,
+            workspace.cy() - h / 2.,
+            w,
+            h,
+        );
+        p.fill_a(workspace, [0; 3], if c.dark { 0.54 } else { 0.28 });
+        popup(p, b, r, self.kind, c, hit);
+        let left = r.x + 19.;
+        let right = r.right() - 19.;
+        let title = if package {
+            "Cancel package?"
+        } else if self.completed_only {
+            "Delete completed downloads?"
+        } else if self.summary.as_ref().map_or(jobs.len(), |s| s.0) == 1 {
+            "Delete selected download?"
+        } else {
+            "Delete selected downloads?"
+        };
+        p.text(Semibold, 16., left, r.y + 28., title, c.text, w - 74.);
+        let close = Rect::new(right - 30., r.y + 15., 30., 26.);
+        hit(close, "cancel");
+        if self.hot(close) {
+            p.rbox(close, 6., c.hover);
+        }
+        p.text_center(Ui, 18., close, "×", c.text);
+        p.fill(Rect::new(r.x + 1., r.y + 55., w - 2., 1.), c.line);
+        if package {
+            for (i, line) in lines.iter().enumerate() {
+                p.text(
+                    Ui,
+                    13.,
+                    left,
+                    r.y + 80.5 + i as f32 * 17.,
+                    line,
+                    c.text,
+                    w - 38.,
+                );
+            }
+        } else {
+            self.delete_body(p, r, jobs, c, hit);
+        }
+
+        let footer = Rect::new(r.x + 1., r.bottom() - 56., w - 2., 55.);
+        p.rbox(footer, 9., c.bar);
+        p.fill(Rect::new(footer.x, footer.y, footer.w, 12.), c.bar);
+        p.fill(Rect::new(footer.x, footer.y, footer.w, 1.), c.line);
+        // Reference button widths include Arial metrics, padding and both borders.
+        let (action, safe, dw, cw) = if package {
+            ("Cancel package", "Keep downloading", 120.5, 128.875)
+        } else {
+            ("Delete", "Cancel", 63.53125, 64.921875)
+        };
+        let primary = Rect::new(right - cw - 8. - dw, footer.y + 13., dw, 30.);
+        let cancel = Rect::new(right - cw, primary.y, cw, 30.);
+        if self.focus == 1 {
+            focus(p, primary, 6., c.bar, c.hi);
+        }
+        if self.focus == 2 {
+            focus(p, cancel, 6., c.bar, c.hi);
+        }
+        p.rbox(primary, 6., [196, 43, 28]);
+        p.text_center(Semibold, 12.5, primary, action, [255; 3]);
+        p.frame(
+            cancel,
+            6.,
+            if self.hot(cancel) { c.hover } else { c.card },
+            c.line,
+        );
+        p.text_center(Ui, 12.5, cancel, safe, c.text);
+        if !matches!(self.summary, Some((0, _, _))) {
+            hit(primary, self.primary());
+        }
+        hit(cancel, "cancel");
+    }
+
+    fn delete_body(
+        &mut self,
+        p: &mut Painter<'_>,
+        r: Rect,
         jobs: &[Value],
         c: &Colors,
         hit: &mut dyn FnMut(Rect, &str),
@@ -562,35 +978,10 @@ impl Overlay {
                 format!("Also delete the downloaded files from disk ({amount} so far)"),
             )
         });
-        let (count, name, label) = self.summary.as_ref().unwrap();
-        let w = 500_f32.min((b.w - 36.).max(0.) * 0.94);
-        let h = 192.;
-        let r = Rect::new(b.x + (b.w - w) / 2., b.y + (b.h - h) / 2., w, h);
-        p.fill_a(b, [0; 3], if c.dark { 0.54 } else { 0.28 });
-        popup(p, b, r, 10., c, hit);
+        let (_, name, label) = self.summary.as_ref().unwrap();
+        let w = r.w;
         let left = r.x + 19.;
-        let right = r.right() - 19.;
-        p.text(
-            Semibold,
-            16.,
-            left,
-            r.y + 28.,
-            if *count == 1 {
-                "Delete selected download?"
-            } else {
-                "Delete selected downloads?"
-            },
-            c.text,
-            w - 74.,
-        );
-        let close = Rect::new(right - 30., r.y + 15., 30., 26.);
-        hit(close, "cancel");
-        if self.hot(close) {
-            p.rbox(close, 6., c.hover);
-        }
-        p.text_center(Ui, 14., close, "×", c.text);
-        p.fill(Rect::new(r.x + 1., r.y + 55., w - 2., 1.), c.line);
-        let cy = r.y + 81.;
+        let cy = r.y + 80.5;
         let prefix = p.text(Ui, 13., left, cy, "Remove ", c.text, w - 38.);
         let suffix = p.measure(Ui, 13., " from the list?");
         let used = p.text(
@@ -611,7 +1002,19 @@ impl Overlay {
             c.text,
             suffix + 1.,
         );
-        let check = Rect::new(left, r.y + 98., w - 38., 22.);
+        let check = Rect::new(left, r.y + 101., w - 38., 19.);
+        if self.completed_only {
+            p.text(
+                Ui,
+                13.,
+                left,
+                check.cy(),
+                "Files stay on disk. Seeding stops for removed torrents.",
+                c.text,
+                w - 38.,
+            );
+            return;
+        }
         hit(check, "confirm.toggleFiles");
         let box_rect = Rect::new(left + 4., check.cy() - 6.5, 13., 13.);
         if self.focus == 0 {
@@ -630,38 +1033,11 @@ impl Overlay {
             p.frame(
                 box_rect,
                 2.,
-                c.card,
-                if self.hot(check) { c.accent } else { c.muted },
+                [255; 3],
+                if self.hot(check) { c.accent } else { [118; 3] },
             );
         }
         p.text(Ui, 12.5, left + 27., check.cy(), label, c.text, w - 65.);
-        let footer = Rect::new(r.x + 1., r.bottom() - 56., w - 2., 55.);
-        p.rbox(footer, 9., c.bar);
-        p.fill(Rect::new(footer.x, footer.y, footer.w, 12.), c.bar);
-        p.fill(Rect::new(footer.x, footer.y, footer.w, 1.), c.line);
-        let cw = p.measure(Ui, 12.5, "Cancel") + 26.;
-        let dw = p.measure(Semibold, 12.5, "Delete") + 26.;
-        let primary = Rect::new(right - cw - 8. - dw, footer.y + 13., dw, 30.);
-        let cancel = Rect::new(right - cw, primary.y, cw, 30.);
-        if self.focus == 1 {
-            focus(p, primary, 6., c.bar, c.hi);
-        }
-        if self.focus == 2 {
-            focus(p, cancel, 6., c.bar, c.hi);
-        }
-        p.rbox(primary, 6., [196, 43, 28]);
-        p.text_center(Semibold, 12.5, primary, "Delete", [255; 3]);
-        p.frame(
-            cancel,
-            6.,
-            if self.hot(cancel) { c.hover } else { c.card },
-            c.line,
-        );
-        p.text_center(Ui, 12.5, cancel, "Cancel", c.text);
-        if *count > 0 {
-            hit(primary, self.primary());
-        }
-        hit(cancel, "cancel");
     }
 }
 
@@ -674,7 +1050,7 @@ fn popup(
     p: &mut Painter<'_>,
     b: Rect,
     r: Rect,
-    radius: f32,
+    kind: Kind,
     c: &Colors,
     hit: &mut dyn FnMut(Rect, &str),
 ) {
@@ -688,7 +1064,12 @@ fn popup(
             hit(area, "cancel");
         }
     }
-    p.shadow(r, radius, c.dark);
+    let (radius, shade) = match kind {
+        Kind::Palette => (10., Shade::new(0., 18., 48., 0.6)),
+        Kind::Delete | Kind::CancelPackage => (10., Shade::new(0., 20., 54., 0.6)),
+        _ => (8., Shade::new(0., 12., 32., 0.5)),
+    };
+    p.soft_shadow(r, radius, &[shade], 1.);
     p.frame(r, radius, c.popup, c.edge);
 }
 
@@ -741,6 +1122,25 @@ mod tests {
             text: None,
             repeat: false,
         }))
+    }
+    #[test]
+    fn package_cancel_only_accepts_the_explicit_primary_action() {
+        let mut o = Overlay::default();
+        o.open("delete");
+        o.open("confirm.toggleFiles");
+        o.open("cancel-package");
+        assert_eq!(o.focused(), "cancel");
+        assert_eq!(key(&mut o, Enter).as_deref(), Some("cancel"));
+        key(&mut o, Left);
+        assert_eq!(o.focused(), "confirm.cancelPackage");
+        assert_eq!(key(&mut o, Escape).as_deref(), Some("cancel"));
+        assert_eq!(key(&mut o, Enter).as_deref(), Some("confirm.cancelPackage"));
+        key(&mut o, Tab);
+        assert_eq!(key(&mut o, Space).as_deref(), Some("cancel"));
+        key(&mut o, Tab);
+        assert_eq!(key(&mut o, Space).as_deref(), Some("confirm.cancelPackage"));
+        o.open("cancel-package");
+        assert_eq!(o.focused(), "cancel");
     }
     #[test]
     fn delete_requires_deliberate_focus_and_files_opt_in() {

@@ -1,0 +1,1019 @@
+//! Smart Add for local files and magnets. The shell correlates replies by request id.
+//! Dispatch `action("intake.next")` once after a reply for multi-line batches.
+use mdshared_ui::{
+    controls::field::{self, FramedField},
+    gfx::{Face, Painter, Rect},
+    host::{Cx, Event},
+    keys::KeyName,
+    textarea::{Area, AreaColors, Outcome, TabKey, TextArea},
+    textfield::{FieldColors, FieldInput, FieldOutcome},
+    theme::{DARK, LIGHT, Palette},
+};
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, HashSet, VecDeque};
+
+#[cfg(test)]
+mod tests;
+mod view;
+
+type Request = (String, Value);
+const INSPECT: &str = "torrent.inspect";
+const ADD: &str = "torrent.add";
+const PREVIEW: &str = "remote.container.preview";
+const IMPORT: &str = "remote.container.add";
+const SEND: &str = "remote.container.sendToJd";
+const CLASSIFY: &str = "remote.classify";
+const PROVIDER: &str = "remote.add";
+const FOLDER: &str = "host.pickFolder";
+const PRIORITIES: [&str; 4] = ["Skip", "Normal", "High", "Low"];
+const MODES: [(&str, &str); 3] = [
+    ("startNow", "Start now"),
+    ("later", "Download later"),
+    ("queue", "Queue"),
+];
+
+fn items(v: &Value) -> &[Value] {
+    v.as_array().map_or(&[], Vec::as_slice)
+}
+fn text(v: &Value) -> &str {
+    v.as_str().unwrap_or("").trim()
+}
+fn label(v: &Value, fallback: &str) -> String {
+    let s = text(v);
+    if s.is_empty() || s.contains("://") || s.to_ascii_lowercase().contains("magnet:") {
+        return fallback.into();
+    }
+    s.chars().filter(|c| !c.is_control()).take(300).collect()
+}
+fn magnet(s: &str) -> bool {
+    s.get(..8)
+        .is_some_and(|v| v.eq_ignore_ascii_case("magnet:?"))
+}
+// Keep ordinary public magnets editable. Never copy tracker URLs, web seeds,
+// passkeys or arbitrary query parameters into the reviewed editor or its undo stack.
+fn public_magnet(s: &str) -> bool {
+    let Some(query) = s.get(8..) else {
+        return false;
+    };
+    let mut parts = query.split('&');
+    let Some(hash) = parts.next().and_then(|xt| xt.strip_prefix("xt=urn:btih:")) else {
+        return false;
+    };
+    hash.len() == 40
+        && hash.bytes().all(|c| c.is_ascii_hexdigit())
+        && parts.next().is_none_or(|part| {
+            part.strip_prefix("dn=").is_some_and(|name| {
+                name.chars()
+                    .all(|c| c.is_alphanumeric() || " ._-()".contains(c))
+            })
+        })
+        && parts.next().is_none()
+}
+/// Classify a whole paste/drop. Never consume the torrent-looking suffix of
+/// an HTTP URL or quietly discard other lines from a mixed drop.
+pub fn route(input: &str) -> Option<&'static str> {
+    let mut lines = input
+        .lines()
+        .map(|s| s.trim().trim_matches('"'))
+        .filter(|s| !s.is_empty());
+    let first = lines.next()?;
+    if file(first, true) && lines.clone().next().is_none() {
+        return Some("container-import");
+    }
+    std::iter::once(first)
+        .chain(lines)
+        .all(|s| magnet(s) || file(s, false))
+        .then_some("torrent-add")
+}
+
+// Host DateTimeOffset uses ISO 8601 with Z or ±HH:MM. The Host enforces
+// expiry too; locally, block a stale submission before consuming the preview.
+fn expiry(s: &str) -> Option<i64> {
+    let number = |a, b| s.get(a..b)?.parse::<i64>().ok();
+    let year = number(0, 4)?;
+    let month = number(5, 7)?;
+    let days_before = |y: i64| {
+        let n = y - 1;
+        n * 365 + n / 4 - n / 100 + n / 400
+    };
+    let months = [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334];
+    let mut days = days_before(year) - days_before(1970)
+        + months.get(usize::try_from(month - 1).ok()?)?
+        + number(8, 10)?
+        - 1;
+    if month > 2 && days_before(year + 1) - days_before(year) == 366 {
+        days += 1
+    }
+    let offset = if s.ends_with('Z') {
+        0
+    } else {
+        let n = s.len().checked_sub(6)?;
+        let sign = match s.as_bytes()[n] {
+            b'+' => 1,
+            b'-' => -1,
+            _ => return None,
+        };
+        sign * (60 * number(n + 1, n + 3)? + number(n + 4, n + 6)?)
+    };
+    Some(((days * 24 + number(11, 13)?) * 60 + number(14, 16)? - offset) * 60 + number(17, 19)?)
+}
+fn file(s: &str, container: bool) -> bool {
+    let b = s.as_bytes();
+    b.len() > 3
+        && b[0].is_ascii_alphabetic()
+        && b[1] == b':'
+        && matches!(b[2], b'\\' | b'/')
+        && !s[2..].contains([':', '?', '*', '"', '<', '>', '|'])
+        && !s
+            .chars()
+            .any(|c| c.is_control() || matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}'))
+        && !s[3..]
+            .split(['\\', '/'])
+            .any(|part| part.is_empty() || part.ends_with(['.', ' ']))
+        && s.rsplit_once('.')
+            .is_some_and(|(_, ext)| match ext.to_ascii_lowercase().as_str() {
+                "torrent" => !container,
+                "dlc" | "ccf" | "rsdf" => container,
+                _ => false,
+            })
+}
+#[cfg(not(test))]
+fn pick(container: bool) -> String {
+    let paths = if container {
+        mdshared_ui::platform::pick_files(None, "Link container", &["dlc", "ccf", "rsdf"])
+    } else {
+        mdshared_ui::platform::pick_files(None, "Torrents", &["torrent"])
+    };
+    paths
+        .iter()
+        .map(|p| p.to_string_lossy())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+#[cfg(test)]
+fn pick(_: bool) -> String {
+    String::new()
+}
+
+#[derive(Default)]
+struct Row {
+    id: i32,
+    remote_id: String,
+    path: String,
+    name: String,
+    detail: String,
+    size: Option<u64>,
+    enabled: bool,
+    priority: usize,
+}
+impl Row {
+    fn selected(&self) -> bool {
+        self.enabled && self.priority != 0
+    }
+    fn select(&mut self, on: bool) {
+        if self.enabled && on != self.selected() {
+            self.priority = usize::from(on)
+        }
+    }
+}
+#[derive(Default)]
+struct Group {
+    input: String,
+    name: String,
+    rows: Vec<Row>,
+    open: bool,
+    enabled: bool,
+    selected: bool,
+    provider: bool,
+    ask: bool,
+    status: String,
+    category: String,
+    free: Option<u64>,
+    cache: String,
+    first_file: usize,
+}
+impl Group {
+    fn chosen(&self) -> bool {
+        self.enabled
+            && if self.rows.is_empty() {
+                self.selected
+            } else {
+                self.rows.iter().any(Row::selected)
+            }
+    }
+    fn all(&self) -> bool {
+        self.chosen() && self.rows.iter().filter(|r| r.enabled).all(Row::selected)
+    }
+    fn select(&mut self, on: bool) {
+        if self.enabled {
+            self.selected = on;
+            for r in &mut self.rows {
+                r.select(on)
+            }
+        }
+    }
+    fn bytes(&self) -> u64 {
+        self.rows
+            .iter()
+            .filter(|r| r.selected())
+            .filter_map(|r| r.size)
+            .fold(0, u64::saturating_add)
+    }
+    fn inspect(&mut self, b: &Value) {
+        self.name = label(
+            &b["name"],
+            if magnet(&self.input) {
+                "Magnet"
+            } else {
+                "Torrent file"
+            },
+        );
+        if b["ok"] != true || !matches!(text(&b["kind"]), "magnet" | "torrentFile") {
+            self.status = "Could not inspect this torrent".into();
+            return;
+        }
+        if !b["existingJobId"].is_null() {
+            self.status = "Already in the download list".into();
+            return;
+        }
+        self.category = text(&b["destination"]).into();
+        self.free = b["freeBytes"].as_u64();
+        let mut seen = HashSet::new();
+        for f in items(&b["files"]) {
+            let Some(id) = index(&f["index"]).filter(|i| seen.insert(*i)) else {
+                self.status = "Invalid file list".into();
+                return;
+            };
+            self.rows.push(Row {
+                id,
+                name: label(&f["path"], "File"),
+                size: f["size"].as_u64(),
+                enabled: true,
+                priority: 1,
+                ..Default::default()
+            });
+        }
+        if b["kind"] == "torrentFile" && self.rows.is_empty() {
+            self.status = "No files found".into();
+            return;
+        }
+        self.enabled = true;
+        self.selected = true;
+        self.open = true;
+        self.status.clear();
+    }
+    fn add(&self, mut body: Value) -> Request {
+        body["input"] = json!(self.input);
+        let files: Vec<_> = self.rows.iter().filter(|r| r.selected()).collect();
+        if self.provider {
+            if body["destination"].is_null() && !self.category.is_empty() {
+                body["destination"] = json!(self.category)
+            }
+            body["approveUncached"] = json!(true);
+            if !files.is_empty() {
+                body["selection"] = json!("chosen");
+                if magnet(&self.input) {
+                    body["fileIds"] = json!(files.iter().map(|r| &r.remote_id).collect::<Vec<_>>());
+                } else {
+                    body["filePaths"] = Value::Array(
+                        files
+                            .iter()
+                            .map(|r| json!({"path":r.path,"size":r.size}))
+                            .collect(),
+                    );
+                }
+            } else if files.is_empty() && self.ask {
+                body["selection"] = json!("ask")
+            } else {
+                body["selection"] = json!("all")
+            }
+            return (PROVIDER.into(), body);
+        }
+        body["files"] = json!(if files.is_empty() && self.ask {
+            "askWhenReady"
+        } else if files.len() != self.rows.len() {
+            "chosen"
+        } else {
+            "all"
+        });
+        if body["files"] == "chosen" {
+            body["fileIndexes"] = json!(files.iter().map(|r| r.id).collect::<Vec<_>>())
+        }
+        if files.iter().any(|r| r.priority > 1) {
+            body["priorities"]=Value::Array(files.iter().filter(|r|r.priority>1).map(|r|json!({"index":r.id,"priority":PRIORITIES[r.priority].to_ascii_lowercase()})).collect());
+        }
+        (ADD.into(), body)
+    }
+    fn classify(&mut self, b: &Value) {
+        if b["ok"] != true || !matches!(text(&b["kind"]), "magnet" | "torrentFile") {
+            self.status = "Provider could not inspect this torrent".into();
+            return;
+        }
+        self.name = label(&b["name"], &self.name);
+        self.cache = match b["cached"].as_bool() {
+            Some(true) => "Cached on TorBox",
+            Some(false) => "Not cached on TorBox",
+            None => "Cache unknown",
+        }
+        .into();
+        for f in items(&b["files"]) {
+            let path = f["relativePath"].as_str().unwrap_or_default();
+            let id = text(&f["fileId"]);
+            let enabled = f["selectable"] == true
+                && f["infected"] != true
+                && !path.is_empty()
+                && f["size"].is_u64()
+                && (!magnet(&self.input) || !id.is_empty());
+            self.rows.push(Row {
+                name: label(&f["relativePath"], "Unavailable file"),
+                path: path.into(),
+                remote_id: id.into(),
+                enabled,
+                priority: usize::from(enabled),
+                size: f["size"].as_u64(),
+                ..Default::default()
+            });
+        }
+        self.enabled = true;
+        self.selected = true;
+        self.open = true;
+        self.status.clear();
+    }
+}
+fn index(v: &Value) -> Option<i32> {
+    i32::try_from(v.as_u64()?).ok()
+}
+
+struct Editors {
+    source: TextArea,
+    reviewed: String,
+    area: Area,
+    dest: FramedField,
+    input: FieldInput,
+    bounds: Rect,
+    focus_source: bool,
+    caret: Option<Rect>,
+}
+impl Default for Editors {
+    fn default() -> Self {
+        let mut dest = FramedField::new().with_undo();
+        dest.set_escape_clears(false);
+        Self {
+            source: TextArea::new()
+                .tab_key(TabKey::MoveFocus)
+                .placeholder("Magnet links or .torrent file paths, one per line"),
+            reviewed: String::new(),
+            area: Area::new(Rect::default(), Face::Mono, 12., 1.),
+            dest,
+            input: FieldInput::new(),
+            bounds: Rect::default(),
+            focus_source: true,
+            caret: None,
+        }
+    }
+}
+/// A review owns the entire current input, not just the next command. Nothing
+/// enters the automatic read queue until the user releases that review.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Review {
+    Inspect,
+    Preview,
+    Route(usize),
+    Send,
+}
+
+#[derive(Default)]
+pub struct Intake {
+    visible: bool,
+    managed: Option<String>,
+    uploads: bool,
+    review: Option<Review>,
+    container: bool,
+    local: bool,
+    remote: bool,
+    provider: bool,
+    ask: bool,
+    path: String,
+    preview: Option<String>,
+    expires: String,
+    send: bool,
+    finished: bool,
+    groups: Vec<Group>,
+    queues: Vec<(i32, String)>,
+    queue: usize,
+    mode: usize,
+    editors: Editors,
+    favorites: Vec<String>,
+    default_folder: String,
+    package_count: usize,
+    notice: String,
+    pending: Option<(&'static str, usize)>,
+    reads: VecDeque<usize>,
+    writes: VecDeque<usize>,
+    scroll: usize,
+    max_scroll: usize,
+    page: usize,
+}
+impl Intake {
+    fn review_inputs(&self, review: Review) -> Vec<&str> {
+        match review {
+            Review::Preview | Review::Send => vec![&self.path],
+            Review::Route(i) => vec![&self.groups[i].input],
+            Review::Inspect => self.groups.iter().map(|g| g.input.as_str()).collect(),
+        }
+    }
+    fn review_problem(&self, review: Review) -> Option<&'static str> {
+        let server = self.managed.as_deref()?;
+        if server.is_empty() {
+            return Some("The selected server has no display name. Select a named server first.");
+        }
+        if !self.uploads && self.review_inputs(review).iter().any(|s| !magnet(s)) {
+            return Some("This server does not accept file uploads. No inputs were sent.");
+        }
+        None
+    }
+    fn begin(&mut self, review: Review) -> Option<Request> {
+        if self.managed.is_some() {
+            self.review = Some(review);
+            self.scroll = 0;
+            self.editors.caret = None;
+            self.notice.clear();
+            return None;
+        }
+        self.release(review)
+    }
+    // For a managed target these are local bridge inputs. The bridge must
+    // substitute upload references before forwarding *any* local file path.
+    fn release(&mut self, review: Review) -> Option<Request> {
+        match review {
+            Review::Preview => self.request(PREVIEW, 0, json!({"path":self.path})),
+            Review::Send => {
+                self.send = false;
+                self.request(SEND, 0, json!({"path":self.path}))
+            }
+            Review::Inspect => {
+                self.reads = (0..self.groups.len()).collect();
+                self.next()
+            }
+            Review::Route(i) => {
+                let g = &mut self.groups[i];
+                *g = Group {
+                    input: std::mem::take(&mut g.input),
+                    provider: !g.provider,
+                    ask: self.ask,
+                    name: std::mem::take(&mut g.name),
+                    ..Default::default()
+                };
+                self.reads.push_back(i);
+                self.next()
+            }
+        }
+    }
+    fn expired(&self) -> bool {
+        !self.expires.is_empty()
+            && expiry(&self.expires).is_none_or(|at| {
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .is_ok_and(|now| now.as_secs() as i64 >= at)
+            })
+    }
+    fn preview(&mut self, b: &Value) {
+        self.send = b["canSendToJd"] == true && b["previewId"].is_null();
+        if b["ok"] != true {
+            self.notice = if b["notSupported"] == true {
+                "This container format isn't supported."
+            } else {
+                "Couldn't read this container. Check the file and try again."
+            }
+            .into();
+            return;
+        }
+        self.preview = b["previewId"].as_str().map(str::to_owned);
+        self.expires = label(&b["expiresAt"], "");
+        self.package_count = items(&b["packages"]).len();
+        let mut groups = BTreeMap::new();
+        for p in items(&b["packages"]) {
+            if let Some(id) = index(&p["index"]) {
+                let mut name = label(&p["name"], "Package");
+                if p["hasArchivePassword"] == true {
+                    name.push_str(" · Archive password supplied")
+                }
+                groups.insert(
+                    id,
+                    Group {
+                        name,
+                        open: true,
+                        ..Default::default()
+                    },
+                );
+            }
+        }
+        let mut ids = HashSet::new();
+        for e in items(&b["entries"]) {
+            let key = index(&e["packageIndex"])
+                .filter(|k| groups.contains_key(k))
+                .unwrap_or(i32::MAX);
+            let g = groups.entry(key).or_insert_with(|| Group {
+                name: "Not in a package".into(),
+                open: true,
+                ..Default::default()
+            });
+            let kind = text(&e["kind"]);
+            let word = match kind {
+                "magnet" => "Magnet",
+                "hosterLink" => "Hoster through TorBox",
+                "folderLink" => "Folder link",
+                "undetermined" => "Check when adding",
+                _ => "Unsupported",
+            };
+            let id = index(&e["entryId"]).filter(|i| ids.insert(*i));
+            let enabled = self.preview.is_some()
+                && id.is_some()
+                && e["canAdd"] == true
+                && word != "Unsupported";
+            let chosen = enabled
+                && kind != "undetermined"
+                && !(kind == "hosterLink" && !text(&e["reason"]).is_empty());
+            let mut name = label(&e["displayName"], &label(&e["displayHost"], "Link"));
+            let reason = label(&e["reason"], "");
+            if !reason.is_empty() {
+                name.push_str(" · ");
+                name.push_str(&reason)
+            }
+            g.enabled |= enabled;
+            g.rows.push(Row {
+                id: id.unwrap_or(-1),
+                name,
+                detail: word.into(),
+                size: e["size"].as_u64(),
+                enabled,
+                priority: usize::from(chosen),
+                ..Default::default()
+            });
+        }
+        self.groups = groups
+            .into_values()
+            .filter(|g| !g.rows.is_empty())
+            .collect();
+        self.notice = if !text(&b["accountProblem"]).is_empty() {
+            "Check the provider account in Options before adding.".into()
+        } else if let Some(problem) = items(&b["problems"]).first() {
+            label(problem, "Container has warnings.")
+        } else if self.groups.is_empty() {
+            "No links found.".into()
+        } else {
+            String::new()
+        };
+    }
+    fn outcomes(&mut self, b: &Value) {
+        let results: BTreeMap<_, _> = items(&b["outcomes"])
+            .iter()
+            .filter_map(|o| Some((index(&o["entryId"])?, o)))
+            .collect();
+        let (mut added, mut existing, mut failed, mut unknown) = (0, 0, 0, 0);
+        for r in self
+            .groups
+            .iter_mut()
+            .flat_map(|g| &mut g.rows)
+            .filter(|r| r.selected())
+        {
+            let outcome = results.get(&r.id);
+            r.detail = match outcome.and_then(|o| o["ok"].as_bool()) {
+                Some(true) if outcome.is_some_and(|o| o["existing"] == true) => {
+                    existing += 1;
+                    "Already listed"
+                }
+                Some(true) => {
+                    added += 1;
+                    "Added"
+                }
+                Some(false) => {
+                    failed += 1;
+                    "Not added"
+                }
+                None => {
+                    unknown += 1;
+                    "Check download list"
+                }
+            }
+            .into();
+        }
+        self.finished = true;
+        self.notice = format!(
+            "{added} added · {existing} already listed · {failed} failed · {unknown} unconfirmed. Check the download list."
+        );
+    }
+    /// Only correlated responses belong here. On transport failure pass the
+    /// original command and Value::Null; an uncertain write ends the batch.
+    pub fn reply(&mut self, kind: &str, body: &Value) {
+        let Some((command, i)) = self.pending else {
+            return;
+        };
+        let result = match command {
+            INSPECT => "torrent.inspectResult",
+            CLASSIFY => "remote.classifyResult",
+            PREVIEW => "remote.container.previewResult",
+            ADD => "torrent.addResult",
+            IMPORT => "remote.container.addResult",
+            PROVIDER => "remote.addResult",
+            SEND => "remote.container.sendResult",
+            FOLDER => "host.folderPicked",
+            _ => return,
+        };
+        if kind != command && kind != result && kind != "error" {
+            return;
+        }
+        self.pending = None;
+        match command {
+            INSPECT => self.groups[i].inspect(body),
+            CLASSIFY => self.groups[i].classify(body),
+            PREVIEW => self.preview(body),
+            IMPORT => self.outcomes(body),
+            FOLDER => {
+                if body["ok"] == true
+                    && let Some(path) = body["path"].as_str()
+                {
+                    self.editors.dest.field_mut().set_text(path);
+                    for g in &mut self.groups {
+                        g.free = None
+                    }
+                } else if body["cancelled"] != true {
+                    self.notice = "Enter the destination directly.".into()
+                }
+            }
+            SEND => {
+                self.finished = true;
+                self.notice = match text(&body["status"]) {
+                    "sent" if body["ok"] == true => "JDownloader accepted the file.",
+                    "notRunning" => "Start JDownloader before sending the file.",
+                    "rejected" => "JDownloader declined the file.",
+                    _ => "No confirmation. Check JDownloader before sending again.",
+                }
+                .into()
+            }
+            ADD | PROVIDER => {
+                let g = &mut self.groups[i];
+                g.enabled = false;
+                g.open = false;
+                g.status = match body["ok"].as_bool() {
+                    Some(true) if body["existing"] == true => "Already listed",
+                    Some(true) => "Added",
+                    Some(false) => "Not added · check settings, destination and available space",
+                    None => {
+                        self.writes.clear();
+                        "Unconfirmed · check the download list before trying again"
+                    }
+                }
+                .into();
+                if self.writes.is_empty() {
+                    self.finished = true;
+                    self.notice = g.status.clone();
+                    self.scroll = 0;
+                }
+            }
+            _ => {}
+        }
+    }
+    pub fn visible(&self) -> bool {
+        self.visible
+    }
+    pub fn caret(&self) -> Option<Rect> {
+        self.editors
+            .caret
+            .filter(|_| self.visible && self.pending.is_none())
+    }
+    pub fn open(
+        &mut self,
+        id: &str,
+        input: &str,
+        settings: &Value,
+        hello: &Value,
+    ) -> Option<Request> {
+        if self.visible
+            || self.pending.is_some()
+            || !matches!(id, "torrent-add" | "container-import")
+        {
+            return None;
+        }
+        let has = |cap: &str| items(&hello["capabilities"]).iter().any(|v| v == cap);
+        let default = index(&settings["defaultQueueId"]).unwrap_or_default();
+        *self = Self {
+            visible: true,
+            managed: (hello["managed"] == true).then(|| text(&hello["serverName"]).to_owned()),
+            uploads: has("uploads"),
+            container: id == "container-import",
+            local: has("torrents") && settings["torrentsEnabled"] != false,
+            remote: has("remote"),
+            ask: settings["torrentChooseFiles"] != false,
+            provider: has("remote") && settings["torrentRoute"] == "provider",
+            default_folder: label(&settings["defaultDownloadDirectory"], ""),
+            favorites: items(&settings["favoriteFolders"])
+                .iter()
+                .map(|folder| label(&folder["path"], ""))
+                .filter(|s| !s.is_empty())
+                .collect(),
+            queues: items(&settings["queues"])
+                .iter()
+                .filter_map(|q| Some((index(&q["id"])?, label(&q["name"], "Queue"))))
+                .collect(),
+            ..Self::default()
+        };
+        if self.queues.is_empty() {
+            self.queues.push((default, "Main queue".into()))
+        }
+        self.queue = self
+            .queues
+            .iter()
+            .position(|q| q.0 == default)
+            .unwrap_or_default();
+        self.editors.focus_source = !self.container;
+        if !self.remote && (self.container || !self.local) {
+            self.notice = if self.container {
+                "Host does not support container imports."
+            } else {
+                "Enable torrents in Options first."
+            }
+            .into();
+            return None;
+        }
+        if self.container && input.trim().is_empty() {
+            if self.managed.is_some() && !self.uploads {
+                self.notice = "This server does not accept container uploads.".into();
+                return None;
+            }
+            return self.action("intake.pick");
+        }
+        self.read(input)
+    }
+    fn read(&mut self, input: &str) -> Option<Request> {
+        let mut seen = HashSet::new();
+        let lines: Vec<_> = input
+            .lines()
+            .map(|s| s.trim().trim_matches('"'))
+            .filter(|s| !s.is_empty() && seen.insert(*s))
+            .take(101)
+            .collect();
+        if lines.is_empty() {
+            return None;
+        }
+        if self.container {
+            if !self.remote || lines.len() != 1 || !file(lines[0], true) {
+                self.notice = "Choose one local .dlc, .ccf or .rsdf file.".into();
+                return None;
+            }
+            self.path = lines[0].into();
+            self.groups.clear();
+            self.preview = None;
+            self.package_count = 0;
+            self.send = false;
+            self.expires.clear();
+            self.scroll = 0;
+            return self.begin(Review::Preview);
+        }
+        if !self.local && !self.remote {
+            return None;
+        }
+        if lines.len() > 100
+            || lines
+                .iter()
+                .any(|s| s.len() > 65536 || !(magnet(s) || file(s, false)))
+        {
+            self.notice = "Use up to 100 magnets or local .torrent paths, one per line.".into();
+            return None;
+        }
+        self.groups.clear();
+        self.scroll = 0;
+        for s in lines {
+            self.groups.push(Group {
+                input: s.into(),
+                ask: self.ask,
+                provider: self.provider || !self.local,
+                name: if magnet(s) { "Magnet" } else { "Torrent file" }.into(),
+                status: "Waiting for inspection".into(),
+                ..Default::default()
+            });
+        }
+        self.editors.reviewed = self
+            .groups
+            .iter()
+            .enumerate()
+            .map(|(i, g)| {
+                if magnet(&g.input) && !public_magnet(&g.input) {
+                    format!("[Private magnet {}]", i + 1)
+                } else {
+                    g.input.clone()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        self.editors.source.set_text(&self.editors.reviewed);
+        if !self.local && !self.provider {
+            self.notice="Local torrents are off. Check these inputs with TorBox to use your provider instead.".into();
+            return None;
+        }
+        self.begin(Review::Inspect)
+    }
+    fn request(&mut self, kind: &'static str, i: usize, body: Value) -> Option<Request> {
+        self.pending = Some((kind, i));
+        self.notice.clear();
+        Some((kind.into(), body))
+    }
+    fn destination(&self) -> Option<&str> {
+        let s = self.editors.dest.text().trim();
+        (!s.is_empty()).then_some(s)
+    }
+    fn common(&self) -> Value {
+        json!({"destination":self.destination(),"queueId":self.queues[self.queue].0,"startMode":MODES[self.mode].0})
+    }
+    fn next(&mut self) -> Option<Request> {
+        if let Some(i) = self.reads.pop_front() {
+            let g = &self.groups[i];
+            if !self.local || g.provider {
+                return self.request(CLASSIFY, i, json!({"text":g.input,"withFiles":true}));
+            }
+            return self.request(
+                INSPECT,
+                i,
+                json!({"input":g.input,"destination":self.destination()}),
+            );
+        }
+        let i = self.writes.pop_front()?;
+        let (kind, body) = self.groups[i].add(self.common());
+        self.request(if kind == ADD { ADD } else { PROVIDER }, i, body)
+    }
+    fn chosen(&self) -> usize {
+        if self.container {
+            self.groups
+                .iter()
+                .flat_map(|g| &g.rows)
+                .filter(|r| r.selected())
+                .count()
+        } else {
+            self.groups.iter().filter(|g| g.chosen()).count()
+        }
+    }
+    pub fn action(&mut self, id: &str) -> Option<Request> {
+        if !self.visible {
+            return None;
+        }
+        if id == "intake.cancel" {
+            *self = Self::default();
+            return None;
+        }
+        if id == "intake.up" || id == "intake.down" {
+            self.scroll = if id == "intake.up" {
+                self.scroll.saturating_sub(self.page)
+            } else {
+                (self.scroll + self.page).min(self.max_scroll)
+            };
+            return None;
+        }
+        if self.pending.is_some() || self.finished {
+            return None;
+        }
+        if let Some(review) = self.review {
+            if id != "intake.confirm" || self.review_problem(review).is_some() {
+                return None;
+            }
+            if !self.container && self.editors.source.text() != self.editors.reviewed {
+                return None;
+            }
+            self.review = None;
+            self.scroll = 0;
+            return self.release(review);
+        }
+        if id == "intake.next" {
+            return self.next();
+        }
+        if !self.reads.is_empty() || !self.writes.is_empty() {
+            return None;
+        }
+        if !self.container
+            && self.editors.source.text() != self.editors.reviewed
+            && (matches!(id, "intake.add" | "intake.provider") || id.starts_with("intake.route."))
+        {
+            self.notice = "Inspect the edited input first.".into();
+            return None;
+        }
+        match id {
+            "intake.pick" if self.managed.is_none() || self.uploads => {
+                let picked = pick(self.container);
+                if picked.is_empty() && self.container && self.path.is_empty() {
+                    *self = Self::default();
+                    return None;
+                }
+                return self.read(&picked);
+            }
+            "intake.read" => {
+                let source = if self.container {
+                    self.path.clone()
+                } else {
+                    // Resolve only intact private placeholders from this review.
+                    self.editors
+                        .source
+                        .text()
+                        .lines()
+                        .map(|line| {
+                            let marker = line.trim();
+                            marker
+                                .strip_prefix("[Private magnet ")
+                                .and_then(|s| s.strip_suffix(']'))
+                                .and_then(|s| s.parse::<usize>().ok()?.checked_sub(1))
+                                .and_then(|i| self.groups.get(i))
+                                .filter(|g| magnet(&g.input) && !public_magnet(&g.input))
+                                .map_or(line, |g| g.input.as_str())
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                };
+                return self.read(&source);
+            }
+            "intake.browse" if self.managed.is_none() => {
+                return self.request(FOLDER, 0, json!({"initialPath":self.destination()}));
+            }
+            "intake.favorite" => {
+                let next = self
+                    .favorites
+                    .iter()
+                    .position(|f| Some(f.as_str()) == self.destination())
+                    .map_or(0, |i| i + 1);
+                let path = self.favorites.get(next).map_or("", String::as_str);
+                self.editors.dest.field_mut().set_text(path);
+                for g in &mut self.groups {
+                    g.free = None
+                }
+            }
+            "intake.all" | "intake.none" => {
+                for g in &mut self.groups {
+                    g.select(id == "intake.all")
+                }
+            }
+            "intake.mode" => self.mode = (self.mode + 1) % MODES.len(),
+            "intake.queue" => self.queue = (self.queue + 1) % self.queues.len(),
+            "intake.provider" if self.needs_provider_choice() => {
+                self.provider = true;
+                return self.begin(Review::Inspect);
+            }
+            "intake.send" if self.container && self.send => {
+                return self.begin(Review::Send);
+            }
+            "intake.add" if self.chosen() > 0 => {
+                if self.container {
+                    if self.expired() {
+                        self.notice = "Preview expired. Read the file again.".into();
+                        return None;
+                    }
+                    let preview = self.preview.take()?;
+                    let ids: Vec<_> = self
+                        .groups
+                        .iter()
+                        .flat_map(|g| &g.rows)
+                        .filter(|r| r.selected())
+                        .map(|r| r.id)
+                        .collect();
+                    let mut body = self.common();
+                    body["previewId"] = json!(preview);
+                    body["entryIds"] = json!(ids);
+                    body["approveUncached"] = json!(true);
+                    return self.request(IMPORT, 0, body);
+                }
+                self.writes = (0..self.groups.len())
+                    .filter(|&i| self.groups[i].chosen())
+                    .collect();
+                return self.next();
+            }
+            _ => {
+                let mut parts = id.strip_prefix("intake.")?.split('.');
+                let op = parts.next()?;
+                let i = parts.next()?.parse::<usize>().ok()?;
+                let g = self.groups.get_mut(i)?;
+                if !g.enabled && op != "route" {
+                    return None;
+                }
+                match op {
+                    "previous" => g.first_file = g.first_file.saturating_sub(5),
+                    "more" => g.first_file = (g.first_file + 5).min(g.rows.len().saturating_sub(5)),
+                    "group" => g.select(!g.all()),
+                    "expand" => g.open = !g.open,
+                    "ask" if g.rows.is_empty() => g.ask = !g.ask,
+                    "route" if self.remote && self.local && !self.container => {
+                        return self.begin(Review::Route(i));
+                    }
+                    "row" | "priority" => {
+                        let row = g.rows.get_mut(parts.next()?.parse::<usize>().ok()?)?;
+                        if op == "priority" && !self.container && !g.provider && row.enabled {
+                            row.priority = (row.priority + 1) % 4
+                        } else {
+                            row.select(!row.selected())
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        None
+    }
+    fn needs_provider_choice(&self) -> bool {
+        !self.container && !self.local && self.remote && !self.provider && !self.groups.is_empty()
+    }
+}

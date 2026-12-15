@@ -1,0 +1,1180 @@
+use super::*;
+
+fn size(n: u64) -> String {
+    let mut v = n as f64;
+    for unit in ["B", "KB", "MB", "GB", "TB"] {
+        if v < 1024. || unit == "TB" {
+            let s = if v < 10. {
+                format!("{v:.2}")
+            } else {
+                format!("{v:.1}")
+            };
+            return format!("{} {unit}", s.trim_end_matches('0').trim_end_matches('.'));
+        }
+        v /= 1024.;
+    }
+    unreachable!()
+}
+fn count(n: usize, unit: &str) -> String {
+    format!("{n} {unit}{}", if n == 1 { "" } else { "s" })
+}
+fn tree_height(g: &Group) -> usize {
+    if g.enabled && g.open && !g.rows.is_empty() {
+        33 + 24 * g.rows.len().min(5)
+    } else {
+        0
+    }
+}
+fn group_height(g: &Group, container: bool) -> usize {
+    if container {
+        return 31 * (1 + g.rows.len());
+    }
+    let tree = tree_height(g);
+    58 + if tree == 0 { 0 } else { tree + 32 }
+}
+struct Form<'a, 'p> {
+    p: &'a mut Painter<'p>,
+    pal: Palette,
+    hit: &'a mut dyn FnMut(Rect, &str),
+    locked: bool,
+    viewport: Rect,
+}
+impl Form<'_, '_> {
+    fn target(&mut self, r: Rect, id: &str) {
+        if id.is_empty()
+            || self.locked
+                && !matches!(
+                    id,
+                    "intake.cancel" | "intake.up" | "intake.down" | "intake.next"
+                )
+        {
+            return;
+        }
+        let y = r.y.max(self.viewport.y);
+        let h = r.bottom().min(self.viewport.bottom()) - y;
+        if h > 0. && r.w > 0. {
+            (self.hit)(Rect::new(r.x, y, r.w, h), id)
+        }
+    }
+    fn label(&mut self, r: Rect, s: &str) {
+        self.p
+            .text(Face::Ui, 12., r.x, r.cy(), s, self.pal.muted, r.w.max(0.));
+    }
+    fn right(&mut self, r: Rect, s: &str) {
+        let clip = self.p.clip(r);
+        self.p
+            .text_right(Face::Ui, 12., r.x + r.w, r.cy(), s, self.pal.muted);
+        self.p.restore(clip)
+    }
+    fn button(&mut self, r: Rect, id: &str, s: &str, primary: bool) {
+        let enabled = !id.is_empty()
+            && (!self.locked
+                || matches!(
+                    id,
+                    "intake.cancel" | "intake.up" | "intake.down" | "intake.next"
+                ));
+        let pal = self.pal;
+        if primary && enabled {
+            self.p.rbox(r, 6., pal.accent)
+        } else {
+            self.p.frame(r, 6., pal.pane, pal.line)
+        }
+        let clip = self.p.clip(r.inset(2.));
+        self.p.text_center(
+            Face::Ui,
+            if r.h > 26. { 13. } else { 12. },
+            r,
+            s,
+            if !enabled {
+                pal.faint
+            } else if primary {
+                pal.on_accent
+            } else {
+                pal.text
+            },
+        );
+        self.p.restore(clip);
+        self.target(r, id)
+    }
+    fn link(&mut self, r: Rect, id: &str, s: &str) {
+        self.p.text(
+            Face::Ui,
+            12.,
+            r.x,
+            r.cy(),
+            s,
+            if id.is_empty() || self.locked {
+                self.pal.faint
+            } else {
+                self.pal.accent
+            },
+            r.w,
+        );
+        self.target(r, id)
+    }
+    fn select(&mut self, r: Rect, id: &str, s: &str) {
+        self.p.frame(r, 6., self.pal.field, self.pal.line);
+        self.p.text(
+            Face::Ui,
+            if r.h == 26. { 12. } else { 13. },
+            r.x + 14.,
+            r.cy(),
+            s,
+            self.pal.text,
+            (r.w - 34.).max(0.),
+        );
+        if !id.is_empty() {
+            self.p.text_center(
+                Face::Semibold,
+                13.,
+                Rect::new(r.x + r.w - 17., r.y, 16., r.h),
+                "⌄",
+                self.pal.text,
+            );
+            self.target(r, id);
+        }
+    }
+    fn chip(&mut self, r: Rect, s: &str, accent: bool) {
+        if accent {
+            self.p.rbox(r, 10., self.pal.accent)
+        } else {
+            self.p.frame(r, 10., self.pal.pane, self.pal.line)
+        }
+        self.p.text_center(
+            Face::Ui,
+            11.,
+            r,
+            s,
+            if accent {
+                self.pal.on_accent
+            } else {
+                self.pal.muted
+            },
+        );
+    }
+    fn check(&mut self, r: Rect, id: &str, on: bool, mixed: bool) {
+        let b = Rect::new(r.x, r.cy() - 6.5, 13., 13.);
+        if on {
+            self.p.rbox(b, 2., [0, 117, 255]);
+            self.p.text_center(
+                Face::Semibold,
+                12.,
+                b,
+                if mixed { "–" } else { "✓" },
+                [255; 3],
+            );
+        } else {
+            self.p.frame(
+                b,
+                2.,
+                if id.is_empty() {
+                    self.pal.faint
+                } else {
+                    [255; 3]
+                },
+                self.pal.faint,
+            );
+        }
+        self.target(r, id)
+    }
+    fn editors(&mut self, e: &mut Editors, source: Option<Rect>, dest: Rect, placeholder: &str) {
+        e.caret = None;
+        let pal = self.pal;
+        if let Some(r) = source {
+            let focused = e.focus_source && !self.locked;
+            self.p.frame(
+                r,
+                6.,
+                pal.field,
+                if focused && e.source.text() != e.reviewed {
+                    pal.accent
+                } else {
+                    pal.line
+                },
+            );
+            e.area = Area::new(
+                Rect::new(r.x + 10., r.y + 8., r.w - 20., r.h - 16.),
+                Face::Mono,
+                12.,
+                self.p.scale,
+            );
+            // A newly pasted tracker URL must not be painted even for the
+            // single frame before inspection. Keep the draft in the editor.
+            if e.source.text() != e.reviewed
+                && e.source.text().lines().any(|line| {
+                    let s = line.trim();
+                    s.contains("://")
+                        || (s.contains('&') && !public_magnet(s))
+                        || (s.contains('?') && !s.starts_with("magnet:?xt=") && !public_magnet(s))
+                })
+            {
+                self.label(
+                    e.area.rect,
+                    "Private input hidden · Inspect to review, or select all to replace.",
+                );
+            } else {
+                let caret = e.source.draw(
+                    self.p,
+                    e.area,
+                    &AreaColors::from_palette(&pal),
+                    focused,
+                    true,
+                );
+                if focused {
+                    e.caret = caret
+                }
+                e.source.draw_bars(self.p, &pal, e.area, true);
+            }
+        }
+        e.bounds = dest;
+        let focused = !e.focus_source && !self.locked;
+        self.p.frame(
+            dest,
+            6.,
+            pal.field,
+            if focused && !e.dest.text().is_empty() {
+                pal.accent
+            } else {
+                pal.line
+            },
+        );
+        if let Some(clear) = e.dest.clear_rect(dest) {
+            self.p.text_center(Face::Ui, 15., clear, "×", pal.muted)
+        }
+        let r = e.dest.text_rect(dest);
+        let face = e.dest.face();
+        let caret = e.dest.field_mut().draw_with_caret(
+            self.p,
+            r,
+            face,
+            field::TEXT,
+            &FieldColors {
+                text: pal.text,
+                placeholder: pal.faint,
+                selection: pal.selection,
+                caret: pal.text,
+            },
+            placeholder,
+            focused,
+            true,
+        );
+        if focused {
+            e.caret = Some(caret)
+        }
+    }
+    fn package(&mut self, r: Rect, g: &Group, i: usize) {
+        let row = |j: usize| Rect::new(r.x, r.y + 31. * j as f32, r.w, 31.);
+        let head = row(0);
+        self.p.fill(head, self.pal.bar);
+        let id = format!("intake.group.{i}");
+        self.check(
+            Rect::new(r.x + 12., r.y, r.w - 24., 31.),
+            if g.enabled { &id } else { "" },
+            g.chosen(),
+            !g.all(),
+        );
+        self.p.text(
+            Face::Semibold,
+            12.,
+            r.x + 42.,
+            head.cy(),
+            &g.name,
+            self.pal.text,
+            r.w - 144.,
+        );
+        self.right(
+            Rect::new(r.x + r.w - 100., r.y, 92., 31.),
+            &count(g.rows.len(), "link"),
+        );
+        let first = ((self.viewport.y - r.y) / 31.).floor().max(0.) as usize;
+        for (j, item) in g.rows.iter().enumerate().skip(first.saturating_sub(1)) {
+            let line = row(j + 1);
+            if line.y >= self.viewport.bottom() {
+                break;
+            }
+            self.p
+                .fill(Rect::new(line.x, line.y, line.w, 1.), self.pal.line);
+            let id = format!("intake.row.{i}.{j}");
+            self.check(
+                Rect::new(r.x + 24., line.y, r.w - 32., 31.),
+                if item.enabled { &id } else { "" },
+                item.selected(),
+                false,
+            );
+            let chip = self.p.measure(Face::Ui, 11., &item.detail) + 18.;
+            let text_x = r.x + 42.;
+            let available = (r.w - chip - 70.).max(0.);
+            let width = self.p.measure(Face::Ui, 12., &item.name).min(available);
+            self.p.text(
+                Face::Ui,
+                12.,
+                text_x,
+                line.cy(),
+                &item.name,
+                if item.enabled {
+                    self.pal.text
+                } else {
+                    self.pal.muted
+                },
+                available,
+            );
+            if let Some(bytes) = item.size {
+                self.label(
+                    Rect::new(text_x + width, line.y, available - width, 31.),
+                    &format!(" · The container says {}.", size(bytes)),
+                );
+            }
+            self.chip(
+                Rect::new(r.x + r.w - chip - 8., line.y + 5., chip, 21.),
+                &item.detail,
+                item.detail == "Hoster through TorBox",
+            );
+        }
+    }
+    fn torrent(&mut self, r: Rect, g: &Group, i: usize, can_route: bool, managed: bool) {
+        let id = |op: &str| format!("intake.{op}.{i}");
+        let x = r.x;
+        let y = r.y;
+        let right = x + r.w;
+        let route = id("route");
+        self.select(
+            Rect::new(right - 81., y, 81., 26.),
+            if can_route { &route } else { "" },
+            if g.provider {
+                "TorBox"
+            } else if managed {
+                "Server"
+            } else {
+                "This PC"
+            },
+        );
+        let mut end = right - 89.;
+        if !g.cache.is_empty() {
+            let width = self.p.measure(Face::Ui, 11., &g.cache) + 18.;
+            self.chip(
+                Rect::new(end - width, y + 2., width, 21.),
+                &g.cache,
+                g.cache == "Cached on TorBox",
+            );
+            end -= width + 8.;
+        }
+        let group = id("group");
+        self.check(
+            Rect::new(x + 4., y, end - x - 4., 26.),
+            if g.enabled { &group } else { "" },
+            g.chosen(),
+            !g.all(),
+        );
+        self.p.text(
+            Face::Semibold,
+            13.,
+            x + 28.,
+            y + 13.,
+            &g.name,
+            self.pal.text,
+            (end - x - 28.).max(0.),
+        );
+        let detail = Rect::new(x, y + 32., r.w, 20.);
+        if !g.enabled {
+            self.label(detail, &g.status);
+            return;
+        }
+        if g.rows.is_empty() {
+            self.check(detail, &id("ask"), g.ask, false);
+            self.label(
+                Rect::new(x + 22., detail.y, r.w - 22., 20.),
+                "Magnet · Ask when files are ready",
+            );
+            return;
+        }
+        let total = g
+            .rows
+            .iter()
+            .filter_map(|item| item.size)
+            .fold(0, u64::saturating_add);
+        let kind = if magnet(&g.input) {
+            "Magnet"
+        } else {
+            ".torrent file"
+        };
+        let summary = format!(
+            "{kind} · {} · {} — ",
+            size(total),
+            count(g.rows.len(), "file")
+        );
+        self.label(detail, &summary);
+        let link_x = x + self.p.measure(Face::Ui, 12., &summary);
+        self.link(
+            Rect::new(link_x, detail.y, 96., 20.),
+            &id("expand"),
+            if g.open {
+                "Hide files"
+            } else {
+                "Choose files…"
+            },
+        );
+        if !g.open {
+            return;
+        }
+        let tree = Rect::new(x, y + 58., r.w, tree_height(g) as f32);
+        self.p.frame(tree, 8., self.pal.page, self.pal.line);
+        self.link(Rect::new(x + 8., tree.y + 5., 20., 22.), &id("expand"), "⌄");
+        self.check(
+            Rect::new(x + 30., tree.y + 5., r.w - 40., 22.),
+            &group,
+            g.chosen(),
+            !g.all(),
+        );
+        self.p.text(
+            Face::Ui,
+            12.,
+            x + 55.,
+            tree.y + 16.,
+            "▰",
+            self.pal.folder,
+            16.,
+        );
+        self.p.text(
+            Face::Ui,
+            12.,
+            x + 74.,
+            tree.y + 16.,
+            &g.name,
+            self.pal.text,
+            (r.w - 164.).max(0.),
+        );
+        self.right(Rect::new(right - 90., tree.y + 5., 81., 22.), &size(total));
+        for (pos, (j, item)) in g
+            .rows
+            .iter()
+            .enumerate()
+            .skip(g.first_file)
+            .take(5)
+            .enumerate()
+        {
+            let top = tree.y + 29. + pos as f32 * 24.;
+            let rid = format!("intake.row.{i}.{j}");
+            self.check(
+                Rect::new(x + 35., top, r.w - 110., 21.),
+                if item.enabled { &rid } else { "" },
+                item.selected(),
+                false,
+            );
+            self.p
+                .text(Face::Ui, 12., x + 61., top + 10.5, "▤", self.pal.muted, 15.);
+            self.p.text(
+                Face::Ui,
+                12.,
+                x + 78.,
+                top + 10.5,
+                &item.name,
+                if item.enabled {
+                    self.pal.text
+                } else {
+                    self.pal.faint
+                },
+                (r.w - 236.).max(0.),
+            );
+            if let Some(bytes) = item.size {
+                self.right(Rect::new(right - 150., top, 77., 21.), &size(bytes))
+            }
+            let chip = Rect::new(right - 65., top, 56., 21.);
+            self.chip(
+                chip,
+                if g.provider && item.selected() {
+                    "Wanted"
+                } else {
+                    PRIORITIES[item.priority]
+                },
+                false,
+            );
+            if !g.provider {
+                self.target(chip, &format!("intake.priority.{i}.{j}"))
+            }
+        }
+        let bottom = tree.bottom() + 5.;
+        self.label(
+            Rect::new(x, bottom, (r.w - 152.).max(0.), 22.),
+            if g.provider {
+                if managed {
+                    "TorBox takes the ticked files. Priorities apply on the server only."
+                } else {
+                    "TorBox takes the ticked files. Priorities apply on This PC only."
+                }
+            } else {
+                "Click a priority to change it."
+            },
+        );
+        if g.rows.len() > 5 {
+            if g.first_file > 0 {
+                self.link(
+                    Rect::new(right - 142., bottom, 24., 22.),
+                    &id("previous"),
+                    "‹",
+                )
+            }
+            self.right(
+                Rect::new(right - 115., bottom, 89., 22.),
+                &format!(
+                    "{}–{} of {}",
+                    g.first_file + 1,
+                    g.first_file + 5,
+                    g.rows.len()
+                ),
+            );
+            if g.first_file + 5 < g.rows.len() {
+                self.link(Rect::new(right - 17., bottom, 17., 22.), &id("more"), "›")
+            }
+        }
+    }
+}
+
+impl Intake {
+    fn draw_review(&mut self, ui: &mut Form<'_, '_>, bounds: Rect, review: Review) {
+        let pal = ui.pal;
+        let w = bounds.w.min(640.);
+        let h = bounds.h.min(462.);
+        let panel = Rect::new(bounds.cx() - w / 2., bounds.cy() - h / 2., w, h);
+        let x = panel.x + 20.;
+        let y = panel.y;
+        let line = |top, height| Rect::new(x, y + top, w - 40., height);
+        ui.p.shadow(panel, 10., pal.dark);
+        ui.p.frame(panel, 10., pal.popup, pal.popup_line);
+        ui.p.text(
+            Face::Semibold,
+            16.,
+            x,
+            y + 28.,
+            if review == Review::Send {
+                "Send to JDownloader on the server?"
+            } else {
+                "Send to the selected server for inspection?"
+            },
+            pal.text,
+            w - 40.,
+        );
+        ui.p.fill(line(51., 1.), pal.line);
+        ui.label(line(60., 18.), "Selected server");
+        let server = self.managed.as_deref().unwrap_or_default();
+        let fits = ui.p.measure(Face::Semibold, 15., server) <= w - 40.;
+        ui.p.text(Face::Semibold, 15., x, y + 92., server, pal.text, w - 40.);
+        let provider = match review {
+            Review::Route(i) => !self.groups[i].provider,
+            Review::Inspect => self.groups.iter().any(|g| g.provider),
+            _ => false,
+        };
+        let total = self.review_inputs(review).len();
+        let magnets = self
+            .review_inputs(review)
+            .iter()
+            .filter(|s| magnet(s))
+            .count();
+        let files = total - magnets;
+        let summary = if self.container {
+            "One link container: its name and complete contents, including any private links or passwords.".into()
+        } else {
+            format!(
+                "{} and {} from this computer.",
+                count(magnets, "magnet link"),
+                count(files, ".torrent file")
+            )
+        };
+        ui.label(line(108., 21.), &summary);
+        if self.container {
+            ui.label(line(129.,21.),if review==Review::Send{"The server will hand the file to JDownloader. Confirm there to complete the handoff."}
+                else{"The server will read the file for a preview. Adding links is a separate step."});
+        } else {
+            ui.label(
+                line(129., 21.),
+                "Full magnet links and file contents may include private trackers and passkeys.",
+            );
+            ui.label(
+                line(150., 21.),
+                if provider {
+                    "The server may also ask TorBox to check its cache. Adding is a separate step."
+                } else {
+                    "The server will inspect these inputs. Adding downloads is a separate step."
+                },
+            );
+        }
+        let card = line(180., h - 290.);
+        ui.p.frame(card, 7., pal.field, pal.line);
+        self.page = ((card.h - 8.) / 26.).floor().max(1.) as usize;
+        self.max_scroll = total.saturating_sub(self.page);
+        self.scroll = self.scroll.min(self.max_scroll);
+        for (i, input) in self
+            .review_inputs(review)
+            .iter()
+            .enumerate()
+            .skip(self.scroll)
+            .take(self.page)
+        {
+            let item = if magnet(input) {
+                if public_magnet(input) {
+                    "Magnet link"
+                } else {
+                    "Private magnet link · details hidden"
+                }
+            } else {
+                input
+            };
+            ui.label(
+                line(184. + (i - self.scroll) as f32 * 26., 26.).inset(6.),
+                &format!("{}. {item}", i + 1),
+            );
+        }
+        if self.max_scroll > 0 {
+            ui.button(
+                Rect::new(x, y + h - 104., 80., 25.),
+                if self.scroll > 0 { "intake.up" } else { "" },
+                "Previous",
+                false,
+            );
+            ui.button(
+                Rect::new(x + 88., y + h - 104., 60., 25.),
+                if self.scroll < self.max_scroll {
+                    "intake.down"
+                } else {
+                    ""
+                },
+                "Next",
+                false,
+            );
+            ui.right(
+                line(h - 104., 25.),
+                &format!(
+                    "{}–{} of {total}",
+                    self.scroll + 1,
+                    (self.scroll + self.page).min(total)
+                ),
+            );
+        }
+        ui.p.fill(line(h - 70., 1.), pal.line);
+        if let Some(problem) =
+            self.review_problem(review).or((!fits)
+                .then_some("The server name is too long to display. Shorten it before sending."))
+        {
+            ui.label(Rect::new(x, y + h - 55., w - 150., 32.), problem);
+        } else {
+            ui.button(
+                Rect::new(x + w - 310., y + h - 51., 164., 32.),
+                "intake.confirm",
+                if review == Review::Send {
+                    "Send to JDownloader"
+                } else if files > 0 {
+                    "Upload and inspect"
+                } else {
+                    "Send and inspect"
+                },
+                true,
+            );
+        }
+        ui.button(
+            Rect::new(x + w - 136., y + h - 51., 96., 32.),
+            "intake.cancel",
+            "Cancel",
+            false,
+        );
+    }
+    fn busy(&self) -> bool {
+        self.pending.is_some() || self.finished || !self.reads.is_empty() || !self.writes.is_empty()
+    }
+    pub fn draw(
+        &mut self,
+        p: &mut Painter<'_>,
+        bounds: Rect,
+        dark: bool,
+        hit: &mut dyn FnMut(Rect, &str),
+    ) {
+        if !self.visible {
+            return;
+        }
+        let c = self.container;
+        let width = bounds.w.min(if c { 760. } else { 720. });
+        let h = bounds.h.min(if c { 700. } else { 780. });
+        let panel = Rect::new(bounds.cx() - width / 2., bounds.cy() - h / 2., width, h);
+        let pal = if dark {
+            Palette {
+                page: [24; 3],
+                pane: [41; 3],
+                bar: [38; 3],
+                popup_line: [68; 3],
+                accent: [74, 163, 240],
+                muted: [175; 3],
+                text: [240; 3],
+                ..DARK
+            }
+        } else {
+            LIGHT
+        };
+        let mut ui = Form {
+            p,
+            pal,
+            hit,
+            locked: self.busy(),
+            viewport: bounds,
+        };
+        if let Some(review) = self.review {
+            self.draw_review(&mut ui, bounds, review);
+            return;
+        }
+        let x = panel.x + 19.;
+        let w = width - 38.;
+        let y = panel.y;
+        let rect = |left, top, width, height| Rect::new(x + left, y + top, width, height);
+        let line = |top, height| rect(0., top, w, height);
+        let clip = ui.p.clip(bounds);
+        for spread in [42., 32., 23., 15., 8., 2.] {
+            let mut shadow = panel.inset(-spread);
+            shadow.y += 20.;
+            ui.p.rbox_a(shadow, 10. + spread, [0; 3], 0.10);
+        }
+        ui.p.frame(panel, 10., pal.popup, pal.popup_line);
+        ui.p.fill(rect(-18., 55., width - 2., 1.), pal.line);
+        ui.p.text(
+            Face::Semibold,
+            16.,
+            x,
+            y + 28.,
+            if c {
+                "Import Link Container"
+            } else {
+                "Add torrents"
+            },
+            pal.text,
+            w - 190.,
+        );
+        let close = rect(w - 30., 15., 30., 26.);
+        ui.p.text_center(Face::Ui, 18., close, "×", pal.text);
+        ui.target(close, "intake.cancel");
+        if let Some(name) = &self.managed {
+            ui.label(rect(188., 15., w - 326., 26.), &format!("Server: {name}"));
+        }
+        if self.managed.is_none() || self.uploads {
+            ui.link(rect(w - 133., 15., 92., 26.), "intake.pick", "Choose file…");
+        }
+        let n = self.chosen();
+        let top = if c { 166. } else { 189. };
+        let compact = h < if c { 590. } else { 606. };
+        let bottom = h - if c {
+            if compact { 215. } else { 298. }
+        } else if compact {
+            204.
+        } else {
+            274.
+        };
+        let card = line(top, (bottom - top).max(34.));
+        let padding = if c { 1 } else { 12 };
+        // The final torrent has no inter-group gap after its detail line.
+        let length = self
+            .groups
+            .iter()
+            .map(|g| group_height(g, c))
+            .sum::<usize>()
+            + if c { 2 } else { 16 };
+        self.page = (card.h as usize).saturating_sub(31).max(1);
+        self.max_scroll = length.saturating_sub(card.h as usize);
+        self.scroll = self.scroll.min(self.max_scroll);
+        let summary_right = w - if self.max_scroll > 0 { 54. } else { 0. };
+        let source = if c {
+            let name = self.path.rsplit(['\\', '/']).next().unwrap_or_default();
+            let format = name
+                .rsplit_once('.')
+                .map(|(_, ext)| ext.to_ascii_uppercase())
+                .unwrap_or_default();
+            let total = self.groups.iter().map(|g| g.rows.len()).sum::<usize>();
+            let refused = self
+                .groups
+                .iter()
+                .flat_map(|g| &g.rows)
+                .filter(|r| !r.enabled)
+                .count();
+            let expiry = if self.expired() {
+                " Preview expired. Read the file again.".into()
+            } else if let Some(time) = self.expires.get(11..16) {
+                format!(" These stay ready until {time}. After that, read the file again.")
+            } else {
+                String::new()
+            };
+            ui.label(
+                line(72., 17.),
+                &format!("Read {name} ({format}): {}.{expiry}", count(total, "link")),
+            );
+            ui.label(
+                rect(0., 100., w - 92., 17.),
+                &format!(
+                    "About this file: {}. Adding lets the provider fetch uncached links.",
+                    count(self.package_count, "package")
+                ),
+            );
+            ui.link(rect(w - 85., 97., 85., 22.), "intake.read", "Read again");
+            ui.button(rect(0., 128., 69., 26.), "intake.all", "Select all", false);
+            ui.button(
+                rect(77., 128., 83., 26.),
+                "intake.none",
+                "Select none",
+                false,
+            );
+            ui.right(
+                rect(166., 128., summary_right - 166., 26.),
+                &format!("{n} of {total} selected. {refused} can't be added."),
+            );
+            None
+        } else {
+            ui.label(line(72., 16.), "Paste magnet links or .torrent file paths");
+            ui.link(rect(w - 50., 69., 50., 22.), "intake.read", "Inspect");
+            let all = n > 0 && self.groups.iter().filter(|g| g.enabled).all(Group::all);
+            ui.check(
+                rect(4., 157., 88., 21.),
+                if all { "intake.none" } else { "intake.all" },
+                all || n > 0,
+                !all,
+            );
+            ui.p.text(
+                Face::Ui,
+                13.,
+                x + 27.,
+                y + 167.5,
+                "Select all",
+                pal.text,
+                80.,
+            );
+            if !all && n > 0 {
+                ui.link(rect(94., 157., 74., 21.), "intake.none", "Select none")
+            }
+            let known = self
+                .groups
+                .iter()
+                .filter(|g| g.chosen())
+                .map(Group::bytes)
+                .fold(0, u64::saturating_add);
+            let bytes = if self.groups.iter().any(|g| g.chosen() && g.rows.is_empty()) {
+                "Size pending".into()
+            } else {
+                size(known)
+            };
+            ui.right(
+                rect(170., 157., summary_right - 170., 21.),
+                &format!("Selected {bytes} in {}", count(n, "torrent")),
+            );
+            Some(line(92., 54.))
+        };
+        if self.max_scroll > 0 {
+            ui.button(
+                rect(w - 50., top - 37., 23., 24.),
+                if self.scroll > 0 { "intake.up" } else { "" },
+                "↑",
+                false,
+            );
+            ui.button(
+                rect(w - 25., top - 37., 23., 24.),
+                if self.scroll < self.max_scroll {
+                    "intake.down"
+                } else {
+                    ""
+                },
+                "↓",
+                false,
+            );
+        }
+        ui.p.frame(card, 8., pal.pane, pal.line);
+        ui.viewport = card.inset(1.);
+        let list_clip = ui.p.clip(ui.viewport);
+        let mut row_y = card.y + padding as f32 - self.scroll as f32;
+        for (i, g) in self.groups.iter().enumerate() {
+            let height = group_height(g, c) as f32;
+            let row = Rect::new(x + padding as f32, row_y, w - 2. * padding as f32, height);
+            if row.y >= card.bottom() {
+                break;
+            }
+            if row.bottom() > card.y {
+                if c {
+                    ui.package(row, g, i)
+                } else {
+                    ui.torrent(row, g, i, self.remote && self.local, self.managed.is_some())
+                }
+            }
+            row_y += height;
+        }
+        if self.groups.is_empty() {
+            ui.label(
+                card.inset(12.),
+                if self.pending.is_some() {
+                    "Reading…"
+                } else if c {
+                    "Choose a .dlc, .ccf or .rsdf file."
+                } else {
+                    "Paste or choose torrents, then inspect the files."
+                },
+            );
+        }
+        ui.p.restore(list_clip);
+        ui.viewport = bounds;
+        if !c {
+            ui.label(line(bottom+12.,17.),if self.managed.is_some(){"Server: other peers see the server's address. TorBox can fetch uncached files."}else{"This PC: other peers see this PC's address. TorBox: TorBox fetches uncached files, then sends them over HTTPS."});
+        }
+        let folder = bottom + if c { 12. } else { 41. };
+        ui.label(
+            line(folder, 16.),
+            if self.managed.is_some() {
+                "Destination folder on the server"
+            } else if c {
+                "Destination folder"
+            } else {
+                "Save to"
+            },
+        );
+        let placeholder = if c && !self.default_folder.is_empty() {
+            self.default_folder.as_str()
+        } else if c {
+            "Default download folder"
+        } else {
+            "Same folders as other downloads"
+        };
+        ui.editors(
+            &mut self.editors,
+            source,
+            rect(
+                0.,
+                folder + 20.,
+                w - if self.managed.is_some() { 38. } else { 118. },
+                30.,
+            ),
+            placeholder,
+        );
+        if self.managed.is_none() {
+            ui.button(
+                rect(w - 110., folder + 24., 72., 26.),
+                "intake.browse",
+                "Browse…",
+                false,
+            );
+        }
+        ui.button(
+            rect(w - 30., folder + 24., 30., 26.),
+            if self.favorites.is_empty() {
+                ""
+            } else {
+                "intake.favorite"
+            },
+            "★",
+            false,
+        );
+        if !c && !compact {
+            let local = self.groups.iter().find(|g| g.chosen() && !g.provider);
+            let dest = self
+                .destination()
+                .or_else(|| local.map(|g| g.category.as_str()).filter(|s| !s.is_empty()));
+            let description = match dest {
+                Some(path) => format!("Torrents go to {path}."),
+                None => "Torrents use the download folders configured in Options.".into(),
+            };
+            ui.label(line(folder + 62., 16.), &description);
+            if let Some(g) = local
+                && let Some(free) = g.free
+            {
+                let msg = if free < g.bytes() {
+                    format!("Not enough space · {} free", size(free))
+                } else {
+                    format!("{} free", size(free))
+                };
+                let chip = ui.p.measure(Face::Ui, 11., &msg) + 18.;
+                ui.chip(rect(6., folder + 78., chip, 21.), &msg, false);
+            }
+        }
+        let start = if c {
+            folder + 62.
+        } else if compact {
+            folder + 55.
+        } else {
+            h - 122.
+        };
+        let sw = (if c { 160_f32 } else { 180_f32 }).min((w - 8.) / 2.);
+        ui.label(rect(0., start, sw, 16.), "Start");
+        ui.label(rect(sw + 8., start, sw, 16.), "Queue");
+        ui.select(
+            rect(0., start + 20., sw, 30.),
+            "intake.mode",
+            MODES[self.mode].1,
+        );
+        ui.select(
+            rect(sw + 8., start + 20., sw, 30.),
+            if self.queues.len() > 1 {
+                "intake.queue"
+            } else {
+                ""
+            },
+            &self.queues[self.queue].1,
+        );
+        let waiting = matches!(self.pending, Some((SEND, _)));
+        if c {
+            let top = start + 62.;
+            if !compact {
+                ui.p.frame(line(top, 90.), 8., pal.pane, pal.line);
+                ui.label(rect(12.,top+12.,w-24.,17.),if self.managed.is_some(){"JDownloader must be running on the selected server. Confirm the handoff there."}else{"This is a separate choice. JDownloader has to be running on this computer, and it asks you to confirm there."});
+                ui.label(rect(12.,top+29.,w-24.,17.),"The links stay in JDownloader: they don't come back here. Closing only stops waiting.");
+            }
+            let controls = if compact { h - 86. } else { top + 52. };
+            let send_w = 408_f32.min(w - 119.);
+            ui.button(
+                rect(12., controls, send_w, 26.),
+                if self.send { "intake.send" } else { "" },
+                "Open in JDownloader and wait for an answer there, for up to five minutes",
+                false,
+            );
+            ui.button(
+                rect(20. + send_w, controls, 87., 26.),
+                if waiting { "intake.cancel" } else { "" },
+                "Stop waiting",
+                false,
+            );
+        }
+        let foot = h - 56.;
+        ui.p.rbox(rect(-18., foot, width - 2., 55.), 9., pal.bar);
+        ui.p.fill(rect(-18., foot, width - 2., 10.), pal.bar);
+        ui.p.fill(rect(-18., foot, width - 2., 1.), pal.line);
+        let status = match self.pending {
+            Some((ADD | PROVIDER | IMPORT, _)) => {
+                "Adding… Closing won't undo an add. Check the download list before retrying."
+            }
+            Some((SEND, _)) => "Waiting for JDownloader…",
+            Some(_) => "Reading…",
+            None => &self.notice,
+        };
+        let cancel_w = if waiting { 100. } else { 65. };
+        let cancel = rect(w - cancel_w, foot + 13., cancel_w, 30.);
+        let mut status_w = w - cancel_w - 14.;
+        if !self.finished {
+            let more = !self.reads.is_empty() || !self.writes.is_empty();
+            let edited = !c && self.editors.source.text() != self.editors.reviewed;
+            let (action, title) = if edited {
+                ("intake.read", "Inspect".into())
+            } else if self.needs_provider_choice() {
+                ("intake.provider", "Check TorBox".into())
+            } else if more {
+                ("intake.next", "Continue".into())
+            } else {
+                (
+                    if n > 0 && !self.expired() {
+                        "intake.add"
+                    } else {
+                        ""
+                    },
+                    if c { "Add".into() } else { format!("Add {n}") },
+                )
+            };
+            let add_w = (ui.p.measure(Face::Ui, 13., &title) + 26.).max(50.);
+            ui.button(
+                rect(w - cancel_w - 8. - add_w, foot + 13., add_w, 30.),
+                if self.pending.is_none() { action } else { "" },
+                &title,
+                true,
+            );
+            status_w -= add_w + 8.;
+        }
+        ui.label(rect(0., foot + 8., status_w, 40.), status);
+        ui.p.frame(
+            cancel.inset(-4.),
+            10.,
+            pal.bar,
+            if dark { DARK.accent } else { pal.accent },
+        );
+        ui.button(
+            cancel,
+            "intake.cancel",
+            if self.finished {
+                "Close"
+            } else if waiting {
+                "Stop waiting"
+            } else {
+                "Cancel"
+            },
+            false,
+        );
+        ui.p.restore(clip);
+        if !ui.locked {
+            if self.editors.focus_source {
+                self.editors.source.draw_menu(ui.p, &pal, bounds)
+            } else {
+                self.editors.input.draw_menu(ui.p, &pal, bounds)
+            }
+        }
+    }
+    pub fn timer<M: 'static>(&mut self, cx: &mut Cx<'_, M>, name: &str) {
+        if !self.visible || self.busy() || self.review.is_some() {
+            return;
+        }
+        let e = &mut self.editors;
+        if e.focus_source {
+            e.source.on_timer(cx, e.area, name);
+        } else {
+            e.dest.on_timer(cx, &mut e.input, e.bounds, name);
+        }
+    }
+    pub fn event<M: 'static>(&mut self, cx: &mut Cx<'_, M>, event: &Event) -> bool {
+        if !self.visible {
+            return false;
+        }
+        let busy = self.busy() || self.review.is_some();
+        let e = &mut self.editors;
+        if !busy {
+            cx.set_ime_focus(e.caret);
+            let tab = matches!(event,Event::Key(k) if k.name==Some(KeyName::Tab) && !k.mods.ctrl && !k.mods.alt);
+            if tab && !self.container && !e.source.menu_open() && !e.input.menu_open() {
+                cx.cancel_ime_composition();
+                e.source.cancel();
+                e.source.set_preedit(None);
+                e.input.cancel();
+                e.dest.field_mut().set_preedit(None);
+                e.focus_source = !e.focus_source;
+                cx.request_redraw_all();
+                return true;
+            }
+            for source in [e.focus_source, !e.focus_source] {
+                if source && !self.container {
+                    let result = e.source.on_event(cx, e.area, e.focus_source, event);
+                    if result == Outcome::Focus {
+                        e.focus_source = true
+                    }
+                    if result.taken() {
+                        cx.request_redraw_all();
+                        return true;
+                    }
+                } else if !source {
+                    let result =
+                        e.dest
+                            .on_event(cx, &mut e.input, e.bounds, !e.focus_source, event);
+                    if result == FieldOutcome::Focus {
+                        e.focus_source = false
+                    }
+                    if result == FieldOutcome::Edited {
+                        for g in &mut self.groups {
+                            g.free = None
+                        }
+                    }
+                    if result.taken() {
+                        cx.request_redraw_all();
+                        return true;
+                    }
+                }
+            }
+        }
+        if let Event::Wheel { dy, .. } = event
+            && *dy != 0.
+        {
+            let amount = if self.review.is_some() {
+                1
+            } else {
+                dy.abs().round().max(31.) as usize
+            };
+            self.scroll = if *dy < 0. {
+                self.scroll.saturating_add(amount).min(self.max_scroll)
+            } else {
+                self.scroll.saturating_sub(amount)
+            };
+            cx.request_redraw_all();
+            return true;
+        }
+        false
+    }
+}

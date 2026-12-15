@@ -7,6 +7,7 @@ missing, unreadable or differently sized captures fail the run.
 
 import argparse
 import json
+from statistics import median
 from pathlib import Path
 import re
 import sys
@@ -85,7 +86,8 @@ def compare(root, out, scene):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("ids", nargs="*", default=["main-http"])
+    parser.add_argument("ids", nargs="*")
+    parser.add_argument("--all", action="store_true", help="require every reference manifest state")
     parser.add_argument("--root", type=Path, default=ROOT,
                         help="directory containing reference/ and native/; writes diff/")
     args = parser.parse_args()
@@ -93,7 +95,15 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     report = {}
     failed = False
-    for scene in args.ids:
+    ids = args.ids or ["main-http"]
+    if args.all:
+        if args.ids:
+            parser.error("pass state IDs or --all")
+        manifest = args.root / "reference" / "manifest.json"
+        ids = [state["id"] for state in json.loads(manifest.read_text(encoding="utf-8"))["states"]]
+        if not ids or len(ids) != len(set(ids)):
+            parser.error("empty or duplicate reference state IDs")
+    for scene in ids:
         try:
             result = compare(args.root, out, scene)
         except (OSError, ValueError, KeyError, TypeError) as error:
@@ -109,6 +119,10 @@ def main():
             print(f"{label}: MAE {values['mae']:.6g}, "
                   f">10 {values['percent_gt_10']:.6g}%, >30 {values['percent_gt_30']:.6g}%")
     (out / "report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    scores = sorted((r["percent_gt_30"], key) for key, r in report.items() if "error" not in r)
+    if scores:
+        print(f"Compared {len(scores)}/{len(ids)} states; >30 median "
+              f"{median(v for v, _ in scores):.3f}%, worst {scores[-1][0]:.3f}% ({scores[-1][1]})")
     return int(failed)
 
 

@@ -184,7 +184,9 @@ async fn reconnect_publishes_no_replacement_jobs_until_fresh_snapshot() {
     timeout(WAIT, async {
         let mut s = start(json!([job(A, 42)])).await;
         drop(s.main);
-        assert!(matches!(s.updates.recv().await, Some(Update::Offline)));
+        let Some(Update::Retire(ack)) = s.updates.recv().await else {
+            panic!("missing retirement barrier")
+        };
         assert!(
             s.client
                 .send("job.reveal", json!({"jobId": A}), false)
@@ -196,6 +198,15 @@ async fn reconnect_publishes_no_replacement_jobs_until_fresh_snapshot() {
         // finish. The replacement Host can create another instance of this
         // test's unique pipe without claiming first-instance exclusivity.
         let mut replacement = ServerOptions::new().create(&s.path).unwrap();
+        // Even a forced retry must wait for the UI to consume earlier replies.
+        s.client.retry();
+        assert!(
+            timeout(Duration::from_millis(150), replacement.connect())
+                .await
+                .is_err()
+        );
+        assert!(s.client.send("settings.update", json!({}), true).is_none());
+        ack.send(()).unwrap();
         let mut commands = ServerOptions::new()
             .create(format!("{}-hello", s.path))
             .unwrap();

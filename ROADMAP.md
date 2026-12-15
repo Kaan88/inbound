@@ -12,6 +12,10 @@ real Host transport/Runtime fixture and synthetic restart tests pass.
 F0.2 lacks a focused 150% Mica run, WinUI comparison and tearing check;
 F0.4 and F0.5 need live input and Explorer observations. F0.3 has
 tree-level checks only. See [verification](tools/DesktopParity/README.md).
+Parallel parity work: native screen and dialog fixtures cover all 92
+reference states. The opt-in Rust preview publish has passed with the
+existing Host launch filename. Live display, managed-server, layout, activation and
+workflow acceptance remain open in the [matrix](docs/plans/mdshared-port-antigravity/parity-gaps.md).
 
 ## UI audit 2026-12-07 fixes (F01 desktop/web/extension, F02, F04, F05 web)
 

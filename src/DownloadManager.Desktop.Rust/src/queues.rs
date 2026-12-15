@@ -1,0 +1,598 @@
+//! Queue management and Scheduler share one frozen editing snapshot. A reply
+//! never silently rebases an open editor onto a new queue with a reused ID.
+use mdshared_ui::{
+    controls::field::{self, FramedField},
+    gfx::{Face, Painter, Rect},
+    host::{Cx, Event},
+    keys::KeyName,
+    textfield::{FieldColors, FieldInput, FieldOutcome},
+    theme::{DARK, LIGHT, Palette},
+};
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, VecDeque};
+use uuid::Uuid;
+
+mod form;
+#[cfg(test)]
+mod tests;
+mod view;
+
+type Command = (String, Value);
+const DAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum Page {
+    #[default]
+    Closed,
+    List,
+    Edit,
+    Delete,
+    Files,
+    Scheduler,
+}
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum Tab {
+    #[default]
+    Schedule,
+    Files,
+    Limits,
+}
+
+#[derive(Default)]
+pub struct Queues {
+    page: Page,
+    parent: Page,
+    tab: Tab,
+    discard: bool,
+    caps: Vec<String>,
+    saved: Value,
+    draft: Value,
+    jobs: Vec<Value>,
+    selected: usize,
+    destination: Option<usize>,
+    schedule: Option<usize>,
+    editor: Value,
+    file: usize,
+    moves: VecDeque<Value>,
+    orders: BTreeMap<i64, Vec<String>>,
+    pending: Option<Command>,
+    continuing: bool,
+    notice: String,
+    fields: Vec<form::Editor>,
+    focus: Option<usize>,
+    anchor: Option<Rect>,
+    scroll: f32,
+    max_scroll: f32,
+    sidebar: usize,
+}
+
+fn list(v: &Value) -> &[Value] {
+    v.as_array().map(Vec::as_slice).unwrap_or_default()
+}
+fn text(v: &Value) -> &str {
+    v.as_str().unwrap_or_default()
+}
+fn number(v: &Value) -> i64 {
+    v.as_i64().unwrap_or_default()
+}
+fn identity(q: &Value) -> Option<i64> {
+    let id = q["id"].as_i64()?;
+    let generation = Uuid::parse_str(text(&q["generation"])).ok()?;
+    (id >= 0 && id <= i32::MAX as i64 && !generation.is_nil()).then_some(id)
+}
+fn member(j: &Value, q: &Value) -> bool {
+    j["isQueued"] == true && j["queueId"] == q["id"]
+}
+fn waiting(j: &Value) -> bool {
+    (j["state"] == "queued" && text(&j["startMode"]).eq_ignore_ascii_case("later"))
+        || (j["state"] == "paused" && j["pausedByUser"] != true)
+}
+
+impl Queues {
+    pub fn visible(&self) -> bool {
+        self.page != Page::Closed
+    }
+    pub fn caret(&self) -> Option<Rect> {
+        self.anchor
+    }
+    fn has(&self, cap: &str) -> bool {
+        self.caps.iter().any(|c| c == cap)
+    }
+    fn writable(&self) -> bool {
+        self.has("settings") && self.has("queueIdentity")
+    }
+    fn can_schedule(&self) -> bool {
+        self.writable()
+            && self.has("settingsCompareAndSwap")
+            && self.saved["revision"].as_u64().is_some()
+            && self.queues().iter().all(|q| identity(q).is_some())
+    }
+    fn queues(&self) -> &[Value] {
+        list(&self.draft["queues"])
+    }
+    fn q(&self) -> &Value {
+        &self.draft["queues"][self.selected]
+    }
+    fn schedules(&self) -> &[Value] {
+        list(&self.draft["schedules"])
+    }
+    fn dirty(&self) -> bool {
+        self.saved != self.draft || !self.moves.is_empty() || !self.orders.is_empty()
+    }
+    fn reset_view(&mut self) {
+        self.fields.clear();
+        self.focus = None;
+        self.anchor = None;
+        self.scroll = 0.;
+        self.max_scroll = 0.;
+    }
+    fn select(&mut self, i: usize) {
+        self.selected = i.min(self.queues().len().saturating_sub(1));
+        self.destination = self
+            .queues()
+            .iter()
+            .position(|q| q["id"] == self.draft["defaultQueueId"] && q["id"] != self.q()["id"])
+            .or_else(|| (0..self.queues().len()).find(|n| *n != self.selected));
+        self.schedule = self
+            .schedules()
+            .iter()
+            .position(|s| s["queueId"] == self.q()["id"]);
+        self.file = 0;
+        self.reset_view();
+    }
+    fn load(&mut self, mut settings: Value, selected: &Value) {
+        if let Some(qs) = settings["queues"].as_array_mut() {
+            qs.sort_by_key(|q| (number(&q["order"]), number(&q["id"])));
+        }
+        self.saved = settings;
+        self.draft = self.saved.clone();
+        self.select(
+            self.queues()
+                .iter()
+                .position(|q| q["id"] == *selected)
+                .unwrap_or_default(),
+        );
+    }
+    pub fn open(
+        &mut self,
+        id: &str,
+        hello: &Value,
+        settings: &Value,
+        jobs: &[Value],
+    ) -> Option<Command> {
+        let page = match id {
+            "queues" => Page::List,
+            "scheduler" => Page::Scheduler,
+            _ => return None,
+        };
+        *self = Self {
+            page,
+            parent: page,
+            caps: list(&hello["capabilities"])
+                .iter()
+                .map(|c| text(c).to_owned())
+                .collect(),
+            jobs: jobs.to_vec(),
+            ..Default::default()
+        };
+        self.load(settings.clone(), &settings["defaultQueueId"]);
+        if !self.writable() {
+            self.notice = "Read only: Host lacks queue identity checks.".into();
+        } else if page == Page::Scheduler && !self.can_schedule() {
+            self.notice = "Schedule editing needs settings revision checks.".into();
+        }
+        None
+    }
+    fn files(&self) -> Vec<&Value> {
+        let q = self.q();
+        let mut files: Vec<_> = self
+            .jobs
+            .iter()
+            .filter(|j| member(j, q) && !self.moves.iter().any(|m| m["jobId"] == j["id"]))
+            .collect();
+        let order = self.orders.get(&number(&q["id"]));
+        let positions: std::collections::HashMap<_, _> = match order {
+            Some(ids) => ids.iter().map(String::as_str).zip(0..).collect(),
+            None => list(&q["jobOrder"]).iter().map(text).zip(0..).collect(),
+        };
+        files.sort_by_key(|j| {
+            (
+                std::cmp::Reverse(number(&j["priority"])),
+                positions.get(text(&j["id"])).copied().unwrap_or(usize::MAX),
+                text(&j["createdAt"]),
+            )
+        });
+        files
+    }
+    fn stage(&mut self, id: &str) {
+        let Some(source) = identity(self.q()) else {
+            return;
+        };
+        let files = self.files();
+        let Some(job) = files.get(self.file) else {
+            return;
+        };
+        let job_id = text(&job["id"]).to_owned();
+        if Uuid::parse_str(&job_id).is_err() {
+            return;
+        }
+        let mut ids = files
+            .iter()
+            .map(|j| text(&j["id"]).to_owned())
+            .collect::<Vec<_>>();
+        if matches!(id, "up" | "down") {
+            let next = if id == "up" {
+                self.file.saturating_sub(1)
+            } else {
+                self.file + 1
+            };
+            if next == self.file
+                || files
+                    .get(next)
+                    .is_none_or(|j| j["priority"] != job["priority"])
+            {
+                return;
+            }
+            ids.swap(self.file, next);
+            self.orders.insert(source, ids);
+            self.file = next;
+        } else if self.has("queueConditionalMove") {
+            let mut body = json!({"jobId":job_id,"expectedQueueId":source,"expectedSourceQueueGeneration":self.q()["generation"],"detach":id=="detach"});
+            if id == "move" {
+                let Some(dest) = self.destination.and_then(|i| self.queues().get(i)) else {
+                    return;
+                };
+                if identity(dest).is_none() || dest["id"] == source {
+                    return;
+                }
+                body["queueId"] = dest["id"].clone();
+                body["expectedDestinationQueueGeneration"] = dest["generation"].clone();
+            }
+            self.moves.push_back(body);
+            if let Some(order) = self.orders.get_mut(&source) {
+                order.retain(|j| j != &job_id);
+            }
+            self.file = self.file.min(ids.len().saturating_sub(2));
+        }
+    }
+    fn send(&mut self, kind: &str, body: Value) -> Option<Command> {
+        self.pending = Some((kind.to_owned(), body));
+        self.notice = "Saving…".into();
+        self.pending.clone()
+    }
+    fn queue_action(&mut self, action: &str, mut body: Value) -> Option<Command> {
+        body["action"] = json!(action);
+        if action != "create" {
+            body["queueId"] = json!(identity(self.q())?);
+            body["expectedQueueGeneration"] = self.q()["generation"].clone();
+        }
+        self.send("queue.action", body)
+    }
+    fn apply(&mut self) -> Option<Command> {
+        if self.saved != self.draft {
+            if !self.can_schedule() {
+                return None;
+            }
+            let mut s = self.draft.clone();
+            if let Err(msg) = form::normalize(&mut s, &self.saved) {
+                self.notice = msg.into();
+                return None;
+            }
+            return self.send(
+                "settings.update",
+                json!({"settings":s,"expectedRevision":self.saved["revision"]}),
+            );
+        }
+        if let Some(m) = self.moves.front() {
+            return self.send("job.moveToQueue", m.clone());
+        }
+        if let Some((&id, order)) = self.orders.first_key_value() {
+            let source = self.queues().iter().find(|q| q["id"] == id)?;
+            identity(source)?;
+            let members: std::collections::HashSet<_> = self
+                .jobs
+                .iter()
+                .filter(|j| member(j, source))
+                .map(|j| text(&j["id"]))
+                .collect();
+            let mut ids: Vec<_> = order
+                .iter()
+                .filter(|id| members.contains(id.as_str()))
+                .cloned()
+                .collect();
+            let staged: std::collections::HashSet<_> = order.iter().map(String::as_str).collect();
+            // Incoming moves are committed first. Include them at the end of
+            // the destination order; Host rejects any further membership drift.
+            for j in self.jobs.iter().filter(|j| member(j, source)) {
+                if !staged.contains(text(&j["id"])) {
+                    ids.push(text(&j["id"]).to_owned());
+                }
+            }
+            return self.send("queue.action",json!({"action":"reorderfiles","queueId":id,"expectedQueueGeneration":source["generation"],"jobOrder":ids}));
+        }
+        None
+    }
+    /// Call after a correlated reply to drain a multi-command Apply. A shell
+    /// without chaining can also use the visible Continue button.
+    pub fn take_command(&mut self) -> Option<Command> {
+        if std::mem::take(&mut self.continuing) {
+            self.apply()
+        } else {
+            None
+        }
+    }
+    pub fn action(&mut self, id: &str) -> Option<Command> {
+        let id = id.strip_prefix("queue.")?;
+        if !self.visible() || self.pending.is_some() {
+            return None;
+        }
+        if self.discard {
+            if id == "discard" {
+                *self = Self::default();
+            } else if id == "cancel" {
+                self.discard = false;
+            }
+            return None;
+        }
+        if id == "cancel" {
+            if self.page == Page::Scheduler && self.dirty() {
+                self.discard = true;
+                self.reset_view();
+            } else if matches!(self.page, Page::Edit | Page::Delete | Page::Files) {
+                self.page = self.parent;
+                self.moves.clear();
+                self.orders.clear();
+                self.notice.clear();
+                self.select(self.selected);
+            } else {
+                *self = Self::default();
+            }
+            return None;
+        }
+        if self.continuing {
+            return if id == "save" {
+                self.take_command()
+            } else {
+                None
+            };
+        }
+        let (verb, arg) = id.split_once(':').unwrap_or((id, ""));
+        let index = arg.parse::<usize>().ok();
+        let manager = matches!(self.page, Page::List | Page::Scheduler);
+        let scheduler = self.page == Page::Scheduler;
+        let files = self.page == Page::Files || scheduler && self.tab == Tab::Files;
+        self.notice.clear();
+        match verb {
+            "prev" => self.scroll = (self.scroll - 180.).max(0.),
+            "next" => self.scroll = (self.scroll + 180.).min(self.max_scroll),
+            "sideprev" => self.sidebar = self.sidebar.saturating_sub(1),
+            "sidenext" => {
+                self.sidebar = (self.sidebar + 1).min(self.queues().len().saturating_sub(1))
+            }
+            "select" if scheduler => self.select(index?),
+            "tab" if scheduler => {
+                self.tab = match arg {
+                    "files" => Tab::Files,
+                    "limits" => Tab::Limits,
+                    _ => Tab::Schedule,
+                };
+                self.reset_view();
+            }
+            "file" if files => self.file = self.files().iter().position(|j| j["id"] == arg)?,
+            "destination" if files || self.page == Page::Delete => {
+                let n = self.queues().len();
+                self.destination = (1..=n)
+                    .map(|k| (self.destination.unwrap_or_default() + k) % n)
+                    .find(|i| *i != self.selected);
+            }
+            _ if !self.writable() => self.notice = "Host lacks queue identity checks.".into(),
+            "edit" | "files" | "start" | "stop" | "delete" | "moveup" | "movedown" | "new"
+                if manager =>
+            {
+                if self.dirty() {
+                    self.notice = "Apply your changes first.".into();
+                    return None;
+                }
+                if verb != "new" {
+                    let i = index.unwrap_or(self.selected);
+                    identity(self.queues().get(i)?)?;
+                    self.select(i);
+                }
+                match verb {
+                    "new" | "edit" => {
+                        self.editor = if verb == "new" {
+                            json!({"name":"","maxConcurrentDownloads":1,"quotaEnabled":false,"quotaBytes":209715200,"quotaWindowHours":5})
+                        } else {
+                            self.q().clone()
+                        };
+                        self.page = Page::Edit;
+                        self.reset_view();
+                    }
+                    "files" if !scheduler => self.page = Page::Files,
+                    "files" => return None,
+                    "delete" => {
+                        if self.q()["id"] != self.saved["defaultQueueId"]
+                            && self.destination.is_some()
+                        {
+                            self.page = Page::Delete;
+                        }
+                    }
+                    _ => return self.queue_action(verb, json!({})),
+                }
+            }
+            "confirm" if self.page == Page::Delete => {
+                let dest = self.queues().get(self.destination?)?;
+                if self.q()["id"] == self.saved["defaultQueueId"] || dest["id"] == self.q()["id"] {
+                    return None;
+                }
+                return self.queue_action("delete",json!({"moveContentsToQueueId":identity(dest)?,"expectedDestinationQueueGeneration":dest["generation"]}));
+            }
+            "save" if self.page == Page::Edit => {
+                let mut q = self.editor.clone();
+                if let Err(msg) = form::policy(&mut q) {
+                    self.notice = msg.into();
+                    return None;
+                }
+                let action = if q["id"].is_null() {
+                    "create"
+                } else {
+                    "policy"
+                };
+                return self.queue_action(action,json!({"name":q["name"],"maxConcurrentDownloads":q["maxConcurrentDownloads"],"quotaEnabled":q["quotaEnabled"],"quotaBytes":q["quotaBytes"],"quotaWindowHours":q["quotaWindowHours"]}));
+            }
+            "save" if scheduler || files => return self.apply(),
+            "up" | "down" | "detach" | "move" if files && self.has("jobs") => self.stage(verb),
+            "quota"
+                if self.page == Page::Edit
+                    || scheduler && self.can_schedule() && self.tab == Tab::Limits =>
+            {
+                let original = &self.saved["queues"][self.selected];
+                let q = if scheduler {
+                    &mut self.draft["queues"][self.selected]
+                } else {
+                    &mut self.editor
+                };
+                q["quotaEnabled"] = json!(q["quotaEnabled"] != true);
+                if q["quotaEnabled"] == false {
+                    q["quotaBytes"] = if q["id"].is_null() {
+                        json!(209715200)
+                    } else {
+                        original["quotaBytes"].clone()
+                    };
+                    q["quotaWindowHours"] = if q["id"].is_null() {
+                        json!(5)
+                    } else {
+                        original["quotaWindowHours"].clone()
+                    };
+                }
+                self.reset_view();
+            }
+            _ if scheduler
+                && self.tab == Tab::Schedule
+                && self.can_schedule()
+                && !self.queues().is_empty() =>
+            {
+                self.schedule_action(verb, arg)
+            }
+            _ => {}
+        }
+        None
+    }
+    pub fn reply(&mut self, kind: &str, body: &Value) {
+        // The standalone Files dialog is explicitly a snapshot. Scheduler
+        // follows membership while keeping the selected download by GUID.
+        if self.page == Page::Scheduler && matches!(kind, "job.event" | "jobs.snapshot") {
+            let selected = self.files().get(self.file).map(|j| j["id"].clone());
+            if kind == "jobs.snapshot" {
+                if let Some(jobs) = body["jobs"].as_array() {
+                    self.jobs.clone_from(jobs);
+                }
+            } else if body["job"]["id"].is_string() {
+                let job = &body["job"];
+                if let Some(i) = self.jobs.iter().position(|j| j["id"] == job["id"]) {
+                    if body["eventType"] == "removed" {
+                        self.jobs.remove(i);
+                    } else {
+                        self.jobs[i] = job.clone();
+                    }
+                } else if body["eventType"] != "removed" {
+                    self.jobs.push(job.clone());
+                }
+            }
+            self.file = self
+                .files()
+                .iter()
+                .position(|j| Some(&j["id"]) == selected.as_ref())
+                .unwrap_or(usize::MAX);
+            return;
+        }
+        let Some((command, _)) = &self.pending else {
+            return;
+        };
+        let moved = command == "job.moveToQueue";
+        let expected = if moved {
+            "job.actionResult"
+        } else {
+            "settings.result"
+        };
+        if kind != expected && kind != command && kind != "error" && kind != "protocol.error" {
+            return;
+        }
+        let (_, request) = self.pending.take().unwrap();
+        if body["ok"] != true || kind.ends_with("error") {
+            self.notice = body["error"]
+                .as_str()
+                .unwrap_or("Save failed. Reopen to refresh.")
+                .to_owned();
+            return;
+        }
+        if moved {
+            let job = &body["job"];
+            if job["id"] != request["jobId"]
+                || (request["detach"] == true && job["isQueued"] != false)
+                || (request["detach"] != true
+                    && (job["queueId"] != request["queueId"] || job["isQueued"] != true))
+            {
+                self.notice = "Move result unclear. Reopen to refresh.".into();
+                return;
+            }
+            if let Some(j) = self.jobs.iter_mut().find(|j| j["id"] == job["id"]) {
+                *j = job.clone();
+            }
+            self.moves.pop_front();
+        } else {
+            let settings = &body["settings"];
+            if !settings["queues"].is_array() {
+                self.notice = "Missing settings. Reopen to refresh.".into();
+                return;
+            }
+            let mut selected = self.q()["id"].clone();
+            if request["action"] == "delete" {
+                selected = request["moveContentsToQueueId"].clone();
+                for job in &mut self.jobs {
+                    if job["queueId"] == request["queueId"] {
+                        job["queueId"] = selected.clone();
+                    }
+                }
+            } else if request["action"] == "create" {
+                if let Some(q) = list(&settings["queues"]).iter().find(|q| {
+                    !self
+                        .queues()
+                        .iter()
+                        .any(|old| old["generation"] == q["generation"])
+                }) {
+                    selected = q["id"].clone();
+                }
+            } else if request["action"] == "reorderfiles" {
+                self.orders.remove(&number(&request["queueId"]));
+            }
+            if self.dirty()
+                && !self.orders.is_empty()
+                && self.orders.keys().any(|id| {
+                    let current = list(&settings["queues"]).iter().find(|q| q["id"] == *id);
+                    self.queues()
+                        .iter()
+                        .find(|q| q["id"] == *id)
+                        .is_none_or(|old| {
+                            current.is_none_or(|new| new["generation"] != old["generation"])
+                        })
+                })
+            {
+                self.notice = "Queue replaced. Close and reopen.".into();
+                return;
+            }
+            self.load(settings.clone(), &selected);
+        }
+        self.continuing = self.dirty();
+        if !self.continuing {
+            self.page = self.parent;
+            self.reset_view();
+        }
+        self.notice = if self.continuing {
+            "More changes to save."
+        } else {
+            "Saved"
+        }
+        .into();
+    }
+}

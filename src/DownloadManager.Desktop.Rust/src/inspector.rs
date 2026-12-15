@@ -1,4 +1,4 @@
-//! Alternative B dock. The caller owns selection, IPC, editing and command dispatch.
+//! Alternative B dock. The caller owns selection, IPC and command dispatch.
 //! Reset Inspector on selection changes; only install replies for that selection.
 use mdshared_ui::gfx::{
     Face::{self, Mono, Semibold, Ui},
@@ -7,9 +7,15 @@ use mdshared_ui::gfx::{
 use mdshared_ui::glyph;
 use serde_json::Value;
 use std::borrow::Cow;
+mod edit;
+pub use edit::Edit;
 
 #[derive(Default)]
 pub struct Inspector {
+    /// Hosted input state. Keep the default when constructing the inspector.
+    pub edit: Edit,
+    /// SettingsDto.showCompletionDialog, used when the job inherits the setting.
+    pub global_completion: Option<bool>,
     /// Zero based, in display order. Reset scroll when changing tabs.
     pub tab: usize,
     /// Raw current result or object keyed by segments, connections, files,
@@ -213,6 +219,9 @@ impl Inspector {
             .and_then(|n| n.parse::<usize>().ok())
             .filter(|&n| n < 6)
         {
+            if self.tab != index {
+                self.edit = Edit::default();
+            }
             self.tab = index;
             self.scroll = 0.;
             self.max_scroll = 0.;
@@ -351,6 +360,12 @@ impl Dock<'_, '_> {
         let s = self.p.elide(face, sz, s, r.w.max(0.));
         self.p.text_center(face, sz, r, &s, c);
     }
+    fn right(&mut self, r: Rect, face: Face, s: &str, c: Rgb) {
+        if r.w > 0. {
+            let text = self.p.elide(face, 12., s, r.w);
+            self.p.text_right(face, 12., r.right(), r.cy(), &text, c);
+        }
+    }
     fn button(&mut self, r: Rect, title: &str, id: &str, style: u8) {
         let (bg, fg) = match style {
             1 => (self.accent, if self.dark { [11, 26, 36] } else { [255; 3] }),
@@ -482,9 +497,45 @@ impl Dock<'_, '_> {
                         74.703
                     }
                 }
-                t if t.starts_with("Connections (") => {
-                    let extra = t.len().saturating_sub("Connections (0)".len());
-                    (if on { 90.672 } else { 84.719 }) + extra as f32 * 6.75
+                "Files" => {
+                    if on {
+                        27.36
+                    } else {
+                        25.3
+                    }
+                }
+                "Extraction" => {
+                    if on {
+                        58.7
+                    } else {
+                        53.36
+                    }
+                }
+                "Pieces" => {
+                    if on {
+                        38.05
+                    } else {
+                        36.03
+                    }
+                }
+                "Options" => {
+                    if on {
+                        45.33
+                    } else {
+                        41.36
+                    }
+                }
+                t if t.ends_with(')') => {
+                    let (name, count) = t.split_once(" (").unwrap_or((t, ""));
+                    let (normal, selected) = match name {
+                        "Connections" => (84.719, 90.672),
+                        "Files" => (43.344, 45.36),
+                        "Peers" => (49.36, 50.703),
+                        "Trackers" => (64.234, 67.39),
+                        _ => (self.p.measure(Ui, 12., t), self.p.measure(Semibold, 12., t)),
+                    };
+                    (if on { selected } else { normal })
+                        + count.len().saturating_sub(2) as f32 * 6.75
                 }
                 _ => self
                     .p
@@ -557,27 +608,37 @@ impl Dock<'_, '_> {
             .frame(r, 5., if self.dark { [29; 3] } else { [255; 3] }, self.line);
         let empty = value.is_empty();
         self.text(
-            r.inset(7.),
+            Rect::new(r.x + 11., r.y, r.w - 22., r.h),
             Ui,
             12.,
             if empty { hint } else { value },
-            if empty { self.muted } else { self.ink },
+            if empty {
+                if self.dark { [118; 3] } else { [112; 3] }
+            } else {
+                self.ink
+            },
         );
         self.target(r, id)
     }
     fn check(&mut self, r: Rect, checked: Option<bool>, radio: bool, id: &str) {
-        let b = Rect::new(r.x, r.cy() - 7., 14., 14.);
+        let b = Rect::new(r.x, r.cy() - 6.5, 13., 13.);
         let on = checked == Some(true);
+        let accent = if self.dark {
+            [0, 117, 255]
+        } else {
+            self.accent
+        };
+        let paper = [255; 3];
         self.p.frame(
             b,
-            if radio { 7. } else { 3. },
-            if on { self.accent } else { self.card },
-            if on { self.accent } else { self.muted },
+            if radio { 6.5 } else { 2. },
+            if on && !radio { accent } else { paper },
+            if on { accent } else { self.muted },
         );
         if on && radio {
-            self.p.rbox(b.inset(4.), 3., self.bg)
+            self.p.rbox(b.inset(2.5), 4., accent)
         } else if on {
-            self.p.icon(glyph::CHECK, 10., b.cx(), b.cy(), self.bg)
+            self.p.icon(glyph::CHECK, 13., b.cx(), b.cy(), paper)
         } else if checked.is_none() {
             self.p
                 .fill(Rect::new(b.x + 3., b.cy() - 1., 8., 2.), self.muted)
@@ -595,6 +656,7 @@ pub fn draw(
     hit: &mut dyn FnMut(Rect, &str),
 ) {
     if bounds.w < 180. || bounds.h <= 0. {
+        state.edit = Edit::default();
         return;
     }
     let color = |a: Rgb, b: Rgb| if dark { a } else { b };
@@ -634,6 +696,8 @@ pub fn draw(
     {
         state.tab = 0;
     }
+    let mut edit = std::mem::take(&mut state.edit);
+    edit.prepare(state, job);
     let kids = if package {
         members(state, job)
     } else {
@@ -668,8 +732,16 @@ pub fn draw(
         string(&job["state"])
     };
     let tone = d.tone(status);
+    let package_name;
     let name = if package {
-        string(&job["name"])
+        let name = string(&job["name"]);
+        let suffix = format!("({count} file{})", if count == 1 { "" } else { "s" });
+        package_name = if name.ends_with(&suffix) {
+            name.to_owned()
+        } else {
+            format!("{name} {suffix}")
+        };
+        package_name.as_str()
     } else if tor && !string(&torrent["name"]).is_empty() {
         string(&torrent["name"])
     } else {
@@ -677,13 +749,23 @@ pub fn draw(
     };
     let left = if package || tor {
         d.p.icon(
-            if tor { glyph::LINK } else { glyph::BOX },
+            if tor {
+                "M2 5h12l-3-3M14 11H2l3 3"
+            } else {
+                "M2 4.5L8 1l6 3.5v7L8 15l-6-3.5zM2 4.5L8 8l6-3.5M8 8v7M5 3l6 3.5"
+            },
             14.,
             x + 7.,
             y + 9.,
-            if tor { d.purple } else { d.ink },
+            if tor {
+                d.purple
+            } else if dark {
+                [230, 178, 124]
+            } else {
+                [131, 81, 39]
+            },
         );
-        20.
+        if tor { 18. } else { 24. }
     } else {
         0.
     };
@@ -712,8 +794,8 @@ pub fn draw(
     d.p.icon(glyph::OPEN_WITH, 12., pop.cx(), pop.cy(), d.ink);
     d.target(pop, "inspector.popout");
     if package {
-        let r = Rect::new(pop.x - 10. - chip, y, chip, 19.);
-        d.p.rbox(r, 9., mix(d.bg, tone, 0.15));
+        let r = Rect::new(pop.x - 11. - chip, y, chip, 21.);
+        d.p.frame(r, 10., d.bg, tone);
         d.center(r, Semibold, 11., &label(status), tone);
         d.text(
             Rect::new(x, subtitle_y, w, 16.),
@@ -776,15 +858,17 @@ pub fn draw(
     let body = d.p.clip(d.view);
     let r = Rect::new(x, top + 12. - state.scroll.max(0.), w, d.view.h - 24.);
     let end = if package {
-        package_body(&mut d, r, state, job, &kids, done, count)
+        package_body(&mut d, r, state, job, &kids, done, count, &mut edit)
     } else if state.tab == 0 {
         overview(&mut d, r, state, job, status, tone)
+    } else if tor && state.tab == 5 {
+        limits(&mut d, r, &mut edit, true)
     } else if tor {
         torrent_body(&mut d, r, state, job)
     } else if state.tab == 1 {
         connections(&mut d, r, state, job)
     } else {
-        limits(&mut d, r, job, false)
+        limits(&mut d, r, &mut edit, false)
     };
     state.max_scroll = (end - r.y - r.h).max(0.);
     state.scroll = state.scroll.clamp(0., state.max_scroll);
@@ -804,6 +888,8 @@ pub fn draw(
         );
     }
     d.p.restore(body);
+    edit.finish(&mut d, bounds);
+    state.edit = edit;
     d.p.restore(clip);
 }
 
@@ -880,7 +966,7 @@ fn metrics(
 }
 
 fn graph(d: &mut Dock<'_, '_>, r: Rect, s: &Inspector, job: &Value, package: bool) -> f32 {
-    let tor = job["torrent"].is_object();
+    let tor = !package && job["torrent"].is_object();
     let h = if package { 81. } else { 85. };
     d.p.frame(Rect::new(r.x, r.y, r.w, h), 8., d.card, d.line);
     d.text(
@@ -1070,7 +1156,7 @@ fn overview(
             0,
         );
         r.y = d.prop(Rect { w: r.w - 56., ..r }, "Info hash", &short, Mono);
-        r.y = d.prop(r, "Pieces", &piece_summary(s), Ui);
+        r.y = d.prop(r, "Pieces", &piece_summary(s, true), Ui);
         let goal = match string(&t["seedGoal"]) {
             "ratio" => format!("Ratio ≥ {:.2}", num(&t["seedGoalValue"])),
             "hours" => format!("{} hours", num(&t["seedGoalValue"])),
@@ -1133,28 +1219,34 @@ fn table(
     empty: &str,
     mut row: impl FnMut(&mut Dock<'_, '_>, usize, Rect, &[Rect]),
 ) -> f32 {
-    let height = 29. + 31. * n.max(1) as f32;
+    let height = 30.5 + 31. * n.max(1) as f32;
+    let outer = Rect { h: height, ..r };
+    d.p.frame(outer, 8., d.card, d.line);
+    let r = outer.inset(1.);
+    let header_clip = d.p.clip(Rect { h: 28., ..r });
+    d.p.rbox(r, 7., d.bg);
+    d.p.restore(header_clip);
     let mut x = r.x;
     let mut cells = Vec::new();
     for &(name, weight) in headers {
         let w = r.w * weight;
-        d.text(
-            Rect::new(x + 7., r.y, w - 14., 28.),
-            Semibold,
-            12.,
-            name,
-            d.muted,
-        );
-        cells.push(Rect::new(x + 7., 0., w - 14., 31.));
+        let header = Rect::new(x + 8., r.y, (w - 16.).max(0.), 28.);
+        if matches!(name, "Speed" | "Size" | "Has" | "Down" | "Seeds") {
+            d.right(header, Semibold, name, d.muted);
+        } else {
+            d.text(header, Semibold, 12., name, d.muted);
+        }
+        cells.push(Rect { h: 31., ..header });
         x += w;
     }
     d.p.fill(Rect::new(r.x, r.y + 28., r.w, 1.), d.line);
     let first = ((d.view.y - r.y - 29.) / 31.).floor().max(0.) as usize;
     let last = ((d.view.bottom() - r.y - 29.) / 31.).ceil().max(0.) as usize;
     for i in first..n.max(1).min(last) {
-        let band = Rect::new(r.x, r.y + 29. + 31. * i as f32, r.w, 31.);
-        d.p.fill(band, d.card);
-        d.p.fill(Rect::new(r.x, band.bottom() - 1., r.w, 1.), d.line);
+        let band = Rect::new(r.x, r.y + 28.5 + 31. * i as f32, r.w, 31.);
+        if i > 0 {
+            d.p.fill_a(Rect::new(r.x, band.y, r.w, 1.), [128; 3], 0.07);
+        }
         for cell in &mut cells {
             cell.y = band.y;
         }
@@ -1164,7 +1256,7 @@ fn table(
             row(d, i, band, &cells)
         }
     }
-    r.y + height + 11.
+    outer.bottom() + 11.
 }
 
 // Telemetry counts bytes on this request, not the entire checkpoint.
@@ -1184,27 +1276,37 @@ fn connection_range(v: &Value, j: &Value) -> String {
     if v["rangeStart"].is_null() && v["rangeEnd"].is_null() {
         return "Full file".into();
     }
-    let start = amount(num(&v["rangeStart"]));
+    let start = num(&v["rangeStart"]);
     let end = v["rangeEnd"]
         .as_u64()
         .and_then(|n| n.checked_add(1))
         .or_else(|| j["totalBytes"].as_u64());
     let Some(end) = end else {
-        return format!("{start}–");
+        return format!("{}–", amount(start));
     };
-    let end = amount(end as f64);
-    if let (Some((a, u)), Some((_, v))) = (start.split_once(' '), end.split_once(' '))
-        && u == v
-    {
-        format!("{a}–{end}")
+    let (factor, unit) = display_unit(end as f64);
+    let (a, b) = (start / factor, end as f64 / factor);
+    if factor == 1. {
+        format!("{a:.0}–{b:.0} B")
+    } else if (a * 10.).round() == (b * 10.).round() {
+        format!("{a:.3}–{b:.3} {unit}")
     } else {
-        format!("{start}–{end}")
+        format!("{a:.1}–{b:.1} {unit}")
     }
+}
+fn display_unit(bytes: f64) -> (f64, &'static str) {
+    let mut factor = 1.;
+    for unit in ["B", "KB", "MB", "GB", "TB", "PB"] {
+        if bytes < factor * 1024. || unit == "PB" {
+            return (factor, unit);
+        }
+        factor *= 1024.;
+    }
+    unreachable!()
 }
 fn connections(d: &mut Dock<'_, '_>, r: Rect, s: &Inspector, j: &Value) -> f32 {
     let rows = s.rows("connections");
-    let r = r.inset(1.);
-    let first = 28. / r.w;
+    let first = 28. / (r.w - 2.);
     let column = (1. - first) / 3.;
     table(
         d,
@@ -1222,27 +1324,19 @@ fn connections(d: &mut Dock<'_, '_>, r: Rect, s: &Inspector, j: &Value) -> f32 {
             d.text(c[0], Ui, 12., &(i + 1).to_string(), d.ink);
             d.text(c[1], Mono, 12., &connection_range(v, j), d.ink);
             if let Some(frac) = connection_progress(v, j) {
-                d.bar(Rect::new(c[2].x, c[2].cy() - 2., c[2].w, 4.), frac);
+                d.bar(Rect::new(c[2].x, c[2].cy() - 2., c[2].w, 5.), frac);
             } else {
                 d.text(c[2], Ui, 12., &size(&v["receivedBytes"]), d.muted)
             }
-            let text = d.p.elide(Ui, 12., &speed(&v["bytesPerSecond"]), c[3].w);
-            d.p.text_right(Ui, 12., c[3].right() - 1., c[3].cy(), &text, d.ink);
+            d.right(c[3], Ui, &speed(&v["bytesPerSecond"]), d.ink);
         },
     )
 }
 
-fn limit(v: &Value) -> String {
-    if num(v) > 0. {
-        (num(v) / 1024.).to_string()
-    } else {
-        String::new()
-    }
-}
-fn limits(d: &mut Dock<'_, '_>, r: Rect, v: &Value, tor: bool) -> f32 {
-    let h = if tor { 303. } else { 136. };
+fn limits(d: &mut Dock<'_, '_>, r: Rect, edit: &mut Edit, tor: bool) -> f32 {
+    let h = if tor { 283. } else { 136. };
     d.p.frame(Rect::new(r.x, r.y, r.w, h), 8., d.card, d.line);
-    let mut a = Rect::new(r.x + 12., r.y + 12., r.w - 24., 18.);
+    let mut a = Rect::new(r.x + 12., r.y + 12., r.w - 24., 17.);
     d.text(
         a,
         Semibold,
@@ -1254,104 +1348,147 @@ fn limits(d: &mut Dock<'_, '_>, r: Rect, v: &Value, tor: bool) -> f32 {
         },
         d.ink,
     );
-    a.y += if tor { 26. } else { 25. };
+    a.y += 25.;
     a.h = 26.;
     if tor {
-        for (key, name, id) in [
-            ("downloadLimit", "Download (KB/s):", "inspector.limit"),
-            ("uploadLimit", "Upload (KB/s):", "inspector.uploadLimit"),
-        ] {
-            d.text(a, Ui, 12., name, d.ink);
-            d.field(
+        let left = Rect {
+            w: 90.,
+            h: 16.,
+            ..a
+        };
+        let input = Rect {
+            x: a.x + 98.,
+            w: (a.w - 98.).max(1.),
+            ..a
+        };
+        d.text(left, Ui, 12., "Download", d.ink);
+        d.text(
+            Rect {
+                y: left.y + 16.,
+                ..left
+            },
+            Ui,
+            12.,
+            "(KB/s):",
+            d.ink,
+        );
+        edit.field(
+            d,
+            Rect {
+                y: a.y + 3.,
+                ..input
+            },
+            "Unlimited",
+            "inspector.limit",
+        );
+        a.y += 40.;
+        d.text(Rect { w: 90., ..a }, Ui, 12., "Upload (KB/s):", d.ink);
+        edit.field(
+            d,
+            Rect { y: a.y, ..input },
+            "Unlimited",
+            "inspector.uploadLimit",
+        );
+        a.y += 34.;
+        d.text(Rect { h: 17., ..a }, Semibold, 13., "Seeding goal", d.ink);
+        a.y += 25.;
+        let goal = edit.goal();
+        let mut radio = |row: Rect, key: &str, title: &str| {
+            d.check(
                 Rect {
-                    x: a.x + 106.,
-                    w: a.w - 106.,
-                    ..a
+                    x: row.x + 5.,
+                    y: row.y + 1.,
+                    w: row.w - 5.,
+                    ..row
                 },
-                &limit(&v[key]),
-                "Unlimited",
-                id,
+                Some(goal == key),
+                true,
+                &format!("inspector.goal:{key}"),
             );
-            a.y += 34.;
-        }
-        d.text(a, Semibold, 13., "Seeding goal", d.ink);
-        a.y += 28.;
-        for (key, title) in [
-            ("global", "Use the global goal"),
-            ("ratio", "Ratio ≥"),
-            ("hours", "Hours"),
-            ("never", "Don't seed"),
-        ] {
-            let on = v["seedGoal"] == key;
-            d.check(a, Some(on), true, &format!("inspector.goal:{key}"));
             d.text(
                 Rect {
-                    x: a.x + 21.,
-                    w: a.w - 21.,
-                    ..a
+                    x: row.x + 28.,
+                    w: row.w - 28.,
+                    ..row
                 },
                 Ui,
                 12.,
                 title,
                 d.ink,
             );
-            if on && matches!(key, "ratio" | "hours") {
-                d.field(
-                    Rect {
-                        x: a.x + 80.,
-                        w: 70.,
-                        h: 23.,
-                        ..a
-                    },
-                    &v["seedGoalValue"].to_string(),
-                    "",
-                    "inspector.goalValue",
-                );
-            }
-            a.y += 25.;
-        }
-        d.check(a, v["sequential"].as_bool(), false, "inspector.sequential");
+        };
+        radio(Rect { h: 16., ..a }, "global", "Use the global goal");
+        a.y += 24.;
+        // The Host also allows an hours goal. Share the numeric row instead of
+        // hiding the option or filling in a sample ratio when the goal is global.
+        radio(Rect { w: 68., ..a }, "ratio", "Ratio");
+        let hours_x = if goal == "hours" { 76. } else { 138. };
+        radio(
+            Rect {
+                x: a.x + hours_x,
+                w: 72.,
+                ..a
+            },
+            "hours",
+            "Hours",
+        );
+        let field = Rect {
+            x: a.x + if goal == "hours" { 152. } else { 70. },
+            w: 60.,
+            ..a
+        };
+        a.y += 34.;
+        radio(Rect { h: 16., ..a }, "never", "Don't seed");
+        edit.field(d, field, "", "inspector.goalValue");
+        a.y += 24.;
+        d.check(
+            Rect {
+                x: a.x + 4.,
+                w: a.w - 4.,
+                h: 19.,
+                ..a
+            },
+            edit.sequential(),
+            false,
+            "inspector.sequential",
+        );
         d.text(
             Rect {
-                x: a.x + 21.,
-                w: a.w - 21.,
+                x: a.x + 27.,
+                w: a.w - 27.,
+                h: 19.,
                 ..a
             },
             Ui,
             12.,
-            "Download in order",
+            "Download in order (first piece first)",
             d.ink,
         );
-        a.y += 30.;
+        a.y += 27.;
     } else {
-        d.field(
-            a,
-            &limit(&v["speedLimitBytesPerSecond"]),
-            "Unlimited",
-            if v["canChangeSpeedLimit"] == false {
-                ""
-            } else {
-                "inspector.limit"
-            },
-        );
+        edit.field(d, a, "Unlimited", "inspector.limit");
         a.y += 34.;
     }
-    d.button(Rect { w: 53.34, ..a }, "Apply", "inspector.apply", 1);
+    d.button(
+        Rect { w: 53.34, ..a },
+        "Apply",
+        if edit.can_apply() {
+            "inspector.apply"
+        } else {
+            ""
+        },
+        1,
+    );
     if !tor {
         a.y += 34.;
         a.h = 19.;
         a.x += 4.;
         a.w -= 4.;
-        d.check(
-            a,
-            v["showCompletionDialog"].as_bool(),
-            false,
-            "inspector.completion",
-        );
+        d.check(a, edit.completion(), false, "inspector.completion");
         d.text(
             Rect {
-                x: a.x + 21.,
-                w: a.w - 21.,
+                x: a.x + 23.,
+                w: a.w - 23.,
                 ..a
             },
             Ui,
@@ -1360,7 +1497,7 @@ fn limits(d: &mut Dock<'_, '_>, r: Rect, v: &Value, tor: bool) -> f32 {
             d.ink,
         );
     }
-    r.y + h
+    edit.message(d, Rect { y: r.y + h, ..r })
 }
 
 fn torrent_body(d: &mut Dock<'_, '_>, mut r: Rect, s: &Inspector, j: &Value) -> f32 {
@@ -1376,7 +1513,7 @@ fn torrent_body(d: &mut Dock<'_, '_>, mut r: Rect, s: &Inspector, j: &Value) -> 
                 .collect();
             d.field(
                 Rect {
-                    w: r.w - 176.,
+                    w: (r.w - 168.1).max(1.),
                     h: 26.,
                     ..r
                 },
@@ -1385,26 +1522,27 @@ fn torrent_body(d: &mut Dock<'_, '_>, mut r: Rect, s: &Inspector, j: &Value) -> 
                 "inspector.filter",
             );
             d.button(
-                Rect::new(r.right() - 168., r.y, 74., 26.),
+                Rect::new(r.right() - 160.1, r.y, 68.7, 26.),
                 "Select all",
                 "inspector.selectAll",
                 0,
             );
             d.button(
-                Rect::new(r.right() - 86., r.y, 86., 26.),
+                Rect::new(r.right() - 83.4, r.y, 83.4, 26.),
                 "Select none",
                 "inspector.selectNone",
                 0,
             );
             r.y += 37.;
+            let unit = 1. / (r.w - 2.).max(200.);
             r.y = table(
                 d,
                 r,
                 &[
-                    ("", 0.07),
-                    ("Name", 0.52),
-                    ("Size", 0.2),
-                    ("Priority", 0.21),
+                    ("", 26. * unit),
+                    ("Name", 1. - 166. * unit),
+                    ("Size", 64. * unit),
+                    ("Priority", 76. * unit),
                 ],
                 shown.len(),
                 if files.is_empty() {
@@ -1417,13 +1555,17 @@ fn torrent_body(d: &mut Dock<'_, '_>, mut r: Rect, s: &Inspector, j: &Value) -> 
                     let id = &file["index"];
                     let wanted = file["wanted"] == true;
                     d.check(
-                        Rect { w: 18., ..c[0] },
+                        Rect {
+                            x: c[0].x + 4.,
+                            w: 18.,
+                            ..c[0]
+                        },
                         Some(wanted),
                         false,
                         &format!("inspector.wanted:{id}"),
                     );
                     d.text(c[1], Ui, 12., string(&file["path"]), d.ink);
-                    d.text(c[2], Ui, 12., &size(&file["size"]), d.muted);
+                    d.right(c[2], Ui, &size(&file["size"]), d.muted);
                     let priority = if !wanted {
                         "skip"
                     } else {
@@ -1431,7 +1573,8 @@ fn torrent_body(d: &mut Dock<'_, '_>, mut r: Rect, s: &Inspector, j: &Value) -> 
                     };
                     d.text(
                         Rect {
-                            w: c[3].w - 12.,
+                            x: c[3].x + 8.,
+                            w: c[3].w - 8.,
                             ..c[3]
                         },
                         Ui,
@@ -1439,8 +1582,16 @@ fn torrent_body(d: &mut Dock<'_, '_>, mut r: Rect, s: &Inspector, j: &Value) -> 
                         &label(priority),
                         d.ink,
                     );
-                    d.p.icon(glyph::DOWN, 10., c[3].right() - 5., c[3].cy(), d.muted);
-                    d.target(c[3], &format!("inspector.priority:{id}"));
+                    d.p.icon(glyph::DOWN, 14., c[3].right(), c[3].cy(), d.ink);
+                    d.target(
+                        Rect {
+                            y: c[3].cy() - 11.,
+                            w: c[3].w + 8.,
+                            h: 22.,
+                            ..c[3]
+                        },
+                        &format!("inspector.priority:{id}"),
+                    );
                 },
             );
             r.y + d.p.paragraph(
@@ -1459,18 +1610,22 @@ fn torrent_body(d: &mut Dock<'_, '_>, mut r: Rect, s: &Inspector, j: &Value) -> 
                 d,
                 r,
                 &[
-                    ("Peer", 0.23),
-                    ("Client", 0.24),
-                    ("Flags", 0.18),
-                    ("Has", 0.13),
-                    ("Down", 0.22),
+                    ("Peer", 0.2),
+                    ("Client", 0.2),
+                    ("Flags", 0.2),
+                    ("Has", 0.2),
+                    ("Down", 0.2),
                 ],
                 peers.len(),
                 "No connected peers",
                 |d, i, _, c| {
                     let peer = &peers[i];
                     let addr = string(&peer["address"]);
-                    let protocol = if addr.contains(':') { "IPv6" } else { "IPv4" };
+                    let protocol = match addr.parse::<std::net::IpAddr>() {
+                        Ok(std::net::IpAddr::V6(_)) => " · IPv6",
+                        Ok(std::net::IpAddr::V4(_)) => " · IPv4",
+                        _ => "",
+                    };
                     let flags = list(&peer["flags"]);
                     let transport = if flags.iter().any(|v| v == "utp") {
                         "uTP"
@@ -1482,23 +1637,23 @@ fn torrent_body(d: &mut Dock<'_, '_>, mut r: Rect, s: &Inspector, j: &Value) -> 
                     } else {
                         ""
                     };
-                    d.text(
-                        c[0],
-                        Ui,
-                        11.,
-                        &format!("Peer {} · {protocol}", i + 1),
-                        d.ink,
-                    );
+                    d.text(c[0], Ui, 11., &format!("Peer {}{protocol}", i + 1), d.ink);
                     d.text(c[1], Ui, 12., string(&peer["client"]), d.muted);
                     d.text(c[2], Ui, 11., &format!("{transport}{seed}"), d.muted);
-                    d.text(
+                    d.right(
                         c[3],
                         Ui,
-                        11.,
-                        &format!("{:.0}%", num(&peer["progress"]) * 100.),
+                        &peer["progress"]
+                            .as_f64()
+                            .map_or_else(|| "—".into(), percent),
                         d.ink,
                     );
-                    d.text(c[4], Ui, 11., &speed(&peer["downloadRate"]), d.ink);
+                    let rate = peer["downloadRate"]
+                        .as_f64()
+                        .filter(|n| *n < 1048576.)
+                        .map(|n| format!("{}/s", amount(n)))
+                        .unwrap_or_else(|| speed(&peer["downloadRate"]));
+                    d.right(c[4], Ui, &rate, d.ink);
                 },
             );
             r.y + d.p.paragraph(
@@ -1532,16 +1687,21 @@ fn torrent_body(d: &mut Dock<'_, '_>, mut r: Rect, s: &Inspector, j: &Value) -> 
                 d.muted,
             );
             d.button(
-                Rect::new(r.right() - 104., r.y, 104., 26.),
+                Rect::new(r.right() - 106., r.y, 106., 26.),
                 "Announce now",
                 "inspector.announce",
                 1,
             );
             r.y += 37.;
+            let unit = 1. / (r.w - 2.);
             table(
                 d,
                 r,
-                &[("Tracker", 0.63), ("Status", 0.23), ("Seeds", 0.14)],
+                &[
+                    ("Tracker", 1. - 120. * unit),
+                    ("Status", 70. * unit),
+                    ("Seeds", 50. * unit),
+                ],
                 trackers.len(),
                 "No trackers",
                 |d, i, _, c| {
@@ -1549,10 +1709,9 @@ fn torrent_body(d: &mut Dock<'_, '_>, mut r: Rect, s: &Inspector, j: &Value) -> 
                     let status = string(&tracker["status"]);
                     d.text(c[0], Ui, 12., string(&tracker["url"]), d.ink);
                     d.text(c[1], Ui, 12., &label(status), d.tone(status));
-                    d.text(
+                    d.right(
                         c[2],
                         Ui,
-                        12.,
                         &tracker["seeds"]
                             .as_u64()
                             .map_or_else(|| "—".into(), |n| n.to_string()),
@@ -1562,23 +1721,11 @@ fn torrent_body(d: &mut Dock<'_, '_>, mut r: Rect, s: &Inspector, j: &Value) -> 
             )
         }
         4 => piece_map(d, r, s, j),
-        _ => {
-            let options = s.data("options");
-            limits(
-                d,
-                r,
-                if options.get("seedGoal").is_some() {
-                    options
-                } else {
-                    &j["torrent"]
-                },
-                true,
-            )
-        }
+        _ => r.y,
     }
 }
 
-fn piece_summary(s: &Inspector) -> String {
+fn piece_summary(s: &Inspector, include_length: bool) -> String {
     let p = s.data("pieces");
     let count = p["count"]
         .as_u64()
@@ -1593,7 +1740,13 @@ fn piece_summary(s: &Inspector) -> String {
         .map_or_else(|| "—".into(), |v| v.to_string());
     count.map_or_else(
         || "—".into(),
-        |n| format!("{have} / {n} · {}", size(length)),
+        |n| {
+            if include_length && length.is_number() {
+                format!("{have} / {n} · {}", size(length))
+            } else {
+                format!("{have} / {n}")
+            }
+        },
     )
 }
 
@@ -1601,9 +1754,16 @@ fn piece_summary(s: &Inspector) -> String {
 // describes six consecutive pieces, without allocating a decoded bitmap.
 fn piece_map(d: &mut Dock<'_, '_>, mut r: Rect, s: &Inspector, j: &Value) -> f32 {
     let p = s.data("pieces");
-    d.text(Rect { h: 18., ..r }, Semibold, 13., "Piece map", d.ink);
-    d.p.text_right(Ui, 12., r.right(), r.y + 9., &piece_summary(s), d.muted);
-    r.y += 29.;
+    d.text(Rect { h: 17., ..r }, Semibold, 13., "Piece map", d.ink);
+    d.p.text_right(
+        Ui,
+        12.,
+        r.right(),
+        r.y + 8.5,
+        &piece_summary(s, false),
+        d.muted,
+    );
+    r.y += 28.;
     let count = p["count"].as_u64().unwrap_or(0) as usize;
     let cols = count.min(60);
     let mut have = [0usize; 60];
@@ -1645,10 +1805,15 @@ fn piece_map(d: &mut Dock<'_, '_>, mut r: Rect, s: &Inspector, j: &Value) -> f32
         let width = r.w / cols as f32;
         let total = ((i + 1) * count).div_ceil(cols) - (i * count).div_ceil(cols);
         if owned > 0 {
-            d.p.fill(
-                Rect::new(r.x + i as f32 * width, r.y, width - 1., 22.),
-                mix(d.line, d.accent, owned as f32 / total as f32),
-            )
+            let clip = d.p.clip(Rect::new(r.x + i as f32 * width, r.y, width, 22.));
+            let opacity = if i % 2 == 0 { 0.95 } else { 0.6 };
+            d.p.rbox_a(
+                Rect { h: 22., ..r },
+                4.,
+                d.accent,
+                opacity * owned as f32 / total as f32,
+            );
+            d.p.restore(clip);
         }
     }
     r.y += 33.;
@@ -1664,7 +1829,7 @@ fn piece_map(d: &mut Dock<'_, '_>, mut r: Rect, s: &Inspector, j: &Value) -> f32
         d.text(Rect { h: 16., ..r }, Ui, 12., "■ Have", d.accent);
         d.text(
             Rect {
-                x: r.x + 60.,
+                x: r.x + 45.,
                 h: 16.,
                 ..r
             },
@@ -1713,6 +1878,90 @@ fn members<'a>(s: &'a Inspector, group: &'a Value) -> Vec<&'a Value> {
         .collect()
 }
 
+fn package_size(j: &Value, partial: bool) -> String {
+    let Some(total) = j["totalBytes"].as_f64() else {
+        return "—".into();
+    };
+    let (factor, unit) = display_unit(total);
+    let total = size(&j["totalBytes"]);
+    if partial && let Some(received) = j["receivedBytes"].as_f64() {
+        if unit == "B" {
+            format!("{received:.0} / {total}")
+        } else {
+            format!("{:.2} / {total}", received / factor)
+        }
+    } else {
+        total
+    }
+}
+
+fn package_actions(d: &mut Dock<'_, '_>, r: Rect, stop: bool, resume: bool, cancel: bool) -> f32 {
+    let mut x = r.x;
+    let mut y = r.y;
+    for (name, id, icon, width, enabled) in [
+        ("Delete", "inspector.delete", glyph::DELETE, 67.8, true),
+        (
+            "Open folder",
+            "inspector.folder",
+            glyph::FOLDER_OPEN,
+            102.5,
+            true,
+        ),
+        ("Stop all", "inspector.stopAll", glyph::PAUSE, 75.4, stop),
+        (
+            "Resume all",
+            "inspector.resumeAll",
+            glyph::PLAY,
+            93.7,
+            resume,
+        ),
+        (
+            "Cancel package",
+            "inspector.cancelPackage",
+            "",
+            106.1,
+            cancel,
+        ),
+    ] {
+        if x > r.x && x + width > r.right() {
+            x = r.x;
+            y += 34.;
+        }
+        let b = Rect::new(x, y, width, 26.);
+        let danger = id == "inspector.delete";
+        let bg = if danger { [196, 43, 28] } else { d.card };
+        let ink = if danger {
+            [255; 3]
+        } else if enabled {
+            d.ink
+        } else {
+            mix(bg, d.ink, 0.42)
+        };
+        d.p.frame(b, 6., bg, if danger { bg } else { d.line });
+        let mut label = b;
+        if !icon.is_empty() {
+            let icon_color = if id == "inspector.folder" {
+                if d.dark {
+                    [250, 198, 70]
+                } else {
+                    [161, 103, 0]
+                }
+            } else {
+                ink
+            };
+            d.p.icon(icon, 13., x + 14., b.cy(), icon_color);
+            label.x += 16.;
+            label.w -= 16.;
+        }
+        d.center(label, if danger { Semibold } else { Ui }, 12., name, ink);
+        if enabled {
+            d.target(b, id)
+        }
+        x += width + 8.;
+    }
+    y + 26.
+}
+
 fn package_body(
     d: &mut Dock<'_, '_>,
     mut r: Rect,
@@ -1721,12 +1970,13 @@ fn package_body(
     kids: &[&Value],
     done: usize,
     count: usize,
+    edit: &mut Edit,
 ) -> f32 {
     let bottom = r.y + r.h;
     let sum = |key: &str| kids.iter().map(|j| num(&j[key])).sum::<f64>();
     let total = sum("totalBytes");
     let received = sum("receivedBytes");
-    let rate = sum("bytesPerSecond");
+    let download_rate = sum("bytesPerSecond");
     let known =
         kids.len() == count && total > 0. && kids.iter().all(|j| j["totalBytes"].is_number());
     let fraction = if done == count && count > 0 {
@@ -1736,14 +1986,28 @@ fn package_body(
     } else {
         None
     };
-    let eta = if rate > 0. && known {
-        duration(((total - received) / rate).ceil() as u64)
+    let mut unfinished = kids.iter().copied().filter(|j| j["state"] != "completed");
+    let single = unfinished
+        .next()
+        .filter(|_| unfinished.next().is_none() && kids.len() == count);
+    let eta = if let Some(file) = single.filter(|j| j["estimatedRemaining"].is_string()) {
+        eta(&file["estimatedRemaining"])
+    } else if download_rate > 0. && known {
+        duration(((total - received) / download_rate).ceil() as u64)
     } else {
         "—".into()
     };
     let split = |title, value: String| {
         let (n, unit) = value.split_once(' ').unwrap_or((&value, ""));
         (title, n.to_string(), format!(" {unit}"))
+    };
+    let (factor, unit) = display_unit(received);
+    let downloaded = if kids.is_empty() {
+        "—".into()
+    } else if factor == 1. {
+        amount(received)
+    } else {
+        format!("{:.1} {unit}", received / factor)
     };
     let accent = d.accent;
     metrics(
@@ -1753,38 +2017,59 @@ fn package_body(
         &format!("{done} of {count} files"),
         accent,
         [
-            split("Downloaded", amount(received)),
-            split("Speed", format!("{}/s", amount(rate))),
+            split("Downloaded", downloaded),
+            split(
+                "Speed",
+                if kids.is_empty() {
+                    "—".into()
+                } else {
+                    rate(download_rate)
+                },
+            ),
             ("Time left", eta, String::new()),
             ("Files", done.to_string(), format!(" of {count} done")),
         ],
     );
     r.y += 129.;
-    r.y = graph(d, r, s, group, true);
+    // Only a sole active member's history represents the package's transfer.
+    // For concurrent transfers the caller can supply aggregate `samples`.
+    let history_job = single
+        .filter(|j| {
+            j["state"] == "downloading"
+                && string(&s.data("history")["jobId"]).eq_ignore_ascii_case(string(&j["id"]))
+        })
+        .unwrap_or(group);
+    r.y = graph(d, r, s, history_job, true);
     d.tabs(
-        Rect { h: 31., ..r },
+        Rect { h: 29., ..r },
         &["Files".into(), "Extraction".into()],
         s.tab.min(1),
     );
-    r.y += 42.;
+    r.y += 40.;
     if s.tab == 0 {
         d.text(
-            Rect { h: 18., ..r },
+            Rect { h: 17., ..r },
             Semibold,
             13.,
             &format!("Files ({count})"),
             d.ink,
         );
-        r.y += 29.;
+        r.y += 28.;
         let selected = kids
             .iter()
             .copied()
             .find(|j| string(&j["id"]) == s.selected_file)
+            .or_else(|| kids.iter().copied().find(|j| j["state"] == "downloading"))
             .or_else(|| kids.first().copied());
+        let unit = 1. / (r.w - 2.).max(260.);
         r.y = table(
             d,
             r,
-            &[("File", 0.49), ("Status", 0.21), ("Size", 0.30)],
+            &[
+                ("File", 1. - 194. * unit),
+                ("Status", 84. * unit),
+                ("Size", 110. * unit),
+            ],
             kids.len(),
             "No package files",
             |d, i, band, c| {
@@ -1804,11 +2089,13 @@ fn package_body(
                 let status = string(&j["state"]);
                 let f = progress(j).unwrap_or_default();
                 let partial = f > 0. && f < 1.;
-                d.p.icon(glyph::NEW_FILE, 12., c[0].x + 6., band.cy(), d.muted);
+                let name_y = if partial { band.y - 3. } else { band.y };
+                d.p.icon(glyph::DOC, 13., c[0].x + 8., name_y + 15.5, d.ink);
                 d.text(
                     Rect {
-                        x: c[0].x + 18.,
-                        w: c[0].w - 18.,
+                        x: c[0].x + 20.,
+                        y: name_y,
+                        w: c[0].w - 20.,
                         ..c[0]
                     },
                     Ui,
@@ -1817,41 +2104,50 @@ fn package_body(
                     d.ink,
                 );
                 if partial {
-                    d.bar(
-                        Rect::new(c[0].x + 18., band.bottom() - 5., c[0].w - 18., 3.),
-                        f,
-                    )
+                    d.bar(Rect::new(c[0].x, band.bottom() - 9.5, c[0].w, 5.), f)
                 }
                 let status_text = if partial { percent(f) } else { label(status) };
                 d.text(c[1], Ui, 12., &status_text, d.tone(status));
-                let mut text = size(&j["totalBytes"]);
-                if partial {
-                    text = format!("{} / {text}", size(&j["receivedBytes"]))
-                }
-                d.text(c[2], Ui, 11., &text, d.muted);
+                d.right(c[2], Ui, &package_size(j, partial), d.muted);
             },
         );
         if let Some(file) = selected {
             let segments = s.rows("segments");
-            let bar = !segments.is_empty() && string(&file["id"]) == s.selected_file;
-            let h = if bar { 150. } else { 130. };
+            let bar = file["state"] == "downloading"
+                && !segments.is_empty()
+                && string(&file["id"]) == s.selected_file;
+            let h = if bar { 142. } else { 126. };
             d.p.frame(Rect { h, ..r }, 8., d.card, d.line);
             let mut row = Rect::new(r.x + 12., r.y + 12., r.w - 24., 16.);
             d.text(row, Ui, 12., "Selected file", d.muted);
             row.y += 22.;
             d.text(row, Semibold, 12., string(&file["fileName"]), d.ink);
             row.y += 22.;
-            row.y = d.prop(row, "Status", &label(string(&file["state"])), Ui);
-            row.y = d.prop(row, "Speed", &speed(&file["bytesPerSecond"]), Ui);
-            row.y = d.prop(
-                row,
-                "Connections",
-                &format!(
-                    "{} of {}",
-                    file["activeConnections"], file["requestedConnections"]
-                ),
-                Ui,
-            );
+            let status = if file["state"] == "downloading"
+                && let Some(f) = progress(file)
+            {
+                format!("Downloading {:.1}%", (f * 100.).clamp(0., 99.9))
+            } else {
+                status_text(file, string(&file["state"]))
+            };
+            row.y = d.prop(row, "Status", &status, Ui);
+            let rate = if file["state"] == "completed" {
+                "—".into()
+            } else {
+                speed(&file["bytesPerSecond"])
+            };
+            row.y = d.prop(row, "Speed", &rate, Ui);
+            let connections = match (
+                file["activeConnections"].as_u64(),
+                file["requestedConnections"].as_u64(),
+            ) {
+                (Some(active), Some(total)) if active > 0 && total > 0 => {
+                    format!("{active} of {total}")
+                }
+                (Some(active), _) if active > 0 => active.to_string(),
+                _ => "—".into(),
+            };
+            row.y = d.prop(row, "Connections", &connections, Ui) + 1.;
             if bar {
                 segment_bar(d, Rect { h: 10., ..row }, segments, file)
             }
@@ -1860,7 +2156,7 @@ fn package_body(
     } else {
         d.text(Rect { h: 16., ..r }, Ui, 12., "Archive password", d.ink);
         r.y += 20.;
-        d.field(Rect { h: 30., ..r }, "", "", "inspector.password");
+        edit.field(d, Rect { h: 30., ..r }, "", "inspector.password");
         r.y += 41.;
         r.y = d.actions(
             r,
@@ -1869,7 +2165,19 @@ fn package_body(
                 ("Clear password", "inspector.clearPassword", 0),
             ],
         ) + 11.;
-        r.y+=d.p.paragraph(Ui,12.,r.x,r.y,r.w,"For extracting this package’s archives. It isn’t for the download or the site it came from. You can set it now, before the files have downloaded.",d.muted)+11.;
+        r.y = edit.message(d, r);
+        let explanation = "For extracting this package’s archives. It isn’t for the download or the site it came from. You can set it now, before the files have downloaded.";
+        for line in d.p.paragraph_lines(Ui, 12., r.w, explanation, d.muted) {
+            d.text(
+                Rect { h: 16., ..r },
+                Ui,
+                12.,
+                explanation[line.range].trim(),
+                d.muted,
+            );
+            r.y += 16.;
+        }
+        r.y += 11.;
         for set in s.rows("archiveSets") {
             if set["packageId"] != group["id"]
                 && !list(&set["jobIds"])
@@ -1878,8 +2186,8 @@ fn package_body(
             {
                 continue;
             }
-            d.p.frame(Rect { h: 62., ..r }, 8., d.card, d.line);
-            let row = Rect::new(r.x + 12., r.y + 11., r.w - 24., 18.);
+            d.p.frame(Rect { h: 60., ..r }, 8., d.card, d.line);
+            let row = Rect::new(r.x + 12., r.y + 12., r.w - 24., 16.);
             d.text(
                 row,
                 Ui,
@@ -1887,14 +2195,17 @@ fn package_body(
                 &format!("{}: {}", string(&set["name"]), string(&set["stateText"])),
                 d.ink,
             );
-            let note = if set["state"] == "waiting" && set["note"].is_null() {
+            let note = if matches!(string(&set["state"]), "waiting" | "downloading")
+                && !list(&set["downloadingVolumes"]).is_empty()
+                && string(&set["note"]).is_empty()
+            {
                 "Extraction starts after the last part has downloaded."
             } else {
                 string(&set["note"])
             };
             d.text(
                 Rect {
-                    y: row.y + 22.,
+                    y: row.y + 20.,
                     ..row
                 },
                 Ui,
@@ -1902,7 +2213,7 @@ fn package_body(
                 note,
                 d.muted,
             );
-            r.y += 73.;
+            r.y += 71.;
         }
     }
     r.y = r.y.max(bottom - 60.);
@@ -1917,42 +2228,82 @@ fn package_body(
     let can_cancel = kids
         .iter()
         .any(|j| j["isTerminal"] != true && j["state"] != "cancelled");
-    d.actions(
-        r,
-        &[
-            ("Delete", "inspector.delete", 2),
-            ("Open folder", "inspector.folder", 0),
-            (
-                "Stop all",
-                if can_stop { "inspector.stopAll" } else { "" },
-                0,
-            ),
-            (
-                "Resume all",
-                if can_resume {
-                    "inspector.resumeAll"
-                } else {
-                    ""
-                },
-                0,
-            ),
-            (
-                "Cancel package",
-                if can_cancel {
-                    "inspector.cancelPackage"
-                } else {
-                    ""
-                },
-                0,
-            ),
-        ],
-    )
+    package_actions(d, r, can_stop, can_resume, can_cancel)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn ranges_and_partial_sizes_keep_the_same_display_unit() {
+        let gib = 1_u64 << 30;
+        let job = json!({"totalBytes":14*gib, "receivedBytes":gib/4});
+        assert_eq!(package_size(&job, true), "0.25 / 14 GB");
+        assert_eq!(
+            connection_range(&json!({"rangeStart":0,"rangeEnd":gib-1}), &job),
+            "0.0–1.0 GB"
+        );
+        assert_eq!(
+            connection_range(&json!({"rangeStart":13*gib}), &job),
+            "13.0–14.0 GB"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn torrent_and_package_tabs_have_distinct_targets_at_reference_positions() {
+        use mdshared_text::Bitmap;
+        use mdshared_ui::gfx::Gfx;
+        use std::collections::HashMap;
+        let mut bitmap = Bitmap::new(420, 1000);
+        let mut gfx = Gfx::new();
+        let mut render = |state: &mut Inspector, job: &Value| {
+            let mut hits = HashMap::new();
+            draw(
+                &mut Painter::new(&mut bitmap, &mut gfx, 1.),
+                Rect::new(0., 46., 420., 926.),
+                state,
+                job,
+                true,
+                &mut |r, id| {
+                    hits.insert(id.to_owned(), r);
+                },
+            );
+            hits
+        };
+        let mut state = Inspector {
+            tab: 1,
+            files: json!({"files":[{"index":42,"wanted":true,"path":"movie.mkv","size":1024}]}),
+            ..Default::default()
+        };
+        let job =
+            json!({"torrent":{"fileCount":1,"peers":0,"seedGoal":"hours","seedGoalValue":12}});
+        let files = render(&mut state, &job);
+        assert_eq!(files["inspector.filter"].y, 144.);
+        assert!(files["inspector.wanted:42"].contains(34., 225.));
+        assert!(files["inspector.priority:42"].contains(367., 225.));
+        state.activate("inspector.tab:5");
+        let options = render(&mut state, &job);
+        assert_eq!(options["inspector.apply"].y, 389.);
+        assert!(options["inspector.goal:hours"].right() <= options["inspector.goalValue"].x);
+        let mut package = Inspector {
+            jobs: json!([{"id":"b","state":"downloading","canPause":true},{"id":"a","state":"completed"}]),
+            ..Default::default()
+        };
+        let group = json!({"jobIds":["a","b"],"name":"Archive"});
+        let hits = render(&mut package, &group);
+        assert_eq!(hits["inspector.tab:0"].y, 339.);
+        assert!(hits["inspector.file:a"].contains(80., 452.));
+        assert!(hits["inspector.file:b"].contains(80., 483.));
+        assert_eq!(hits["inspector.stopAll"].y, 900.);
+        assert_eq!(hits["inspector.cancelPackage"].y, 934.);
+        package.activate("inspector.tab:1");
+        let extraction = render(&mut package, &group);
+        assert_eq!(extraction["inspector.password"].y, 399.);
+        assert!(!extraction.contains_key("inspector.file:b"));
+    }
 
     #[test]
     fn speed_window_excludes_global_and_late_replies_and_keeps_bucket_alignment() {

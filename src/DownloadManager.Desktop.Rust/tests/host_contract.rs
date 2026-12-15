@@ -140,6 +140,11 @@ fn both_pipes_round_trip_and_reconnect_to_runtime() {
     loop {
         match next() {
             Update::Offline => offline = true,
+            Update::Retire(ack) => {
+                offline = true;
+                ack.send(()).unwrap();
+            }
+            Update::Activate(..) | Update::LocalOptions(..) => panic!("unexpected UI activation"),
             Update::Ready { snapshot, .. } => {
                 assert!(offline, "expected disconnect before reconnect");
                 check_snapshot(&snapshot, &id);
@@ -147,6 +152,7 @@ fn both_pipes_round_trip_and_reconnect_to_runtime() {
             }
             Update::Events(_) => continue,
             Update::Reply(msg) => panic!("unexpected replay: {msg}"),
+            Update::Scoped(..) | Update::Management(..) => panic!("unexpected server switch"),
         }
     }
 }

@@ -3,6 +3,9 @@ param(
     [ValidateSet("Debug", "Release")]
     [string]$Configuration = "Release",
     [string]$Output,
+    # Opt-in parity builds keep the established executable name used by
+    # the Host, browser, updater, shortcuts and torrent associations.
+    [switch]$RustDesktop,
     # Bundle the .NET runtime and the Windows App SDK so the app runs on a PC without them.
     [switch]$SelfContained,
     # The native torrent worker (native\torrent-worker\build-windows.cmd), shipped next to the Host. Required.
@@ -15,7 +18,7 @@ param(
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 if ([string]::IsNullOrWhiteSpace($Output)) {
-    $Output = Join-Path $root "artifacts\app"
+    $Output = if ($RustDesktop) { Join-Path $root "artifacts\rust-preview\app" } else { Join-Path $root "artifacts\app" }
 }
 $artifactsRoot = [IO.Path]::GetFullPath((Join-Path $root "artifacts")).TrimEnd([IO.Path]::DirectorySeparatorChar, [IO.Path]::AltDirectorySeparatorChar)
 $artifactsPrefix = $artifactsRoot + [IO.Path]::DirectorySeparatorChar
@@ -153,6 +156,27 @@ if (-not $SelfContained) {
 # Workstation GC and no IIS web.config: the bridge runs beside the desktop app, not in a data centre or under IIS.
 Publish-Project (Join-Path $root "src\DownloadManager.Server\DownloadManager.Server.csproj") @("-p:ServerGarbageCollection=false", "-p:IsTransformWebConfigDisabled=true")
 
+if ($RustDesktop) {
+    Push-Location (Join-Path $root "src\DownloadManager.Desktop.Rust")
+    try {
+        $buildArgs = @("build", "--locked", "--bin", "inbound-desktop", "--message-format=json-render-diagnostics")
+        if ($Configuration -eq "Release") { $buildArgs += "--release" }
+        $binary = @(& cargo @buildArgs | ForEach-Object {
+            $message = $_ | ConvertFrom-Json
+            if ($message.reason -eq "compiler-artifact" -and $message.target.name -eq "inbound-desktop" -and $message.executable) {
+                $message.executable
+            }
+        })
+        if ($LASTEXITCODE -ne 0 -or $binary.Count -ne 1) { throw "Rust desktop build did not identify one executable." }
+        $window = Join-Path $Output "DownloadManager.Desktop.WinUI.exe"
+        Copy-Item -LiteralPath $binary[0] -Destination $window
+        if ((Get-FileHash -LiteralPath $binary[0]).Hash -ne (Get-FileHash -LiteralPath $window).Hash) {
+            throw "Rust desktop staging hash mismatch."
+        }
+        Copy-Item -LiteralPath (Join-Path $root "assets\app.ico") -Destination (Join-Path $Output "app.ico") -Force
+    }
+    finally { Pop-Location }
+} else {
 # WinUI's incremental XAML resource generation can keep a stale .xbf after a
 # markup change, which makes the published app fail at startup with
 # "XAML parsing failed". Clean this project before publishing it.
@@ -190,6 +214,8 @@ if ($SelfContained) {
     foreach ($name in $winuiStrings) {
         if (-not (Test-Path -LiteralPath (Join-Path $Output "en-us\$name") -PathType Leaf)) { throw "WinUI's English strings are missing: en-us\$name" }
     }
+}
+
 }
 
 # The extension is built and staged beside the app for local testing (Load unpacked, Chrome for Testing). Setup and the
@@ -244,7 +270,6 @@ $required = @(
     "DownloadManager.Host.exe",
     "inbound-torrent.exe",
     "DownloadManager.Desktop.WinUI.exe",
-    "DownloadManager.Desktop.WinUI.pri",
     "app.ico",
     "DownloadManager.NativeHost.exe",
     "DownloadManager.Cli.exe",
@@ -255,6 +280,7 @@ $required = @(
     "tools\7-Zip\7z.dll",
     "tools\7-Zip\License.txt"
 )
+if (-not $RustDesktop) { $required += "DownloadManager.Desktop.WinUI.pri" }
 foreach ($file in $required) {
     if (-not (Test-Path (Join-Path $Output $file))) {
         throw "Published output is missing $file"

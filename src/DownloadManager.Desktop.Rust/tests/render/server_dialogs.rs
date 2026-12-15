@@ -1,0 +1,141 @@
+use super::*;
+use inbound_desktop::servers::Servers;
+
+const NAS: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const PI: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+fn servers(active: Option<&str>) -> Servers {
+    let mut dialog = Servers::default();
+    dialog.load(&[
+        json!({"name":"home-nas.lan","id":NAS,"address":"http://home-nas.lan:8080","capabilities":["folders"]}),
+        json!({"name":"garage-pi","id":PI,"address":"http://192.168.1.23:8080"})
+    ],active);
+    dialog
+}
+
+fn capture(
+    canvas: &mut Canvas,
+    ui: &mut Desktop,
+    dialog: &mut Servers,
+    scene: &str,
+) -> Vec<String> {
+    canvas.draw(ui);
+    let mut hits = Vec::new();
+    dialog.draw(
+        &mut Painter::new(&mut canvas.bitmap, &mut canvas.gfx, 1.),
+        Rect::new(0., 46., 1600., 926.),
+        true,
+        &mut |_, id| hits.push(id.to_owned()),
+    );
+    assert!(!hits.is_empty(), "{scene} has no controls");
+    canvas.save(scene);
+    hits
+}
+
+#[test]
+fn server_selection_remove_and_pair_can_be_cancelled() {
+    let mut ui = http_workspace(&main_jobs());
+    let mut canvas = Canvas::new(1.);
+    let mut dialog = servers(None);
+    dialog.open("servers-switch");
+    let hits = capture(&mut canvas, &mut ui, &mut dialog, "servers-switch");
+    assert!(hits.contains(&"server.list".to_owned()));
+    dialog.action("server.list");
+    dialog.action(&format!("server.select:{NAS}"));
+    capture(&mut canvas, &mut ui, &mut dialog, "servers-list");
+    dialog.action(&format!("server.select:{PI}"));
+    assert!(dialog.action("server.remove").is_none());
+    let hits = capture(&mut canvas, &mut ui, &mut dialog, "confirm-server");
+    assert!(hits.contains(&"server.confirm".to_owned()));
+    assert!(dialog.action("server.cancel").is_none());
+    dialog.action("server.add");
+    assert!(
+        dialog.action("server.save").is_none(),
+        "blank form must not start pairing"
+    );
+    dialog.action("server.cancel");
+    dialog.action("server.cancel");
+    assert!(!dialog.visible());
+}
+
+#[test]
+fn add_server_requires_consent_and_only_pairing_sends_the_password() {
+    let mut ui = http_workspace(&main_jobs());
+    let mut canvas = Canvas::new(1.);
+    let mut dialog = servers(None);
+    dialog.open("server-add");
+    let password = "mock-input";
+    assert!(dialog.prefill_pairing("home-nas.lan", "http://home-nas.lan:8080", password));
+    assert!(dialog.action("server.http").is_none());
+    let hits = capture(&mut canvas, &mut ui, &mut dialog, "server-add");
+    for id in ["server.http", "server.test", "server.save", "server.cancel"] {
+        assert!(hits.iter().any(|hit| hit == id), "missing {id}");
+    }
+
+    // Inspect the emitted commands locally; no transport is attached.
+    let (kind, probe) = dialog.action("server.test").unwrap();
+    assert_eq!(kind, "server.test");
+    assert_eq!(
+        probe,
+        json!({"address":"http://home-nas.lan:8080/", "plainHttpConfirmed":true})
+    );
+    dialog.reply(
+        "server.test",
+        &json!({"ok":true,"serverName":"home-nas.lan"}),
+    );
+
+    // A successful probe cannot stand in for current consent.
+    dialog.action("server.http");
+    assert!(dialog.action("server.test").is_none());
+    assert!(dialog.action("server.save").is_none());
+    dialog.action("server.http");
+    let (kind, save) = dialog.action("server.save").unwrap();
+    assert_eq!(kind, "server.save");
+    assert!(save["id"].is_null());
+    assert_eq!(save["name"], "home-nas.lan");
+    assert_eq!(save["address"], probe["address"]);
+    assert_eq!(save["plainHttpConfirmed"], true);
+    assert_eq!(save["password"], password);
+    dialog.reply("server.save", &json!({"ok":false}));
+    assert!(
+        dialog.action("server.save").is_none(),
+        "password was reused"
+    );
+    dialog.action("server.cancel");
+    assert!(dialog.visible());
+    dialog.action("server.discard");
+    assert!(!dialog.visible());
+}
+
+#[test]
+fn failed_child_browse_does_not_select_the_child() {
+    let mut ui = http_workspace(&main_jobs());
+    let mut canvas = Canvas::new(1.);
+    let mut dialog = servers(Some(NAS));
+    dialog.open("server-folder");
+    let id = dialog.take_action().unwrap();
+    assert_eq!(dialog.action(&id).unwrap().0, "folders.browse");
+    let folders: Vec<_> = [
+        "Compressed",
+        "Documents",
+        "Music",
+        "Programs",
+        "Torrents",
+        "Video",
+    ]
+    .iter()
+    .map(|n| json!({"name":n,"path":format!("/srv/downloads/{n}")}))
+    .collect();
+    dialog.reply("folders.browseResult",&json!({"ok":true,"path":"/srv/downloads","folders":folders,"freeBytes":1820000000000_i64,"totalBytes":3640000000000_i64}));
+    capture(&mut canvas, &mut ui, &mut dialog, "server-folder");
+    let (kind, body) = dialog.action("server.folder:5").unwrap();
+    assert_eq!(kind, "folders.browse");
+    assert_eq!(body["path"], "/srv/downloads/Video");
+    assert!(dialog.take_folder().is_none());
+    dialog.reply(
+        "folders.browseResult",
+        &json!({"ok":false,"error":"Access changed"}),
+    );
+    assert!(dialog.take_folder().is_none());
+    assert!(dialog.visible());
+}

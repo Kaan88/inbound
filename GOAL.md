@@ -7,6 +7,9 @@ Finish Alternative B Rust desktop feasibility (live display, input and
 Explorer gates still open), then carry the port through full visual and
 functional parity, filling any gaps against WinUI. Both WinUI and Uno are retired. Android is
 unpaused, with no new task assigned; latest release 0.1.5.
+All 92 desktop reference states now have synthetic comparisons and the
+opt-in Rust preview stages alongside the C# Host. Continue
+closing visual differences and the flow matrix; acceptance is still open.
 
 ## Earlier Android objective (historical)
 

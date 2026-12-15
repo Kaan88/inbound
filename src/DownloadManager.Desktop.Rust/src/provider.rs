@@ -1,0 +1,914 @@
+//! My TorBox. All I/O, including the destination picker, belongs to the shell.
+mod local;
+#[cfg(test)]
+mod tests;
+mod tree;
+mod view;
+use mdshared_ui::{
+    gfx::Rect,
+    host::{Cx, Event},
+    textfield::{FieldArea, FieldInput, FieldOutcome, TextField},
+};
+use serde_json::{Value, json};
+use tree::Tree;
+
+type Request = Option<(String, Value)>;
+const KINDS: [&str; 3] = ["torrents", "webdl", "usenet"];
+const TABS: [&str; 3] = ["Torrents", "Web Downloads", "Usenet"];
+const COLUMNS: [&str; 7] = [
+    "name",
+    "kind",
+    "stage",
+    "size",
+    "fileCount",
+    "createdAt",
+    "expiresAt",
+];
+const QUERY: usize = 0;
+const DEST: usize = 1;
+const SEARCH: usize = 2;
+
+fn text<'a>(v: &'a Value, k: &str) -> &'a str {
+    v[k].as_str().unwrap_or("")
+}
+fn list<'a>(v: &'a Value, k: &str) -> &'a [Value] {
+    v[k].as_array().map_or(&[], Vec::as_slice)
+}
+fn torbox(v: &Value) -> bool {
+    text(v, "provider").eq_ignore_ascii_case("torbox")
+}
+fn failed(item: &Value) -> bool {
+    item["stage"] == "failed" || !text(item, "error").trim().is_empty()
+}
+fn checkable(job: &Value) -> bool {
+    torbox(job)
+        && job["heldForApproval"] != true
+        && matches!(
+            text(job, "state"),
+            "intended" | "submissionUnknown" | "waiting" | "blocked" | "awaitingSelection"
+        )
+}
+fn on_list(job: &Value) -> bool {
+    !matches!(text(job, "state"), "removed" | "failed")
+}
+fn bytes(value: &Value) -> String {
+    let Some(mut n) = value.as_f64() else {
+        return "—".into();
+    };
+    for unit in ["B", "KB", "MB", "GB", "TB", "PB"] {
+        if n < 1024. {
+            return if unit == "B" {
+                format!("{n:.0} B")
+            } else {
+                format!("{n:.1} {unit}")
+            };
+        }
+        n /= 1024.;
+    }
+    format!("{n:.1} EB")
+}
+fn status<'a>(item: &Value, job: Option<&'a Value>) -> &'a str {
+    if let Some(j) = job.filter(|j| j["state"] != "failed") {
+        return match text(j, "state") {
+            "awaitingSelection" => "Select files",
+            "localStarted" => j["status"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .unwrap_or("On list"),
+            "blocked" => "Blocked",
+            "submitting" => "Sending to TorBox",
+            "submissionUnknown" => "Checking submission",
+            "intended" if j["approvalNeeded"] == true => "Approval needed",
+            _ if !text(j, "status").is_empty() => text(j, "status"),
+            _ => "Waiting for TorBox",
+        };
+    }
+    if failed(item) {
+        return "Failed on TorBox";
+    }
+    match text(item, "stage") {
+        "ready" if item["cached"] == true => "Cached on TorBox",
+        "ready" => "Ready to download",
+        "metadataPending" => "Waiting for file list",
+        "processing" => "Processing on TorBox",
+        "stalled" => "Stalled on TorBox",
+        "queued" => "Queued on TorBox",
+        _ => "Waiting for TorBox",
+    }
+}
+#[derive(Default)]
+struct Row {
+    item: Value,
+    tree: Tree,
+}
+impl Row {
+    fn id(&self) -> &str {
+        text(&self.item, "itemId")
+    }
+    fn name(&self) -> &str {
+        self.item["name"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| self.id())
+    }
+}
+#[derive(Default)]
+struct Page {
+    rows: Vec<Row>,
+    selected: Option<usize>,
+    offset: usize,
+    more: bool,
+    loaded: bool,
+    scroll: f32,
+    // None: ordinary browsing. Some: never substitute a different item for a deep link.
+    target: Option<String>,
+    reveal: bool,
+    lookup: bool,
+}
+#[derive(Default)]
+struct Editor {
+    field: TextField,
+    input: FieldInput,
+    area: Option<FieldArea>,
+}
+
+#[derive(Default)]
+pub struct Provider {
+    page: bool,
+    hosters: bool,
+    tab: usize,
+    pages: [Page; 3],
+    jobs: Vec<Value>,
+    local: local::Local,
+    looking_up: bool,
+    fields: [Editor; 3],
+    focus: Option<usize>,
+    filter: usize,
+    sort: Option<(usize, bool)>,
+    tree_rect: Option<Rect>,
+    workspace: Option<Rect>,
+    row_hits: Vec<(Rect, usize)>,
+    menu: Option<(f32, f32)>,
+    menu_rect: Option<Rect>,
+    show_job: Option<String>,
+    over_tree: bool,
+    hosts: Vec<Value>,
+    down: bool,
+    hosts_scroll: f32,
+    host_note: String,
+    notice: String,
+    pending: &'static str,
+    offset: usize,
+    confirm: Option<Value>,
+    deleting: Option<String>,
+    queue: i64,
+    folders: Vec<String>,
+    folder_menu: bool,
+    folder_scroll: f32,
+    destination_dirty: bool,
+    caret: Option<Rect>,
+    space: Option<Value>,
+    server: bool,
+    linux: bool,
+    account: Value,
+    need_account: bool,
+    need_space: bool,
+    unsupported: bool,
+}
+impl Provider {
+    pub fn visible(&self) -> bool {
+        self.page || self.hosters
+    }
+    pub fn caret(&self) -> Option<Rect> {
+        self.caret
+    }
+    pub fn modal(&self) -> bool {
+        self.hosters || self.confirm.is_some() || self.folder_menu || self.menu.is_some()
+    }
+    /// "Show in download list" hands the shell a RemoteJobDto.id.
+    pub fn take_show_job(&mut self) -> Option<String> {
+        self.show_job.take()
+    }
+    pub fn showing_hosters(&self) -> bool {
+        self.hosters
+    }
+    pub fn close(&mut self) {
+        *self = Self::default()
+    }
+    pub fn open(&mut self, id: &str, hello: &Value, jobs: &[Value]) -> Request {
+        if id == "torbox-hosters" && self.page {
+            return self.action("provider.hosters");
+        }
+        self.close();
+        self.hosters = id == "torbox-hosters";
+        let target = id.strip_prefix("provider:");
+        self.page = id == "torbox" || target.is_some();
+        if !self.visible() {
+            return None;
+        }
+        self.linux = hello["hostKind"] == "server" || hello["hostKind"] == "linux";
+        self.server = (hello["managed"] == true || hello["hostKind"] == "server")
+            && !list(hello, "capabilities").iter().any(|v| v == "folders");
+        self.settings(&hello["settings"]);
+        self.jobs = jobs
+            .iter()
+            .filter(|j| torbox(j) && j["state"] != "removed")
+            .cloned()
+            .collect();
+        self.unsupported = hello["capabilities"].is_array()
+            && !list(hello, "capabilities").iter().any(|c| c == "remote");
+        if self.unsupported {
+            self.notice = "This Host does not offer TorBox.".into();
+            self.host_note = self.notice.clone();
+            return None;
+        }
+        if self.hosters {
+            return self.request("remote.hosters", json!({}));
+        }
+        if let Some(id) = target {
+            let job = self
+                .jobs
+                .iter()
+                .find(|j| !id.is_empty() && text(j, "id") == id);
+            let Some(tab) = job.and_then(|j| KINDS.iter().position(|k| *k == text(j, "kind")))
+            else {
+                self.pages[0].target = Some(String::new());
+                self.notice="This TorBox job is no longer available. Refresh the download list or choose a category.".into();
+                return None;
+            };
+            self.tab = tab;
+            self.pages[tab].target = Some(id.to_owned());
+        }
+        self.need_account = true;
+        self.load(false, false)
+    }
+    fn settings(&mut self, s: &Value) {
+        self.local.groups(&s["downloadGroups"]);
+        self.queue = s["defaultQueueId"].as_i64().unwrap_or(0);
+        self.folders.clear();
+        for path in [
+            text(s, "lastDestinationDirectory"),
+            text(s, "defaultDownloadDirectory"),
+        ]
+        .into_iter()
+        .chain(list(s, "favoriteFolders").iter().map(|f| text(f, "path")))
+        {
+            if !path.is_empty() && !self.folders.iter().any(|v| v == path) {
+                self.folders.push(path.into())
+            }
+        }
+        if !self.destination_dirty
+            && let Some(first) = self.folders.first()
+        {
+            self.fields[DEST].field.set_text(first);
+            self.need_space = true;
+        }
+    }
+    fn request(&mut self, kind: &'static str, body: Value) -> Request {
+        self.pending = kind;
+        Some((kind.to_owned(), body))
+    }
+    fn load(&mut self, more: bool, fresh: bool) -> Request {
+        self.notice.clear();
+        self.looking_up = false;
+        self.pages[self.tab].lookup = false;
+        self.offset = if more { self.current().offset } else { 0 };
+        self.request("remote.item.get",json!({"provider":"torbox","kind":KINDS[self.tab],"includeFiles":true,"fresh":fresh,"offset":self.offset,"limit":50}))
+    }
+    fn current(&self) -> &Page {
+        &self.pages[self.tab]
+    }
+    fn row(&self) -> Option<&Row> {
+        self.current().rows.get(self.current().selected?)
+    }
+    fn target_item(&self) -> Option<&str> {
+        let id = self.current().target.as_deref().filter(|s| !s.is_empty())?;
+        self.jobs
+            .iter()
+            .find(|j| {
+                text(j, "id") == id && j["kind"] == KINDS[self.tab] && j["state"] != "removed"
+            })
+            .map(|j| text(j, "itemId"))
+            .filter(|s| !s.trim().is_empty())
+    }
+    fn target_note(&self) -> &'static str {
+        let Some(id) = self.current().target.as_deref() else {
+            return "";
+        };
+        if self.row().is_some() {
+            return "";
+        }
+        if id.is_empty()
+            || !self
+                .jobs
+                .iter()
+                .any(|j| j["id"] == id && j["state"] != "removed" && j["kind"] == KINDS[self.tab])
+        {
+            "This TorBox job is no longer available. Refresh the download list or select an item."
+        } else if self.target_item().is_none() {
+            "TorBox has not assigned an item yet. Check now or refresh after submission."
+        } else if self.current().more {
+            "This item is not shown. Load more, clear filters or refresh to try again."
+        } else {
+            "This item is not in the current TorBox list. Clear filters or refresh to try again."
+        }
+    }
+    fn local_status(&self, item: &Value) -> String {
+        let job = self.job(item);
+        job.and_then(|j| self.local.progress(j))
+            .map_or_else(|| status(item, job).to_owned(), |p| p.status)
+    }
+    fn job(&self, item: &Value) -> Option<&Value> {
+        self.jobs
+            .iter()
+            .filter(|j| {
+                torbox(j)
+                    && j["state"] != "removed"
+                    && j["kind"] == item["kind"]
+                    && j["itemId"] == item["itemId"]
+            })
+            .max_by_key(|j| (j["state"] != "failed", text(j, "updatedAt")))
+    }
+    fn locked(&self) -> Option<&Value> {
+        self.job(&self.row()?.item)
+            .filter(|j| j["state"] != "failed")
+    }
+    fn destination(&self) -> &str {
+        self.locked().map_or_else(
+            || self.fields[DEST].field.text().trim(),
+            |j| text(j, "destination"),
+        )
+    }
+    fn matches(&self, row: &Row, needle: &str) -> bool {
+        (match self.filter {
+            1 => row.item["cached"] == true,
+            2 => self.job(&row.item).is_some_and(on_list),
+            _ => true,
+        }) && (needle.is_empty() || row.name().to_lowercase().contains(needle))
+    }
+    fn visible_rows(&self) -> Vec<usize> {
+        let needle = self.fields[QUERY].field.text().trim().to_lowercase();
+        let rows = &self.current().rows;
+        let mut indices: Vec<_> = rows
+            .iter()
+            .enumerate()
+            .filter_map(|(i, r)| self.matches(r, &needle).then_some(i))
+            .collect();
+        if let Some((col, desc)) = self.sort {
+            let key = COLUMNS[col];
+            indices.sort_by(|&a, &b| {
+                let (a, b) = (&rows[a].item, &rows[b].item);
+                if a[key].is_null() != b[key].is_null() {
+                    return a[key].is_null().cmp(&b[key].is_null());
+                }
+                let order = match col {
+                    2 => self.local_status(a).cmp(&self.local_status(b)),
+                    3 | 4 => a[key].as_i64().cmp(&b[key].as_i64()),
+                    _ => text(a, key)
+                        .to_lowercase()
+                        .cmp(&text(b, key).to_lowercase()),
+                };
+                if desc { order.reverse() } else { order }
+            });
+        }
+        indices
+    }
+    fn reconcile(&mut self) {
+        self.menu = None;
+        self.folder_menu = false;
+        let indices = self.visible_rows();
+        let target = self.target_item().and_then(|id| {
+            indices
+                .iter()
+                .copied()
+                .find(|&i| self.current().rows[i].id() == id)
+        });
+        let page = &mut self.pages[self.tab];
+        if page.target.is_some() {
+            page.reveal |= target.is_some() && page.selected != target;
+            page.selected = target;
+        } else if !page.selected.is_some_and(|i| indices.contains(&i)) {
+            page.selected = indices.first().copied()
+        }
+        self.need_space = true;
+    }
+    fn delete_target(&self) -> Option<Value> {
+        let row = self.row()?;
+        Some(if let Some(job) = self.job(&row.item) {
+            json!({"jobId":job["id"],"confirmed":true})
+        } else {
+            json!({"provider":"torbox","kind":KINDS[self.tab],"itemId":row.id(),"confirmed":true})
+        })
+    }
+    fn download(&mut self, all: bool) -> Request {
+        let row = self.row()?;
+        if failed(&row.item) {
+            return None;
+        }
+        let chosen = row.tree.chosen();
+        if !all && chosen.is_empty() {
+            return None;
+        }
+        let all = all || chosen.len() == row.tree.selectable;
+        let ids = (!all).then_some(chosen);
+        if let Some(job) = self.locked() {
+            return self.request(
+                "remote.select",
+                json!({"jobId":job["id"],"all":all,"fileIds":ids}),
+            );
+        }
+        let dest = self.destination();
+        if !dest.is_empty()
+            && !(if self.linux {
+                dest.starts_with('/')
+            } else {
+                std::path::Path::new(dest).is_absolute()
+            })
+        {
+            self.notice = "Enter a full folder path or leave it empty for the default.".into();
+            return None;
+        }
+        self.request("remote.add",json!({"provider":"torbox","itemKind":KINDS[self.tab],"itemId":row.id(),"destination":(!dest.is_empty()).then_some(dest),"queueId":self.queue,"startMode":"startNow","selection":if all{"all"}else{"chosen"},"fileIds":ids}))
+    }
+    fn space(&mut self) -> Request {
+        self.need_space = false;
+        let path = self.destination();
+        if path.is_empty() {
+            return None;
+        }
+        self.request("folders.space", json!({"paths":[path]}))
+    }
+    pub fn action(&mut self, id: &str) -> Request {
+        let id = id.strip_prefix("provider.")?;
+        if !self.visible() {
+            return None;
+        }
+        if id == "close" || id == "cancel" {
+            if self.menu.take().is_some() {
+                return None;
+            }
+            if std::mem::take(&mut self.folder_menu) {
+                return None;
+            }
+            if self.confirm.take().is_none() {
+                if self.hosters && self.page {
+                    self.hosters = false;
+                    self.focus = None
+                } else {
+                    self.close()
+                }
+            }
+            return None;
+        }
+        if self.unsupported {
+            return None;
+        }
+        let (cmd, arg) = id.split_once(':').unwrap_or((id, ""));
+        let index = || arg.parse::<usize>().ok();
+        if self.folder_menu {
+            if cmd == "pick" && self.locked().is_none() {
+                let path = self.folders.get(index()?)?;
+                self.fields[DEST].field.set_text(path);
+                self.destination_dirty = true;
+                self.folder_menu = false;
+                return self.space();
+            }
+            return None;
+        }
+        if self.confirm.is_some() {
+            if id == "confirm"
+                && let Some(target) = self.confirm.take()
+                && Some(&target) == self.delete_target().as_ref()
+            {
+                self.deleting = Some(self.row()?.id().to_owned());
+                return self.request("remote.deleteRemote", target);
+            }
+            return None;
+        }
+        if id == "next" {
+            if !self.pending.is_empty() || self.hosters || self.menu.is_some() {
+                return None;
+            }
+            // A full first page may not contain the requested item. Fetch it
+            // directly once without advancing the catalog's pagination offset.
+            if std::mem::take(&mut self.pages[self.tab].lookup)
+                && self.row().is_none()
+                && let Some(id) = self.target_item().map(str::to_owned)
+            {
+                self.looking_up = true;
+                return self.request(
+                    "remote.item.get",
+                    json!({"provider":"torbox","kind":KINDS[self.tab],"itemId":id}),
+                );
+            }
+            if self.need_account {
+                self.need_account = false;
+                return self.request(
+                    "remote.account.get",
+                    json!({"provider":"torbox","refresh":false}),
+                );
+            }
+            if self.need_space
+                && self
+                    .space
+                    .as_ref()
+                    .is_none_or(|s| text(s, "path") != self.destination())
+            {
+                return self.space();
+            }
+            return None;
+        }
+        self.focus = None;
+        self.menu = None;
+        if self.hosters {
+            match cmd {
+                "search" => self.focus = Some(SEARCH),
+                "down" => {
+                    self.down = !self.down;
+                    self.hosts_scroll = 0.
+                }
+                "reload" if self.pending.is_empty() => {
+                    return self.request("remote.hosters", json!({}));
+                }
+                _ => {}
+            }
+            return None;
+        }
+        if !self.pending.is_empty() {
+            return None;
+        }
+        match cmd {
+            "choose" => {
+                self.over_tree = true;
+            }
+            "copy" => {
+                let name = self.row()?.name();
+                self.notice = if mdshared_ui::platform::set_clipboard_text(name) {
+                    "Name copied."
+                } else {
+                    "Clipboard unavailable."
+                }
+                .into();
+            }
+            "show" => {
+                let id = self.job(&self.row()?.item)?["id"].as_str()?.to_owned();
+                self.close();
+                self.show_job = Some(id);
+            }
+            "query" => self.focus = Some(QUERY),
+            "destination" if self.locked().is_none() => self.focus = Some(DEST),
+            "hosters" => {
+                self.hosters = true;
+                return self.request("remote.hosters", json!({}));
+            }
+            "refresh" => {
+                self.need_account = true;
+                return self.load(false, true);
+            }
+            "more" if self.current().more => return self.load(true, false),
+            "tab" => {
+                self.tab = index().filter(|i| *i < 3)?;
+                self.notice.clear();
+                self.reconcile();
+                if !self.current().loaded {
+                    return self.load(false, false);
+                }
+            }
+            "filter" => {
+                self.filter = index().filter(|i| *i < 3)?;
+                self.pages[self.tab].scroll = 0.;
+                self.reconcile()
+            }
+            "sort" => {
+                let col = index().filter(|i| *i < COLUMNS.len())?;
+                self.sort = Some((col, self.sort == Some((col, false))));
+                self.pages[self.tab].scroll = 0.
+            }
+            "row" => {
+                let i = index().filter(|i| self.visible_rows().contains(i))?;
+                self.pages[self.tab].target = None;
+                self.pages[self.tab].selected = Some(i);
+                self.notice.clear();
+                self.need_space = true;
+            }
+            "all" | "none" | "tick" | "fold" => {
+                let i = self.current().selected?;
+                self.pages[self.tab].rows[i].tree.action(cmd, index());
+            }
+            "check" if self.jobs.iter().any(checkable) => {
+                let body = self
+                    .row()
+                    .and_then(|r| self.job(&r.item))
+                    .filter(|j| checkable(j))
+                    .map_or_else(
+                        || json!({"provider":"torbox"}),
+                        |j| json!({"jobId":j["id"]}),
+                    );
+                return self.request("remote.checkNow", body);
+            }
+            "browse" if self.locked().is_none() && !self.server => {
+                return self.request("host.pickFolder", json!({"initialPath":self.destination()}));
+            }
+            "space" => return self.space(),
+            "folder" if self.locked().is_none() && !self.folders.is_empty() => {
+                self.folder_menu = true;
+                self.folder_scroll = 0.;
+            }
+            "selected" | "download" => return self.download(cmd == "download"),
+            "delete" => self.confirm = self.delete_target(),
+            _ => {}
+        }
+        None
+    }
+    fn apply_page(&mut self, body: &Value) {
+        let lookup = std::mem::take(&mut self.looking_up);
+        let target = self.target_item().map(str::to_owned);
+        let page = &mut self.pages[self.tab];
+        let selected = page
+            .selected
+            .and_then(|i| page.rows.get(i))
+            .map(|r| r.id().to_owned());
+        let items = list(body, "items");
+        let mut old = std::collections::HashMap::new();
+        if self.offset == 0 && !lookup {
+            for row in page.rows.drain(..) {
+                old.insert(row.id().to_owned(), row.tree);
+            }
+        }
+        for item in items {
+            let id = text(item, "itemId");
+            if lookup && target.as_deref() != Some(id) {
+                continue;
+            }
+            if !torbox(item) || item["kind"] != KINDS[self.tab] || id.is_empty() {
+                continue;
+            }
+            let slot = page.rows.iter().position(|r| r.id() == id);
+            let previous = slot.map(|i| &page.rows[i].tree).or_else(|| old.get(id));
+            let row = Row {
+                item: item.clone(),
+                tree: Tree::new(list(item, "files"), previous),
+            };
+            if let Some(i) = slot {
+                page.rows[i] = row
+            } else {
+                page.rows.push(row)
+            }
+        }
+        page.selected = page
+            .rows
+            .iter()
+            .position(|r| Some(r.id()) == selected.as_deref());
+        page.loaded = true;
+        if !lookup {
+            page.more = body["hasMore"] == true && !items.is_empty();
+            page.offset = self.offset + items.len();
+            page.lookup = self.offset == 0 && page.more && target.is_some();
+            page.reveal = page.target.is_some();
+        }
+        self.reconcile();
+    }
+    fn update_job(&mut self, job: &Value) {
+        if !torbox(job) || job["id"].is_null() {
+            return;
+        }
+        self.jobs.retain(|j| j["id"] != job["id"]);
+        if job["state"] != "removed" {
+            self.jobs.push(job.clone())
+        }
+    }
+    pub fn reply(&mut self, kind: &str, body: &Value) {
+        if !self.visible() {
+            return;
+        }
+        let kind = match kind {
+            "remote.item.result" => "remote.item.get",
+            "remote.account.result" => "remote.account.get",
+            "remote.hostersResult" => "remote.hosters",
+            "remote.addResult" => "remote.add",
+            "remote.actionResult"
+                if matches!(
+                    self.pending,
+                    "remote.select" | "remote.checkNow" | "remote.deleteRemote"
+                ) =>
+            {
+                self.pending
+            }
+            "host.folderPicked" => "host.pickFolder",
+            "folders.spaceResult" => "folders.space",
+            k => k,
+        };
+        match kind {
+            "job.event" => {
+                self.local
+                    .update(&body["job"], body["eventType"] == "removed");
+                return;
+            }
+            "groups.changed" => {
+                self.local.groups(body);
+                return;
+            }
+            "remote.list" | "remote.listResult" if body["ok"] != false => {
+                self.jobs = list(body, "jobs")
+                    .iter()
+                    .filter(|j| torbox(j))
+                    .cloned()
+                    .collect();
+                self.reconcile();
+                return;
+            }
+            "remote.changed" => {
+                if torbox(&body["account"]) && body["change"] == "account" {
+                    self.close();
+                    return;
+                }
+                if body["change"] == "removed" {
+                    self.jobs.retain(|j| j["id"] != body["jobId"])
+                } else {
+                    self.update_job(&body["job"])
+                }
+                self.reconcile();
+                return;
+            }
+            "settings.changed" | "jobs.snapshot" => {
+                if kind == "jobs.snapshot" {
+                    self.local.snapshot(body)
+                }
+                if kind == "settings.changed" || body["settings"].is_object() {
+                    self.folder_menu = false;
+                    self.settings(body.get("settings").unwrap_or(body));
+                }
+                return;
+            }
+            _ => {}
+        }
+        if kind != self.pending || kind.is_empty() {
+            return;
+        }
+        self.pending = "";
+        if body["ok"] != true {
+            self.looking_up = false;
+            if body["cancelled"] == true {
+                return;
+            }
+            let err = body["error"]
+                .as_str()
+                .or(body["message"].as_str())
+                .unwrap_or("No confirmation from the Host. Check the list before trying again.");
+            if kind == "remote.hosters" {
+                self.host_note = err.into()
+            } else {
+                self.notice = err.into()
+            }
+            return;
+        }
+        match kind {
+            "remote.item.get" => self.apply_page(body),
+            "remote.account.get" => {
+                self.account = list(body, "accounts")
+                    .iter()
+                    .find(|a| torbox(a))
+                    .cloned()
+                    .unwrap_or_default();
+                if self.account["hasKey"] != true || self.account["keyUnreadable"] == true {
+                    self.pages = Default::default();
+                    self.notice =
+                        "No usable TorBox API key. Add one in Options → TorBox account.".into()
+                }
+            }
+            "remote.hosters" => {
+                self.hosts = list(body, "hosters").to_vec();
+                self.host_note = format!("{}  {}", text(body, "problem"), text(body, "fetchedAt"));
+                self.hosts_scroll = 0.;
+            }
+            "host.pickFolder" => {
+                if let Some(path) = body["path"].as_str() {
+                    self.fields[DEST].field.set_text(path);
+                    self.destination_dirty = true;
+                    self.need_space = true;
+                }
+            }
+            "folders.space" => self.space = list(body, "folders").first().cloned(),
+            "remote.deleteRemote" => {
+                if let Some(id) = self.deleting.take()
+                    && let Some(i) = self.current().rows.iter().position(|r| r.id() == id)
+                {
+                    let page = &mut self.pages[self.tab];
+                    let row = page.rows.remove(i);
+                    page.offset = page.offset.saturating_sub(1);
+                    self.jobs.retain(|j| {
+                        j["itemId"] != row.item["itemId"] || j["kind"] != row.item["kind"]
+                    });
+                    self.notice = format!("Deleted {} from TorBox.", row.name());
+                    self.reconcile();
+                }
+            }
+            "remote.checkNow" => {
+                self.update_job(&body["job"]);
+                self.notice = "Checking TorBox now. Status updates when it answers.".into()
+            }
+            "remote.add" | "remote.select" => {
+                let job = &body["job"];
+                self.update_job(job);
+                if !text(body, "note").is_empty() {
+                    self.notice = text(body, "note").into()
+                } else if matches!(text(job, "state"), "blocked" | "failed" | "removed")
+                    || (kind == "remote.add" && job["id"].is_null())
+                {
+                    self.notice = job["failureMessage"]
+                        .as_str()
+                        .unwrap_or("Download did not start. Check your list.")
+                        .into()
+                } else {
+                    self.close()
+                }
+            }
+            _ => {}
+        }
+    }
+    pub fn scroll(&mut self, dy: f32) {
+        if self.confirm.is_some() || self.menu.is_some() {
+            return;
+        }
+        let offset = if self.folder_menu {
+            &mut self.folder_scroll
+        } else if self.hosters {
+            &mut self.hosts_scroll
+        } else if self.over_tree
+            && let Some(i) = self.current().selected
+        {
+            &mut self.pages[self.tab].rows[i].tree.scroll
+        } else {
+            &mut self.pages[self.tab].scroll
+        };
+        *offset = (*offset + dy).max(0.);
+    }
+    pub fn input<M: 'static>(&mut self, cx: &mut Cx<'_, M>, event: &Event) -> bool {
+        if let Event::Press { x, y, button, .. } = event {
+            if self.menu.is_some() && !self.menu_rect.is_some_and(|r| r.contains(*x, *y)) {
+                self.menu = None;
+                cx.request_redraw_all();
+                return true;
+            }
+            if !self.modal()
+                && self.pending.is_empty()
+                && matches!(button, mdshared_ui::host::Button::Right)
+                && let Some(&(_, i)) = self.row_hits.iter().find(|(r, _)| r.contains(*x, *y))
+                && self.current().rows.get(i).is_some()
+            {
+                self.pages[self.tab].target = None;
+                self.pages[self.tab].selected = Some(i);
+                self.focus = None;
+                self.menu = Some((*x, *y));
+                cx.request_redraw_all();
+                return true;
+            }
+        }
+        if self.menu.is_some() {
+            return false;
+        }
+        if let Event::PointerMove { x, y } = event {
+            self.over_tree = self.tree_rect.is_some_and(|r| r.contains(*x, *y))
+        }
+        if self.confirm.is_some()
+            || self.folder_menu
+            || matches!(
+                self.pending,
+                "remote.add" | "remote.select" | "remote.deleteRemote" | "host.pickFolder"
+            )
+        {
+            return false;
+        }
+        for i in [QUERY, DEST, SEARCH] {
+            if self.hosters != (i == SEARCH) || (i == DEST && self.locked().is_some()) {
+                continue;
+            }
+            let e = &mut self.fields[i];
+            let Some(area) = e.area else { continue };
+            let outcome = e
+                .input
+                .on_event(cx, &mut e.field, area, self.focus == Some(i), event);
+            if outcome == FieldOutcome::Focus {
+                self.focus = Some(i)
+            }
+            if outcome == FieldOutcome::Edited {
+                match i {
+                    QUERY => {
+                        self.pages[self.tab].scroll = 0.;
+                        self.reconcile()
+                    }
+                    DEST => {
+                        self.destination_dirty = true;
+                        self.space = None;
+                        self.need_space = true
+                    }
+                    _ => self.hosts_scroll = 0.,
+                }
+            }
+            if outcome.taken() {
+                return true;
+            }
+        }
+        false
+    }
+}

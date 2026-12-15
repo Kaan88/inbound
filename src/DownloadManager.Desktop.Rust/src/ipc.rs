@@ -15,10 +15,22 @@ use tokio::{
 use uuid::Uuid;
 
 #[cfg(windows)]
+pub(crate) mod bridge;
+#[cfg(windows)]
 mod owner;
 
 pub enum Update {
-    Ready { hello: Value, snapshot: Value },
+    /// A replacement transport cannot publish its command queues before the UI
+    /// has invalidated this session's request IDs, including delayed GETs.
+    Retire(tokio::sync::oneshot::Sender<()>),
+    Activate(usize, Option<Box<dyn FnOnce() + Send>>),
+    LocalOptions(u64, u64, Box<Update>),
+    Scoped(u64, Box<Update>),
+    Management(u64, String, Value),
+    Ready {
+        hello: Value,
+        snapshot: Value,
+    },
     Events(Vec<Value>),
     Reply(Value),
     Offline,
@@ -72,6 +84,7 @@ async fn write(w: &mut (impl AsyncWrite + Unpin), msg: &Value) -> io::Result<()>
 type Queues = Arc<Mutex<Option<[mpsc::Sender<Value>; 2]>>>;
 pub struct Client {
     queues: Queues,
+    retry: Arc<tokio::sync::Notify>,
     _stop: tokio::sync::oneshot::Sender<()>,
 }
 
@@ -80,6 +93,9 @@ fn request(kind: &str, payload: Value) -> Value {
 }
 
 impl Client {
+    pub fn retry(&self) {
+        self.retry.notify_one();
+    }
     pub fn send(&self, kind: &str, payload: Value, slow: bool) -> Option<String> {
         let msg = request(kind, payload);
         let id = msg["id"].as_str()?.to_owned();
@@ -91,8 +107,18 @@ impl Client {
 
     #[cfg(windows)]
     pub fn connect(path: String, notify: impl Fn(Update) + Send + Sync + 'static) -> Self {
+        Self::connect_target(Some(path), Value::Null, notify)
+    }
+    #[cfg(windows)]
+    pub(crate) fn connect_target(
+        path: Option<String>,
+        target: Value,
+        notify: impl Fn(Update) + Send + Sync + 'static,
+    ) -> Self {
         let queues: Queues = Arc::default();
         let shared = queues.clone();
+        let retry = Arc::new(tokio::sync::Notify::new());
+        let wake = retry.clone();
         let (stop, end) = tokio::sync::oneshot::channel();
         std::thread::spawn(move || {
             let Ok(rt) = tokio::runtime::Builder::new_current_thread()
@@ -106,15 +132,29 @@ impl Client {
                 let run = async {
                     let mut delay = 1;
                     loop {
-                        let _ = session(&path, &shared, &notify).await;
+                        if let Some(path) = path.as_ref() {
+                            let _ = session(path, &shared, &notify).await;
+                        } else {
+                            let _ = bridge::session(&target, &shared, &notify).await;
+                        }
                         if shared.lock().unwrap().take().is_some() {
                             delay = 1;
-                        }
-                        if delay == 1 {
+                            let (ack, retired) = tokio::sync::oneshot::channel();
+                            notify(Update::Retire(ack));
+                            if retired.await.is_err() {
+                                return;
+                            }
+                        } else if delay == 1 {
                             notify(Update::Offline)
                         }
-                        sleep(Duration::from_secs(delay)).await;
-                        delay = (delay * 2).min(30);
+                        if path.is_none() {
+                            wake.notified().await;
+                            continue;
+                        }
+                        tokio::select! {
+                            _ = wake.notified() => delay = 1,
+                            _ = sleep(Duration::from_secs(delay)) => delay = (delay * 2).min(30),
+                        }
                     }
                 };
                 tokio::select! { _=end=>{}, _=run=>{} }
@@ -122,6 +162,7 @@ impl Client {
         });
         Self {
             queues,
+            retry,
             _stop: stop,
         }
     }

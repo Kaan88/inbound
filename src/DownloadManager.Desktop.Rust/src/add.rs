@@ -2,7 +2,8 @@
 use mdshared_ui::{
     controls::field::{self, FramedField},
     gfx::{Face, Painter, Rect},
-    host::{Cx, Event},
+    glyph,
+    host::{Button, Cx, Event},
     keys::KeyName,
     textarea::{Area, AreaColors, Outcome, TabKey, TextArea},
     textfield::{FieldColors, FieldInput, FieldOutcome},
@@ -14,6 +15,9 @@ use std::{
     time::{Duration, Instant},
 };
 use uuid::Uuid;
+
+mod choices;
+use choices::Choices;
 
 const LIMIT: usize = 1000;
 const POLICIES: [&str; 3] = ["rename", "overwrite", "fail"];
@@ -56,6 +60,36 @@ struct Row {
     excluded: bool,
     allow_duplicate: bool,
     accepted: bool,
+    range: Option<(usize, String)>,
+}
+
+impl Row {
+    fn route(&self) -> Option<(&'static str, &'static str)> {
+        if self.problem.is_none() {
+            return None;
+        }
+        let path = self
+            .url
+            .trim_matches('"')
+            .split(['?', '#'])
+            .next()?
+            .to_ascii_lowercase();
+        if path.contains("://") {
+            return None;
+        }
+        if path == "magnet:" {
+            Some(("Magnet", "add.torrent"))
+        } else if path.ends_with(".torrent") {
+            Some(("Torrent", "add.torrent"))
+        } else if [".dlc", ".ccf", ".rsdf"]
+            .iter()
+            .any(|ext| path.ends_with(ext))
+        {
+            Some(("Container", "add.container"))
+        } else {
+            None
+        }
+    }
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -102,6 +136,8 @@ struct Submission {
 }
 
 pub struct Add {
+    choices: Choices,
+    managed: Option<String>,
     links: TextArea,
     area: Area,
     fields: [Editor; 6],
@@ -112,6 +148,12 @@ pub struct Add {
     caret: Option<Rect>,
     rows: Vec<Row>,
     page: usize,
+    expanded: bool,
+    default_folder: String,
+    single_folder: bool,
+    later: bool,
+    close_rect: Rect,
+    close_pressed: bool,
     existing: HashMap<String, String>,
     queues: Vec<Queue>,
     queue: usize,
@@ -151,10 +193,13 @@ fn categories() -> Vec<(String, String)> {
 impl Default for Add {
     fn default() -> Self {
         Self {
+            choices: Choices::default(),
+            managed: None,
             links: TextArea::new()
                 .tab_key(TabKey::MoveFocus)
+                .line_height(1.44)
                 .placeholder("Paste HTTP or HTTPS links, one per line. Try file-[01-24].zip"),
-            area: Area::new(Rect::default(), Face::Mono, 12., 1.),
+            area: Area::new(Rect::default(), Face::Ui, 12.5, 1.),
             fields: std::array::from_fn(Editor::new),
             focus: 0,
             control: None,
@@ -163,6 +208,12 @@ impl Default for Add {
             caret: None,
             rows: vec![],
             page: 0,
+            expanded: false,
+            default_folder: String::new(),
+            single_folder: false,
+            later: false,
+            close_rect: Rect::default(),
+            close_pressed: false,
             existing: HashMap::new(),
             queues: vec![],
             queue: 0,
@@ -266,6 +317,40 @@ fn expand(line: &str, limit: usize) -> Result<Vec<String>, &'static str> {
         value.push_str(rest);
     }
     Ok(values)
+}
+
+// A rejected address must not be passed to the torrent/container sheet either.
+// Inspect the authority separately: '@' in a file path is ordinary data.
+fn embedded_credentials(line: &str) -> bool {
+    let Some((_, tail)) = line.split_once("://") else {
+        return false;
+    };
+    let authority = tail
+        .trim_start_matches(['/', '\\'])
+        .split(['/', '\\', '?', '#'])
+        .next()
+        .unwrap_or_default();
+    if authority.contains(['@', '%']) {
+        return true;
+    }
+    line.split_once('?').is_some_and(|(_, query)| {
+        query.split(['&', ';', '#']).any(|part| {
+            let Some((key, _)) = part.split_once('=') else {
+                return false;
+            };
+            matches!(
+                key.to_ascii_lowercase().as_str(),
+                "password"
+                    | "passwd"
+                    | "access_token"
+                    | "refresh_token"
+                    | "token"
+                    | "api_key"
+                    | "apikey"
+                    | "authorization"
+            )
+        })
+    })
 }
 
 // A conservative input guard. The Host still applies its own URL and network policies.
@@ -404,6 +489,38 @@ impl Add {
         cx.request_redraw_all();
     }
     pub fn event<M: 'static>(&mut self, cx: &mut Cx<'_, M>, event: &Event) -> bool {
+        if self.choices.menu.is_some() {
+            return self.choice_event(cx, event);
+        }
+        match event {
+            Event::Press {
+                x,
+                y,
+                button: Button::Left,
+                ..
+            } if self.close_rect.contains(*x, *y)
+                && !self.links.menu_open()
+                && !self.fields.iter().any(|e| e.input.menu_open()) =>
+            {
+                self.close_pressed = true;
+                return true;
+            }
+            Event::Release {
+                x,
+                y,
+                button: Button::Left,
+            } if self.close_pressed => {
+                self.close_pressed = false;
+                if self.close_rect.contains(*x, *y) {
+                    self.pending_action = Some("add.cancel".into());
+                }
+                return true;
+            }
+            Event::Focus(false) | Event::Scale(_) | Event::PressLost { .. } => {
+                self.close_pressed = false
+            }
+            _ => {}
+        }
         if let Event::Key(key) = event
             && !key.mods.ctrl
             && !key.mods.alt
@@ -461,6 +578,15 @@ impl Add {
                 }
                 if result == FieldOutcome::Edited {
                     self.notice.clear();
+                    if i == DEST {
+                        self.choices.space_due = None;
+                        self.choices.measured = None;
+                        if self.managed.is_none() && self.value(DEST).is_some() {
+                            let due = Instant::now() + Duration::from_millis(400);
+                            self.choices.space_due = Some(due);
+                            cx.wake_at(due);
+                        }
+                    }
                     if i >= USER {
                         self.invalidate();
                     }
@@ -495,6 +621,50 @@ impl Add {
     pub fn focus_id(&self) -> &str {
         self.control.as_deref().unwrap_or("add.links")
     }
+    /// A missing display name must never turn a managed connection into a local one.
+    pub fn set_managed(&mut self, name: &str) {
+        self.choices = Choices::default();
+        let name = name.trim();
+        let label = if let Some((_, endpoint)) = name.split_once("://") {
+            endpoint
+                .split(['/', '?', '#'])
+                .next()
+                .unwrap_or_default()
+                .rsplit('@')
+                .next()
+                .unwrap_or_default()
+        } else {
+            name
+        };
+        self.managed = Some(
+            if label.is_empty()
+                || label.contains(['@', '?', '#', '\\', '/'])
+                || label.chars().any(char::is_control)
+            {
+                "Managed server".into()
+            } else {
+                label.to_owned()
+            },
+        );
+        // Reset pending work before rebinding. In particular, a local authenticated
+        // preview must neither survive nor automatically run on the selected server.
+        self.probe = None;
+        self.picking = false;
+        self.submission = None;
+        self.pending_action = None;
+        self.tab_order.clear();
+        self.control = None;
+        self.focus = 0;
+        self.caret = None;
+        self.changed();
+        self.due = None;
+    }
+    fn target_name(&self) -> &str {
+        self.managed.as_deref().unwrap_or("This PC")
+    }
+    pub fn input_text(&self) -> String {
+        self.links.text().to_owned()
+    }
     pub fn existing_id(&self) -> Option<&str> {
         if !self.single() {
             return None;
@@ -508,6 +678,8 @@ impl Add {
         if self.submission.is_none() {
             self.links.set_text(text);
             self.changed();
+            // Prefilled reviews open on the safe footer action, as in the approved sheet.
+            self.control = (!self.links.is_empty()).then(|| "add.cancel".to_owned());
             // The shell may prefill without a subsequent keystroke or wake.
             if self.due.is_some() {
                 self.due = Some(Instant::now());
@@ -522,13 +694,15 @@ impl Add {
         self.rows.len() == 1 && self.rows[0].problem.is_none()
     }
     fn can_auth(&self) -> bool {
-        self.single()
+        self.managed.is_none()
+            && self.single()
             && self.rows[0]
                 .url
                 .get(..8)
                 .is_some_and(|s| s.eq_ignore_ascii_case("https://"))
     }
     fn invalidate(&mut self) {
+        self.choices.needed = None;
         self.revision += 1;
         self.preview.clear();
         self.notice.clear();
@@ -548,7 +722,26 @@ impl Add {
     fn changed(&mut self) {
         self.invalidate();
         self.forget_auth();
+        const BLOCKED: &str = "Credentials removed — enter a public URL";
+        if self.managed.is_some() && self.links.text().lines().any(embedded_credentials) {
+            let safe = self
+                .links
+                .text()
+                .split('\n')
+                .map(|line| {
+                    if embedded_credentials(line) {
+                        BLOCKED
+                    } else {
+                        line
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            // set_text also discards undo history and composition for the removed input.
+            self.links.set_text(&safe);
+        }
         self.page = 0;
+        self.expanded = false;
         self.rows.clear();
         let mut seen = HashSet::new();
         let mut bytes = 0;
@@ -565,7 +758,15 @@ impl Add {
                     return;
                 }
             };
-            for url in urls {
+            let count = urls.len();
+            let file = line
+                .split(['?', '#'])
+                .next()
+                .unwrap_or_default()
+                .rsplit('/')
+                .next()
+                .unwrap_or_default();
+            for (offset, url) in urls.into_iter().enumerate() {
                 bytes += url.len();
                 if bytes > 4 * 1024 * 1024 {
                     self.rows.clear();
@@ -574,9 +775,15 @@ impl Add {
                 }
                 let key = url_key(&url);
                 let duplicate = !seen.insert(key.clone()) || self.existing.contains_key(&key);
-                let (label, problem) = match address(&url) {
+                let checked =
+                    if self.managed.is_some() && (url == BLOCKED || embedded_credentials(&url)) {
+                        Err(BLOCKED)
+                    } else {
+                        address(&url)
+                    };
+                let (label, problem) = match checked {
                     Ok((host, "")) => (format!("{host} · No file path"), None),
-                    Ok((host, file)) => (format!("{file} · {host}"), None),
+                    Ok((_, file)) => (file.to_owned(), None),
                     Err(reason) => (format!("Line {}: {reason}", index + 1), Some(reason)),
                 };
                 self.rows.push(Row {
@@ -589,12 +796,40 @@ impl Add {
                     excluded: false,
                     allow_duplicate: false,
                     accepted: false,
+                    range: (offset == 0 && count > 1).then(|| {
+                        (
+                            count,
+                            format!("{file} — {count} files from a numbered range"),
+                        )
+                    }),
                 });
             }
         }
-        if self.single() && self.rows[0].selected {
+        // A URL may contain a signed query even without recognizable credentials.
+        // Only a local Host may see a draft before the user chooses an action.
+        if self.managed.is_none() && self.single() && self.rows[0].selected {
             self.due = Some(Instant::now() + Duration::from_millis(550));
         }
+    }
+    fn review(&self) -> Vec<(usize, usize)> {
+        let mut result = Vec::new();
+        let mut i = 0;
+        while i < self.rows.len() {
+            let n = if self.expanded {
+                1
+            } else {
+                self.rows[i].range.as_ref().map_or(1, |r| r.0)
+            };
+            result.push((i, n));
+            i += n;
+        }
+        result
+    }
+    fn destination(&self) -> Option<&str> {
+        self.value(DEST).or_else(|| {
+            (self.single_folder && !self.default_folder.is_empty())
+                .then_some(self.default_folder.as_str())
+        })
     }
     fn credentials_valid(&self) -> bool {
         let user = self.fields[USER].field.text();
@@ -604,6 +839,9 @@ impl Add {
             && !self.fields[PASSWORD].field.is_empty()
     }
     fn headers(&self) -> Option<Value> {
+        if self.managed.is_some() && self.auth {
+            return None;
+        }
         if !self.auth {
             return Some(json!({}));
         }
@@ -695,6 +933,7 @@ impl Add {
     /// Transport diagnostics may contain private URLs or headers; present a local message.
     pub fn failed(&mut self, kind: &str, _message: &str, uncertain: bool) {
         match kind {
+            "folders.space" | "folders.spaceResult" => self.space_reply(&Value::Null),
             "file.metadata" | "file.metadataResult" => {
                 if self.probe.take() == Some(self.revision) {
                     self.preview = "File check failed. Check again or try downloading.".into();
@@ -735,7 +974,7 @@ impl Add {
             json!({
                 "url":self.rows[index].url,"source":if multiple {"batch"} else {"api"},
                 "startMode":if later {"later"} else {"now"},
-                "destinationDirectory":self.value(DEST),"rememberDestination":self.remember,
+                "destinationDirectory":self.destination(),"rememberDestination":self.remember,
                 "fileName":if multiple {None} else {self.value(NAME)},
                 "description":self.value(DESCRIPTION),
                 "categoryId":(self.category!=0).then(||&self.categories[self.category].0),
@@ -752,7 +991,12 @@ impl Add {
             if self.submission.is_some() {
                 return self.next();
             }
-            if self.due.is_some_and(|t| Instant::now() >= t)
+            if self.choices.menu.is_some() || self.picking {
+                return None;
+            }
+            // A queued local wake can arrive after switching to a managed Host.
+            if self.managed.is_none()
+                && self.due.is_some_and(|t| Instant::now() >= t)
                 && self.probe.is_none()
                 && !self.auth
                 && self.single()
@@ -761,18 +1005,38 @@ impl Add {
             {
                 return self.check();
             }
+            if self
+                .choices
+                .space_due
+                .is_some_and(|due| Instant::now() >= due)
+            {
+                return self.measure_space();
+            }
             return None;
         }
         if self.submission.is_some() || self.picking {
             return None;
         }
+        if self.choices.menu.is_some() || matches!(id, "add.recent" | "add.favorites") {
+            return self.choice_action(id);
+        }
         match id {
+            "add.space" => return self.measure_space(),
+            "add.cancelCheck" => {
+                // The IPC contract has no cancel command. The shell forgets the
+                // corresponding request ID before permitting a replacement check.
+                if self.probe.take() == Some(self.revision) {
+                    self.preview = "File check cancelled.".into();
+                }
+                self.due = None;
+                self.control = Some("add.check".into());
+            }
             "add.check" => return self.check(),
             "add.browse" => {
                 self.picking = true;
                 return Some((
                     "host.pickFolder".into(),
-                    json!({"initialPath":self.value(DEST)}),
+                    json!({"initialPath":self.destination()}),
                 ));
             }
             "add.auth" if self.can_auth() => {
@@ -784,6 +1048,34 @@ impl Add {
                 }
             }
             "add.category" => self.category = (self.category + 1) % self.categories.len(),
+            "add.folders" => {
+                if self.single_folder || self.value(DEST).is_some() {
+                    self.fields[DEST].field.clear();
+                    self.single_folder = false;
+                } else {
+                    self.single_folder = true;
+                }
+                self.choices.measured = None;
+                if self.single_folder {
+                    return self.measure_space();
+                }
+            }
+            "add.mode" => self.later = !self.later,
+            "add.expand" => {
+                self.expanded = !self.expanded;
+                self.page = 0;
+            }
+            _ if id.starts_with("add.expand.") => {
+                if let Some(i) = id[11..]
+                    .parse::<usize>()
+                    .ok()
+                    .filter(|&i| i < self.rows.len())
+                {
+                    self.expanded = true;
+                    self.page = i / 4;
+                    self.control = Some("add.expand".into());
+                }
+            }
             "add.queue" if !self.queues.is_empty() => {
                 self.queue = (self.queue + 1) % self.queues.len()
             }
@@ -800,13 +1092,17 @@ impl Add {
                 }
             }
             "add.prev" => self.page = self.page.saturating_sub(1),
-            "add.more" if (self.page + 1) * 4 < self.rows.len() => self.page += 1,
+            "add.more" if (self.page + 1) * 4 < self.review().len() => self.page += 1,
             "add.start" | "add.later" => {
                 if self.refused
                     || self.probe == Some(self.revision)
                     || self.complete
                     || self.uncertain.is_some()
                 {
+                    return None;
+                }
+                if self.single_folder && self.destination().is_none() {
+                    self.notice = "Choose a destination folder.".into();
                     return None;
                 }
                 if self.auth && !self.credentials_valid() {
@@ -832,12 +1128,32 @@ impl Add {
                         .then(|| Uuid::new_v4().to_string()),
                     remaining,
                     current: None,
-                    later: id == "add.later",
+                    later: id == "add.later" || self.later,
                     failed: 0,
                 });
                 return self.next();
             }
             _ => {
+                if let Some(index) = id
+                    .strip_prefix("add.range.")
+                    .and_then(|s| s.parse::<usize>().ok())
+                    && let Some(count) = self
+                        .rows
+                        .get(index)
+                        .and_then(|r| r.range.as_ref())
+                        .map(|r| r.0)
+                {
+                    let range = &mut self.rows[index..index + count];
+                    let select = !range.iter().any(|r| r.selected);
+                    for row in range
+                        .iter_mut()
+                        .filter(|r| !r.accepted && r.problem.is_none())
+                    {
+                        row.selected = select && (!self.skip || !row.duplicate);
+                        row.excluded = !select;
+                        row.allow_duplicate = false;
+                    }
+                }
                 if let Some(index) = id
                     .strip_prefix("add.row.")
                     .and_then(|s| s.parse::<usize>().ok())
@@ -868,6 +1184,10 @@ impl Add {
                 if self.submission.is_none() =>
             {
                 let settings = payload.get("settings").unwrap_or(payload);
+                self.choices.load(settings);
+                if let Some(folder) = settings["defaultDownloadDirectory"].as_str() {
+                    self.default_folder = folder.trim().to_owned();
+                }
                 if let Some(queues) = settings["queues"].as_array() {
                     self.queues = queues
                         .iter()
@@ -899,16 +1219,24 @@ impl Add {
                     && let Some(path) = payload["path"].as_str()
                 {
                     self.fields[DEST].field.field_mut().set_text(path);
+                    self.choices.measured = None;
+                    self.choices.space_due = Some(Instant::now());
                 } else if payload["cancelled"] != true {
                     self.notice =
                         "Folder picker unavailable. Enter the destination directly.".into();
                 }
             }
+            "folders.spaceResult" | "folders.space" => self.space_reply(payload),
             "file.metadataResult" | "file.metadata" => {
                 if self.probe.take() != Some(self.revision) {
                     return;
                 }
                 self.refused = payload["addRefused"] == true;
+                self.choices.needed = if !self.refused && payload["ok"] == true {
+                    payload["totalBytes"].as_u64()
+                } else {
+                    None
+                };
                 self.preview = if self.refused {
                     "The Host refused this address.".into()
                 } else if payload["ok"] == true {
@@ -959,6 +1287,47 @@ struct Form<'a, 'p> {
     order: Vec<(Target, Rect)>,
 }
 impl Form<'_, '_> {
+    fn register(&mut self, r: Rect, id: &str) {
+        if !self.busy && !id.is_empty() {
+            (self.hit)(r, id);
+            self.order.push((Target::Control(id.to_owned()), r));
+        }
+    }
+    fn select(&mut self, r: Rect, id: &str, label: &str, value: &str) {
+        self.label(Rect::new(r.x, r.y - 19., r.w, 15.), label);
+        self.p.frame(r, 5., self.pal.field, self.pal.line);
+        self.p.text(
+            Face::Ui,
+            13.,
+            r.x + 14.,
+            r.cy(),
+            value,
+            self.pal.text,
+            r.w - 35.,
+        );
+        if !id.is_empty() {
+            self.p
+                .icon(glyph::DOWN, 14., r.right() - 10., r.cy(), self.pal.text);
+            self.register(r, id);
+        }
+    }
+    fn chip(&mut self, r: Rect, text: &str, id: &str) {
+        self.p.frame(r, 10., self.pal.pane, self.pal.line);
+        if self.p.measure(Face::Ui, 11., text) > r.w - 8. {
+            self.p.text(
+                Face::Ui,
+                11.,
+                r.x + 4.,
+                r.cy(),
+                text,
+                self.pal.muted,
+                r.w - 8.,
+            );
+        } else {
+            self.p.text_center(Face::Ui, 11., r, text, self.pal.muted);
+        }
+        self.register(r, id);
+    }
     fn label(&mut self, r: Rect, text: &str) {
         self.p
             .text(Face::Ui, 12., r.x, r.cy(), text, self.pal.muted, r.w);
@@ -974,13 +1343,19 @@ impl Form<'_, '_> {
             pal.text
         };
         if primary && enabled {
-            self.p.rbox(r, 5., pal.accent);
+            self.p.rbox(r, 6., pal.accent);
         } else {
             self.p
-                .frame(r, 5., if enabled { pal.field } else { pal.pane }, pal.line);
+                .frame(r, 6., if enabled { pal.pane } else { pal.field }, pal.line);
         }
         let clip = self.p.clip(r.inset(3.));
-        self.p.text_center(Face::Ui, 12., r, text, ink);
+        self.p.text_center(
+            if primary { Face::Semibold } else { Face::Ui },
+            13.,
+            r,
+            text,
+            ink,
+        );
         self.p.restore(clip);
         if enabled {
             (self.hit)(r, id);
@@ -988,22 +1363,29 @@ impl Form<'_, '_> {
         }
     }
     fn check(&mut self, r: Rect, id: &str, text: &str, on: bool) {
-        let b = Rect::new(r.x, r.cy() - 7., 14., 14.);
+        let b = Rect::new(r.x + 4., (r.cy() - 6.5).round(), 13., 13.);
         if on {
-            self.p.rbox(b, 3., self.pal.accent);
-            self.p
-                .text_center(Face::Semibold, 12., b, "✓", self.pal.on_accent);
+            self.p.rbox(b, 2., [0, 117, 255]);
+            self.p.icon(glyph::CHECK, 14., b.cx(), b.cy(), [255; 3]);
         } else {
             self.p.frame(b, 3., self.pal.field, self.pal.faint);
         }
         self.p.text(
-            Face::Ui,
-            12.,
-            r.x + 21.,
+            if id.starts_with("add.row.") || id.starts_with("add.range.") {
+                Face::Semibold
+            } else {
+                Face::Ui
+            },
+            13.,
+            r.x + if id.starts_with("add.row.") || id.starts_with("add.range.") {
+                28.
+            } else {
+                26.
+            },
             r.cy(),
             text,
             self.pal.text,
-            r.w - 24.,
+            r.w - 30.,
         );
         if !self.busy && !id.is_empty() {
             (self.hit)(r, id);
@@ -1011,6 +1393,10 @@ impl Form<'_, '_> {
         }
     }
     fn frame(&mut self, r: Rect, focused: bool) {
+        if !focused {
+            self.p.frame(r, 6., self.pal.field, self.pal.line);
+            return;
+        }
         field::draw_frame(
             self.p,
             &self.pal,
@@ -1065,6 +1451,22 @@ impl Form<'_, '_> {
     }
 }
 
+/// The shell keeps its 46 px command bar and 28 px status bar outside the scrim.
+/// On small windows shorten the paste box first, then tighten vertical spacing.
+fn layout(bounds: Rect) -> (Rect, Rect, f32, f32) {
+    let workspace = Rect::new(bounds.x, bounds.y + 46., bounds.w, (bounds.h - 74.).max(0.));
+    let width = (bounds.w - 36.).clamp(0., 700.);
+    let height = (workspace.h - 12.).clamp(0., 606.);
+    let panel = Rect::new(
+        (workspace.cx() - width / 2.).round(),
+        (workspace.cy() - height / 2.).round(),
+        width,
+        height,
+    );
+    let paste = (height - 516.).clamp(42., 90.);
+    (workspace, panel, paste, ((height - paste) / 516.).max(0.))
+}
+
 pub fn draw(
     p: &mut Painter<'_>,
     bounds: Rect,
@@ -1072,7 +1474,21 @@ pub fn draw(
     dark: bool,
     hit: &mut dyn FnMut(Rect, &str),
 ) {
-    let pal = if dark { DARK } else { LIGHT };
+    let pal = if dark {
+        Palette {
+            pane: [41; 3],
+            bar: [38; 3],
+            popup_line: [68; 3],
+            accent: [74, 163, 240],
+            ..DARK
+        }
+    } else {
+        Palette {
+            pane: [255; 3],
+            accent: [31, 111, 197],
+            ..LIGHT
+        }
+    };
     let busy = state.submission.is_some() || state.picking;
     let mut ui = Form {
         p,
@@ -1081,43 +1497,132 @@ pub fn draw(
         busy,
         order: Vec::new(),
     };
-    let width = bounds.w.min(700.);
-    let height = bounds.h.min(538.);
-    let panel = Rect::new(
-        bounds.cx() - width / 2.,
-        bounds.cy() - height / 2.,
-        width,
-        height,
-    );
-    let x = panel.x + 20.;
-    let w = width - 40.;
-    let half = (w - 10.) / 2.;
+    let (workspace, panel, paste, s) = layout(bounds);
+    let x = panel.x + 19.;
+    let w = panel.w - 38.;
     let y = panel.y;
-    let row = |top, h| Rect::new(x, y + top, w, h);
-    ui.p.shadow(panel, 10., dark);
+    ui.p.fill_a(workspace, [0; 3], if dark { 0.54 } else { 0.28 });
+    let clip = ui.p.clip(workspace);
+    for spread in [42., 32., 23., 15., 8., 2.] {
+        let mut shade = panel.inset(-spread);
+        shade.y += 20.;
+        ui.p.rbox_a(shade, 10. + spread, [0; 3], 0.10);
+    }
     ui.p.frame(panel, 10., pal.popup, pal.popup_line);
-    ui.p.text(
-        Face::Semibold,
-        16.,
-        x,
-        y + 24.,
-        "Add anything — URLs and numbered ranges",
-        pal.text,
-        w,
+    if let Some(menu) = state.choices.menu {
+        state.draw_choices(&mut ui, panel, menu);
+        ui.p.restore(clip);
+        return;
+    }
+    let header = y + 28. * s;
+    ui.p.fill(
+        Rect::new(panel.x + 1., y + 55. * s, panel.w - 2., 1.),
+        pal.line,
     );
+    let foot = panel.bottom() - 56. * s;
+    ui.p.rbox(
+        Rect::new(panel.x + 1., foot, panel.w - 2., 56. * s - 1.),
+        9.,
+        pal.bar,
+    );
+    ui.p.fill(Rect::new(panel.x + 1., foot, panel.w - 2., 10.), pal.bar);
+    ui.p.fill(Rect::new(panel.x + 1., foot, panel.w - 2., 1.), pal.line);
+    let compact = w < 640.;
+    let parts = if state.managed.is_some() {
+        [
+            ("Add to ", ""),
+            ("Torrents", "add.torrent"),
+            (" · ", ""),
+            ("Containers", "add.container"),
+        ]
+    } else if compact {
+        [
+            ("Add URLs, ranges, ", ""),
+            ("magnets, torrents", "add.torrent"),
+            (" or ", ""),
+            ("containers", "add.container"),
+        ]
+    } else {
+        [
+            ("Add anything — URLs, numbered ranges, ", ""),
+            ("magnet links, .torrent files", "add.torrent"),
+            (" or ", ""),
+            ("containers", "add.container"),
+        ]
+    };
+    let review = state.review();
+    let first = state.page * 4;
+    let route_row = |id: &str| {
+        review.iter().skip(first).take(4).find_map(|&(i, _)| {
+            state.rows[i]
+                .route()
+                .filter(|(_, action)| *action == id)
+                .map(|_| i)
+        })
+    };
+    let mut left = x;
+    for (index, (text, id)) in parts.into_iter().enumerate() {
+        if index == 1
+            && let Some(name) = state.managed.as_deref()
+        {
+            let target_width = (x + w - left - 236.).max(0.);
+            ui.p.text(
+                Face::Semibold,
+                16.,
+                left,
+                header,
+                name,
+                pal.accent,
+                target_width,
+            );
+            left = x + w - 218.;
+        }
+        let len =
+            ui.p.measure(Face::Semibold, 16., text)
+                .min((x + w - left - 33.).max(0.));
+        ui.p.text(Face::Semibold, 16., left, header, text, pal.text, len + 1.);
+        if !id.is_empty() && route_row(id).is_none() {
+            ui.register(Rect::new(left, header - 12., len, 24.), id);
+            ui.p.fill(Rect::new(left, header + 10., len, 1.), pal.faint);
+        }
+        left += len;
+    }
+    state.close_rect = if state.picking || state.submission.as_ref().is_some_and(|b| b.stopping) {
+        Rect::default()
+    } else {
+        Rect::new(x + w - 30., header - 13., 30., 26.)
+    };
+    if state.close_rect.w > 0. {
+        ui.p.icon(glyph::CLOSE, 15., state.close_rect.cx(), header, pal.text);
+    }
     state.caret = None;
     for e in &mut state.fields {
         e.bounds = Rect::default();
     }
     let multi = state.rows.len() > 1;
-    let first = state.page * 4;
     let focused = state.control.is_none() && state.focus == 0 && !busy;
-    let box_rect = row(46., (height - 436.).clamp(40., 102.));
+    let box_rect = Rect::new(x, y + 72. * s, w, paste);
+    let recent_width = if state.choices.recent.is_empty() || multi {
+        0.
+    } else {
+        82.
+    };
     if !busy {
         ui.order.push((Target::Editor(0), box_rect));
     }
     ui.frame(box_rect, focused);
-    state.area = Area::new(box_rect.inset(6.), Face::Mono, 12., ui.p.scale);
+    let inset = if paste < 55. { 3. } else { 9. };
+    state.area = Area::new(
+        Rect::new(
+            x + 11.,
+            box_rect.y + inset,
+            w - 22. - recent_width,
+            box_rect.h - inset - inset.min(5.),
+        ),
+        Face::Ui,
+        12.5,
+        ui.p.scale,
+    );
     let anchor = state.links.draw(
         ui.p,
         state.area,
@@ -1129,62 +1634,125 @@ pub fn draw(
         state.caret = anchor;
     }
     state.links.draw_bars(ui.p, &pal, state.area, true);
-    let top = box_rect.bottom() + 10.;
-    let section = |dy, h| Rect::new(x, top + dy, w, h);
-    let card = section(0., 124.);
-    ui.p.frame(card, 6., pal.pane, pal.line);
+    if recent_width > 0. {
+        ui.button(
+            Rect::new(box_rect.right() - 81., box_rect.y + 7., 74., 26.),
+            "add.recent",
+            "Recent ▾",
+            false,
+        );
+    }
+    let top = box_rect.bottom() + 12. * s;
+    let section = |dy, h| Rect::new(x, top + dy * s, w, h * s);
+    let card = section(0., 147.);
+    ui.p.frame(card, 8., pal.pane, pal.line);
     if multi {
-        for (i, item) in state.rows.iter().enumerate().skip(first).take(4) {
-            let r = Rect::new(x + 10., top + 4. + (i - first) as f32 * 23., w - 20., 23.);
-            let id = format!("add.row.{i}");
-            let kind = if item.accepted {
+        for (pos, &(i, count)) in review.iter().skip(first).take(4).enumerate() {
+            let item = &state.rows[i];
+            let rows = &state.rows[i..i + count];
+            let selected = rows.iter().filter(|r| r.selected).count();
+            let cy = top + (25. + pos as f32 * 33.5) * s;
+            let end = x + w - 12.;
+            let group = count > 1;
+            let kind = if rows.iter().all(|r| r.accepted) {
                 "Added"
+            } else if let Some((kind, _)) = item.route() {
+                kind
             } else if item.problem.is_some() {
                 "Unsupported"
-            } else if item.duplicate {
+            } else if rows.iter().any(|r| r.duplicate) {
                 "Duplicate"
             } else {
-                "Ordinary link · This PC"
+                "Ordinary link"
             };
-            ui.check(
-                Rect::new(r.x, r.y, r.w - 146., r.h),
-                if item.problem.is_none() && !item.accepted {
-                    &id
+            let id = if group {
+                format!("add.range.{i}")
+            } else {
+                format!("add.row.{i}")
+            };
+            let label = if group {
+                if selected > 0 && selected < count {
+                    format!("{selected} of {count} selected · {}", item.label)
                 } else {
-                    ""
-                },
-                &item.label,
-                item.selected,
+                    item.range.as_ref().unwrap().1.clone()
+                }
+            } else if let Some((kind, _)) = item.route() {
+                item.url
+                    .split_once('?')
+                    .and_then(|(_, args)| args.split('&').find_map(|kv| kv.strip_prefix("dn=")))
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(kind)
+                    .to_owned()
+            } else {
+                item.label.clone()
+            };
+            let right = if group { end - 128. } else { end - 88. };
+            let chip = Rect::new(right - 80., cy - 10., 80., 20.);
+            let enabled = rows.iter().any(|r| !r.accepted && r.problem.is_none());
+            ui.check(
+                Rect::new(x + 12., cy - 13. * s, chip.x - x - 20., 26. * s),
+                if enabled { &id } else { "" },
+                &label,
+                selected != 0,
             );
-            ui.label(Rect::new(r.right() - 140., r.y, 140., r.h), kind);
+            ui.chip(chip, kind, "");
+            if group {
+                ui.chip(
+                    Rect::new(end - 120., cy - 10., 120., 20.),
+                    "Review files ›",
+                    &format!("add.expand.{i}"),
+                );
+            } else if let Some((kind, action)) = item.route() {
+                if route_row(action) == Some(i) {
+                    ui.button(
+                        Rect::new(end - 80., cy - 12. * s, 80., 24. * s),
+                        action,
+                        if kind == "Container" {
+                            "Import…"
+                        } else {
+                            "Torrents…"
+                        },
+                        false,
+                    );
+                }
+            } else if item.problem.is_none() {
+                ui.chip(
+                    Rect::new(end - 80., cy - 11., 80., 22.),
+                    state.target_name(),
+                    "",
+                );
+            }
         }
-        ui.check(
-            Rect::new(x + 10., top + 98., half, 23.),
-            "add.package",
-            "Keep as one package",
-            state.package,
-        );
-        if state.rows.len() > 4 {
+        let cy = top + 350. * s;
+        if state.expanded {
+            ui.button(
+                Rect::new(x + 250., cy - 11., 86., 22.),
+                "add.expand",
+                "Collapse",
+                false,
+            );
+        }
+        if review.len() > 4 {
             ui.label(
-                Rect::new(x + w - 180., top + 98., 110., 22.),
+                Rect::new(x + w - 170., cy - 11., 100., 22.),
                 &format!(
                     "{}–{} of {}",
                     first + 1,
-                    (first + 4).min(state.rows.len()),
-                    state.rows.len()
+                    (first + 4).min(review.len()),
+                    review.len()
                 ),
             );
             if first > 0 {
                 ui.button(
-                    Rect::new(x + w - 66., top + 98., 26., 22.),
+                    Rect::new(x + w - 64., cy - 11., 26., 22.),
                     "add.prev",
                     "‹",
                     false,
                 );
             }
-            if first + 4 < state.rows.len() {
+            if first + 4 < review.len() {
                 ui.button(
-                    Rect::new(x + w - 36., top + 98., 26., 22.),
+                    Rect::new(x + w - 30., cy - 11., 26., 22.),
                     "add.more",
                     "›",
                     false,
@@ -1198,24 +1766,47 @@ pub fn draw(
             } else {
                 item.label.clone()
             };
-            if item.problem.is_some() {
-                ui.label(card.inset(12.), &label);
+            if let Some((kind, action)) = item.route() {
+                ui.button(
+                    Rect::new(x + 12., top + 28. * s, 190., 30. * s),
+                    action,
+                    if kind == "Container" {
+                        "Import link container…"
+                    } else {
+                        "Add torrent or magnet…"
+                    },
+                    false,
+                );
+            } else if item.problem.is_some() {
+                ui.label(section(31., 28.).inset(4.), &label);
             } else {
+                let existing = state.existing_id().is_some();
                 ui.check(
-                    Rect::new(x + 12., top + 5., w - 140., 24.),
+                    Rect::new(x + 12., top + 5. * s, w - 140., 24. * s),
                     "add.row.0",
                     &label,
                     item.selected,
                 );
-                ui.label(
-                    Rect::new(x + w - 125., top + 5., 120., 24.),
-                    "Ordinary link · This PC",
-                );
+                if existing {
+                    ui.button(
+                        Rect::new(x + w - 126., top + 5. * s, 114., 24. * s),
+                        "add.selectExisting",
+                        "Select existing",
+                        false,
+                    );
+                } else {
+                    ui.label(
+                        Rect::new(x + w - 125., top + 5. * s, 120., 24. * s),
+                        &format!("Ordinary link · {}", state.target_name()),
+                    );
+                }
                 let checking = state.probe == Some(state.revision);
                 ui.label(
-                    Rect::new(x + 12., top + 32., w - 144., 27.),
+                    Rect::new(x + 12., top + 35. * s, w - 144., 27. * s),
                     if checking {
                         "Checking file information…"
+                    } else if state.preview.is_empty() && state.managed.is_some() {
+                        "Optional: check the file name and size before adding."
                     } else if state.preview.is_empty() {
                         "Check the file name and size before adding."
                     } else {
@@ -1223,13 +1814,19 @@ pub fn draw(
                     },
                 );
                 ui.button(
-                    Rect::new(x + w - 118., top + 32., 106., 27.),
-                    if state.probe.is_none() {
-                        "add.check"
+                    Rect::new(x + w - 118., top + 35. * s, 106., 27. * s),
+                    if state.probe.is_some() {
+                        "add.cancelCheck"
                     } else {
-                        ""
+                        "add.check"
                     },
-                    "Check again",
+                    if state.probe.is_some() {
+                        "Cancel check"
+                    } else if state.managed.is_some() {
+                        "Check on server"
+                    } else {
+                        "Check again"
+                    },
                     false,
                 );
             }
@@ -1241,120 +1838,167 @@ pub fn draw(
         }
         if state.can_auth() {
             ui.check(
-                Rect::new(x + 12., top + 62., w - 24., 22.),
+                Rect::new(x + 12., top + 69. * s, w - 24., 22. * s),
                 "add.auth",
                 "Use HTTP Basic authentication for this HTTPS address",
                 state.auth,
             );
         }
-        if state.auth {
+        if let Some(name) = state.managed.as_deref()
+            && state.single()
+        {
+            ui.label(
+                Rect::new(x + 12., top + 69. * s, w - 24., 22. * s),
+                &format!(
+                    "Check, Start and Queue send the full URL, including its query, to {name}."
+                ),
+            );
+        }
+        if state.auth && state.can_auth() {
             let third = (w - 36.) / 3.;
             ui.editor(
                 state,
                 NAME,
-                Rect::new(x + 10., top + 85., third, 32.),
+                Rect::new(x + 10., top + 102. * s, third, 32. * s),
                 "File name (optional)",
             );
             ui.editor(
                 state,
                 USER,
-                Rect::new(x + 18. + third, top + 85., third, 32.),
+                Rect::new(x + 18. + third, top + 102. * s, third, 32. * s),
                 "User name",
             );
             ui.editor(
                 state,
                 PASSWORD,
-                Rect::new(x + 26. + 2. * third, top + 85., third, 32.),
+                Rect::new(x + 26. + 2. * third, top + 102. * s, third, 32. * s),
                 "Password",
             );
         } else {
             ui.editor(
                 state,
                 NAME,
-                Rect::new(x + 10., top + 85., w - 20., 32.),
+                Rect::new(x + 10., top + 102. * s, w - 20., 32. * s),
                 "File name (optional)",
             );
         }
     }
-    ui.label(section(129., 20.), "Destination folder");
+    ui.label(section(158., 20.), "Destination folder");
+    state.draw_space(&mut ui, section(157., 21.));
+    let folder = if state.default_folder.is_empty() {
+        "Host download folder".to_owned()
+    } else {
+        state.default_folder.clone()
+    };
     ui.editor(
         state,
         DEST,
-        Rect::new(x, top + 150., w - 98., 32.),
-        "Automatic · use Host folder settings",
+        Rect::new(x, top + 179. * s, w - 118., 30. * s),
+        &folder,
     );
     ui.button(
-        Rect::new(x + w - 90., top + 150., 90., 32.),
+        Rect::new(x + w - 110., top + 183. * s, 72., 26. * s),
         "add.browse",
         "Browse…",
         false,
     );
+    let remember = Rect::new(x + w - 30., top + 183. * s, 30., 26. * s);
+    ui.p.frame(
+        remember,
+        6.,
+        if state.choices.is_favorite(state.destination()) {
+            pal.on
+        } else {
+            pal.pane
+        },
+        pal.line,
+    );
+    ui.p.icon(
+        glyph::STAR,
+        14.,
+        remember.cx(),
+        remember.cy(),
+        if state.choices.is_favorite(state.destination()) {
+            pal.accent
+        } else {
+            pal.text
+        },
+    );
+    ui.register(remember, "add.favorites");
+    let picker = |left, width| Rect::new(x + left, top + 241. * s, width, 30. * s);
+    ui.select(
+        picker(0., 200.),
+        "add.folders",
+        "Folders",
+        if state.single_folder || state.value(DEST).is_some() {
+            "Single folder"
+        } else {
+            "Auto category folders"
+        },
+    );
+    ui.select(
+        picker(208., 150.),
+        "add.mode",
+        "Start",
+        if state.later {
+            "Download later"
+        } else {
+            "Start now"
+        },
+    );
+    ui.select(
+        picker(366., 150.),
+        if state.queues.len() > 1 {
+            "add.queue"
+        } else {
+            ""
+        },
+        "Queue",
+        state
+            .queues
+            .get(state.queue)
+            .map_or("Default queue", |q| q.name.as_str()),
+    );
+    if multi {
+        ui.check(
+            Rect::new(x + 524., top + 241. * s, w - 524., 30. * s),
+            "add.package",
+            if compact { "Package" } else { "One package" },
+            state.package,
+        );
+    }
+    let policy = Rect::new(x, top + 299. * s, 220., 30. * s);
+    ui.select(
+        policy,
+        "add.policy",
+        "If a file exists",
+        [
+            "Rename the new file",
+            "Overwrite existing file",
+            "Fail the new download",
+        ][state.policy],
+    );
+    ui.select(
+        Rect::new(x + 228., policy.y, 150., policy.h),
+        "add.category",
+        "Category",
+        &state.categories[state.category].1,
+    );
     ui.editor(
         state,
         DESCRIPTION,
-        section(190., 32.),
+        Rect::new(x + 386., policy.y, w - 386., policy.h),
         "Description (optional)",
     );
-    let third = (w - 16.) / 3.;
-    for (i, (title, id, value)) in [
-        (
-            "Category",
-            "add.category",
-            state.categories[state.category].1.as_str(),
-        ),
-        (
-            "Queue",
-            if state.queues.len() > 1 {
-                "add.queue"
-            } else {
-                ""
-            },
-            state
-                .queues
-                .get(state.queue)
-                .map_or("Default queue", |q| q.name.as_str()),
-        ),
-        (
-            "If a file exists",
-            "add.policy",
-            [
-                "Rename the new file",
-                "Overwrite existing file",
-                "Fail the new download",
-            ][state.policy],
-        ),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let left = x + i as f32 * (third + 8.);
-        ui.label(Rect::new(left, top + 228., third, 20.), title);
-        if id.is_empty() {
-            ui.label(Rect::new(left, top + 249., third, 30.), value);
-        } else {
-            ui.button(
-                Rect::new(left, top + 249., third, 30.),
-                id,
-                &format!("{value}  ›"),
-                false,
-            );
-        }
-    }
     ui.check(
-        Rect::new(x, top + 285., half, 24.),
+        Rect::new(x, top + 338. * s, 246., 24. * s),
         "add.skip",
         if state.rows.iter().any(|r| r.allow_duplicate) {
             "Skip other URLs already in the list"
         } else {
-            "Skip URLs already in the list"
+            "Skip URLs that are already in the list"
         },
         state.skip,
-    );
-    ui.check(
-        Rect::new(x + half + 10., top + 285., half, 24.),
-        "add.remember",
-        "Use this folder next time too",
-        state.remember,
     );
     let selected = state.rows.iter().filter(|r| r.selected).count();
     let stopping = state.submission.as_ref().is_some_and(|b| b.stopping);
@@ -1371,12 +2015,16 @@ pub fn draw(
         state.notice.clone()
     } else if state.single() && state.rows[0].duplicate && !state.rows[0].selected {
         "Already in the list. Select the link to download again.".into()
+    } else if let Some(name) = state.managed.as_deref()
+        && multi
+    {
+        format!("Start and Queue send full URLs, including queries, to {name}.")
+    } else if state.remember {
+        "Use this folder next time too".into()
     } else {
-        format!("{selected} selected · Direct HTTP and HTTPS only")
+        String::new()
     };
-    ui.label(section(310., 23.), &status);
-    let footer = top + 338.;
-    let button_width = ((w - 16.) / 3.).min(132.);
+    let footer = foot + 13. * s;
     let right = x + w;
     let ok = selected > 0
         && !state.refused
@@ -1384,26 +2032,57 @@ pub fn draw(
         && state.uncertain.is_none()
         && !state.complete;
     let start = if multi {
-        format!("Start all {selected}")
+        format!(
+            "Start {}{selected}",
+            if state.rows.iter().all(|r| r.selected) {
+                "all "
+            } else {
+                ""
+            }
+        )
     } else if state.single() && state.rows[0].duplicate {
         "Download again".into()
     } else {
         "Start now".into()
     };
+    let cancel_width = if state.submission.is_some() {
+        100.
+    } else {
+        66.
+    };
+    let start_width = ui.p.measure(Face::Semibold, 13., &start).ceil().max(55.) + 28.;
+    let later_x = right - cancel_width - 116.;
+    let start_x = if state.later {
+        later_x
+    } else {
+        later_x - start_width - 8.
+    };
+    ui.label(Rect::new(x, footer, start_x - x - 8., 30. * s), &status);
+    if !state.later {
+        ui.button(
+            Rect::new(start_x, footer, start_width, 30. * s),
+            if ok { "add.start" } else { "" },
+            &start,
+            true,
+        );
+    }
     ui.button(
-        Rect::new(right - 3. * button_width - 16., footer, button_width, 32.),
-        if ok { "add.start" } else { "" },
-        &start,
-        true,
-    );
-    ui.button(
-        Rect::new(right - 2. * button_width - 8., footer, button_width, 32.),
+        Rect::new(later_x, footer, 108., 30. * s),
         if ok { "add.later" } else { "" },
         "Queue for later",
-        false,
+        state.later,
     );
+    let cancel = Rect::new(right - cancel_width, footer, cancel_width, 30. * s);
+    if state.control.as_deref() == Some("add.cancel") {
+        ui.p.rbox(
+            cancel.inset(-4.),
+            10.,
+            if dark { DARK.accent } else { LIGHT.accent },
+        );
+        ui.p.rbox(cancel.inset(-2.), 8., pal.bar);
+    }
     ui.button(
-        Rect::new(right - button_width, footer, button_width, 32.),
+        cancel,
         if stopping || state.picking {
             ""
         } else {
@@ -1424,19 +2103,26 @@ pub fn draw(
             .find(|(t, _)| matches!(t,Target::Control(name) if name==id))
         {
             let r = rect.inset(-2.);
-            for edge in [
-                Rect::new(r.x, r.y, r.w, 1.5),
-                Rect::new(r.x, r.bottom() - 1.5, r.w, 1.5),
-                Rect::new(r.x, r.y, 1.5, r.h),
-                Rect::new(r.right() - 1.5, r.y, 1.5, r.h),
-            ] {
-                ui.p.fill(edge, pal.accent);
+            if id != "add.cancel" {
+                for edge in [
+                    Rect::new(r.x, r.y, r.w, 1.5),
+                    Rect::new(r.x, r.bottom() - 1.5, r.w, 1.5),
+                    Rect::new(r.x, r.y, 1.5, r.h),
+                    Rect::new(r.right() - 1.5, r.y, 1.5, r.h),
+                ] {
+                    ui.p.fill(edge, pal.accent);
+                }
             }
         } else if !busy {
             state.control = None;
             state.focus = 0;
         }
-    } else if state.focus == 0 {
+    }
+    ui.p.restore(clip);
+    if state.control.is_some() {
+        return;
+    }
+    if state.focus == 0 {
         state.links.draw_menu(ui.p, &pal, bounds);
     } else {
         state.fields[state.focus]
@@ -1448,6 +2134,189 @@ pub fn draw(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn managed_signed_draft_requires_explicit_check_even_after_stale_wake() {
+        let mut add = Add::default();
+        add.set_managed("Office NAS");
+        add.reply("jobs.snapshot", &json!({"jobs":[]}));
+        add.set_links("https://example.org/file?sig=first");
+        assert!(add.due.is_none());
+        assert!(add.action("add.next").is_none());
+        let edited = "https://example.org/file?sig=second&expires=123";
+        add.links.set_text(edited);
+        add.changed();
+        assert!(add.due.is_none());
+        add.due = Some(Instant::now());
+        assert!(add.action("add.next").is_none());
+        let (kind, payload) = add.action("add.check").unwrap();
+        assert_eq!(kind, "file.metadata");
+        assert_eq!(payload["url"], edited);
+        assert_eq!(payload["headers"], json!({}));
+        add.links.set_text("https://example.org/file?sig=third");
+        add.changed();
+        add.reply(
+            "file.metadataResult",
+            &json!({"ok":true,"fileName":"previous"}),
+        );
+        assert!(add.preview.is_empty());
+        assert!(add.due.is_none());
+        assert!(add.action("add.next").is_none());
+    }
+
+    #[test]
+    fn managed_start_and_queue_send_the_signed_url_directly_without_a_probe() {
+        let url = "https://example.org/file?X-Amz-Signature=AbC%2F9";
+        for (action, mode) in [("add.start", "now"), ("add.later", "later")] {
+            let mut add = Add::default();
+            add.set_managed("Office NAS");
+            add.set_links(url);
+            assert!(add.action("add.next").is_none());
+            let (kind, payload) = add.action(action).unwrap();
+            assert_eq!(kind, "job.add");
+            assert_eq!(payload["url"], url);
+            assert_eq!(payload["startMode"], mode);
+            assert!(add.probe.is_none());
+            add.reply("job.addResult", &json!({"accepted":true}));
+            assert!(add.action("add.next").is_none());
+        }
+    }
+
+    #[test]
+    fn local_prefill_still_previews_but_switching_hosts_cancels_the_pending_preview() {
+        let mut add = Add::default();
+        add.set_links("https://example.org/local");
+        assert_eq!(add.action("add.next").unwrap().0, "file.metadata");
+        add.reply("file.metadataResult", &json!({"ok":true}));
+        add.set_links("https://example.org/file?sig=local");
+        assert!(add.due.is_some());
+        add.set_managed("Office NAS");
+        assert!(add.action("add.next").is_none());
+    }
+
+    #[test]
+    fn managed_target_survives_snapshot_and_clears_local_basic_auth() {
+        let mut add = Add::default();
+        add.set_links("https://example.org/file");
+        add.action("add.auth");
+        add.fields[USER].field.field_mut().set_text("local-user");
+        add.fields[PASSWORD]
+            .field
+            .field_mut()
+            .set_text("local-password");
+        assert!(add.action("add.check").is_some());
+        add.set_managed("  Office NAS  ");
+        add.reply("jobs.snapshot", &json!({"jobs":[],"settings":{}}));
+        add.reply(
+            "file.metadataResult",
+            &json!({"ok":true,"fileName":"old private preview"}),
+        );
+        assert!(add.preview.is_empty());
+        assert!(add.action("add.next").is_none());
+        assert_eq!(add.target_name(), "Office NAS");
+        assert!(!add.can_auth());
+        add.action("add.auth");
+        assert!(!add.auth);
+        assert!(add.fields[USER].field.is_empty() && add.fields[PASSWORD].field.is_empty());
+        let (_, probe) = add.action("add.check").unwrap();
+        assert_eq!(probe["headers"], json!({}));
+        add.reply("file.metadataResult", &json!({"ok":true}));
+        let (_, request) = add.action("add.start").unwrap();
+        assert_eq!(request["headers"], json!({}));
+        assert!(!request.to_string().contains("local-"));
+    }
+
+    #[test]
+    fn managed_credentials_never_reach_preview_add_or_handoff() {
+        let mut add = Add::default();
+        add.set_managed("");
+        assert_eq!(add.target_name(), "Managed server");
+        for input in [
+            "https://user:private@example.org/file",
+            "https://user%3Aprivate%40example.org/file",
+            "https://example.org/file?access_token=private",
+        ] {
+            add.set_links(input);
+            assert!(!add.input_text().contains("private"));
+            assert!(add.action("add.next").is_none());
+            assert!(add.action("add.check").is_none());
+            add.action("add.row.0");
+            assert!(add.action("add.later").is_none());
+        }
+    }
+
+    #[test]
+    fn managed_batch_keeps_public_links_and_never_sends_authenticated_rows() {
+        let mut add = Add::default();
+        add.set_managed("https://user:private@nas.example:443/session?token=private");
+        add.reply("jobs.snapshot", &json!({"jobs":[]}));
+        add.set_links("https://user:private@example.org/bad\nhttps://example.org/@files/[1-2]");
+        assert_eq!(add.target_name(), "nas.example:443");
+        assert!(!add.input_text().contains("private"));
+        assert!(!add.can_auth());
+        for (id, url) in [
+            ("add.start", "https://example.org/@files/1"),
+            ("add.next", "https://example.org/@files/2"),
+        ] {
+            let (_, payload) = add.action(id).unwrap();
+            assert_eq!(payload["url"], url);
+            assert_eq!(payload["headers"], json!({}));
+            add.reply("job.addResult", &json!({"accepted":true}));
+        }
+        assert!(add.action("add.next").is_none());
+    }
+
+    #[test]
+    fn mixed_review_keeps_original_input_and_expands_without_resetting_picks() {
+        let mut state = Add::default();
+        let text = "https://example.org/a\nmagnet:?xt=urn:btih:abc&dn=sample\nhttps://example.org/[01-06].zip";
+        state.set_links(text);
+        assert_eq!(state.input_text(), text);
+        assert_eq!(state.review(), [(0, 1), (1, 1), (2, 6)]);
+        assert_eq!(state.rows[1].route(), Some(("Magnet", "add.torrent")));
+        assert_eq!(state.focus_id(), "add.cancel");
+        state.action("add.expand.2");
+        assert_eq!(state.review().len(), 8);
+        state.action("add.row.3");
+        state.action("add.expand");
+        assert!(!state.rows[3].selected);
+        state.action("add.range.2");
+        assert!(state.rows[2..].iter().all(|r| !r.selected));
+        assert_eq!(
+            state.action("add.start").unwrap().1["url"],
+            "https://example.org/a"
+        );
+        state.reply("job.add", &json!({"accepted":true}));
+        assert!(state.action("add.next").is_none());
+        assert!(!state.complete());
+        state.set_links(r"C:\Downloads\links.dlc");
+        assert_eq!(state.rows[0].route(), Some(("Container", "add.container")));
+    }
+
+    #[test]
+    fn settings_determine_single_folder_and_later_mode() {
+        let mut state = Add::default();
+        state.reply(
+            "jobs.snapshot",
+            &json!({"settings":{"defaultDownloadDirectory":r"C:\Downloads"}}),
+        );
+        state.set_links("https://example.org/file");
+        assert!(state.destination().is_none());
+        state.action("add.folders");
+        state.action("add.mode");
+        let (_, request) = state.action("add.start").unwrap();
+        assert_eq!(request["destinationDirectory"], r"C:\Downloads");
+        assert_eq!(request["startMode"], "later");
+    }
+
+    #[test]
+    fn modal_reserves_shell_bars_and_fits_at_minimum_size() {
+        let (_, panel, _, _) = layout(Rect::new(0., 0., 1600., 1000.));
+        assert_eq!(panel, Rect::new(450., 206., 700., 606.));
+        let (workspace, panel, paste, scale) = layout(Rect::new(0., 32., 700., 528.));
+        assert!(panel.y >= workspace.y && panel.bottom() <= workspace.bottom());
+        assert!(paste >= 42. && 30. * scale >= 22.);
+    }
 
     #[test]
     fn duplicate_keys_preserve_path_and_signed_query() {

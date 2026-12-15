@@ -57,7 +57,28 @@ desktop pipe gets both, web sessions do not get `orphanScanGuard`.
 4 passed with recording sleep implementations, including the loopback
 transfer stop, resume and file comparison. No physical sleep test.
 
-### Rust desktop integration checkpoint, 2026-12-15
+### Rust desktop preview checkpoint, 2026-12-15
+
+`scripts/publish.ps1 -RustDesktop` staged the preview under
+`artifacts/rust-preview/app`; the established UI filename and Cargo release
+binary had identical SHA-256 at that checkpoint, before subsequent changes.
+No installation or launch. Activation, layout, bulk commands, graph,
+Smart Add conveniences, maintenance, managed Options and inspector edits
+now have native implementations. Options uses an independent local session
+for This PC. Review found cross-connection reply confusion, stale enablement,
+conflicting same-field edits and a reconnect race. Correlated requests,
+local-only status handling, guarded writes, per-field review and a UI
+retirement acknowledgement address these. Re-review found no blockers on
+the last two fixes. Status GET and SET are not one atomic transaction.
+
+`cargo test --locked --lib --tests`: 231 unit + 1 Runtime fixture + 3 pipe
++ 40 render tests passed; manual input, window measurement and the ignored
+benchmark did not run. `cargo fmt --check` passed. Dark 1600×1000 synthetic
+comparison across all 92 states: median 4.038% of pixels with a channel
+difference >30, worst 6.904% (`torbox-hosters`). Live interaction, DPI,
+visual fidelity and full workflow acceptance remain open; see the matrix.
+
+### Earlier Rust desktop integration checkpoint, 2026-12-15
 
 The native shell now integrates Options, queues and Scheduler, HTTP and
 torrent inspectors, package and job completion, archive prompts, provider

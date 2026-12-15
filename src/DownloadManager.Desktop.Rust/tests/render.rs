@@ -1,4 +1,14 @@
 #![cfg(windows)]
+#[path = "render/options.rs"]
+mod options;
+#[path = "render/provider.rs"]
+mod provider;
+#[path = "render/queues.rs"]
+mod queues;
+#[path = "render/server_dialogs.rs"]
+mod server_dialogs;
+#[path = "render/sites.rs"]
+mod sites;
 
 use inbound_desktop::{desktop::Desktop, ipc::Update};
 use mdshared_text::Bitmap;
@@ -18,6 +28,7 @@ use windows_sys::Win32::{
 const BOUNDS: Rect = Rect::new(0., 0., 1600., 1000.);
 const MB: f64 = 1048576.;
 const GB: f64 = 1024. * MB;
+const PACKAGE: &str = "40000000-0000-4000-8000-000000000001";
 
 struct Canvas {
     gfx: Gfx,
@@ -39,6 +50,47 @@ impl Canvas {
             &mut Painter::new(&mut self.bitmap, &mut self.gfx, self.scale),
             BOUNDS,
         );
+    }
+
+    fn capture(&mut self, ui: &mut Desktop, scene: &str) {
+        self.draw(ui);
+        self.save(scene);
+    }
+
+    // Scope dialog checks to the center so a toolbar badge or transport notice
+    // alone cannot make a missing dialog pass.
+    fn dialog_content(&self) -> Vec<u8> {
+        let stride = self.bitmap.width as usize * 4;
+        let height = self.bitmap.height as usize;
+        self.bitmap
+            .pixels
+            .chunks_exact(stride)
+            .take(height * 4 / 5)
+            .skip(height / 5)
+            .flat_map(|row| row[stride / 4..stride * 3 / 4].iter().copied())
+            .collect()
+    }
+
+    fn capture_dialog(&mut self, ui: &mut Desktop, scene: &str) {
+        let before = self.dialog_content();
+        self.capture(ui, scene);
+        assert!(
+            before != self.dialog_content(),
+            "{scene} left the dialog area unchanged"
+        );
+    }
+
+    // Ignore changes to the shell, including connectivity notices, when checking tab content.
+    fn inspector_body(&self) -> Vec<u8> {
+        let stride = self.bitmap.width as usize * 4;
+        let height = self.bitmap.height as usize;
+        self.bitmap
+            .pixels
+            .chunks_exact(stride)
+            .take(height * 9 / 10)
+            .skip(height / 6)
+            .flat_map(|row| row[stride * 3 / 4..].iter().copied())
+            .collect()
     }
 
     fn save(&self, scene: &str) {
@@ -114,12 +166,12 @@ fn main_jobs() -> Vec<Value> {
         ),
         job(
             4,
-            "NASA_Apollo_Imagery_Archive (2 files)",
-            9.6 * GB,
-            "downloading",
-            0.52,
-            34.2,
-            "Multi-part RAR · archive.org · auto-extract queued",
+            "apollo-imagery.part01.rar",
+            4.8 * GB,
+            "completed",
+            1.,
+            0.,
+            "Not extracted yet",
         ),
         job(
             5,
@@ -211,6 +263,15 @@ fn main_jobs() -> Vec<Value> {
             0.,
             "Checking existing data on disk",
         ),
+        job(
+            15,
+            "apollo-imagery.part02.rar",
+            4.8 * GB,
+            "downloading",
+            0.04,
+            34.2,
+            "8 connections",
+        ),
     ];
     let categories = [
         "video",
@@ -227,9 +288,17 @@ fn main_jobs() -> Vec<Value> {
         "datasets",
         "other",
         "other",
+        "compressed",
     ];
-    for (job, category) in jobs.iter_mut().zip(categories) {
+    let last_try = [
+        "15T14:52", "15T14:58", "15T11:20", "15T14:49", "15T13:07", "14T21:40", "14T19:12",
+        "12T09:30", "10T22:05", "10T21:48", "", "", "13T18:20", "15T14:55", "15T14:51",
+    ];
+    for ((job, category), time) in jobs.iter_mut().zip(categories).zip(last_try) {
         job["categoryId"] = json!(category);
+        if !time.is_empty() {
+            job["updatedAt"] = json!(format!("2026-12-{time}:00Z"));
+        }
         if job["isQueued"] == true {
             job["startMode"] = json!("queue");
             job["queueId"] = json!(2);
@@ -261,6 +330,9 @@ fn main_jobs() -> Vec<Value> {
         });
     }
     jobs[0]["estimatedRemaining"] = json!("02:34:00");
+    jobs[0]["torrent"]["wantedCount"] = json!(7);
+    jobs[0]["torrent"]["wantedBytes"] =
+        json!(jobs[0]["totalBytes"].as_u64().unwrap() - 410 * 1024 * 1024 - 18 * 1024);
     let wiki = &mut jobs[1];
     wiki["url"] = json!(format!(
         "https://dumps.wikimedia.org/enwiki/20261201/{}",
@@ -268,34 +340,64 @@ fn main_jobs() -> Vec<Value> {
     ));
     wiki["destinationDirectory"] = json!(r"C:\Users\me\Downloads\Compressed");
     wiki["estimatedRemaining"] = json!("00:03:14");
-    jobs[3]["estimatedRemaining"] = json!("00:02:14");
+    wiki["canChangeSpeedLimit"] = json!(true);
+    wiki["showCompletionDialog"] = json!(true);
+    wiki["categoryIsAutomatic"] = json!(true);
+    wiki["finalFilePath"] = json!(format!(
+        r"{}\{}",
+        wiki["destinationDirectory"].as_str().unwrap(),
+        wiki["fileName"].as_str().unwrap()
+    ));
+    wiki["completionOptions"] =
+        json!({"openFile":false,"systemAction":"none","forceSystemAction":false});
+    let movie = &mut jobs[9];
+    movie["url"] = json!(
+        "https://download.blender.org/peach/bigbuckbunny_movies/big_buck_bunny_1080p_h264.mov"
+    );
+    movie["destinationDirectory"] = json!(r"C:\Users\me\Downloads\Video");
+    movie["finalFilePath"] = json!(r"C:\Users\me\Downloads\Video\big_buck_bunny_1080p_h264.mov");
+    movie["startedAt"] = json!("2026-12-10T21:48:00Z");
+    movie["runStartedAt"] = movie["startedAt"].clone();
+    movie["completedAt"] = json!("2026-12-10T21:48:37Z");
+    movie["updatedAt"] = movie["completedAt"].clone();
+    movie["isTerminal"] = json!(true);
+    jobs[14]["estimatedRemaining"] = json!("00:02:14");
     jobs[4]["failure"] =
         json!({"kind":"http","message":"HTTP 403","httpStatus":403,"isResumable":true});
     jobs[13]["estimatedRemaining"] = json!("00:01:05");
     jobs
 }
 
-fn desktop(jobs: &[Value], selected: usize) -> Desktop {
-    let mut ui = Desktop::default();
-    ui.dark = true;
+fn ready(jobs: &[Value]) -> Update {
     let active = jobs
         .iter()
         .filter(|j| j["state"] == "downloading" || j["state"] == "verifying")
         .count();
     let queued = jobs.iter().filter(|j| j["isQueued"] == true).count();
-    ui.apply(Update::Ready {
-        hello: json!({"hostVersion":"0.9.3","protocolVersion":1,"hostKind":"windows"}),
-        snapshot: json!({"jobs":jobs,"settings":{
+    Update::Ready {
+        hello: json!({"hostVersion":"0.9.3","protocolVersion":1,"hostKind":"windows",
+            "capabilities":["updater","archives","completionActions","programSettings","sites","remote","torrents","settings","settingsCompareAndSwap"]}),
+        snapshot: json!({"jobs":jobs,"settings":{"revision":1,
             "customCategories":[{"id":"datasets","name":"Datasets","extensions":["tar.gz"]}],
-            "queues":[{"id":1,"name":"Main"},{"id":2,"name":"Night queue"}]
+            "queues":[{"id":1,"name":"Main queue"},{"id":2,"name":"Night queue"}],"defaultQueueId":1,
+            "torrentSeedRatio":1.0,"torrentSeedHours":48
         },"status":{"hostVersion":"0.9.3","latestVersion":"0.9.4",
             "totalJobs":jobs.len(),"activeDownloads":active,"queuedDownloads":queued}}),
-    });
+    }
+}
+
+fn desktop(jobs: &[Value], selected: usize) -> Desktop {
+    let mut ui = Desktop::default();
+    ui.dark = true;
+    ui.apply(ready(jobs));
     ui.select(jobs[selected]["id"].as_str().unwrap());
     ui
 }
 
 fn workspace(ui: &mut Desktop, jobs: &[Value]) {
+    ui.broadcast("groups.changed",json!([{
+        "id":PACKAGE,"name":"NASA_Apollo_Imagery_Archive","jobIds":[jobs[3]["id"],jobs[14]["id"]]
+    }]));
     ui.broadcast("remote.listResult",json!({"ok":true,"jobs":[
         {"id":"10000000-0000-4000-8000-000000000001","provider":"torbox","providerName":"TorBox",
          "kind":"torrents","state":"waiting","stage":"metadataPending","itemId":"101",
@@ -334,7 +436,7 @@ fn workspace(ui: &mut Desktop, jobs: &[Value]) {
         {"id":"s4","name":"drive","kind":"drive","signedIn":true,"reach":"trouble"}
     ]}));
     let sets: Vec<_> = [
-        (3usize, "downloading", "Waiting for part 2"),
+        (3usize, "waiting", "Waiting for extraction"),
         (5, "failed", "Password needed"),
         (6, "downloaded", "Not extracted"),
         (8, "completed", "Extracted"),
@@ -342,11 +444,7 @@ fn workspace(ui: &mut Desktop, jobs: &[Value]) {
     .into_iter()
     .map(|(i, state, label)| {
         let j = &jobs[i];
-        let first = if i == 3 {
-            "apollo-imagery.part01.rar"
-        } else {
-            j["fileName"].as_str().unwrap()
-        };
+        let first = j["fileName"].as_str().unwrap();
         let mut set = json!({
             "id":format!("20000000-0000-4000-8000-{i:012}"),"jobIds":[j["id"]],
             "name":j["fileName"],"directory":j["destinationDirectory"],"firstVolume":first,
@@ -356,7 +454,12 @@ fn workspace(ui: &mut Desktop, jobs: &[Value]) {
             set["failureKind"] = json!("passwordRequired");
         }
         if i == 3 {
-            set["downloadingVolumes"] = json!(["apollo-imagery.part02.rar"]);
+            let second = &jobs[14];
+            set["downloadingVolumes"] = json!([second["fileName"]]);
+            set["packageId"] = json!(PACKAGE);
+            set["jobIds"] = json!([j["id"], second["id"]]);
+            set["name"] = json!("apollo-imagery");
+            set["volumes"] = json!([first, second["fileName"]]);
         }
         set
     })
@@ -412,7 +515,7 @@ fn http_details(ui: &mut Desktop, wiki: &Value) {
             "fraction":completed as f64/(end-start+1) as f64}),
         );
         connections.push(json!({
-            "id":format!("30000000-0000-4000-8000-{i:012}"),"host":"dumps.wikimedia.org",
+            "id":format!("30000000-0000-4000-8000-{i:012}"),"host":wiki["url"].as_str().unwrap().split('/').nth(2),
             "rangeStart":start,"rangeEnd":end,"state":"downloading","receivedBytes":completed,
             "bytesPerSecond":wiki["bytesPerSecond"].as_f64().unwrap()/8.,
             "statusCode":206,"httpVersion":"2.0","startedAt":"2026-12-15T14:59:55Z"
@@ -434,13 +537,18 @@ fn updates(jobs: &[Value]) -> Update {
     )
 }
 
+fn http_workspace(jobs: &[Value]) -> Desktop {
+    let mut ui = desktop(jobs, 1);
+    workspace(&mut ui, jobs);
+    history(&mut ui, &jobs[1]);
+    http_details(&mut ui, &jobs[1]);
+    ui
+}
+
 #[test]
 fn main_http_renders_live_progress() {
     let mut jobs = main_jobs();
-    let mut ui = desktop(&jobs, 1);
-    workspace(&mut ui, &jobs);
-    history(&mut ui, &jobs[1]);
-    http_details(&mut ui, &jobs[1]);
+    let mut ui = http_workspace(&jobs);
     let mut canvas = Canvas::new(1.);
     canvas.draw(&mut ui);
     canvas.save("main-http");
@@ -472,19 +580,19 @@ fn main_http_renders_live_progress() {
     }
 }
 
-#[test]
-fn main_torrent_renders_swarm_changes() {
-    let mut jobs = main_jobs();
-    let mut ui = desktop(&jobs, 1);
+fn torrent_workspace(jobs: &[Value]) -> Desktop {
+    let mut ui = desktop(jobs, 1);
     ui.filter("tor");
     ui.select(jobs[0]["id"].as_str().unwrap());
-    workspace(&mut ui, &jobs);
+    workspace(&mut ui, jobs);
     history(&mut ui, &jobs[0]);
-    let trackers: Vec<_> = (1..=3)
-        .map(|tier| {
+    let trackers: Vec<_> = ["working", "updating", "error"]
+        .into_iter()
+        .enumerate()
+        .map(|(tier, status)| {
             json!({
-                "tier":tier,"url":format!("https://tracker{tier}.example.org/announce"),
-                "status":"working","seeds":4,"peers":7,"nextAnnounce":900
+                "tier":tier,"url":format!("udp://tracker{tier}.example.org:1337/announce"),
+                "status":status,"seeds":if tier==0 {565} else {-1},"peers":7,"nextAnnounce":900
             })
         })
         .collect();
@@ -499,9 +607,15 @@ fn main_torrent_renders_swarm_changes() {
             "ranges":[[0,899],[1500,2009]]
         }),
     );
+    ui
+}
+
+#[test]
+fn main_torrent_renders_swarm_changes() {
+    let mut jobs = main_jobs();
+    let mut ui = torrent_workspace(&jobs);
     let mut canvas = Canvas::new(1.);
-    canvas.draw(&mut ui);
-    canvas.save("main-torrent");
+    canvas.capture(&mut ui, "main-torrent");
     let before = canvas.bitmap.pixels.clone();
     jobs[0]["torrent"]["peers"] = json!(125);
     jobs[0]["torrent"]["seeds"] = json!(39);
@@ -538,6 +652,573 @@ fn http_history_and_checkpoint_repaint_independently() {
     ui.broadcast("job.segmentsResult", json!([]));
     canvas.draw(&mut ui);
     assert!(before != canvas.bitmap.pixels, "checkpoint did not repaint");
+}
+
+#[test]
+fn http_tabs_follow_connection_and_limit_updates() {
+    let mut jobs = main_jobs();
+    let mut ui = http_workspace(&jobs);
+    let mut canvas = Canvas::new(1.);
+    ui.command("inspector.tab:1");
+    canvas.capture(&mut ui, "main-http--connections-8");
+    let connections = canvas.inspector_body();
+    ui.broadcast("job.connectionsResult", json!([]));
+    ui.broadcast("job.segmentsResult", json!([]));
+    canvas.draw(&mut ui);
+    assert!(
+        connections != canvas.inspector_body(),
+        "cleared ranges still displayed"
+    );
+    ui.command("inspector.tab:2");
+    canvas.capture(&mut ui, "main-http--limits-done");
+    let limits = canvas.inspector_body();
+    jobs[1]["speedLimitBytesPerSecond"] = json!(2 * 1024 * 1024);
+    jobs[1]["showCompletionDialog"] = json!(false);
+    ui.apply(updates(&jobs[1..2]));
+    canvas.draw(&mut ui);
+    assert!(
+        limits != canvas.inspector_body(),
+        "limits tab ignored the updated JobDto"
+    );
+}
+
+fn torrent_files() -> Value {
+    let files: Vec<_> = [
+        ("tears_of_steel_4k.mkv", 17.9 * GB, "high"),
+        ("tears_of_steel_4k.en.srt", 112. * 1024., "normal"),
+        ("tears_of_steel_4k.de.srt", 108. * 1024., "normal"),
+        ("README.txt", 3072., "normal"),
+        ("LICENSE.txt", 2048., "normal"),
+        ("posters/poster_1.png", 6.1 * MB, "low"),
+        ("posters/poster_2.png", 5.8 * MB, "low"),
+        ("making-of/making_of_720p.mp4", 410. * MB, "skip"),
+        ("making-of/commentary.txt", 18. * 1024., "skip"),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(index, (path, size, priority))| {
+        let wanted = priority != "skip";
+        json!({"index":index,"path":path,"size":size.round() as u64,"priority":priority,
+            "wanted":wanted,"done":if wanted {(size*0.30) as u64} else {0}})
+    })
+    .collect();
+    json!({"ok":true,"files":files})
+}
+
+fn torrent_peers() -> Value {
+    let peers: Vec<_> = [
+        ("qBittorrent 5.3", 1., 19.9 * MB),
+        ("qBittorrent 5.1", 1., 875. * 1024.),
+        ("libtorrent 2.0", 0.99, 70. * 1024.),
+        ("Transmission 4.0", 1., 0.),
+        ("libtorrent 2.0", 0.56, 0.),
+        ("Transmission 4.0", 0.31, 0.),
+        ("qBittorrent 5.3", 1., 0.),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(i, (client, progress, rate))| {
+        let mut flags = vec!["outgoing"];
+        if i != 0 {
+            flags.push("utp");
+        }
+        if progress == 1. {
+            flags.push("seed");
+        }
+        json!({"address":format!("192.0.2.{}",i+1),"port":6881,"client":client,"flags":flags,
+            "progress":progress,"downloadRate":rate as u64,"uploadRate":0})
+    })
+    .collect();
+    json!({"ok":true,"running":true,"peers":peers})
+}
+
+#[test]
+fn torrent_tabs_render_their_own_replies() {
+    let jobs = main_jobs();
+    let mut ui = torrent_workspace(&jobs);
+    let mut canvas = Canvas::new(1.);
+    let mut bodies = Vec::new();
+    for (tab, suffix) in [
+        (1, "files-9"),
+        (2, "peers-7"),
+        (3, "trackers-3"),
+        (4, "pieces"),
+        (5, "options"),
+    ] {
+        ui.command(&format!("inspector.tab:{tab}"));
+        // The offscreen client has no pipe; dismiss its send notice before replaying the reply.
+        ui.command("dismiss");
+        match tab {
+            1 => ui.broadcast("torrent.filesResult", torrent_files()),
+            2 => ui.broadcast("torrent.peersResult", torrent_peers()),
+            5 => ui.broadcast(
+                "torrent.optionsResult",
+                json!({"ok":true,"running":true,
+                "options":{"jobId":jobs[0]["id"],"downloadLimit":0,"uploadLimit":0,
+                           "seedGoal":"global","sequential":false}}),
+            ),
+            _ => {} // Tracker counts and piece totals already arrived for Overview.
+        }
+        canvas.capture(&mut ui, &format!("main-torrent--{suffix}"));
+        let body = canvas.inspector_body();
+        assert!(
+            !bodies.contains(&body),
+            "{suffix} reused a previous tab's content"
+        );
+        bodies.push(body);
+    }
+    ui.command("inspector.tab:1");
+    ui.broadcast("torrent.filesResult", torrent_files());
+    canvas.draw(&mut ui);
+    assert!(
+        bodies[0] == canvas.inspector_body(),
+        "returning to Files changed its contents"
+    );
+    ui.broadcast("torrent.filesResult", json!({"ok":true,"files":[]}));
+    canvas.draw(&mut ui);
+    assert!(
+        bodies[0] != canvas.inspector_body(),
+        "an empty reply left stale files visible"
+    );
+}
+
+#[test]
+fn column_chooser_and_search_restore_the_list() {
+    let jobs = main_jobs();
+    let mut ui = http_workspace(&jobs);
+    let mut canvas = Canvas::new(1.);
+    ui.filter("all");
+    ui.command("inspector");
+    canvas.draw(&mut ui);
+    let default = canvas.bitmap.pixels.clone();
+    for key in ["q", "ext", "ratio", "uploaded", "lastTry"] {
+        ui.command(&format!("column:{key}"));
+    }
+    ui.command("columns");
+    canvas.capture(&mut ui, "main-columns");
+    ui.command("cancel");
+    canvas.draw(&mut ui);
+    assert!(
+        canvas.bitmap.pixels != default,
+        "closing the chooser discarded changes"
+    );
+    ui.command("column:reset");
+    canvas.draw(&mut ui);
+    assert!(
+        canvas.bitmap.pixels == default,
+        "reset did not restore default columns"
+    );
+    ui.search("enwiki");
+    canvas.draw(&mut ui);
+    let matching = canvas.bitmap.pixels.clone();
+    ui.search("no-such-download");
+    canvas.draw(&mut ui);
+    assert!(
+        matching != canvas.bitmap.pixels,
+        "search did not update the list"
+    );
+}
+
+#[test]
+fn cancelling_overlays_preserves_the_torrent_selection() {
+    let jobs = main_jobs();
+    let mut ui = torrent_workspace(&jobs);
+    let mut canvas = Canvas::new(1.);
+    canvas.draw(&mut ui);
+    let selected = canvas.bitmap.pixels.clone();
+    for (action, scene) in [
+        ("palette", "palette"),
+        ("add", "smart-add"),
+        ("delete", "confirmations"),
+    ] {
+        if action == "add" {
+            ui.prefill(concat!(
+                "https://cdimage.debian.org/debian-cd/current/amd64/iso-dvd/debian-13.2.0-amd64-DVD-1.iso\n",
+                "magnet:?xt=urn:btih:847ade80641d57b5cd77da6640b90f14408aa7d8&dn=tears-of-steel-4k-blender-foundation\n",
+                "https://archive.org/download/BigBuckBunny_124/Content/big_buck_bunny_720p_surround.mp4\n",
+                "https://data.example.org/open-data/survey-[01-03].csv.gz"
+            ));
+        } else {
+            ui.command(action);
+        }
+        canvas.capture(&mut ui, scene);
+        assert!(canvas.bitmap.pixels != selected, "{scene} failed to open");
+        if action == "delete" {
+            let unchecked = canvas.bitmap.pixels.clone();
+            ui.command("confirm.toggleFiles");
+            canvas.draw(&mut ui);
+            assert!(
+                canvas.bitmap.pixels != unchecked,
+                "delete-files checkbox ignored"
+            );
+        }
+        ui.command(if action == "add" {
+            "add.cancel"
+        } else {
+            "cancel"
+        });
+        canvas.draw(&mut ui);
+        assert!(
+            canvas.bitmap.pixels == selected,
+            "{scene} cancellation did not restore selection"
+        );
+    }
+}
+
+#[test]
+fn loading_empty_and_failed_connections_are_distinct() {
+    let mut ui = Desktop::default();
+    ui.dark = true;
+    let mut canvas = Canvas::new(1.);
+    canvas.capture(&mut ui, "main-loading");
+    let loading = canvas.bitmap.pixels.clone();
+    ui.apply(ready(&[]));
+    canvas.capture(&mut ui, "main-empty");
+    let empty = canvas.bitmap.pixels.clone();
+    assert!(
+        loading != empty,
+        "a connected empty snapshot still looks like loading"
+    );
+
+    let jobs = main_jobs();
+    let mut ui = http_workspace(&jobs);
+    canvas.draw(&mut ui);
+    let online = canvas.bitmap.pixels.clone();
+    ui.apply(Update::Offline);
+    canvas.capture(&mut ui, "main-disconnected");
+    let disconnected = canvas.bitmap.pixels.clone();
+    assert!(disconnected != online && disconnected != empty && disconnected != loading);
+    let mut ui = http_workspace(&jobs);
+    ui.connection_error("home-nas.lan");
+    canvas.capture(&mut ui, "main-error");
+    assert!(
+        canvas.bitmap.pixels != disconnected && canvas.bitmap.pixels != online,
+        "managed server error needs its own connection state"
+    );
+    ui.apply(ready(&[]));
+    canvas.draw(&mut ui);
+    assert!(
+        canvas.bitmap.pixels == empty,
+        "reconnecting left stale host state"
+    );
+}
+
+#[test]
+fn provider_and_extraction_filters_follow_their_own_snapshots() {
+    let jobs = main_jobs();
+    let mut canvas = Canvas::new(1.);
+    for (filter, scene, kind, clear) in [
+        (
+            "waitTB",
+            "main-waiting",
+            "remote.listResult",
+            json!({"ok":true,"jobs":[]}),
+        ),
+        (
+            "extractions",
+            "main-extractions",
+            "archive.listResult",
+            json!({"sets":[],"packagesWithPassword":[]}),
+        ),
+    ] {
+        let mut ui = http_workspace(&jobs);
+        ui.command("inspector");
+        ui.filter(filter);
+        canvas.capture(&mut ui, scene);
+        let populated = canvas.bitmap.pixels.clone();
+        ui.broadcast(kind, clear);
+        canvas.draw(&mut ui);
+        assert!(populated != canvas.bitmap.pixels, "{scene} kept stale rows");
+    }
+}
+
+fn package_workspace(jobs: &[Value]) -> Desktop {
+    let second = &jobs[14];
+    let second_id = second["id"].as_str().unwrap();
+    let mut ui = desktop(jobs, 1);
+    workspace(&mut ui, jobs);
+    ui.command(&format!("expand:{PACKAGE}"));
+    ui.command(&format!("package:{PACKAGE}"));
+    ui.command(&format!("inspector.file:{second_id}"));
+    history(&mut ui, second);
+    http_details(&mut ui, second);
+    ui
+}
+
+#[test]
+fn package_tabs_and_selected_volume() {
+    let jobs = main_jobs();
+    let first_id = jobs[3]["id"].as_str().unwrap();
+    let second = &jobs[14];
+    let second_id = second["id"].as_str().unwrap();
+    let mut ui = package_workspace(&jobs);
+    let mut canvas = Canvas::new(1.);
+    canvas.capture(&mut ui, "main-package");
+    let active = canvas.inspector_body();
+    ui.command("inspector.tab:1");
+    canvas.capture(&mut ui, "main-package--extraction");
+    let extraction = canvas.inspector_body();
+    ui.command("inspector.tab:0");
+    ui.command(&format!("inspector.file:{first_id}"));
+    canvas.capture(&mut ui, "main-package--p1a");
+    let completed = canvas.inspector_body();
+    assert!(
+        extraction != active && extraction != completed,
+        "archive controls did not replace Files"
+    );
+    assert!(active != completed, "selected volume did not change");
+    ui.command(&format!("inspector.file:{second_id}"));
+    http_details(&mut ui, second);
+    canvas.draw(&mut ui);
+    assert!(
+        canvas.inspector_body() == active,
+        "the second volume lost its details"
+    );
+}
+
+#[test]
+fn package_cancellation_requires_confirmation() {
+    let mut ui = package_workspace(&main_jobs());
+    let mut canvas = Canvas::new(1.);
+    canvas.draw(&mut ui);
+    let files = canvas.inspector_body();
+    ui.command("inspector.cancelPackage");
+    canvas.capture_dialog(&mut ui, "confirm-package");
+    ui.command("cancel");
+    canvas.draw(&mut ui);
+    assert!(
+        files == canvas.inspector_body(),
+        "keeping the package did not restore its active file"
+    );
+}
+
+fn changelog() -> Value {
+    json!({"versions":[{"version":"0.9.3","date":"2026-11-12","sections":[
+        {"title":"New","items":[
+            {"tags":["desktop"],"text":"Smart Add takes URLs, numbered ranges, magnet links, .torrent files and link containers in one box."},
+            {"tags":["desktop"],"text":"The Inspector shows a torrent's files, peers, trackers and pieces beside the list."},
+            {"tags":["desktop"],"text":"Choose which columns the download list shows."},
+            {"tags":["extension"],"text":"The popup lists recent downloads."}
+        ]},
+        {"title":"Fixed","items":[
+            {"tags":["desktop"],"text":"Extraction passwords are remembered per package."},
+            {"tags":["desktop"],"text":"Remote files shows free space for This PC."},
+            {"tags":["extension"],"text":"The extension reports failed handoffs."}
+        ]}
+    ]}]})
+}
+
+#[test]
+fn information_dialogs_and_host_refreshes() {
+    let jobs = main_jobs();
+    let mut canvas = Canvas::new(1.);
+    let mut ui = http_workspace(&jobs);
+    canvas.draw(&mut ui);
+    let list = canvas.dialog_content();
+    ui.command("about");
+    canvas.capture_dialog(&mut ui, "about");
+    let about = canvas.dialog_content();
+    ui.command("info.notices");
+    canvas.draw(&mut ui);
+    assert!(about != canvas.dialog_content(), "notices did not open");
+    ui.command("info.back");
+    canvas.draw(&mut ui);
+    assert!(about == canvas.dialog_content(), "Back lost About");
+    ui.command("info.close");
+    canvas.draw(&mut ui);
+    assert!(list == canvas.dialog_content());
+
+    ui.command("browser-ext");
+    ui.broadcast(
+        "host.statusResult",
+        json!({
+            "hostVersion":"0.9.3","protocolVersion":1,"nativeHostRegistered":true,
+            "browserIntegration":"enabled","extensionsSeen":{
+                "chrome":"2026-11-12T10:25:00Z","edge":"2026-11-12T11:40:00Z"
+            }
+        }),
+    );
+    canvas.capture_dialog(&mut ui, "browser-ext");
+    let two_browsers = canvas.dialog_content();
+    ui.broadcast("extensions.seen",json!({"seen":{
+        "chrome":"2026-11-12T10:25:00Z","edge":"2026-11-12T11:40:00Z","firefox":"2026-12-15T15:00:00Z"
+    }}));
+    canvas.draw(&mut ui);
+    assert!(
+        two_browsers != canvas.dialog_content(),
+        "newly connected Firefox was not shown"
+    );
+    ui.command("info.close");
+    canvas.draw(&mut ui);
+    ui.command("whats-new");
+    ui.broadcast("changelog.result", changelog());
+    canvas.capture_dialog(&mut ui, "whats-new");
+    let collapsed = canvas.dialog_content();
+    ui.command("info.elsewhere");
+    canvas.draw(&mut ui);
+    assert!(
+        collapsed != canvas.dialog_content(),
+        "extension notes did not expand"
+    );
+}
+
+#[test]
+fn statistics_follow_the_host_instead_of_the_retained_list() {
+    let mut ui = http_workspace(&main_jobs());
+    let mut canvas = Canvas::new(1.);
+    canvas.draw(&mut ui);
+    ui.command("statistics");
+    let mut stats = json!({
+        "capturedAt":"2026-12-15T15:03:12Z","firstRecordedAt":"2026-03-03T12:00:00Z",
+        "recordedBytes":(1.84*1024.*GB) as u64,"completedBytes":(1.71*1024.*GB) as u64,
+        "completedTodayBytes":(38.4*GB) as u64,"bytesPerSecond":160.2*MB,
+        "completedCount":1284,"completedTodayCount":7,"failedCount":23,"cancelledCount":41,
+        "retainedCount":14,"archivedCount":1317,"activeCount":4,"queuedCount":2,"pausedCount":1
+    });
+    ui.broadcast("statistics.result", stats.clone());
+    canvas.capture_dialog(&mut ui, "statistics");
+    let before = canvas.dialog_content();
+    stats["completedCount"] = json!(9001);
+    stats["archivedCount"] = json!(9034);
+    ui.broadcast("statistics.result", stats);
+    canvas.draw(&mut ui);
+    assert!(
+        before != canvas.dialog_content(),
+        "archive statistics stayed stale"
+    );
+}
+
+#[test]
+fn update_offer_progress_and_verified_download() {
+    let mut ui = http_workspace(&main_jobs());
+    let mut canvas = Canvas::new(1.);
+    canvas.draw(&mut ui);
+    ui.command("update");
+    canvas.capture_dialog(&mut ui, "update-checking");
+    let size = (11.2 * MB).round() as u64;
+    let hash = "ab".repeat(32);
+    ui.broadcast("update.checkResult",json!({
+        "ok":true,"status":"updateAvailable","installedVersion":"0.9.3","availableVersion":"0.9.4",
+        "installerUrl":"https://updates.example.org/Inbound-0.9.4.exe","size":size,"sha256":hash,
+        "notes":[
+            {"tags":["windows"],"text":"Resuming a download after the server changed its address now works."},
+            {"tags":["desktop"],"text":"The download list remembers its columns for torrent views separately."},
+            {"tags":["windows"],"text":"Fixed a crash when a .torrent file was dropped on a minimised window."},
+            {"tags":["extension"],"text":"The popup can pause a download."},
+            {"tags":["extension"],"text":"The popup can resume a download."},
+            {"tags":["webui"],"text":"The web view remembers its filters."}
+        ]
+    }));
+    canvas.capture_dialog(&mut ui, "update");
+    ui.command("update.download");
+    let progress = |version: &str, received: u64| {
+        json!({
+            "stage":"downloading","version":version,"receivedBytes":received,"totalBytes":size
+        })
+    };
+    ui.broadcast(
+        "update.progress",
+        progress("0.9.4", (5.2 * MB).round() as u64),
+    );
+    canvas.capture_dialog(&mut ui, "update-downloading");
+    let partial = canvas.dialog_content();
+    ui.broadcast("update.progress", progress("0.9.5", size));
+    canvas.draw(&mut ui);
+    assert!(
+        partial == canvas.dialog_content(),
+        "a different version advanced this download"
+    );
+    ui.broadcast("update.progress", progress("0.9.4", size));
+    canvas.draw(&mut ui);
+    assert!(
+        partial != canvas.dialog_content(),
+        "download progress remained frozen"
+    );
+    ui.broadcast(
+        "update.downloadResult",
+        json!({"ok":true,"size":size,"sha256":hash}),
+    );
+    canvas.capture_dialog(&mut ui, "update-ready");
+}
+
+#[test]
+fn editing_properties_can_be_cancelled() {
+    let jobs = main_jobs();
+    let mut canvas = Canvas::new(1.);
+    let mut ui = http_workspace(&jobs);
+    canvas.draw(&mut ui);
+    let list = canvas.dialog_content();
+    ui.command("properties");
+    canvas.capture_dialog(&mut ui, "properties");
+    let properties = canvas.dialog_content();
+    ui.command("properties.category");
+    canvas.draw(&mut ui);
+    let menu = canvas.dialog_content();
+    assert!(properties != menu, "category menu did not open");
+    ui.command("properties.cancel");
+    canvas.draw(&mut ui);
+    assert!(
+        menu != canvas.dialog_content() && list != canvas.dialog_content(),
+        "cancel should close the menu before the form"
+    );
+    ui.command("properties.cancel");
+    canvas.draw(&mut ui);
+    assert!(
+        list == canvas.dialog_content(),
+        "properties did not return to the list"
+    );
+}
+
+#[test]
+fn completed_file_deletion_can_be_declined() {
+    let jobs = main_jobs();
+    let mut canvas = Canvas::new(1.);
+    let mut ui = desktop(&jobs, 9);
+    workspace(&mut ui, &jobs);
+    canvas.draw(&mut ui);
+    let list = canvas.dialog_content();
+    ui.command("completion");
+    canvas.capture_dialog(&mut ui, "completion");
+    let completion = canvas.dialog_content();
+    ui.command("properties.delete");
+    canvas.draw(&mut ui);
+    let confirmation = canvas.dialog_content();
+    assert!(completion != confirmation, "missing deletion confirmation");
+    ui.command("properties.cancel");
+    canvas.draw(&mut ui);
+    assert!(
+        confirmation != canvas.dialog_content() && list != canvas.dialog_content(),
+        "declining deletion lost the completion dialog"
+    );
+    ui.command("properties.cancel");
+    canvas.draw(&mut ui);
+    assert!(list == canvas.dialog_content(), "completion did not close");
+}
+
+#[test]
+fn archive_prompt_opens_inline_then_in_a_sheet() {
+    let jobs = main_jobs();
+    let mut ui = http_workspace(&jobs);
+    ui.command("inspector");
+    ui.filter("extractions");
+    let mut canvas = Canvas::new(1.);
+    canvas.draw(&mut ui);
+    let list = canvas.bitmap.pixels.clone();
+    ui.command(&format!("password:{}", jobs[5]["id"].as_str().unwrap()));
+    canvas.capture(&mut ui, "extract-pwd-bar");
+    assert!(
+        list != canvas.bitmap.pixels,
+        "the inline archive prompt did not open"
+    );
+    ui.command("archive.more");
+    canvas.capture_dialog(&mut ui, "extract-pwd-sheet");
+    let sheet = canvas.dialog_content();
+    ui.command("archive.close");
+    canvas.draw(&mut ui);
+    assert!(
+        sheet != canvas.dialog_content(),
+        "the archive sheet stayed open"
+    );
 }
 
 fn thread_cpu() -> Duration {

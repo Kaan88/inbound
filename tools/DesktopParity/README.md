@@ -1,19 +1,29 @@
 # Alternative B verification
 
 From the worktree root, capture the approved HTML with Playwright, render
-the Rust client area, then compare the two implemented test scenes:
+the Rust client area, then compare each state in the reference manifest:
 
 ```powershell
 node tools/DesktopParity/capture-reference.mjs
 cargo test --locked --manifest-path src/DownloadManager.Desktop.Rust/Cargo.toml
-python tools/DesktopParity/compare.py main-http main-torrent
+python tools/DesktopParity/compare.py --all
 ```
 
 `artifacts/desktop-parity/diff` contains heatmaps, pairs and metrics. MAE
 is mean absolute channel error; the thresholds count pixels by maximum
-channel error. The Rust render fixtures are synthetic. The C# contract
+channel error. The Rust render fixtures are synthetic. The five server
+captures exercise the native component over the shell without a paired
+transport. Comparing all frames measures visual differences only. The C# contract
 test runs `HostPipeServer` and Runtime with private temporary state, no
 transfers, and a transport restart. It does not run the installed Host.
+
+For a framework-dependent parity build, run
+`./scripts/publish.ps1 -RustDesktop -TorrentWorker <path-to-inbound-torrent.exe>`.
+It stages `artifacts/rust-preview/app` separately from release packaging.
+`DownloadManager.Desktop.WinUI.exe` in **that folder** is the hash-checked
+Cargo binary under the existing Host/shortcut/association filename; this
+mode skips XAML and `.pri` generation. Staging does not isolate user state
+when launching the app. Use the test harnesses below for verification.
 
 From `src/DownloadManager.Desktop.Rust`, use the release tests for Phase 0:
 

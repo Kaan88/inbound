@@ -1,0 +1,883 @@
+//! Alternative B Help and Statistics dialogs. The shell owns IPC and wheel events.
+use mdshared_ui::gfx::{
+    Face,
+    Face::{Semibold, Ui},
+    Painter, Rect, Rgb, Wrap,
+};
+use serde_json::{Value, json};
+
+const NOTICES: &str = include_str!("../../../THIRD-PARTY-NOTICES.md");
+const CHANGELOG: &str = include_str!("../../DownloadManager.Contracts/Changelog/changelog.json");
+fn version() -> &'static str {
+    include_str!("../../../Directory.Build.props")
+        .split_once("<Version>")
+        .and_then(|(_, s)| s.split_once("</Version>"))
+        .map_or("unknown", |(v, _)| v.trim())
+}
+
+// BrowserBridge.cs. Neither an action argument nor a Host payload supplies a URL.
+const STORES: [(&str, &str, &str, &str); 3] = [
+    (
+        "info.chrome",
+        "Chrome",
+        "Chrome Web Store",
+        "https://chromewebstore.google.com/detail/olhbcdbjdnfoiinllnlpandggadfabfm",
+    ),
+    (
+        "info.edge",
+        "Edge",
+        "Microsoft Edge Add-ons",
+        "https://microsoftedge.microsoft.com/addons/detail/ifoagddcenmjpbklkhghbdmgplldcdci",
+    ),
+    (
+        "info.firefox",
+        "Firefox",
+        "Firefox Add-ons",
+        "https://addons.mozilla.org/firefox/addon/inbound-download-manager/",
+    ),
+];
+
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum Page {
+    #[default]
+    Closed,
+    Statistics,
+    About,
+    Notices,
+    Extensions,
+    News,
+}
+impl Page {
+    fn link(self, id: &str) -> Option<&'static str> {
+        match self {
+            Self::Extensions => STORES.iter().find(|s| s.0 == id).map(|s| s.3),
+            Self::News if id == "info.releases" => {
+                Some("https://github.com/Kaan88/inbound/releases")
+            }
+            _ => None,
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct Info {
+    page: Page,
+    offset: f32,
+    max_scroll: f32,
+    stats: Value,
+    status: Value,
+    news: Value,
+    expanded: bool,
+    torrents: bool,
+    providers: Vec<String>,
+    error: &'static str,
+}
+
+impl Info {
+    pub fn visible(&self) -> bool {
+        self.page != Page::Closed
+    }
+    pub fn close(&mut self) {
+        *self = Self::default();
+    }
+    pub fn scroll(&mut self, dy: f32) {
+        self.offset = (self.offset - dy).clamp(0., self.max_scroll);
+    }
+
+    pub fn open(&mut self, id: &str, hello: &Value, _jobs: &[Value]) -> Option<(String, Value)> {
+        let page = match id {
+            "statistics" => Page::Statistics,
+            "about" => Page::About,
+            "browser-ext" => Page::Extensions,
+            "whats-new" => Page::News,
+            _ => return None,
+        };
+        self.close();
+        self.page = page;
+        if page == Page::News {
+            // The desktop release is local, even when viewing a different Host.
+            if let Ok(data) = serde_json::from_str::<Value>(CHANGELOG) {
+                self.load_news(&data);
+            }
+            if hello["hostKind"] == "server" {
+                return None;
+            }
+        }
+        self.action("info.refresh")
+    }
+
+    pub fn action(&mut self, id: &str) -> Option<(String, Value)> {
+        match id {
+            "info.close" => self.close(),
+            "info.refresh" => {
+                let request = match self.page {
+                    Page::Statistics => "statistics.get",
+                    Page::Extensions => "host.status",
+                    Page::News => "changelog.get",
+                    _ => return None,
+                };
+                return Some((request.into(), json!({})));
+            }
+            "info.notices" if self.page == Page::About => {
+                self.page = Page::Notices;
+                self.offset = 0.;
+            }
+            "info.back" if self.page == Page::Notices => {
+                self.page = Page::About;
+                self.offset = 0.;
+            }
+            "info.elsewhere" if self.page == Page::News => self.expanded = !self.expanded,
+            _ => {
+                if let Some(url) = self.page.link(id) {
+                    self.error = if mdshared_ui::platform::open_url(url) {
+                        ""
+                    } else {
+                        "Could not open the browser."
+                    };
+                }
+            }
+        }
+        None
+    }
+
+    fn load_news(&mut self, body: &Value) {
+        if let Some(entry) = items(&body["versions"])
+            .iter()
+            .find(|v| v["version"] == version() && v["sections"].is_array())
+        {
+            self.news = entry.clone();
+        }
+    }
+    pub fn reply(&mut self, kind: &str, body: &Value) {
+        match (self.page, kind) {
+            (Page::Statistics, "statistics.result" | "statistics.get") => {
+                if body["capturedAt"].is_string() {
+                    self.stats = body.clone();
+                    self.error = "";
+                } else {
+                    self.error = "Could not refresh statistics.";
+                }
+            }
+            (Page::Extensions, "host.statusResult" | "host.status") => {
+                self.status = body.clone();
+            }
+            (Page::Extensions, "extensions.seen") if body["seen"].is_object() => {
+                self.status["extensionsSeen"] = body["seen"].clone();
+            }
+            (Page::News, "changelog.result" | "changelog.get") => self.load_news(body),
+            (Page::News, "settings.changed" | "settings.result" | "jobs.snapshot") => {
+                let settings = body.get("settings").unwrap_or(body);
+                self.torrents = settings["torrentsEnabled"] == true;
+            }
+            (Page::News, "remote.account.result") => {
+                self.providers = items(&body["accounts"])
+                    .iter()
+                    .filter(|a| a["hasKey"] == true && a["keyUnreadable"] != true)
+                    .filter_map(|a| a["provider"].as_str().map(str::to_ascii_lowercase))
+                    .collect();
+            }
+            (Page::Statistics, "error") => self.error = "Could not refresh statistics.",
+            (Page::Extensions, "error") => self.error = "Browser connection status is unavailable.",
+            _ => {}
+        }
+    }
+
+    pub fn draw(
+        &mut self,
+        p: &mut Painter<'_>,
+        bounds: Rect,
+        dark: bool,
+        hit: &mut dyn FnMut(Rect, &str),
+    ) {
+        if !self.visible() {
+            return;
+        }
+        let c = Colors::new(dark);
+        let stats = self.page == Page::Statistics;
+        let w = (bounds.w * 0.94).min(if stats { 650. } else { 540. });
+        let clip = p.clip(bounds);
+        p.fill_a(bounds, [0; 3], if dark { 0.54 } else { 0.28 });
+        hit(bounds, "info.close");
+        if w < 100. || bounds.h < 120. {
+            p.restore(clip);
+            return;
+        }
+        let mut layout = Layout {
+            p,
+            c: &c,
+            w: w - 36.,
+            y: 16.,
+            parts: vec![],
+        };
+        let title = match self.page {
+            Page::Statistics => {
+                layout.statistics(&self.stats);
+                "Statistics — Inbound Download Manager".to_owned()
+            }
+            Page::Extensions => {
+                layout.extensions(&self.status);
+                "Get the browser extension".into()
+            }
+            Page::About => {
+                layout.about();
+                "About".into()
+            }
+            Page::Notices => {
+                for line in NOTICES.lines().skip(1).filter(|s| !s.trim().is_empty()) {
+                    if let Some(title) = line.strip_prefix("## ") {
+                        layout.heading(title);
+                    } else if !line.starts_with("| ---") {
+                        layout.paragraph(line.trim_matches('|').trim(), c.text);
+                    }
+                }
+                "Third-party notices".into()
+            }
+            Page::News => {
+                layout.news(self);
+                format!("What's new in Inbound {}", version())
+            }
+            Page::Closed => unreachable!(),
+        };
+        if !self.error.is_empty() {
+            layout.paragraph(self.error, c.muted);
+        }
+        let height = layout.y + 4.;
+        let parts = layout.parts;
+        let h = (height + 108.).min(bounds.h * 0.92);
+        let r = Rect::new(
+            bounds.x + (bounds.w - w) * 0.5,
+            bounds.y + (bounds.h - h) * 0.5,
+            w,
+            h,
+        );
+        hit(r, "info.body");
+        p.shadow(r, 10., dark);
+        p.frame(r, 10., c.popup, c.edge);
+        p.text(Semibold, 16., r.x + 18., r.y + 26., &title, c.text, w - 68.);
+        let close = Rect::new(r.right() - 48., r.y + 11., 30., 30.);
+        p.text_center(Ui, 16., close, "×", c.text);
+        hit(close, "info.close");
+        let view = Rect::new(r.x + 18., r.y + 52., w - 36., h - 108.);
+        p.fill(Rect::new(r.x + 1., view.y - 1., w - 2., 1.), c.line);
+        self.max_scroll = (height - view.h).max(0.);
+        self.offset = self.offset.min(self.max_scroll);
+        let body = p.clip(view);
+        for (mut area, part) in parts {
+            area.x += view.x;
+            area.y += view.y - self.offset;
+            let top = area.y.max(view.y);
+            let bottom = area.bottom().min(view.bottom());
+            if bottom <= top {
+                continue;
+            }
+            match part {
+                Part::Paragraph(color, text) => {
+                    p.paragraph_wrapped(
+                        Ui,
+                        12.,
+                        area.x,
+                        area.y,
+                        area.w,
+                        &text,
+                        color,
+                        Wrap::Anywhere,
+                    );
+                }
+                Part::Text(face, size, color, text) => {
+                    p.text(
+                        face,
+                        size,
+                        area.x,
+                        area.y + area.h / 2.,
+                        &text,
+                        color,
+                        area.w,
+                    );
+                }
+                Part::Box(radius, bg, line) => p.frame(area, radius, bg, line),
+                Part::Hit(id) => hit(Rect::new(area.x, top, area.w, bottom - top), id),
+            }
+        }
+        p.restore(body);
+        if self.max_scroll > 0. {
+            let thumb = (view.h * view.h / height).max(10.).min(view.h);
+            p.fill(
+                Rect::new(
+                    r.right() - 8.,
+                    view.y + (view.h - thumb) * self.offset / self.max_scroll,
+                    3.,
+                    thumb,
+                ),
+                c.muted,
+            );
+        }
+        let footer = Rect::new(r.x + 1., view.bottom(), w - 2., 55.);
+        let old = p.clip(footer);
+        p.frame(Rect::new(r.x, footer.y - 12., w, 68.), 10., c.bar, c.edge);
+        p.fill(Rect::new(footer.x, footer.y, footer.w, 1.), c.line);
+        p.restore(old);
+        let back = self.page == Page::Notices;
+        let label = if back {
+            "Back"
+        } else if stats || self.page == Page::Extensions {
+            "Close"
+        } else {
+            "OK"
+        };
+        let button = Rect::new(r.right() - 110., footer.y + 13., 92., 30.);
+        p.frame(
+            button,
+            5.,
+            if stats { c.card } else { c.accent },
+            if stats { c.edge } else { c.accent },
+        );
+        p.text_center(
+            Semibold,
+            13.,
+            button,
+            label,
+            if stats { c.text } else { c.on },
+        );
+        hit(button, if back { "info.back" } else { "info.close" });
+        p.restore(clip);
+    }
+}
+
+fn items(v: &Value) -> &[Value] {
+    v.as_array().map_or(&[], Vec::as_slice)
+}
+
+fn date(s: &str) -> String {
+    let months = [
+        "", "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    if let Some(d) = s.get(..10) {
+        let mut parts = d.split('-');
+        if let (Some(year), Some(month), Some(day)) = (parts.next(), parts.next(), parts.next())
+            && let (Ok(m @ 1..=12), Ok(n @ 1..=31)) = (month.parse::<usize>(), day.parse::<u8>())
+        {
+            return format!("{n} {} {year}", months[m]);
+        }
+    }
+    s.to_owned()
+}
+
+fn connection(status: &Value, name: &str) -> (String, bool) {
+    let seen = &status["extensionsSeen"];
+    if !seen.is_object() {
+        return (String::new(), false);
+    }
+    let state = status["browserIntegration"].as_str().unwrap_or_default();
+    if state == "disabled" {
+        return ("Not connected · browser downloads are off".into(), false);
+    }
+    if cfg!(windows)
+        && name != "Firefox"
+        && (state == "native host not registered"
+            || state.contains(&format!("can't reach Inbound in {name}")))
+    {
+        return (
+            "Can't reach Inbound · use Repair in the status bar".into(),
+            false,
+        );
+    }
+    if let Some(day) = seen[name.to_ascii_lowercase()].as_str() {
+        return (format!("Connected · last {}", date(day)), true);
+    }
+    if name != "Firefox"
+        && let Some(day) = seen["chromium"].as_str()
+    {
+        return (format!("Used before · last {}", date(day)), false);
+    }
+    ("Not connected yet".into(), false)
+}
+
+// ChangelogFilter.Place: feature gates apply before deciding where to show a line.
+fn place<'a>(item: &'a Value, info: &Info) -> Option<&'a str> {
+    let mut here = false;
+    let mut elsewhere = None;
+    let mut has_place = false;
+    for tag in items(&item["tags"]).iter().filter_map(Value::as_str) {
+        match tag {
+            "torrents" if info.torrents => continue,
+            "torrents" => return None,
+            "all" | "desktop" => here = true,
+            "windows" if cfg!(windows) => here = true,
+            "linux" if cfg!(target_os = "linux") => here = true,
+            "macos" if cfg!(target_os = "macos") => here = true,
+            "linux" | "macos" => {}
+            "webui" | "server" | "docker" | "extension" | "windows" => {
+                elsewhere.get_or_insert(tag);
+            }
+            provider if info.providers.iter().any(|p| p == provider) => continue,
+            _ => return None,
+        }
+        has_place = true;
+    }
+    if here || !has_place {
+        Some("")
+    } else {
+        elsewhere
+    }
+}
+
+fn quantity(v: &Value) -> (String, &'static str) {
+    let Some(mut n) = v.as_f64() else {
+        return ("—".into(), "");
+    };
+    let units = ["B", "KB", "MB", "GB", "TB", "PB", "EB"];
+    let mut i = 0;
+    while n >= 1024. && i + 1 < units.len() {
+        n /= 1024.;
+        i += 1;
+    }
+    let s = format!("{n:.2}");
+    (
+        s.trim_end_matches('0').trim_end_matches('.').into(),
+        units[i],
+    )
+}
+
+struct Colors {
+    popup: Rgb,
+    edge: Rgb,
+    bar: Rgb,
+    card: Rgb,
+    line: Rgb,
+    text: Rgb,
+    muted: Rgb,
+    accent: Rgb,
+    on: Rgb,
+    ok: Rgb,
+}
+impl Colors {
+    fn new(dark: bool) -> Self {
+        let color = |d: u32, l: u32| {
+            let [_, r, g, b] = if dark { d } else { l }.to_be_bytes();
+            [r, g, b]
+        };
+        Self {
+            popup: color(0x2c2c2c, 0xfcfcfc),
+            edge: color(0x444444, 0xd5d5d5),
+            bar: color(0x262626, 0xf5f5f5),
+            card: color(0x292929, 0xffffff),
+            line: color(0x383838, 0xdcdcdc),
+            text: color(0xe6e6e6, 0x1b1b1b),
+            muted: color(0xa3a3a3, 0x5c5c5c),
+            accent: color(0x4aa3f0, 0x1f6fc5),
+            on: color(0x0b1a24, 0xffffff),
+            ok: color(0x5dc879, 0x1b7130),
+        }
+    }
+}
+
+// Measure before centering the modal. Hit areas and paint share the same scroll transform.
+enum Part {
+    Paragraph(Rgb, String),
+    Text(Face, f32, Rgb, String),
+    Box(f32, Rgb, Rgb),
+    Hit(&'static str),
+}
+struct Layout<'a, 'b> {
+    p: &'a mut Painter<'b>,
+    c: &'a Colors,
+    w: f32,
+    y: f32,
+    parts: Vec<(Rect, Part)>,
+}
+impl Layout<'_, '_> {
+    fn text(&mut self, r: Rect, face: Face, size: f32, color: Rgb, s: &str) {
+        self.parts
+            .push((r, Part::Text(face, size, color, s.into())));
+    }
+    fn card(&mut self, r: Rect) {
+        self.parts
+            .push((r, Part::Box(8., self.c.card, self.c.line)));
+    }
+    fn heading(&mut self, s: &str) {
+        self.text(
+            Rect::new(0., self.y + 4., self.w, 19.),
+            Semibold,
+            14.,
+            self.c.text,
+            s,
+        );
+        self.y += 35.;
+    }
+    fn paragraph(&mut self, s: &str, color: Rgb) {
+        self.indented(0., s, color);
+    }
+    fn indented(&mut self, x: f32, s: &str, color: Rgb) {
+        let width = (self.w - x).max(1.);
+        let height = self
+            .p
+            .paragraph_height_wrapped(Ui, 12., width, s, Wrap::Anywhere);
+        self.parts.push((
+            Rect::new(x, self.y, width, height),
+            Part::Paragraph(color, s.into()),
+        ));
+        self.y += height + 12.;
+    }
+    fn link(&mut self, x: f32, label: &str, id: &'static str) {
+        let r = Rect::new(
+            x,
+            self.y,
+            (self.w - x).min(self.p.measure(Ui, 12., label) + 6.),
+            20.,
+        );
+        self.text(r, Ui, 12., self.c.accent, label);
+        self.parts.push((r, Part::Hit(id)));
+        self.y += 32.;
+    }
+    fn about(&mut self) {
+        let x = if self.w >= 290. {
+            self.parts.push((
+                Rect::new(0., self.y, 64., 64.),
+                Part::Box(14., self.c.accent, self.c.accent),
+            ));
+            self.text(
+                Rect::new(19., self.y, 42., 64.),
+                Semibold,
+                30.,
+                self.c.on,
+                "↓",
+            );
+            80.
+        } else {
+            0.
+        };
+        self.text(
+            Rect::new(x, self.y, self.w - x, 18.),
+            Semibold,
+            13.,
+            self.c.text,
+            "Inbound Download Manager",
+        );
+        self.y += 26.;
+        self.indented(x, &format!("Version {}", version()), self.c.text);
+        self.indented(x,"Downloads files for you, in parts at once where the server allows, and picks up where it left off after a lost connection or a restart. Downloads keep going in the background while this window is closed, and the browser extension hands the browser’s downloads to it.",self.c.muted);
+        self.link(x, "Third-party notices", "info.notices");
+    }
+    fn extensions(&mut self, status: &Value) {
+        self.paragraph("The extension sends downloads you start in your browser to Inbound. Get it for each browser you use.",self.c.muted);
+        for (id, name, store, _) in STORES {
+            let (label, connected) = connection(status, name);
+            let chip = self.p.measure(Ui, 11., &label) + 18.;
+            let stacked = !label.is_empty() && chip + 230. > self.w;
+            let h = if stacked { 84. } else { 54. };
+            self.card(Rect::new(0., self.y, self.w, h));
+            self.text(
+                Rect::new(12., self.y + 8., self.w - 74., 18.),
+                Semibold,
+                13.,
+                self.c.text,
+                name,
+            );
+            self.text(
+                Rect::new(12., self.y + 27., self.w - 74., 17.),
+                Ui,
+                12.,
+                self.c.muted,
+                store,
+            );
+            if !label.is_empty() {
+                let (x, y) = if stacked {
+                    (12., self.y + 52.)
+                } else {
+                    (self.w - chip - 66., self.y + 16.)
+                };
+                let r = Rect::new(x, y, chip.min(self.w - 24.), 22.);
+                self.parts
+                    .push((r, Part::Box(10., self.c.card, self.c.line)));
+                self.text(
+                    Rect::new(x + 9., y, r.w - 18., 22.),
+                    Ui,
+                    11.,
+                    if connected { self.c.ok } else { self.c.muted },
+                    &label,
+                );
+            }
+            let get = Rect::new(self.w - 50., self.y + 10., 44., 34.);
+            self.text(get, Ui, 13., self.c.accent, "Get it");
+            self.parts.push((get, Part::Hit(id)));
+            self.y += h + 12.;
+        }
+        if status["extensionsSeen"].is_object() {
+            self.paragraph(
+                "The Chrome Web Store copy works in Edge too; Edge then shows here as connected.",
+                self.c.muted,
+            );
+        }
+    }
+    fn statistics(&mut self, v: &Value) {
+        self.text(
+            Rect::new(0., self.y, self.w, 27.),
+            Semibold,
+            20.,
+            self.c.text,
+            "Download statistics",
+        );
+        self.y += 41.;
+        if v.is_null() {
+            self.paragraph("Waiting for statistics…", self.c.muted);
+            return;
+        }
+        self.heading("Transfer totals");
+        let cols = if self.w >= 590. {
+            4
+        } else if self.w >= 300. {
+            2
+        } else {
+            1
+        };
+        let width = (self.w + 8.) / cols as f32 - 8.;
+        for (i, (label, key)) in [
+            ("Recorded progress", "recordedBytes"),
+            ("Completed download data", "completedBytes"),
+            ("Completed today", "completedTodayBytes"),
+            ("Current transfer rate", "bytesPerSecond"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let x = (i % cols) as f32 * (width + 8.);
+            self.card(Rect::new(x, self.y, width, 58.));
+            let size = if self.p.measure(Ui, 11., label) > width - 14. {
+                10.
+            } else {
+                11.
+            };
+            self.text(
+                Rect::new(x + 7., self.y + 8., width - 14., 16.),
+                Ui,
+                size,
+                self.c.muted,
+                label,
+            );
+            let (n, unit) = quantity(&v[key]);
+            let dx = self.p.measure(Semibold, 15., &n) + 5.;
+            self.text(
+                Rect::new(x + 9., self.y + 25., width - 18., 22.),
+                Semibold,
+                15.,
+                self.c.text,
+                &n,
+            );
+            let suffix = if i == 3 && !unit.is_empty() {
+                format!("{unit}/s")
+            } else {
+                unit.into()
+            };
+            self.text(
+                Rect::new(x + 9. + dx, self.y + 27., (width - dx - 14.).max(0.), 20.),
+                Ui,
+                11.5,
+                self.c.muted,
+                &suffix,
+            );
+            if (i + 1) % cols == 0 {
+                self.y += 66.;
+            }
+        }
+        self.counts(
+            v,
+            "Download counts",
+            &[
+                ("Completed", "completedCount"),
+                ("Completed today", "completedTodayCount"),
+                ("Failed", "failedCount"),
+                ("Cancelled", "cancelledCount"),
+                ("Retained in list", "retainedCount"),
+                ("Archived history entries", "archivedCount"),
+            ],
+        );
+        self.counts(
+            v,
+            "Current activity",
+            &[
+                ("Active", "activeCount"),
+                ("Queued", "queuedCount"),
+                ("Stopped", "pausedCount"),
+            ],
+        );
+        self.paragraph("Recorded data measures saved download progress, not network-interface traffic. Removed entries stay in the statistics.",self.c.muted);
+        if let Some(t) = v["capturedAt"].as_str() {
+            let mut updated = format!("Updated {}", t.get(11..19).unwrap_or(t));
+            if let Some(d) = v["firstRecordedAt"].as_str() {
+                updated.push_str(&format!(" · Tracking since {}", date(d)));
+            }
+            self.paragraph(&updated, self.c.muted);
+        }
+    }
+    fn counts(&mut self, v: &Value, title: &str, rows: &[(&str, &str)]) {
+        self.heading(title);
+        self.card(Rect::new(0., self.y, self.w, 8. + rows.len() as f32 * 29.));
+        self.y += 4.;
+        for &(label, key) in rows {
+            let mut n = v[key]
+                .as_u64()
+                .map_or_else(|| "—".to_owned(), |n| n.to_string());
+            for at in (1..n.len()).rev().skip(2).step_by(3) {
+                n.insert(at, ',');
+            }
+            let width = self.p.measure(Ui, 13., &n) + 1.;
+            self.text(
+                Rect::new(10., self.y, (self.w - width - 24.).max(0.), 29.),
+                Ui,
+                13.,
+                self.c.text,
+                label,
+            );
+            self.text(
+                Rect::new(self.w - width - 10., self.y, width, 29.),
+                Ui,
+                13.,
+                self.c.text,
+                &n,
+            );
+            self.y += 29.;
+            self.parts.push((
+                Rect::new(10., self.y - 1., self.w - 20., 1.),
+                Part::Box(0., self.c.line, self.c.line),
+            ));
+        }
+        self.y += 16.;
+    }
+    fn news(&mut self, info: &Info) {
+        if let Some(d) = info.news["date"].as_str() {
+            self.paragraph(&format!("Released {}", date(d)), self.c.muted);
+        }
+        let mut other = vec![];
+        let mut shown = false;
+        for section in items(&info.news["sections"]) {
+            let mut first = true;
+            for item in items(&section["items"]) {
+                let Some(text) = item["text"].as_str() else {
+                    continue;
+                };
+                match place(item, info) {
+                    Some("") => {
+                        if first {
+                            self.heading(section["title"].as_str().unwrap_or("Changes"));
+                            first = false;
+                        }
+                        shown = true;
+                        self.paragraph(&format!("• {text}"), self.c.text);
+                    }
+                    Some(tag) => other.push((tag, text)),
+                    None => {}
+                }
+            }
+        }
+        if !shown {
+            self.paragraph("No desktop changes to show for this version.", self.c.muted);
+        }
+        if !other.is_empty() {
+            let r = Rect::new(0., self.y, self.w, 32.);
+            self.card(r);
+            let mut places = Vec::new();
+            for &(tag, _) in &other {
+                let name = match tag {
+                    "extension" => "the browser extension",
+                    "webui" => "the web UI",
+                    "docker" => "Docker",
+                    "server" => "the server",
+                    _ => "Windows",
+                };
+                if !places.contains(&name) {
+                    places.push(name);
+                }
+            }
+            let label = format!(
+                "{} Also {} change{} in {}",
+                if info.expanded { "⌄" } else { "›" },
+                other.len(),
+                if other.len() == 1 { "" } else { "s" },
+                places.join(" and ")
+            );
+            self.text(
+                Rect::new(10., self.y, self.w - 20., 32.),
+                Ui,
+                12.,
+                self.c.text,
+                &label,
+            );
+            self.parts.push((r, Part::Hit("info.elsewhere")));
+            self.y += 44.;
+            if info.expanded {
+                for (_, text) in other {
+                    self.paragraph(&format!("• {text}"), self.c.text);
+                }
+            }
+        }
+        self.link(0., "Full release notes", "info.releases");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn refresh_only_requests_statistics_while_open() {
+        let mut ui = Info::default();
+        let request = Some(("statistics.get".to_owned(), json!({})));
+        assert_eq!(ui.open("statistics", &Value::Null, &[]), request);
+        ui.reply(
+            "statistics.result",
+            &json!({"capturedAt":"2026-12-01T02:03:04Z","recordedBytes":1536}),
+        );
+        assert_eq!(quantity(&ui.stats["recordedBytes"]), ("1.5".into(), "KB"));
+        assert_eq!(ui.action("info.refresh"), request);
+        ui.close();
+        ui.reply("statistics.result", &json!({"capturedAt":"late"}));
+        assert!(ui.stats.is_null());
+        assert_eq!(ui.action("info.refresh"), None);
+    }
+    #[test]
+    fn browser_history_is_not_proof_of_a_working_registration() {
+        let mut ui = Info::default();
+        assert_eq!(
+            ui.open("browser-ext", &Value::Null, &[]).unwrap().0,
+            "host.status"
+        );
+        assert_eq!(connection(&ui.status, "Chrome").0, "");
+        ui.reply(
+            "host.statusResult",
+            &json!({"extensionsSeen":{"chromium":"2026-12-01"}}),
+        );
+        assert_eq!(
+            connection(&ui.status, "Edge"),
+            ("Used before · last 1 Dec 2026".into(), false)
+        );
+        assert_eq!(connection(&ui.status, "Firefox").0, "Not connected yet");
+        ui.reply("extensions.seen", &json!({"seen":{"chrome":"2026-12-02"}}));
+        assert!(connection(&ui.status, "Chrome").1);
+        ui.status["browserIntegration"] = json!("disabled");
+        assert!(!connection(&ui.status, "Chrome").1);
+        assert!(ui.page.link("info.chrome:other").is_none());
+        assert!(Page::About.link("info.chrome").is_none());
+    }
+    #[test]
+    fn installed_notes_ignore_other_releases_and_gate_provider_and_torrent_lines() {
+        let mut ui = Info::default();
+        assert_eq!(
+            ui.open("whats-new", &Value::Null, &[]).unwrap().0,
+            "changelog.get"
+        );
+        ui.reply(
+            "changelog.result",
+            &json!({"versions":[{"version":"99.99.99","sections":[]}]}),
+        );
+        assert_eq!(ui.news["version"], version());
+        let gated = json!({"tags":["extension","torbox","torrents"]});
+        assert_eq!(place(&gated, &ui), None);
+        ui.reply("settings.changed", &json!({"torrentsEnabled":true}));
+        assert_eq!(place(&gated, &ui), None);
+        ui.reply(
+            "remote.account.result",
+            &json!({"accounts":[{"provider":"TorBox","hasKey":true}]}),
+        );
+        assert_eq!(place(&gated, &ui), Some("extension"));
+        assert_eq!(place(&json!({"tags":["webui","desktop"]}), &ui), Some(""));
+    }
+}

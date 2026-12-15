@@ -6,6 +6,9 @@ use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+mod layout;
+mod marquee;
+
 pub const HEADER: f32 = 28.;
 pub const ROW: f32 = 31.;
 const TRACK: f32 = 10.;
@@ -69,6 +72,13 @@ const TORRENT: &[&str] = &[
 #[derive(Default)]
 pub struct List {
     pub selected: HashSet<String>,
+    /// DownloadGroupDto snapshots. Group IDs never enter `selected` or `focus`.
+    pub groups: Vec<Value>,
+    pub package: Option<String>,
+    expanded: HashSet<String>,
+    selected_groups: HashSet<String>,
+    group_focus: Option<String>,
+    filtered_summaries: HashMap<String, Value>,
     pub focus: Option<String>,
     pub hover: Option<String>,
     pub scroll_x: f32,
@@ -78,6 +88,7 @@ pub struct List {
     pub torrents: bool,
     /// Joined from the archive-set snapshot, keyed by job ID.
     pub extraction: HashMap<String, String>,
+    pub show_extraction: bool,
     /// Current view's remote.listResult.jobs, in provider order, separate from jobs.snapshot.
     /// Filter these on view/search changes. The list excludes removed and localStarted.
     pub provider: Vec<Value>,
@@ -86,6 +97,8 @@ pub struct List {
     pub seed_hours: f64,
     anchor: Option<String>,
     toggles: [HashSet<&'static str>; 2],
+    widths: [HashMap<&'static str, f32>; 2],
+    marquee: Option<marquee::Marquee>,
     viewport: Rect,
     max_x: f32,
     max_y: f32,
@@ -93,6 +106,9 @@ pub struct List {
 
 impl List {
     pub fn visible(&self, key: &str) -> bool {
+        if key == "ext" && self.show_extraction {
+            return true;
+        }
         let defaults = if self.torrents { TORRENT } else { COMPACT };
         defaults.contains(&key) ^ self.toggles[self.torrents as usize].contains(key)
     }
@@ -103,11 +119,14 @@ impl List {
             if !toggles.remove(key) {
                 toggles.insert(c.key);
             }
+            self.check_sort();
         }
     }
 
     pub fn reset_columns(&mut self) {
-        self.toggles = Default::default();
+        self.toggles[self.torrents as usize].clear();
+        self.widths[self.torrents as usize].clear();
+        self.check_sort();
         self.scroll_x = 0.;
     }
 
@@ -126,33 +145,147 @@ impl List {
         match action {
             "list:thumb-x" => self.scroll(dx * scale(self.viewport.w, self.max_x), 0.),
             "list:thumb-y" => self.scroll(0., dy * scale(self.viewport.h, self.max_y)),
+            _ if action.starts_with("list:resize:") => return self.resize_column(action, dx),
             _ => return false,
         }
         true
     }
 
     pub fn select_all(&mut self, jobs: &[Value]) {
+        self.selected_groups = self
+            .order(jobs, now())
+            .packages
+            .iter()
+            .map(|p| p.id().to_owned())
+            .collect();
         self.selected = jobs
             .iter()
             .filter_map(|j| j["id"].as_str().map(str::to_owned))
             .collect();
+        self.update_package();
     }
 
     pub fn clear(&mut self) {
+        self.end_marquee();
         self.focus = None;
+        self.group_focus = None;
         self.anchor = None;
+        self.package = None;
+        self.selected_groups.clear();
         self.selected.clear();
+    }
+
+    pub fn toggle_package(&mut self, id: &str) {
+        let Some(group) = self.groups.iter().find(|g| g["id"] == id) else {
+            return;
+        };
+        if !self.expanded.remove(id) {
+            self.expanded.insert(id.to_owned());
+            return;
+        }
+        // A collapsed child cannot remain an invisible command target.
+        for child in member_ids(group) {
+            if !self.selected_groups.contains(id) {
+                self.selected.remove(child);
+            }
+            if self.focus.as_deref() == Some(child) {
+                self.focus = None;
+                self.group_focus = Some(id.to_owned());
+            }
+            if self.anchor.as_deref() == Some(child) {
+                self.anchor = Some(format!("package:{id}"));
+            }
+        }
+        self.update_package();
+    }
+
+    fn update_package(&mut self) {
+        self.package = self
+            .selected_groups
+            .iter()
+            .next()
+            .filter(|id| {
+                self.selected_groups.len() == 1
+                    && !self.selected.is_empty()
+                    && self
+                        .groups
+                        .iter()
+                        .find(|g| g["id"] == id.as_str())
+                        .is_some_and(|g| {
+                            member_ids(g)
+                                .filter(|s| self.selected.contains(*s))
+                                .collect::<HashSet<_>>()
+                                .len()
+                                == self.selected.len()
+                        })
+            })
+            .cloned();
+    }
+
+    /// Use in a filtered view so even a single matching file can reveal its
+    /// package. Keep full totals, but never add filtered-out IDs to selection.
+    pub fn reconcile_filtered(&mut self, all: &[Value], jobs: &[Value]) {
+        self.filtered_summaries.clear();
+        if !self.groups.is_empty() {
+            self.filtered_summaries = self
+                .packages(all)
+                .into_iter()
+                .map(|p| (p.id().to_owned(), p.summary))
+                .collect();
+        }
+        self.reconcile_rows(jobs);
     }
 
     /// Call on filter changes / new snapshots to retire IDs absent from the current view.
     pub fn reconcile(&mut self, jobs: &[Value]) {
+        self.filtered_summaries.clear();
+        self.reconcile_rows(jobs);
+    }
+
+    fn reconcile_rows(&mut self, jobs: &[Value]) {
+        self.check_sort();
+        let packages = self.packages(jobs);
+        let live: HashSet<_> = packages.iter().map(Package::id).collect();
+        self.selected_groups.retain(|id| live.contains(id.as_str()));
+        if self
+            .group_focus
+            .as_deref()
+            .is_some_and(|id| !live.contains(id))
+        {
+            self.group_focus = None;
+        }
+        // A jobs snapshot can arrive before the first group snapshot on startup.
+        if !self.groups.is_empty() {
+            self.expanded
+                .retain(|id| self.groups.iter().any(|g| g["id"] == id.as_str()));
+        }
         let ids: HashSet<_> = jobs.iter().filter_map(|j| j["id"].as_str()).collect();
         self.selected.retain(|id| ids.contains(id.as_str()));
+        let mut hidden = HashSet::new();
+        for p in &packages {
+            for &i in &p.members {
+                let id = text(&jobs[i], "id");
+                if !self.expanded.contains(p.id()) {
+                    hidden.insert(id);
+                    self.selected.remove(id);
+                }
+                if self.selected_groups.contains(p.id()) {
+                    self.selected.insert(id.to_owned());
+                }
+            }
+        }
         for id in [&mut self.anchor, &mut self.focus, &mut self.hover] {
-            if id.as_deref().is_some_and(|s| !ids.contains(s)) {
+            if id.as_deref().is_some_and(|s| {
+                s.strip_prefix("package:")
+                    .map_or(!ids.contains(s) || hidden.contains(s), |g| {
+                        !live.contains(g)
+                    })
+            }) {
                 *id = None;
             }
         }
+        self.update_package();
+        self.reconcile_marquee(jobs);
     }
 
     pub fn activate(&mut self, action: &str, jobs: &[Value], ctrl: bool, shift: bool) -> bool {
@@ -160,26 +293,28 @@ impl List {
             let Some(c) = COLUMNS.iter().skip(1).find(|c| c.key == key) else {
                 return false;
             };
-            self.descending = self.sort == Some(c.key) && !self.descending;
+            self.descending = if self.sort == Some(c.key) {
+                !self.descending
+            } else {
+                !matches!(
+                    key,
+                    "name" | "q" | "status" | "ext" | "eta" | "desc" | "seedGoal"
+                )
+            };
             self.sort = Some(c.key);
             self.scroll_y = 0.;
-        } else if let Some(id) = action.strip_prefix("row:") {
-            if !jobs.iter().any(|j| j["id"] == id) {
+        } else if let Some(id) = action.strip_prefix("expand:") {
+            if !self.packages(jobs).iter().any(|p| p.id() == id) {
                 return false;
             }
-            if shift {
-                let order = self.order(jobs, now());
-                self.range(id, jobs, &order, ctrl);
-            } else {
-                if !ctrl {
-                    self.selected.clear();
-                }
-                if !self.selected.remove(id) {
-                    self.selected.insert(id.to_owned());
-                }
-                self.anchor = Some(id.to_owned());
-            }
-            self.focus = Some(id.to_owned());
+            self.toggle_package(id);
+        } else if action.starts_with("row:") || action.starts_with("package:") {
+            let order = self.order(jobs, now());
+            let key = action.strip_prefix("row:").unwrap_or(action);
+            let Some(index) = order.find(jobs, key) else {
+                return false;
+            };
+            self.select(index, jobs, &order, ctrl, shift);
         } else {
             match action {
                 "list:left" => self.scroll(-self.viewport.w, 0.),
@@ -192,25 +327,65 @@ impl List {
         true
     }
 
-    fn range(&mut self, id: &str, jobs: &[Value], order: &Order, add: bool) {
-        let Some(end) = order.find(jobs, id) else {
-            return;
-        };
+    fn select(&mut self, end: usize, jobs: &[Value], order: &Order, ctrl: bool, shift: bool) {
+        let target = order.at(end);
+        self.group_focus = order.package(target, jobs).map(|p| p.id().to_owned());
+        self.focus = jobs.get(target).map(|j| text(j, "id").to_owned());
         let start = self
             .anchor
             .as_deref()
+            .filter(|_| shift)
             .and_then(|a| order.find(jobs, a))
             .unwrap_or_else(|| {
-                self.anchor = Some(id.to_owned());
+                self.anchor = self
+                    .group_focus
+                    .as_ref()
+                    .map(|id| format!("package:{id}"))
+                    .or_else(|| self.focus.clone());
                 end
             });
-        if !add {
+        if !ctrl {
             self.selected.clear();
+            self.selected_groups.clear();
         }
+        self.select_range(start, end, jobs, order, ctrl && !shift);
+    }
+
+    fn select_range(
+        &mut self,
+        start: usize,
+        end: usize,
+        jobs: &[Value],
+        order: &Order,
+        toggle: bool,
+    ) {
         for i in start.min(end)..=start.max(end) {
-            self.selected
-                .insert(text(&jobs[order.at(i)], "id").to_owned());
+            let index = order.at(i);
+            if let Some(p) = order.package(index, jobs) {
+                let remove = toggle && self.selected_groups.remove(p.id());
+                if !remove {
+                    self.selected_groups.insert(p.id().to_owned());
+                }
+                for &m in &p.members {
+                    let id = text(&jobs[m], "id");
+                    if remove {
+                        self.selected.remove(id);
+                    } else {
+                        self.selected.insert(id.to_owned());
+                    }
+                }
+            } else {
+                let id = text(&jobs[index], "id");
+                if toggle && self.selected.remove(id) {
+                    if let Some(p) = order.parent(index) {
+                        self.selected_groups.remove(p.id());
+                    }
+                } else {
+                    self.selected.insert(id.to_owned());
+                }
+            }
         }
+        self.update_package();
     }
 
     pub fn move_focus(&mut self, jobs: &[Value], rows: isize, extend: bool) {
@@ -218,20 +393,15 @@ impl List {
             return;
         }
         let order = self.order(jobs, now());
-        let index = self
-            .focus
+        let group = self.group_focus.as_ref().map(|id| format!("package:{id}"));
+        let index = group
             .as_deref()
+            .or(self.focus.as_deref())
             .and_then(|id| order.find(jobs, id))
-            .map_or(0, |i| i.saturating_add_signed(rows).min(jobs.len() - 1));
-        let id = text(&jobs[order.at(index)], "id");
-        if extend {
-            self.range(id, jobs, &order, false);
-        } else {
-            self.selected.clear();
-            self.selected.insert(id.to_owned());
-            self.anchor = Some(id.to_owned());
-        }
-        self.focus = Some(id.to_owned());
+            .map_or(0, |i| {
+                i.saturating_add_signed(rows).min(order.len(jobs) - 1)
+            });
+        self.select(index, jobs, &order, false, extend);
         let top = provider_height(self.provider_rows().count(), true) + index as f32 * ROW;
         self.scroll_y = self
             .scroll_y
@@ -248,22 +418,185 @@ impl List {
         })
     }
 
-    fn order(&self, jobs: &[Value], time: f64) -> Order {
-        let Some(key) = self.sort else {
-            return Order(None);
-        };
-        let mut rows: Vec<_> = jobs
+    fn packages(&self, jobs: &[Value]) -> Vec<Package> {
+        if self.groups.is_empty() || jobs.is_empty() {
+            return vec![];
+        }
+        let mut available: HashMap<_, _> = jobs
             .iter()
             .enumerate()
-            .map(|(i, j)| {
+            .map(|(i, j)| (text(j, "id"), i))
+            .collect();
+        let mut packages = vec![];
+        for g in &self.groups {
+            let id = text(g, "id");
+            if id.is_empty() {
+                continue;
+            }
+            let mut seen = HashSet::new();
+            let members: Vec<_> = member_ids(g)
+                .filter(|s| seen.insert(*s))
+                .filter_map(|s| available.get(s).copied())
+                .collect();
+            let full = self.filtered_summaries.get(id);
+            if members.is_empty() || (members.len() < 2 && full.is_none()) {
+                continue;
+            }
+            for &i in &members {
+                available.remove(text(&jobs[i], "id"));
+            }
+            let mut summary = full
+                .cloned()
+                .unwrap_or_else(|| self.summary(g, jobs, &members));
+            let n = summary["memberCount"].as_u64().unwrap_or_default() as usize;
+            if n > members.len() {
+                summary["description"] = format!("{} of {n} files shown", members.len()).into();
+            }
+            packages.push(Package { summary, members });
+        }
+        packages
+    }
+
+    // DownloadGroupDto carries membership only. Mirror DownloadGroupSummary.Create,
+    // including retry waits, state precedence, and unknown totals suppressing ETA.
+    fn summary(&self, group: &Value, jobs: &[Value], members: &[usize]) -> Value {
+        let mut received = 0i64;
+        let mut total = Some(0i64);
+        let mut rate = 0.;
+        let mut rank = 5;
+        let mut completed = 0;
+        let mut latest = None;
+        let mut archive = String::new();
+        let mut local = false;
+        let queue = |j: &Value| (j["isQueued"] == true).then(|| num(j, "queueId"));
+        let q = queue(&jobs[members[0]]);
+        let mut mixed = false;
+        for &i in members {
+            let j = &jobs[i];
+            let row = Job {
+                j,
+                list: self,
+                time: 0.,
+            };
+            received =
+                received.saturating_add(j["receivedBytes"].as_i64().unwrap_or_default().max(0));
+            total = total
+                .zip(j["totalBytes"].as_i64().filter(|v| *v >= 0))
+                .map(|(a, b)| a.saturating_add(b));
+            rank = rank.min(match row.state() {
+                "downloading" | "connecting" | "verifying" | "retryWaiting" => {
+                    rate = (rate + num(j, "bytesPerSecond")).min(f64::MAX);
+                    0
+                }
+                "failed" => 1,
+                "paused" => 2,
+                "cancelled" => 4,
+                "completed" => {
+                    completed += 1;
+                    5
+                }
+                _ => 3,
+            });
+            local |= j["isRemote"] == true || text(j, "url").starts_with("remote://");
+            mixed |= queue(j) != q;
+            if let Some(t) = timestamp(row.last_try())
+                && latest.as_ref().is_none_or(|(v, _)| t > *v)
+            {
+                latest = Some((t, row.last_try().to_owned()));
+            }
+            let label = row.archive_label();
+            if !label.is_empty() && (archive.is_empty() || label == "Password needed") {
+                archive = label.to_owned();
+            }
+        }
+        let n = members.len();
+        let state = [
+            "downloading",
+            "failed",
+            "paused",
+            "queued",
+            "cancelled",
+            "completed",
+        ][rank];
+        let eta = total
+            .filter(|_| rate > 0.)
+            .map(|n| (n - received).max(0) as f64 / rate);
+        serde_json::json!({
+            "id":group["id"], "fileName":format!("{} ({n} files)",text(group,"name")),
+            "memberCount":n,"completedCount":completed,"description":format!("{n} files"),
+            "receivedBytes":received,"totalBytes":total,"bytesPerSecond":rate,"packageEta":eta,
+            "updatedAt":latest.map(|(_,s)|s),"state":state,"isRemote":local,
+            "isQueued":q.is_some() && !mixed,"queueId":q,"mixedQueue":mixed,"archiveText":archive
+        })
+    }
+
+    fn order(&self, jobs: &[Value], time: f64) -> Order {
+        let packages = self.packages(jobs);
+        let mut order = Order {
+            indices: None,
+            packages,
+            parents: HashMap::new(),
+        };
+        if order.packages.is_empty() && self.sort.is_none() {
+            return order;
+        }
+        for (i, p) in order.packages.iter_mut().enumerate() {
+            for &m in &p.members {
+                order.parents.insert(m, i);
+            }
+            if self.expanded.contains(p.id()) {
+                self.sort_rows(&mut p.members, jobs, &[], self.sort.unwrap_or("name"), time);
+            }
+        }
+        let mut top: Vec<_> = (0..jobs.len())
+            .filter(|i| !order.parents.contains_key(i))
+            .collect();
+        top.extend(jobs.len()..jobs.len() + order.packages.len());
+        if let Some(key) = self.sort {
+            self.sort_rows(&mut top, jobs, &order.packages, key, time);
+        } else if !order.packages.is_empty() {
+            top.sort_by_key(|&i| {
+                order
+                    .package(i, jobs)
+                    .map_or(i, |p| *p.members.iter().min().unwrap())
+            });
+        }
+        let mut rows = Vec::with_capacity(top.len());
+        for i in top {
+            rows.push(i);
+            if let Some(p) = order.package(i, jobs)
+                && self.expanded.contains(p.id())
+            {
+                rows.extend_from_slice(&p.members);
+            }
+        }
+        order.indices = Some(rows);
+        order
+    }
+
+    fn sort_rows(
+        &self,
+        indices: &mut [usize],
+        jobs: &[Value],
+        packages: &[Package],
+        key: &str,
+        time: f64,
+    ) {
+        let mut rows: Vec<_> = indices
+            .iter()
+            .map(|&i| {
+                let j = jobs
+                    .get(i)
+                    .unwrap_or_else(|| &packages[i - jobs.len()].summary);
                 let row = Job {
                     j,
                     list: self,
                     time,
                 };
                 let value = match key {
-                    "name" | "desc" | "status" | "ext" | "seedGoal" => {
+                    "name" | "q" | "desc" | "status" | "ext" | "seedGoal" => {
                         let s = row.cell(key);
+                        let s = s.trim();
                         (!s.is_empty()).then(|| SortKey::Words(s.to_lowercase()))
                     }
                     _ => row.number(key).map(SortKey::Number),
@@ -281,18 +614,59 @@ impl List {
             }
             _ => b.is_some().cmp(&a.is_some()),
         });
-        Order(Some(rows.into_iter().map(|(i, _)| i).collect()))
+        for (slot, (index, _)) in indices.iter_mut().zip(rows) {
+            *slot = index;
+        }
+    }
+}
+
+fn member_ids(group: &Value) -> impl Iterator<Item = &str> {
+    group["jobIds"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter(|id| !id.is_empty())
+}
+
+struct Package {
+    summary: Value,
+    members: Vec<usize>,
+}
+impl Package {
+    fn id(&self) -> &str {
+        text(&self.summary, "id")
     }
 }
 
 // Host order needs no index allocation, including on a scroll through a very large snapshot.
-struct Order(Option<Vec<usize>>);
+struct Order {
+    // Indices after the last job refer to package summaries.
+    indices: Option<Vec<usize>>,
+    packages: Vec<Package>,
+    parents: HashMap<usize, usize>,
+}
 impl Order {
+    fn len(&self, jobs: &[Value]) -> usize {
+        self.indices.as_ref().map_or(jobs.len(), Vec::len)
+    }
+    fn package(&self, index: usize, jobs: &[Value]) -> Option<&Package> {
+        self.packages.get(index.checked_sub(jobs.len())?)
+    }
+    fn parent(&self, index: usize) -> Option<&Package> {
+        self.parents.get(&index).map(|&i| &self.packages[i])
+    }
     fn at(&self, index: usize) -> usize {
-        self.0.as_ref().map_or(index, |v| v[index])
+        self.indices.as_ref().map_or(index, |v| v[index])
     }
     fn find(&self, jobs: &[Value], id: &str) -> Option<usize> {
-        (0..jobs.len()).find(|&i| jobs[self.at(i)]["id"] == id)
+        (0..self.len(jobs)).find(|&i| {
+            let index = self.at(i);
+            match self.package(index, jobs) {
+                Some(p) => id.strip_prefix("package:") == Some(p.id()),
+                None => jobs[index]["id"] == id,
+            }
+        })
     }
 }
 
@@ -389,7 +763,7 @@ fn duration(seconds: f64) -> String {
 
 // DateTimeOffset from System.Text.Json. Use the transmitted offset for display,
 // and UTC for comparisons and elapsed seeding time.
-fn timestamp(s: &str) -> Option<f64> {
+pub(crate) fn timestamp(s: &str) -> Option<f64> {
     let part = |a, b| s.get(a..b)?.parse::<i64>().ok();
     let y = part(0, 4)?;
     let month = part(5, 7)?;
@@ -670,6 +1044,9 @@ impl Job<'_> {
     }
 
     fn eta(&self) -> Option<f64> {
+        if let Some(eta) = self.j["packageEta"].as_f64() {
+            return Some(eta);
+        }
         if !self.seeding() {
             return span(text(self.j, "estimatedRemaining"));
         }
@@ -751,6 +1128,17 @@ impl Job<'_> {
 
     fn cell(&self, key: &str) -> String {
         match key {
+            "q" if self.j["mixedQueue"] == true => return "*".into(),
+            "status" if self.j["memberCount"].is_number() => {
+                let status = self.status();
+                if self.state() == "downloading" && self.progress() > 0. {
+                    return format!("{status} {:.1}%", self.progress() * 100.);
+                }
+                return format!(
+                    "{status} · {}/{}",
+                    self.j["completedCount"], self.j["memberCount"]
+                );
+            }
             "name" => return text(self.j, "fileName").into(),
             "desc" => return self.description(),
             "status" => return self.status(),
@@ -899,10 +1287,12 @@ pub fn draw(
     let clip = p.clip(bounds);
     p.fill(bounds, color(0x181818, 0xffffff));
     let columns: Vec<_> = COLUMNS.iter().filter(|c| list.visible(c.key)).collect();
-    let min_width = columns.iter().map(|c| c.width).sum::<f32>();
+    let min_width = columns.iter().map(|c| list.base_width(c)).sum::<f32>();
     let count = list.provider_rows().count();
     let prefix = provider_height(count, !jobs.is_empty());
-    let height = prefix + jobs.len() as f32 * ROW;
+    let time = now();
+    let order = list.order(jobs, time);
+    let height = prefix + order.len(jobs) as f32 * ROW;
     let mut view = Rect::new(
         bounds.x,
         bounds.y + HEADER,
@@ -930,9 +1320,10 @@ pub fn draw(
     );
     let hclip = p.clip(header);
     let mut visible = vec![];
+    let fill = list.filling_key();
     for col in columns {
-        let w = col.width
-            + if col.key == "name" {
+        let w = list.base_width(col)
+            + if col.key == fill {
                 (view.w - min_width - 1.).max(0.)
             } else {
                 0.
@@ -947,10 +1338,23 @@ pub fn draw(
             continue;
         }
         let left = r.x.max(view.x);
-        hit(
-            Rect::new(left, r.y, r.right().min(view.right()) - left, header.h),
-            &format!("sort:{}", col.key),
-        );
+        let edge = r.right() - 7.;
+        let right = edge.min(view.right());
+        if right > left {
+            hit(
+                Rect::new(left, r.y, right - left, header.h),
+                &format!("sort:{}", col.key),
+            );
+        }
+        let grip = edge.max(view.x);
+        let end = r.right().min(view.right());
+        if end > grip {
+            p.fill(Rect::new(edge + 3., r.y + 5., 1., HEADER - 10.), line);
+            hit(
+                Rect::new(grip, r.y, end - grip, header.h),
+                &format!("list:resize:{}", col.key),
+            );
+        }
         let sorted = list.sort == Some(col.key);
         let width = w - 16. - if sorted && w > 40. { 12. } else { 0. };
         let dx = if col.right {
@@ -973,14 +1377,14 @@ pub fn draw(
             } else {
                 "M3 10L8 5L13 10"
             };
-            p.icon(path, 10., r.right() - 9., r.cy(), accent);
+            p.icon(path, 10., r.right() - 12., r.cy(), accent);
         }
     }
     p.restore(hclip);
     if view.h > 0. && view.w > 0. {
         let body = p.clip(view);
-        let time = now();
-        let order = list.order(jobs, time);
+        // Registered first: subsequent row, expander and inline control hits win.
+        hit(view, "list:blank");
         let mut layouts = RichLayouts::new();
         let range = visible_rows(list.scroll_y, view.h, count);
         let side = list
@@ -988,9 +1392,20 @@ pub fn draw(
             .enumerate()
             .skip(range.start)
             .take(range.len())
-            .map(|(i, j)| (j, i as f32 * ROW, true));
-        let local = visible_rows(list.scroll_y - prefix, view.h, jobs.len())
-            .map(|i| (&jobs[order.at(i)], prefix + i as f32 * ROW, false));
+            .map(|(i, j)| (j, i as f32 * ROW, true, false, None));
+        let local = visible_rows(list.scroll_y - prefix, view.h, order.len(jobs)).map(|i| {
+            let index = order.at(i);
+            let j = jobs
+                .get(index)
+                .unwrap_or_else(|| &order.packages[index - jobs.len()].summary);
+            (
+                j,
+                prefix + i as f32 * ROW,
+                false,
+                index >= jobs.len(),
+                order.parent(index),
+            )
+        });
         if count > 0 && !jobs.is_empty() {
             p.fill_a(
                 Rect::new(view.x, view.y + prefix - 4. - list.scroll_y, view.w, 4.),
@@ -998,16 +1413,27 @@ pub fn draw(
                 0.6,
             );
         }
-        for (j, offset, is_side) in side.chain(local) {
+        for (j, offset, is_side, is_package, parent) in side.chain(local) {
             let id = text(j, "id");
             let row = Job { j, list, time };
             let tor = j["torrent"].is_object();
             let y = view.y + offset - list.scroll_y;
             let r = Rect::new(view.x, y, view.w, ROW);
             let top = y.max(view.y);
-            let kind = if is_side { "provider" } else { "row" };
+            let kind = if is_side {
+                "provider"
+            } else if is_package {
+                "package"
+            } else {
+                "row"
+            };
             hit(
-                Rect::new(view.x, top, view.w, r.bottom().min(view.bottom()) - top),
+                Rect::new(
+                    view.x,
+                    top,
+                    (view.w - 6.).max(0.),
+                    r.bottom().min(view.bottom()) - top,
+                ),
                 &format!("{kind}:{id}"),
             );
             let background = Rect {
@@ -1015,9 +1441,20 @@ pub fn draw(
                 h: ROW - 1.,
                 ..r
             };
-            if !is_side && list.selected.contains(id) {
+            let selected = if is_package {
+                list.selected_groups.contains(id)
+            } else {
+                !is_side
+                    && list.selected.contains(id)
+                    && !parent.is_some_and(|p| list.selected_groups.contains(p.id()))
+            };
+            if selected {
                 p.fill(background, color(0x333a48, 0xdce7f6));
-            } else if list.hover.as_deref() == Some(id) {
+            } else if list
+                .hover
+                .as_deref()
+                .is_some_and(|s| s == id || is_package && s.strip_prefix("package:") == Some(id))
+            {
                 p.fill_a(background, color(0xffffff, 0), 0.04);
             }
             p.fill_a(
@@ -1025,7 +1462,11 @@ pub fn draw(
                 rgb(0x808080),
                 0.07,
             );
-            let action = if is_side { None } else { row.action() };
+            let action = if is_side || is_package {
+                None
+            } else {
+                row.action()
+            };
             for (col, cell) in &visible {
                 let mut cy = r.cy();
                 let mut left = cell.x + 8.;
@@ -1039,6 +1480,14 @@ pub fn draw(
                             cell.cx(),
                             cy,
                             accent,
+                        );
+                    } else if is_package {
+                        p.icon(
+                            "M2 4L8 1L14 4V12L8 15L2 12ZM2 4L8 7L14 4M8 7V15M5 2.5L11 5.5V8",
+                            15.,
+                            cell.cx(),
+                            cy,
+                            color(0xd9aa72, 0x97602e),
                         );
                     } else if tor {
                         p.icon("M2 5H14L11 2M14 11H2L5 14", 15., cell.cx(), cy, purple);
@@ -1058,6 +1507,26 @@ pub fn draw(
                 } else {
                     row.cell(key)
                 };
+                if key == "name" && (is_package || parent.is_some()) {
+                    if is_package {
+                        let path = if list.expanded.contains(id) {
+                            "M3 6L8 11L13 6"
+                        } else {
+                            "M6 3L11 8L6 13"
+                        };
+                        p.icon(path, 12., left + 6., cy, muted);
+                        let x = cell.x.max(view.x);
+                        let w = (left + 16.).min(view.right()) - x;
+                        if w > 0. {
+                            hit(
+                                Rect::new(x, top, w, r.bottom().min(view.bottom()) - top),
+                                &format!("expand:{id}"),
+                            );
+                        }
+                    }
+                    left += 16.;
+                    width -= 16.;
+                }
                 if is_side && key == "name" {
                     let name = p.elide(Face::Ui, 12., &label, width);
                     let spans = [Span::new(0..name.len(), RunStyle::default().italic())];
@@ -1080,7 +1549,13 @@ pub fn draw(
                     "name" | "size" | "rate" | "up" => ink,
                     "status" if is_side && row.state() != "failed" => color(0xe0a93e, 0x8a5a00),
                     "status" => {
-                        let f = if is_side { 0. } else { row.progress() };
+                        let f = if is_side
+                            || is_package && !matches!(row.state(), "downloading" | "paused")
+                        {
+                            0.
+                        } else {
+                            row.progress()
+                        };
                         if f > 0. && (f < 1. || row.seeding()) {
                             let bar = Rect::new(
                                 left,
@@ -1124,8 +1599,8 @@ pub fn draw(
                 if let Some((action, title)) = action
                     && (key == "status" || key == "ext" && action == "password")
                 {
-                    let lock = key == "ext";
-                    let w = if lock {
+                    let icon_only = key == "ext" || p.measure(Face::Ui, 11., title) + 22. > width;
+                    let w = if icon_only {
                         27.
                     } else {
                         p.measure(Face::Ui, 11., title) + 16.
@@ -1134,9 +1609,13 @@ pub fn draw(
                     let x = left + p.measure(Face::Ui, 12., &label).min(width) + 6.;
                     let button = Rect::new(x, cy - 10., w, 20.);
                     p.frame(button, 4., color(0x292929, 0xffffff), line);
-                    if lock {
+                    if icon_only {
                         p.icon(
-                            "M3 7H13V14H3ZM5 7V5A3 3 0 0 1 11 5V7M8 10V11",
+                            match action {
+                                "refreshUrl" => "M13 7A5 5 0 1 0 13 10M13 3V7H9",
+                                "extract" => "M8 2V10M4 6L8 10L12 6M2 10V14H14V10",
+                                _ => "M3 7H13V14H3ZM5 7V5A3 3 0 0 1 11 5V7M8 10V11",
+                            },
                             13.,
                             button.cx(),
                             cy,
@@ -1162,6 +1641,13 @@ pub fn draw(
                 }
                 p.text(Face::Ui, 12., left, cy, &label, c, width);
             }
+        }
+        if let Some(rect) = list.marquee_rect() {
+            p.fill_a(rect, accent, 0.16);
+            p.fill(Rect::new(rect.x, rect.y, rect.w, 1.), accent);
+            p.fill(Rect::new(rect.x, rect.bottom() - 1., rect.w, 1.), accent);
+            p.fill(Rect::new(rect.x, rect.y, 1., rect.h), accent);
+            p.fill(Rect::new(rect.right() - 1., rect.y, 1., rect.h), accent);
         }
         p.restore(body);
         p.fill(Rect::new(bounds.x, view.y, bounds.w, 1.), line);
@@ -1208,6 +1694,81 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    fn grouped() -> (List, Vec<Value>) {
+        let list = List {
+            groups: vec![json!({"id":"g","name":"Parts","jobIds":["a","b","gone","a"]})],
+            ..Default::default()
+        };
+        let jobs = vec![
+            json!({"id":"a","fileName":"part10","state":"completed","receivedBytes":20,"totalBytes":20,"bytesPerSecond":99}),
+            json!({"id":"x","fileName":"Other","totalBytes":90}),
+            json!({"id":"b","fileName":"part2","state":"retryWaiting","receivedBytes":30,"totalBytes":80,"bytesPerSecond":5}),
+        ];
+        (list, jobs)
+    }
+
+    #[test]
+    fn package_order_keyboard_range_and_collapse() {
+        let (mut list, jobs) = grouped();
+        list.viewport.h = ROW;
+        assert_eq!(list.order(&jobs, 0.).indices.unwrap(), [3, 1]);
+        assert!(!list.activate("row:a", &jobs, false, false));
+        list.move_focus(&jobs, 1, false);
+        assert_eq!(list.package.as_deref(), Some("g"));
+        assert!(list.focus.is_none());
+        assert_eq!(list.selected, HashSet::from(["a".into(), "b".into()]));
+        assert!(list.activate("expand:g", &jobs, false, false));
+        assert_eq!(list.order(&jobs, 0.).indices.unwrap(), [3, 2, 0, 1]);
+        list.move_focus(&jobs, 1, false);
+        assert_eq!(list.focus.as_deref(), Some("b"));
+        assert_eq!(list.scroll_y, ROW);
+        assert!(list.package.is_none());
+        list.toggle_package("g");
+        assert!(list.focus.is_none() && list.selected.is_empty());
+        list.activate("sort:size", &jobs, false, false);
+        list.toggle_package("g");
+        assert_eq!(list.order(&jobs, 0.).indices.unwrap(), [3, 2, 0, 1]);
+        list.activate("row:x", &jobs, false, false);
+        list.activate("package:g", &jobs, false, true);
+        assert_eq!(list.selected.len(), 3);
+        assert!(list.package.is_none());
+        list.activate("row:x", &jobs, true, false);
+        assert_eq!(list.package.as_deref(), Some("g"));
+        list.activate("row:a", &jobs, true, false);
+        assert_eq!(list.selected, HashSet::from(["b".into()]));
+        assert!(list.package.is_none());
+    }
+
+    #[test]
+    fn filtered_package_shows_full_totals_but_targets_matching_jobs_only() {
+        let (mut list, mut jobs) = grouped();
+        list.reconcile_filtered(&jobs, &jobs[..2]);
+        list.toggle_package("g");
+        let order = list.order(&jobs[..2], 0.);
+        assert_eq!(order.indices.unwrap(), [2, 0, 1]);
+        let row = Job {
+            j: &order.packages[0].summary,
+            list: &list,
+            time: 0.,
+        };
+        assert_eq!(row.cell("status"), "Downloading 50.0%");
+        assert_eq!(row.cell("size"), "100 B");
+        assert_eq!(row.cell("eta"), "10s");
+        assert_eq!(row.cell("desc"), "1 of 2 files shown");
+        list.activate("package:g", &jobs[..2], false, false);
+        assert_eq!(list.selected, HashSet::from(["a".into()]));
+        assert!(!list.activate("row:b", &jobs[..2], false, false));
+        jobs[2]["totalBytes"] = Value::Null;
+        list.reconcile(&jobs);
+        let p = list.packages(&jobs).remove(0);
+        assert!(p.summary["totalBytes"].is_null() && p.summary["packageEta"].is_null());
+        assert_eq!(list.selected.len(), 2);
+        list.reconcile(&jobs[..2]);
+        assert!(list.package.is_none());
+        assert!(list.packages(&jobs[..2]).is_empty());
+        assert_eq!(list.selected, HashSet::from(["a".into()]));
+    }
+
     #[test]
     fn partial_rows_and_large_scroll() {
         assert_eq!(visible_rows(31_000_001., 62., 2_000_000).start, 1_000_000);
@@ -1233,7 +1794,7 @@ mod tests {
         list.activate("sort:size", &jobs, false, false);
         list.select_all(&jobs);
         assert_eq!(list.selected.len(), 2);
-        assert_eq!(list.order(&jobs, 0.).0.unwrap(), [1, 0]);
+        assert_eq!(list.order(&jobs, 0.).indices.unwrap(), [0, 1]);
         let rows: Vec<_> = list.provider_rows().collect();
         assert_eq!(
             rows.iter().map(|j| text(j, "id")).collect::<Vec<_>>(),
@@ -1343,6 +1904,23 @@ mod tests {
     }
 
     #[test]
+    fn natural_words_keep_ties_stable_and_whitespace_last_in_both_directions() {
+        let jobs = [
+            json!({"fileName":" \t "}),
+            json!({"fileName":"Part002a10"}),
+            json!({"fileName":"part2A10"}),
+            json!({"fileName":"part2a3"}),
+            json!({"fileName":"part10000000000000000000000000000000"}),
+            json!({}),
+        ];
+        let mut list = List::default();
+        list.activate("sort:name", &jobs, false, false);
+        assert_eq!(list.order(&jobs, 0.).indices.unwrap(), [3, 1, 2, 4, 0, 5]);
+        list.activate("sort:name", &jobs, false, false);
+        assert_eq!(list.order(&jobs, 0.).indices.unwrap(), [4, 1, 2, 3, 0, 5]);
+    }
+
+    #[test]
     fn sorted_range_uses_ids_and_blanks_stay_last() {
         let jobs = [
             json!({"id":"a","fileName":"part10","totalBytes":20}),
@@ -1355,9 +1933,9 @@ mod tests {
         list.activate("row:c", &jobs, false, true);
         assert_eq!(list.selected, HashSet::from(["b".into(), "c".into()]));
         list.activate("sort:size", &jobs, false, false);
-        assert_eq!(list.order(&jobs, 0.).0.unwrap(), [0, 2, 1]);
+        assert_eq!(list.order(&jobs, 0.).indices.unwrap(), [2, 0, 1]);
         list.activate("sort:size", &jobs, false, false);
-        assert_eq!(list.order(&jobs, 0.).0.unwrap(), [2, 0, 1]);
+        assert_eq!(list.order(&jobs, 0.).indices.unwrap(), [0, 2, 1]);
         list.reconcile(&jobs[..2]);
         assert_eq!(list.selected, HashSet::from(["b".into()]));
         assert!(list.focus.is_none());

@@ -3,7 +3,9 @@ use inbound_desktop::desktop::Desktop;
 use mdshared_ui::{host, platform};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let mut desktop = Desktop::default();
+    let Some(mut desktop) = Desktop::launch()? else {
+        return Ok(());
+    };
     desktop.dark = platform::system_is_dark();
     let config = host::Config::new("Inbound Download Manager")
         .size(1280., 800.)

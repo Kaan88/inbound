@@ -1,0 +1,404 @@
+use super::*;
+use mdshared_text::Bitmap;
+use mdshared_ui::gfx::Gfx;
+
+#[test]
+fn modal_hits_are_isolated_and_long_confirmation_is_paged() {
+    let mut s = listing();
+    let mut gfx = Gfx::new();
+    let mut bitmap = Bitmap::new(900, 600);
+    let mut p = Painter::new(&mut bitmap, &mut gfx, 1.0);
+    let mut draw = |s: &mut Sites| {
+        let mut hits = Vec::new();
+        s.draw(&mut p, Rect::new(0., 0., 900., 600.), true, &mut |_, id| {
+            hits.push(id.to_owned())
+        });
+        hits
+    };
+    assert!(draw(&mut s).iter().any(|id| id == "sites.pick:0"));
+    s.action("sites.pick:0");
+    s.action("sites.delete");
+    s.reply(
+        "sites.countResult",
+        &json!({"ok":true,"files":1,"folders":0,"missing":0,"bytes":12}),
+    );
+    s.confirm.as_mut().unwrap().lines.push("A".repeat(1200));
+    let hits = draw(&mut s);
+    assert!(
+        hits.iter()
+            .all(|id| matches!(id.as_str(), "sites.forward" | "sites.cancel"))
+    );
+    assert!(hits.iter().any(|id| id == "sites.forward"));
+    while s.page < s.last_page {
+        s.action("sites.forward");
+        draw(&mut s);
+    }
+    assert!(draw(&mut s).iter().any(|id| id == "sites.confirm"));
+    s.action("sites.cancel");
+    assert!(s.next_command().is_none());
+}
+fn hello() -> Value {
+    json!({"hostKind":"windows","capabilities":["sites","folderPicker","sitesRemoteCopy","sitesSafeSingleDownload","sitesDeleteFiles"]})
+}
+fn server() -> Value {
+    json!({"id":"a","name":"NAS","host":"nas.example","port":22,"kind":"sftp","capabilities":["hostKey","newFolder"],"lastFolder":"/pub"})
+}
+fn listing() -> Sites {
+    let mut s = Sites::default();
+    assert_eq!(
+        s.open("remote:a", &hello(), &[server()]).unwrap().0,
+        "sites.list"
+    );
+    s.reply("sites.listResult", &json!({"sites":[server()]}));
+    let cmd = s.next_command().unwrap();
+    assert_eq!(cmd.0, "sites.browse");
+    assert_eq!(cmd.1["path"], "/pub");
+    s.reply("sites.browseResult",&json!({"ok":true,"path":"/pub","listing":"revision","total":4,"items":[{"name":"a","isFolder":false},{"name":"b","isFolder":false},{"name":"z","isFolder":false}]}));
+    assert_eq!(s.next_command().unwrap().0, "sites.transfer.list");
+    s.reply("sites.transfer.listResult", &json!({"transfers":[]}));
+    s
+}
+
+#[test]
+fn sidebar_never_browses_a_retargeted_id_or_reopens_from_a_late_list() {
+    let mut replacement = server();
+    replacement["host"] = json!("other.example");
+    for changed in [true, false] {
+        let mut s = Sites::default();
+        assert_eq!(
+            s.open("remote:a", &hello(), &[server()]).unwrap().0,
+            "sites.list"
+        );
+        if changed {
+            s.reply("sites.changed", &json!({"sites":[replacement]}));
+            s.reply("sites.listResult", &json!({"sites":[server()]}));
+        } else {
+            s.reply("sites.listResult", &json!({"sites":[replacement]}));
+        }
+        assert_eq!(s.sites[0]["host"], "other.example");
+        assert!(s.id().is_empty() && s.next_command().is_none());
+    }
+}
+#[test]
+fn unrelated_remote_update_keeps_endpoint_check_in_flight() {
+    let mut s = Sites::default();
+    s.open("remote:a", &hello(), &[server()]);
+    let current = json!({"sites":[server(),{"id":"b","host":"other.example"}]});
+    s.reply("sites.changed", &current);
+    assert!(s.next_command().is_none());
+    s.reply("sites.listResult", &current);
+    let (kind, request) = s.next_command().unwrap();
+    assert_eq!(kind, "sites.browse");
+    assert_eq!(request["id"], "a");
+}
+#[test]
+fn denies_unsupported_and_disabled_hosts() {
+    let mut s = Sites::default();
+    assert!(s.open("remote:a", &json!({}), &[server()]).is_none());
+    assert!(s.action("sites.refresh").is_none());
+    assert_eq!(s.open("sites-add", &hello(), &[]).unwrap().0, "sites.get");
+    s.reply("sites.status", &json!({"enabled":false}));
+    assert!(s.action("sites.add").is_none());
+    assert_eq!(s.action("sites.enable").unwrap().0, "sites.setEnabled");
+}
+#[test]
+fn count_then_confirm_uses_frozen_selection_and_listing() {
+    let mut s = listing();
+    s.action("sites.pick:1");
+    let (op, count) = s.action("sites.delete").unwrap();
+    assert_eq!(op, "sites.count");
+    assert!(s.action("sites.confirm").is_none());
+    s.reply(
+        "sites.countResult",
+        &json!({"ok":true,"files":1,"folders":0,"missing":0,"bytes":12}),
+    );
+    assert!(s.modal());
+    assert!(
+        s.action("sites.confirm").is_none(),
+        "confirmation not yet drawn"
+    );
+    s.remote.picked.clear();
+    s.remote.picked.insert(0);
+    s.last_page = 0;
+    let (op, delete) = s.action("sites.confirm").unwrap();
+    assert_eq!(op, "sites.deleteFiles");
+    assert_eq!(delete, count);
+    assert_eq!(delete["items"][0]["name"], "b");
+    assert_eq!(delete["listing"], "revision");
+    assert!(s.action("sites.confirm").is_none());
+}
+#[test]
+fn refuses_incomplete_counts_and_unverified_file_deletion() {
+    let mut s = listing();
+    s.action("sites.pick:1");
+    for count in [
+        json!({"ok":true,"files":1,"folders":0,"bytes":42}),
+        json!({"ok":true,"missing":1,"files":0,"folders":0,"bytes":0}),
+        json!({"ok":true,"missing":0,"files":2,"folders":0,"bytes":42}),
+    ] {
+        assert_eq!(s.action("sites.delete").unwrap().0, "sites.count");
+        s.reply("sites.countResult", &count);
+        assert!(!s.modal());
+    }
+    s.hello["capabilities"] = json!(["sites"]);
+    assert!(s.action("sites.delete").is_none());
+}
+#[test]
+fn changed_endpoint_invalidates_count_and_trust() {
+    for action in ["delete", "browse"] {
+        let mut s = listing();
+        if action == "delete" {
+            s.action("sites.pick:1");
+            s.action("sites.delete");
+        } else {
+            s.action("sites.refresh");
+            s.reply(
+                "sites.browseResult",
+                &json!({"ok":false,"problem":"hostKeyChanged"}),
+            );
+            assert_eq!(s.next_command().unwrap().0, "sites.probe");
+        }
+        let mut next = server();
+        next["host"] = json!("different.example");
+        s.reply(
+            "sites.changed",
+            &json!({"sites":[next],"status":{"enabled":true}}),
+        );
+        if action == "delete" {
+            s.reply("sites.countResult", &json!({"ok":true,"files":1}));
+        } else {
+            s.reply(
+                "sites.probeResult",
+                &json!({"ok":true,"keys":offered_keys()}),
+            );
+        }
+        assert!(!s.modal());
+        assert!(s.action("sites.confirm").is_none());
+    }
+}
+fn offered_keys() -> Value {
+    json!([
+        {"type":"ssh-ed25519","entry":"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINDxRID8XFIjkgIjtqAl/qyZJTP/p3x/pT9RrPUFebO6",
+        "fingerprint":"SHA256:C6bBiC9Vzr9QZtNlbgJ0d3eOboon8RfIQC6dAnnmnLw"},
+        {"type":"ecdsa-sha2-nistp256","entry":"ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBA8NeJxAOl6ZbeatMc7256PINAb0I+ZeOfU/DElum3jET+CNsuHq2YY3iW612TWcLCzti12Mdkl2JMe6eN8Y1L8=",
+        "fingerprint":"SHA256:ri+Wm6QhE0X8yCuQpNiznpeiP4/X8fL6bBee67kIlyk"},
+        {"type":"ssh-rsa","entry":"ssh-rsa ZGVm"}
+    ])
+}
+fn review_hits(s: &mut Sites, height: u32) -> Vec<(Rect, String)> {
+    let mut bitmap = Bitmap::new(900, height);
+    let mut gfx = Gfx::new();
+    let mut painter = Painter::new(&mut bitmap, &mut gfx, 1.);
+    let mut hits = vec![];
+    s.draw(
+        &mut painter,
+        Rect::new(0., 0., 900., height as f32),
+        true,
+        &mut |b, id| hits.push((b, id.into())),
+    );
+    hits
+}
+#[test]
+fn trust_is_endpoint_bound_and_never_sends_an_unshown_key() {
+    let mut s = listing();
+    s.action("sites.refresh");
+    s.reply(
+        "sites.browseResult",
+        &json!({"ok":false,"problem":"hostKeyChanged"}),
+    );
+    assert_eq!(
+        s.next_command().unwrap().1,
+        json!({"host":"nas.example","port":22})
+    );
+    let keys = offered_keys();
+    s.reply("sites.probeResult", &json!({"ok":true,"keys":keys}));
+    assert!(s.modal());
+    assert!(s.notice.is_empty());
+    assert!(!s.remote.ready && !s.remote.items.is_empty());
+    assert!(s.confirm.as_ref().unwrap().title.contains("changed"));
+    assert!(s.next_command().is_none());
+    assert!(s.action("sites.confirm").is_none(), "not painted yet");
+    let hits = review_hits(&mut s, 600);
+    let button = |name: &str| hits.iter().find(|(_, id)| id == name).unwrap().0;
+    assert!(button("sites.trustKey:0").y < button("sites.trustKey:1").y);
+    assert!(!hits.iter().any(|(_, id)| id == "sites.trustKey:2"));
+    let confirm = button("sites.confirm");
+    assert!(
+        hits.iter()
+            .any(|(b, id)| id == "sites.cancel" && b.y == confirm.y && b.x > confirm.right())
+    );
+    s.action("sites.trustKey:0");
+    assert!(
+        !review_hits(&mut s, 600)
+            .iter()
+            .any(|(_, id)| id == "sites.confirm")
+    );
+    assert!(s.action("sites.confirm").is_none(), "no key selected");
+    s.action("sites.trustKey:1");
+    review_hits(&mut s, 600);
+    let (k, b) = s.action("sites.confirm").unwrap();
+    assert_eq!(k, "sites.trustSftpEndpoint");
+    assert_eq!(
+        b,
+        json!({"id":"a","expectedHost":"nas.example","expectedPort":22,"entries":[keys[1]["entry"]]})
+    );
+}
+#[test]
+fn trust_requires_matching_fingerprints_and_all_review_pages() {
+    let mut s = listing();
+    let keys = offered_keys();
+    let mut corrupt = keys[0].clone();
+    corrupt["fingerprint"] = keys[1]["fingerprint"].clone();
+    s.review_keys(&[corrupt], false);
+    assert!(!s.modal());
+    s.review_keys(keys.as_array().unwrap(), false);
+    review_hits(&mut s, 300);
+    assert!(s.last_page > 0);
+    assert!(s.action("sites.confirm").is_none());
+    s.action("sites.forward");
+    assert!(
+        s.action("sites.confirm").is_none(),
+        "page has not been drawn"
+    );
+    for _ in 0..=s.last_page {
+        let hits = review_hits(&mut s, 300);
+        if hits.iter().any(|(_, id)| id == "sites.trustKey:1") {
+            s.action("sites.trustKey:1");
+            review_hits(&mut s, 300);
+        }
+        if s.page == s.last_page {
+            break;
+        }
+        s.action("sites.forward");
+    }
+    let (_, body) = s.action("sites.confirm").unwrap();
+    assert_eq!(body["entries"], json!([keys[0]["entry"], keys[1]["entry"]]));
+}
+#[test]
+fn draft_key_review_only_retests_the_presented_endpoint() {
+    let keys = offered_keys();
+    for changed in [false, true] {
+        let mut s = listing();
+        s.start_form(
+            json!({"kind":"sftp","defaultPort":22,"fields":["host","port","user","password"]}),
+        );
+        s.set_field("host", "nas.example");
+        s.action("sites.test");
+        s.reply(
+            "sites.result",
+            &json!({"ok":false,"problem":"hostKeyNotAccepted","offeredKeys":keys}),
+        );
+        assert!(s.notice.is_empty());
+        review_hits(&mut s, 600);
+        if changed {
+            s.set_field("host", "different.example");
+            assert!(s.action("sites.confirm").is_none());
+        } else {
+            let (kind, body) = s.action("sites.confirm").unwrap();
+            assert_eq!(kind, "sites.testDraft");
+            assert_eq!(body["hostKeys"], json!([keys[0]["entry"]]));
+        }
+        assert!(s.dialog == Dialog::Form);
+    }
+}
+#[test]
+fn changed_endpoint_after_review_cannot_be_trusted() {
+    for tls in [false, true] {
+        let mut s = listing();
+        if tls {
+            s.site = json!({"kind":"webdav","encrypted":true,"id":"a","url":"https://nas.example/dav","host":"nas.example","port":443});
+            s.review_certificate(&json!({"certificate":{"fingerprint":vec!["AB";32].join(":")}}));
+        } else {
+            s.review_keys(offered_keys().as_array().unwrap(), false);
+        }
+        assert!(
+            review_hits(&mut s, 600)
+                .iter()
+                .any(|(_, id)| id == "sites.confirm")
+        );
+        s.site["port"] = json!(1234);
+        assert!(s.action("sites.confirm").is_none());
+        assert!(!s.modal() && s.notice.contains("changed"));
+    }
+}
+#[test]
+fn refuses_untrustable_tls_even_with_a_fingerprint() {
+    let mut s = listing();
+    s.site = json!({"kind":"webdav","encrypted":true,"id":"a","url":"https://nas.example/dav","host":"nas.example","port":443});
+    let fp = vec!["AB"; 32].join(":");
+    s.review_certificate(&json!({"certificate":{"fingerprint":fp,"cannotTrust":"Wrong name"}}));
+    assert!(!s.modal());
+    assert_eq!(s.notice, "Wrong name");
+    s.review_certificate(&json!({"certificate":{"fingerprint":fp}}));
+    assert!(s.modal());
+    s.action("sites.cancel");
+    assert!(s.action("sites.confirm").is_none());
+    s.review_certificate(&json!({"certificate":{"fingerprint":fp}}));
+    assert!(s.action("sites.confirm").is_none());
+    review_hits(&mut s, 600);
+    let (op, body) = s.action("sites.confirm").unwrap();
+    assert_eq!(op, "sites.trust");
+    assert_eq!(body, json!({"id":"a","certificateFingerprint":fp}));
+}
+#[test]
+fn mixed_conflicts_never_apply_replace_to_unseen_files() {
+    let mut s = listing();
+    s.local = Pane {
+        path: "C:\\Downloads".into(),
+        items: vec![json!({"name":"a"}), json!({"name":"b"})],
+        ready: true,
+        ..Pane::default()
+    };
+    s.remote.picked.extend([0, 1, 2]);
+    s.action("sites.download");
+    s.last_page = 0;
+    s.action("sites.replace");
+    assert!(s.action("sites.continue").is_none());
+    s.last_page = 0;
+    s.action("sites.skip");
+    let (cmd, b) = s.action("sites.continue").unwrap();
+    assert_eq!(cmd, "sites.transfer.safeDownload");
+    assert_eq!(b["names"], json!([{"name":"z","isFolder":false}]));
+    s.reply("sites.transfer.result", &json!({"ok":true}));
+    let (_, b) = s.next_command().unwrap();
+    assert_eq!(b["conflict"], "replace");
+    assert_eq!(b["names"], json!([{"name":"a","isFolder":false}]));
+}
+#[test]
+fn expired_page_restarts_at_zero_and_clears_selection() {
+    let mut s = listing();
+    s.action("sites.pick:1");
+    let (_, b) = s.action("sites.more").unwrap();
+    assert_eq!(b["offset"], 3);
+    assert_eq!(b["listing"], "revision");
+    s.reply(
+        "sites.browseResult",
+        &json!({"ok":false,"problem":"listingChanged"}),
+    );
+    let (_, b) = s.next_command().unwrap();
+    assert!(b["listing"].is_null());
+    assert_eq!(b["refresh"], true);
+    s.reply(
+        "sites.browseResult",
+        &json!({"ok":true,"items":[],"path":"/pub"}),
+    );
+    assert!(s.remote.picked.is_empty())
+}
+#[test]
+fn draft_never_saves_or_retains_secrets_in_pending_request() {
+    let mut s = listing();
+    s.start_form(
+        json!({"kind":"sftp","defaultPort":22,"fields":["host","port","user","password","key"]}),
+    );
+    s.set_field("host", "nas.example");
+    s.set_field("password", "synthetic");
+    let (kind, body) = s.action("sites.test").unwrap();
+    assert_eq!(kind, "sites.testDraft");
+    assert_eq!(body["site"]["ownSignInOnly"], true);
+    assert_eq!(body["site"]["password"], "synthetic");
+    assert!(s.pending.as_ref().unwrap().1.is_null());
+    s.action("sites.cancel");
+    assert!(s.fields.is_empty());
+    s.reply("sites.result", &json!({"ok":true}));
+    assert!(s.next_command().is_none());
+}
