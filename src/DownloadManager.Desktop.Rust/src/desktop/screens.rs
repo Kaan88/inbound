@@ -857,6 +857,11 @@ impl Desktop {
             ),
             "moveRename" | "redownload" | "group" | "ungroup" | "renamePackage"
             | "changeCategory" | "priority" | "assignQueue" | "detachQueue" => {
+                if !matches!(id, "moveRename" | "redownload") && self.pending_write() {
+                    self.overlay.close();
+                    self.notice = "Wait for pending changes to finish, then try again.".into();
+                    return true;
+                }
                 let selected: Vec<_> = self
                     .visible()
                     .iter()
@@ -1152,6 +1157,31 @@ fn redownload_review_rechecks_the_original_link_before_opening_add() {
     assert!(d.add_text_matches("https://example.org/changed.zip"));
     assert!(d.add.as_mut().unwrap().action("add.next").is_none());
     assert!(d.pending.is_empty());
+}
+
+#[test]
+fn stale_selection_commands_cannot_open_over_a_pending_write() {
+    let mut ui = Desktop::default();
+    ui.online = true;
+    ui.pending
+        .insert("pending".into(), ("job.update".into(), None));
+    for command in [
+        "group",
+        "ungroup",
+        "renamePackage",
+        "changeCategory",
+        "priority",
+        "assignQueue",
+        "detachQueue",
+    ] {
+        assert!(ui.screen_action(command));
+        assert!(!ui.screens.tools.visible());
+        assert!(ui.notice.contains("pending changes"));
+    }
+    ui.pending
+        .insert("pending".into(), ("jobs.query".into(), None));
+    assert!(ui.screen_action("priority"));
+    assert!(ui.screens.tools.visible());
 }
 
 #[test]

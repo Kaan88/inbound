@@ -1721,13 +1721,13 @@ impl Desktop {
             {
                 self.send("queue.action", body, false);
             } else {
-                self.notice = "Queue changed or unavailable. Open the palette again.".into();
+                self.notice = "Queue changed or unavailable. Choose the queue again.".into();
             }
             return;
         }
         if matches!(id, "menu" | "palette" | "columns") {
             self.overlay.open(id);
-            if id == "palette" && self.can_control_queue() {
+            if matches!(id, "menu" | "palette") && self.can_control_queue() {
                 self.overlay.add_queues(&self.settings, &self.jobs);
             }
             return;
@@ -2149,20 +2149,21 @@ impl Desktop {
         let can_exit = !self.pending_write() && !self.browser.running();
         let queue_control = self.can_control_queue();
         let some = self.online && !self.list.selected.is_empty();
-        let can_edit_jobs = some && self.supports("jobs");
-        let (selection_actions, can_ungroup, can_rename) = if some && self.overlay.showing_jobs() {
-            let jobs = self.visible().iter().filter(selected);
-            let actions = self.selection_actions(jobs.clone());
-            let membership = crate::job_tools::package_menu_eligibility(
-                "ungroup",
-                &self.hello,
-                jobs,
-                &self.list.groups,
-            );
-            (actions, membership.is_ok(), membership == Ok(true))
-        } else {
-            (queue_menu::Actions::default(), false, false)
-        };
+        let can_edit_jobs = some && self.supports("jobs") && !self.pending_write();
+        let (selection_actions, can_ungroup, can_rename) =
+            if can_edit_jobs && self.overlay.showing_jobs() {
+                let jobs = self.visible().iter().filter(selected);
+                let actions = self.selection_actions(jobs.clone());
+                let membership = crate::job_tools::package_menu_eligibility(
+                    "ungroup",
+                    &self.hello,
+                    jobs,
+                    &self.list.groups,
+                );
+                (actions, membership.is_ok(), membership == Ok(true))
+            } else {
+                (queue_menu::Actions::default(), false, false)
+            };
         let single = some && one.is_some_and(|j| j["torrent"].is_null());
         let can_group = can_edit_jobs
             && (2..=1000).contains(&self.list.selected.len())

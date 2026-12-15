@@ -148,10 +148,17 @@ fn eligible(q: &Value, jobs: &[Value], verb: &str) -> bool {
 }
 pub(crate) fn shortcuts(settings: &Value, jobs: &[Value]) -> Vec<Shortcut> {
     let mut rows = Vec::new();
-    for q in list(&settings["queues"]) {
+    let queues = list(&settings["queues"]);
+    let mut seen = HashSet::new();
+    let duplicates: HashSet<_> = queues
+        .iter()
+        .filter_map(|q| q["id"].as_i64())
+        .filter(|id| !seen.insert(*id))
+        .collect();
+    for q in queues {
         let Some(id) = identity(q) else { continue };
         let name = text(&q["name"]);
-        if name.trim().is_empty() {
+        if duplicates.contains(&id) || name.trim().is_empty() {
             continue;
         }
         for verb in ["start", "stop"] {

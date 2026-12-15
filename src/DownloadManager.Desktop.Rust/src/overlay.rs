@@ -434,13 +434,20 @@ impl Overlay {
 
     pub(crate) fn add_queues(&mut self, settings: &Value, jobs: &[Value]) {
         self.queues = crate::queues::shortcuts(settings, jobs);
-        self.rows
-            .extend(self.queues.iter().enumerate().map(|(i, q)| Row {
+        let at = self
+            .rows
+            .iter()
+            .position(|r| self.kind == Kind::Menu && r.id == "queues")
+            .map_or(self.rows.len(), |i| i + 1);
+        self.rows.splice(
+            at..at,
+            self.queues.iter().enumerate().map(|(i, q)| Row {
                 label: q.label(),
                 id: format!("quickQueue:{i}"),
                 hint: "Queues".into(),
                 active: false,
-            }));
+            }),
+        );
     }
     pub(crate) fn queue_request(
         &self,
@@ -448,7 +455,7 @@ impl Overlay {
         settings: &Value,
         jobs: &[Value],
     ) -> Option<Value> {
-        if self.kind != Kind::Palette {
+        if !matches!(self.kind, Kind::Menu | Kind::Palette) {
             return None;
         }
         self.queues
@@ -747,7 +754,9 @@ impl Overlay {
             let reset = columns && i == COLUMNS.len();
             let gap = if reset || self.limit_spec.is_some_and(|s| i == s.presets.len() + 1) {
                 9.
-            } else if self.kind == Kind::Menu && matches!(i, 5 | 10) {
+            } else if self.kind == Kind::Menu
+                && matches!(self.rows[i].id.as_str(), "scheduler" | "whats-new")
+            {
                 7.
             } else {
                 0.
@@ -1435,6 +1444,28 @@ mod tests {
         assert_eq!(o.pasted_link(), Some("https://example.org/download"));
         o.close();
         assert_eq!(o.pasted_link(), None);
+    }
+    #[test]
+    fn menu_and_palette_exclude_ambiguous_queue_ids() {
+        let settings = serde_json::json!({"queues":[
+            {"id":7,"name":"Night","generation":"01010101-0000-4000-8000-000000000001","isRunning":false},
+            {"id":7,"name":"Old"},
+            {"id":9,"name":"Day","generation":"02020202-0000-4000-8000-000000000002","isRunning":true}]});
+        for kind in ["menu", "palette"] {
+            let mut o = Overlay::default();
+            o.open(kind);
+            o.add_queues(&settings, &[]);
+            assert_eq!(o.queues.len(), 1);
+            assert_eq!(o.queue_request("0", &settings, &[]).unwrap()["queueId"], 9);
+            assert!(
+                o.rows
+                    .iter()
+                    .any(|r| r.id == "quickQueue:0" && r.label.contains("Day"))
+            );
+            if kind == "menu" {
+                assert_eq!(o.rows.last().unwrap().id, "exit");
+            }
+        }
     }
     #[test]
     fn named_queues_follow_identity_not_index_and_reject_stale_actions() {

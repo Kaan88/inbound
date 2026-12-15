@@ -23,6 +23,7 @@ of a disposable file. Research into migrating the remaining components
 to Rust recommends a recovery proof before any backend migration.
 Named queue shortcuts, waiting-list multiselect and startup transfer
 activity passed installed Windows 11 checks against isolated Runtime data.
+Verify the added main-menu queue actions in the next installed build.
 Installed checks also cover the limits palette, graph summary and Statistics
 suspension. Process I/O samples do not establish OS wake-up counts.
 Installed QA also reproduced the multi-release What's New layout, verified

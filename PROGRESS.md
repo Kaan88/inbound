@@ -57,6 +57,14 @@ experiments after measured regressions. 54 render tests passed at each
 scale, one ignored per run; 92/92 states each. Median/worst (>30 channel
 difference): 2.534/3.896% at 100%, 2.396/3.426% at 150%. Source only.
 
+Added named queue actions after Queues in the main menu, sharing palette
+identity checks. Duplicate queue IDs are excluded before display. Package,
+category, priority and queue edits wait for pending writes both at menu
+display and dispatch. The Jobs-only enablement check is intentional: only
+that menu contains these selection commands. 664 library and 54 render
+tests passed, plus a subsequent focused test for stale commands during a
+write versus an outstanding read. Installed menu verification remains open.
+
 ### File actions and installed clipboard checks, 2026-12-15
 
 Isolated Windows 11 guest, 1600×1000, no NIC or shared clipboard. With

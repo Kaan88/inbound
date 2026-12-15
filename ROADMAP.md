@@ -33,6 +33,8 @@ G08 has regressions for package changes, local file eligibility, grouped
 selection, move root guidance, category failures and redownload review.
 Installed package and queue menu transitions passed. Further fractional
 scale rendering corrections measured on paired captures (PROGRESS).
+Main-menu named queue controls and pending-edit guards tested in source;
+installed acceptance pending. Dedicated WinUI-style toolbar buttons remain open.
 G09 partial: installed Delete/Shift+Delete defaults, safe Enter, grouped
 selection, completed list cleanup and explicit file deletion verified.
 Guest UI thread context switches sampled; physical wake-ups still open.
