@@ -14,6 +14,8 @@ use mdshared_ui::{
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use uuid::Uuid;
+#[cfg(all(test, windows))]
+mod acceptance;
 mod firewall;
 mod status;
 mod validation;
@@ -233,7 +235,15 @@ fn nested<'a>(mut v: &'a Value, key: &str) -> &'a Value {
     v
 }
 fn patch(mut v: &mut Value, key: &str, value: Value) {
-    for part in key.split('.').skip(1) {
+    let remove = key.ends_with(".password") && value.is_null();
+    let mut parts = key.split('.').skip(1).peekable();
+    while let Some(part) = parts.next() {
+        if remove && parts.peek().is_none() {
+            if let Some(obj) = v.as_object_mut() {
+                obj.remove(part);
+            }
+            return;
+        }
         if let Ok(i) = part.parse::<usize>() {
             let Some(child) = v.get_mut(i) else { return };
             v = child;
@@ -565,7 +575,10 @@ impl Options {
         };
         let v = match key {
             k if k.starts_with("eventSoundFiles.") && s.is_empty() => Value::Null,
-            "proxy.address" if !s.contains("://") && self.scheme() != "http" => {
+            "proxy.address"
+                if !s.contains("://")
+                    && self.get(key).as_str().is_some_and(|v| v.contains("://")) =>
+            {
                 json!(format!("{}://{s}", self.scheme()))
             }
             "globalSpeedLimitBytesPerSecond" | "torrentUploadLimit" => {
@@ -916,6 +929,10 @@ impl Options {
                 self.notice = "This Host does not offer provider accounts.".into();
                 None
             }
+            "Torrents" if !self.has("torrents") => {
+                self.notice = "Torrents are unavailable on this Host.".into();
+                None
+            }
             "Extraction" if !self.has("archives") => {
                 self.notice = "Extraction is unavailable on this Host.".into();
                 None
@@ -1186,6 +1203,9 @@ impl Options {
             "choose" => {
                 if key == "proxy.scheme" {
                     let host = self.display("proxy.address");
+                    if self.scheme().eq_ignore_ascii_case(arg) {
+                        return None;
+                    }
                     self.set(
                         "proxy.address",
                         if arg == "http" {
@@ -1275,7 +1295,7 @@ impl Options {
             "discardKey" if self.pages()[self.page] == "TorBox account" => {
                 self.editors.remove("$secret.api");
             }
-            "saveKey" => {
+            "saveKey" if self.has("remote") => {
                 let secret = self.secret("$secret.api").trim().to_owned();
                 if secret.is_empty() {
                     return None;
@@ -1285,15 +1305,21 @@ impl Options {
                     json!({"provider":"torbox","key":secret}),
                 );
             }
-            "validate" => {
+            "validate" if self.has("remote") => {
                 return self.request("remote.account.validate", json!({"provider":"torbox"}));
             }
-            "clearKey" => self.confirm = "clearKey".into(),
-            "confirm" if self.confirm == "clearKey" => {
+            "clearKey"
+                if self.has("remote")
+                    && (self.checked("$account.hasKey")
+                        || self.checked("$account.keyUnreadable")) =>
+            {
+                self.confirm = "clearKey".into()
+            }
+            "confirm" if self.has("remote") && self.confirm == "clearKey" => {
                 self.confirm.clear();
                 return self.request("remote.account.clearKey", json!({"provider":"torbox"}));
             }
-            "password" if !self.managed || self.local_page() => {
+            "password" if (!self.managed || self.local_page()) && self.extra["web"].is_object() => {
                 let password = self.secret("$secret.password").to_owned();
                 if !(8..=1024).contains(&password.encode_utf16().count())
                     || password != self.secret("$secret.again")
@@ -1314,7 +1340,9 @@ impl Options {
             "webCheck" if !self.managed || self.local_page() => {
                 return self.request("webui.recheck", json!({}));
             }
-            "webOpen" if !self.managed || self.local_page() => {
+            "webOpen"
+                if (!self.managed || self.local_page()) && self.get("$web.state") == "running" =>
+            {
                 return self.request("webui.openTicket", json!({}));
             }
             "sitesToggle" | "sitesAuto" | "sitesPath" | "sitesTransfers"
@@ -1584,7 +1612,8 @@ impl Options {
                 if let Some(url) = body["url"].as_str()
                     && let Some(port) = self.extra["runningPort"].as_u64()
                     && ["127.0.0.1", "localhost", "[::1]"].iter().any(|host| {
-                        url.starts_with(&format!("http://{host}:{port}/api/auth/ticket?t="))
+                        url.strip_prefix(&format!("http://{host}:{port}/api/auth/ticket?t="))
+                            .is_some_and(|t| !t.is_empty() && !t.chars().any(char::is_whitespace))
                     })
                     && platform::open_url(url)
                 {
@@ -3019,10 +3048,15 @@ impl Form<'_, '_> {
         }
     }
     fn torrents(&mut self) {
+        let base = self.enabled && self.state.has("torrents");
+        if !self.state.has("torrents") {
+            self.hint("Torrents are unavailable on this Host.");
+        }
+        self.enabled = base;
         self.check("torrentsEnabled", "Download torrents on this PC");
         self.torrent_hint();
         self.hint("Adds Add Magnet and Import Torrent File, and a Torrents view. The torrent engine runs only while needed. With nothing to do it is closed and nothing listens on the network.");
-        self.enabled = self.state.checked("torrentsEnabled");
+        self.enabled = base && self.state.checked("torrentsEnabled");
         self.x += 28.;
         self.w -= 28.;
         self.radio(
@@ -3037,7 +3071,7 @@ impl Form<'_, '_> {
         self.x -= 28.;
         self.w += 28.;
         self.hint("For a torrent with several files. A magnet asks once its file list arrives.");
-        self.enabled = true;
+        self.enabled = base;
         self.check(
             "torrentHandler",
             "Open magnet links and .torrent files with Inbound",
@@ -3056,7 +3090,7 @@ impl Form<'_, '_> {
             "torrentSeedAfterDownload",
             "Keep seeding after a download finishes",
         );
-        self.enabled = self.state.checked("torrentSeedAfterDownload");
+        self.enabled = base && self.state.checked("torrentSeedAfterDownload");
         self.number(
             "torrentSeedRatio",
             "Stop seeding at ratio",
@@ -3067,7 +3101,7 @@ impl Form<'_, '_> {
             "Stop seeding after (hours)",
             "No time limit",
         );
-        self.enabled = true;
+        self.enabled = base;
         self.number(
             "torrentUploadLimit",
             "Torrent upload limit (KB/s)",
@@ -3111,6 +3145,11 @@ impl Form<'_, '_> {
         );
     }
     fn extraction(&mut self) {
+        let base = self.enabled && self.state.has("archives");
+        if !self.state.has("archives") {
+            self.hint("Extraction is unavailable on this Host.");
+        }
+        self.enabled = base;
         if self.state.managed {
             self.hint(&format!("Applied to {}.", self.state.server()))
         }
@@ -3125,7 +3164,17 @@ impl Form<'_, '_> {
         self.hint("Applies to archives that finish after this is turned on. A multi-part archive waits for all its parts. Any finished archive can also be extracted by hand.");
         self.section("Extractor");
         self.hint("Inbound extracts with 7-Zip: RAR, 7z, zip and the other formats 7-Zip reads, with passwords and multi-part sets. 7-Zip is free software under the GNU LGPL, from www.7-zip.org.");
-        self.hint(&self.state.display("$tool.message"));
+        if self.state.extra["tool"].is_object() && self.state.extra["tool"]["available"] == false {
+            let msg = self.state.display("$tool.message");
+            let text = if msg.is_empty() {
+                "7-Zip is not available on this Host."
+            } else {
+                msg.as_str()
+            };
+            self.paragraph(text, self.pal.warn, 16.);
+        } else {
+            self.hint(&self.state.display("$tool.message"));
+        }
         self.section("Where files go");
         self.radio(
             "$archive.destination",
@@ -3136,9 +3185,9 @@ impl Form<'_, '_> {
                 ("folder", "This folder:"),
             ],
         );
-        self.enabled = self.state.get("$archive.destination") == "folder";
+        self.enabled = base && self.state.get("$archive.destination") == "folder";
         self.path("$archive.folder", "Extraction folder", "", false);
-        self.enabled = true;
+        self.enabled = base;
         self.check(
             "$archive.preserveFolders",
             "Keep the folders stored in the archive",

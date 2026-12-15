@@ -402,6 +402,10 @@ impl Options {
         } else {
             &["ownRclonePath", "maxTransfers"]
         };
+        if !web && incoming["enabled"] != true {
+            self.invalid.remove("$sites.maxTransfers");
+            self.editors.remove("$sites.maxTransfers");
+        }
         let mut retained = false;
         let mut collision = None;
         for &field in fields {
@@ -570,7 +574,7 @@ mod tests {
     use super::*;
 
     fn hello() -> Value {
-        json!({"capabilities":["settings","settingsCompareAndSwap","sites"]})
+        json!({"capabilities":["settings","settingsCompareAndSwap","sites","remote"]})
     }
     fn web() -> Value {
         json!({"enabled":true,"state":"running","port":8080,"hasPassword":true,"alsoReachableAs":["nas"]})

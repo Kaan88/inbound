@@ -1,5 +1,17 @@
 # Progress - session handoff
 
+## 2026-12-16 - Options G22/G23
+
+`cargo test --locked --lib options::`: 46 passed, including eight
+Windows rendered-form tests in `options/acceptance.rs`. Proxy and site
+login password reverts no longer dirty the form. Explicit HTTP proxy
+schemes survive clearing and retyping, including Unicode input. Tested
+provider key actions, capability gating, unavailable extractor, Web UI
+bind failure, empty ticket refusal and Remote files tool setup responses.
+Disabling Remote files clears hidden invalid transfer-count input.
+Mock replies and rendered actions do not prove live firewall elevation,
+browser launch, network installation or secret-free Host logs.
+
 ## 2026-12-16 - Partial redraw and active HTTP inspector
 
 Windows 11 VM, focused, 150%, 2400×1500, 500 jobs, five advancing at

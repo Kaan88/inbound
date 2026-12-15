@@ -2,6 +2,9 @@
 
 ## Current objectives (2026-12-16)
 
+Options now has rendered coverage for eight G22/G23 workflows; complete
+the remaining installed checks before acceptance.
+
 Steady HTTP progress now beats the graph-off WinUI UI-cycle baseline
 in the VM. Keep active CPU time, variable rates and physical checks open.
 

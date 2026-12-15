@@ -1,5 +1,8 @@
 # Roadmap and executable work
 
+2026-12-16: G22/G23 Options: 46 focused checks passed. Live integration
+checks remain partial; see PROGRESS.
+
 2026-12-16: clipped HTTP progress passed pixel/hit comparisons at two
 scales and reduced median UI cycles by 72% against full redraw (PROGRESS).
 The full performance and design gates remain open.
