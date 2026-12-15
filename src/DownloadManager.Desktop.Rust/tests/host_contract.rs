@@ -1,7 +1,9 @@
 #![cfg(windows)]
 
 use inbound_desktop::ipc::{Client, Update};
+use inbound_desktop::provider::Provider;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::{
     io::{BufRead, BufReader, Write},
     path::Path,
@@ -13,7 +15,7 @@ use std::{
 struct Fixture(Child);
 
 impl Fixture {
-    fn start() -> (Self, String, String, String) {
+    fn start() -> (Self, String, String, String, String) {
         let dir =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/DesktopParity/HostFixture");
         let build = Command::new("dotnet")
@@ -43,7 +45,9 @@ impl Fixture {
         let pipe = format!(r"\\.\pipe\{}", parts.next().unwrap());
         let origin = parts.next().unwrap().to_owned();
         assert!(origin.starts_with("http://127.0.0.1:"));
-        (fixture, pipe, origin, parts.next().unwrap().to_owned())
+        let hash = parts.next().unwrap().to_owned();
+        let selected_hash = parts.next().unwrap().to_owned();
+        (fixture, pipe, origin, hash, selected_hash)
     }
 }
 
@@ -72,9 +76,139 @@ fn check_snapshot(snapshot: &Value, id: &str) {
     check_job(&jobs[0]);
 }
 
+fn check_provider(
+    fixture: &mut Fixture,
+    client: &Client,
+    hello: &Value,
+    next: impl Fn() -> Update,
+    selected_hash: &str,
+) {
+    let round_trip = |(kind, body): (String, Value), expected: &str, ok: bool| {
+        let id = client.send(&kind, body, true).unwrap();
+        loop {
+            match next() {
+                Update::Events(_) => continue,
+                Update::Reply(msg) => {
+                    assert_eq!(msg["replyTo"], id);
+                    assert_eq!(msg["type"], expected);
+                    assert_eq!(msg["payload"]["ok"], ok, "{}", msg["payload"]["error"]);
+                    break msg["payload"].clone();
+                }
+                _ => panic!("connection lost during {kind}"),
+            }
+        }
+    };
+    let exchange = |request, expected: &str| round_trip(request, expected, true);
+    let mut provider = Provider::default();
+    let open_catalog = |provider: &mut Provider, jobs: &[Value]| {
+        let account = exchange(
+            provider.open("torbox", hello, jobs).unwrap(),
+            "remote.account.result",
+        );
+        provider.reply("remote.account.result", &account);
+        let catalog = exchange(
+            provider.action("provider.next").unwrap(),
+            "remote.item.result",
+        );
+        provider.reply("remote.item.result", &catalog);
+        assert!(provider.action("provider.row:0").is_none());
+        catalog
+    };
+    let catalog = open_catalog(&mut provider, &[]);
+    let item = &catalog["items"][0];
+    assert_eq!(item["name"], "Contract");
+    assert_eq!(item["files"].as_array().unwrap().len(), 2);
+
+    // Tree order: Contract folder, first.bin, second.bin.
+    for action in ["provider.none", "provider.tick:2"] {
+        assert!(provider.action(action).is_none());
+    }
+    let request = provider.action("provider.selected").unwrap();
+    assert_eq!(request.0, "remote.add");
+    assert_eq!(request.1["itemId"], item["itemId"]);
+    assert_eq!(request.1["selection"], "chosen");
+    assert_eq!(request.1["fileIds"], json!(["73"]));
+    let result = exchange(request, "remote.addResult");
+    provider.reply("remote.addResult", &result);
+    let added = provider.take_added().unwrap();
+    assert!(!provider.visible());
+    assert_eq!(result["job"]["id"], added.job_id);
+
+    let list = exchange(("remote.list".into(), json!({})), "remote.listResult");
+    let jobs = list["jobs"].as_array().unwrap();
+    assert_eq!(jobs.len(), 1);
+    let job = &jobs[0];
+    assert_eq!(job["id"], added.job_id);
+    assert_eq!(job["itemId"], item["itemId"]);
+    assert_eq!(job["selectionMode"], "chosen");
+    assert_eq!(job["selectedFileIds"], json!(["73"]));
+    assert_eq!(job["state"], "waiting");
+
+    writeln!(fixture.0.stdin.as_mut().unwrap(), "tick").unwrap();
+    let child = 'completed: loop {
+        let Update::Events(events) = next() else {
+            panic!("unexpected update during provider transfer");
+        };
+        for event in events {
+            let payload = &event["payload"];
+            if event["type"] == "job.event" {
+                assert_eq!(payload["job"]["fileName"], "second.bin");
+                assert_ne!(payload["eventType"], "failed");
+                if payload["eventType"] == "completed" {
+                    break 'completed payload["job"].clone();
+                }
+            }
+        }
+    };
+    let path = Path::new(child["finalFilePath"].as_str().unwrap());
+    assert!(path.ends_with("Contract/second.bin"));
+    assert!(!path.with_file_name("first.bin").try_exists().unwrap());
+    let bytes = std::fs::read(path).unwrap();
+    assert_eq!(bytes.len(), 2048);
+    assert_eq!(format!("{:X}", Sha256::digest(&bytes)), selected_hash);
+
+    let list_jobs = || exchange(("remote.list".into(), json!({})), "remote.listResult");
+    let started = list_jobs();
+    let current = &started["jobs"][0];
+    assert_eq!(current["id"], added.job_id);
+    assert_eq!(current["state"], "localStarted");
+    assert_eq!(current["selectedFileIds"], json!(["73"]));
+
+    // Local transfers are managed from the catalog, not the waiting menu.
+    open_catalog(&mut provider, started["jobs"].as_array().unwrap());
+    for fresh in [false, true] {
+        assert!(provider.action("provider.delete").is_none());
+        let mut delete = provider.action("provider.confirm").unwrap();
+        assert_eq!(delete.0, "remote.deleteRemote");
+        assert_eq!(delete.1["jobId"], added.job_id);
+        assert_eq!(delete.1["expectedItemId"], item["itemId"]);
+        if !fresh {
+            delete.1["expectedItemId"] = json!("9999999");
+        }
+        let result = round_trip(delete, "remote.actionResult", fresh);
+        provider.reply("remote.actionResult", &result);
+        let remaining = list_jobs();
+        if fresh {
+            assert_eq!(remaining["jobs"], json!([]));
+        } else {
+            assert_eq!(remaining["jobs"][0]["itemId"], item["itemId"]);
+        }
+        assert!(path.is_file());
+    }
+    exchange(
+        (
+            "job.remove".into(),
+            json!({"jobIds":[child["id"]],"deleteFile":true,
+                "expectedJobs":[{"jobId":child["id"],"fileName":"second.bin","finalFilePath":path}]}),
+        ),
+        "job.actionResult",
+    );
+    assert!(!path.try_exists().unwrap());
+}
+
 #[test]
 fn both_pipes_round_trip_and_reconnect_to_runtime() {
-    let (mut fixture, path, origin, hash) = Fixture::start();
+    let (mut fixture, path, origin, hash, selected_hash) = Fixture::start();
     let (tx, rx) = mpsc::channel();
     let client = Client::connect(path, move |update| {
         let _ = tx.send(update);
@@ -198,7 +332,6 @@ fn both_pipes_round_trip_and_reconnect_to_runtime() {
     let path = Path::new(job["finalFilePath"].as_str().unwrap());
     let bytes = std::fs::read(path).unwrap();
     assert_eq!(bytes.len(), 262144);
-    use sha2::{Digest, Sha256};
     assert_eq!(format!("{:X}", Sha256::digest(&bytes)), hash);
     for valid in [false, true] {
         let name = if valid { "verified.bin" } else { "stale.bin" };
@@ -224,4 +357,5 @@ fn both_pipes_round_trip_and_reconnect_to_runtime() {
         }
         assert_eq!(path.try_exists().unwrap(), !valid);
     }
+    check_provider(&mut fixture, &client, &hello, next, &selected_hash);
 }

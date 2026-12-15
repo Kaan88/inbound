@@ -33,7 +33,18 @@ test runs `HostPipeServer`, Runtime and the HTTP engine with private
 temporary state. After a transport restart it downloads a fixed 256 KiB
 payload from the loopback test server, checks SHA-256, verifies a stale
 removal is refused and removes the reviewed file. It does not run the
-installed Host.
+installed Host. The same fixture runs the TorBox adapter against a mock
+API and CDN on loopback. It checks the Rust catalog selection, completed
+file hash, absence of the other file and both stale and current removal.
+
+On Windows, `cargo test --locked --test paired_contract -- --exact paired_contract`
+from the Rust crate runs a private test copy beside the project-built Host.
+`PairFixture` starts the authenticated Server and an HTTP source on loopback.
+The test uses the Rust Servers, Smart Add and Queues actions, selects a server
+folder, reconnects after a restart and starts the recovered queue. The fixture
+checks the 256 KiB file hash before revoking the pairing. Both fixtures use
+temporary state. These tests exercise component actions and transport, not
+pointer input, a physical network or an external provider account.
 
 For a framework-dependent parity build, run
 `./scripts/publish.ps1 -RustDesktop -TorrentWorker <path-to-inbound-torrent.exe>`.

@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../../src/DownloadManager.Server/DownloadManager.Server.csproj" />
+    <ProjectReference Include="../../../src/DownloadManager.Host/DownloadManager.Host.csproj" />
+    <ProjectReference Include="../../TestServer/TestServer.csproj" />
+  </ItemGroup>
+</Project>
