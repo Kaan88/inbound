@@ -146,6 +146,9 @@ impl AutoBar {
 
 #[derive(Default)]
 pub struct Options {
+    pub(crate) dense_rows: bool,
+    pub(crate) saved_density: bool,
+    pub(crate) applied_density: Option<bool>,
     visible: bool,
     managed: bool,
     hello: Value,
@@ -444,7 +447,8 @@ impl Options {
             || !self.pending.is_empty()
     }
     pub(crate) fn dirty(&self) -> bool {
-        self.model.dirty()
+        self.dense_rows != self.saved_density
+            || self.model.dirty()
             || self.local.as_ref().is_some_and(SettingsModel::dirty)
             || self.extra["archive"] != self.archive_saved
             || self.web_dirty()
@@ -1131,11 +1135,14 @@ impl Options {
         if self.web_dirty() {
             return self.start_web_save();
         }
+        let density = (self.dense_rows != self.saved_density).then_some(self.dense_rows);
+        self.saved_density = self.dense_rows;
         if close {
             *self = Self::default()
         } else {
             self.notice = "Settings saved.".into()
         }
+        self.applied_density = density;
         None
     }
     pub fn action(&mut self, id: &str) -> Option<Command> {
@@ -1185,6 +1192,7 @@ impl Options {
                 platform::open_url(self.hello["serverUrl"].as_str()?);
             }
             _ if self.local_page() && self.local.is_none() => return None,
+            "density" => self.dense_rows = !self.dense_rows,
             "toggle" => {
                 let on = !self.checked(key);
                 self.set(key, json!(on));
@@ -2357,6 +2365,13 @@ impl Form<'_, '_> {
         self.check(
             "closeWindowCompletely",
             "Close the window completely (it opens a moment slower next time)",
+        );
+        self.tick(
+            "density",
+            "Compact download rows",
+            self.state.dense_rows,
+            true,
+            false,
         );
         self.section("Browser downloads");
         self.check(
@@ -3686,6 +3701,26 @@ mod tests {
             o.notice
         );
         assert!(o.local.as_ref().unwrap().dirty() && !o.model.dirty() && !o.busy());
+    }
+
+    #[test]
+    fn density_is_a_local_draft_until_apply_or_ok() {
+        for action in ["options.cancel", "options.apply", "options.ok"] {
+            let mut o = Options::default();
+            o.open(
+                &json!({"capabilities":["settings","settingsCompareAndSwap"]}),
+                &json!({"revision":1}),
+                false,
+            );
+            o.action("options.density");
+            assert!(o.dirty());
+            assert!(o.action(action).is_none());
+            assert_eq!(
+                o.applied_density,
+                (action != "options.cancel").then_some(true)
+            );
+            assert!(!o.dirty());
+        }
     }
 
     #[test]

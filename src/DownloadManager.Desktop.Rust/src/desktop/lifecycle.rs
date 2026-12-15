@@ -225,6 +225,7 @@ impl Desktop {
             self.acrylic = saved["acrylic"] == true;
             self.graph_summary = self.graph && saved["graphSummary"] == true;
             self.compact = saved["compact"] == true;
+            self.list.dense = saved["denseRows"] == true;
             self.hide_inspector = saved["hideInspector"] == true;
             self.folded = saved["folded"]
                 .as_array()
@@ -240,7 +241,7 @@ impl Desktop {
         let Some(path) = self.view_path() else { return };
         let write = || -> std::io::Result<()> {
             let mut prefs = json!({"extensionHintDone":self.browser.done(),"table":self.list.layout(),"providerTable":self.screens.provider.table.layout(),"graph":self.graph,
-                "graphSummary":self.graph_summary,"acrylic":self.acrylic,"compact":self.compact,"folded":self.folded,"hideInspector":self.hide_inspector});
+                "graphSummary":self.graph_summary,"acrylic":self.acrylic,"compact":self.compact,"denseRows":self.list.dense,"folded":self.folded,"hideInspector":self.hide_inspector});
             self.screens.sites.save_local_navigation(&mut prefs);
             if !self.managed.remote() {
                 prefs["seenVersion"] = json!(self.lifecycle.seen);

@@ -1,5 +1,8 @@
 # Roadmap and executable work
 
+2026-12-16: G05 row-start drag, 31 DIP compact option and colored
+navigation icons in 2B279B94. G27 new-warning scroll regression covered.
+
 2026-12-16: owner visual check at 150% clear. Automated timing discarded
 on focus/scale guard. Seven stable guest threads, zero switch deltas
 in six samples (preview 35D3662F); physical wake attribution remains open.

@@ -1,4 +1,6 @@
 //! Alternative B window chrome. The list owns its filter strip; it does not span the inspector.
+mod rail_icons;
+
 use mdshared_ui::{
     gfx::{
         Face::{Semibold, Ui},
@@ -329,7 +331,6 @@ pub fn draw_with_rail(
 
 pub(crate) const MENU: &str = "M2 3h12M2 8h12M2 13h12";
 const CLOUD: &str = "M4 13a3 3 0 0 1 0-6a4 4 0 0 1 8 0a3 3 0 0 1 0 6z";
-const TORRENT: &str = "M2 5h12l-3-3M14 11H2l3 3";
 
 impl Chrome<'_, '_> {
     fn target(&mut self, r: Rect, id: &str) -> bool {
@@ -690,7 +691,7 @@ impl Chrome<'_, '_> {
             }
         }
         y += 25.;
-        let mut row = |id: &str, icon: &str, label: &str, remote: Option<&Remote<'_>>| {
+        let mut row = |id: &str, label: &str, remote: Option<&Remote<'_>>| {
             let rect = Rect::new(r.x + 6., y, r.w - 13., 26.);
             y += 27.;
             let group = !compact && matches!(id, "tor" | "unf");
@@ -784,6 +785,7 @@ impl Chrome<'_, '_> {
                 );
                 x += 14.;
             }
+            let child = id.starts_with("cat:") || id.starts_with("unf:") || id.starts_with("tor:");
             if let Some(item) = remote {
                 let cx = if compact { rect.cx() } else { x + 3.5 };
                 self.p.rbox(
@@ -804,22 +806,19 @@ impl Chrome<'_, '_> {
                         fade(self.accent),
                     );
                 }
-            } else if !icon.is_empty() {
-                let color = if id == "tor" {
-                    s.color(0xb180d7, 0x7c4dbd)
-                } else {
-                    self.text
-                };
+            } else {
+                if child {
+                    x += 15.;
+                }
+                let (path, color) = rail_icons::icon(s, id);
                 self.p.icon(
-                    icon,
-                    14.,
+                    path,
+                    16.,
                     if compact { rect.cx() } else { x + 7. },
                     cy,
                     fade(color),
                 );
-                x += 22.;
-            } else {
-                x = rect.x + 34.;
+                x += 21.;
             }
             if compact {
                 return;
@@ -862,7 +861,6 @@ impl Chrome<'_, '_> {
             }
             // Keep the indented labels on one physical baseline as a 27 DIP
             // row alternates between pixel and half-pixel origins.
-            let child = icon.is_empty() && remote.is_none();
             let label_y = if child {
                 ((cy + 5.) * self.p.scale).round() / self.p.scale - 5.
             } else {
@@ -878,52 +876,52 @@ impl Chrome<'_, '_> {
                 (end - x - 8.).max(0.),
             );
         };
-        row("all", glyph::DOWNLOAD, "All Downloads", None);
-        row("unf", glyph::HALF, "Unfinished", None);
+        row("all", "All Downloads", None);
+        row("unf", "Unfinished", None);
         if open("unf") {
             for name in ["Active", "Queued", "Failed"] {
-                row(&format!("unf:{}", name.to_lowercase()), "", name, None);
+                row(&format!("unf:{}", name.to_lowercase()), name, None);
             }
         }
-        row("completed", glyph::CHECK, "Completed", None);
-        row("tor", TORRENT, "Torrents", None);
+        row("completed", "Completed", None);
+        row("tor", "Torrents", None);
         if open("tor") {
             for (key, name) in torrents {
-                row(key, "", name, None);
+                row(key, name, None);
             }
         }
-        row("extractions", glyph::BOX, "Extractions", None);
-        row("pwd", glyph::LOCK, "Needs password", None);
+        row("extractions", "Extractions", None);
+        row("pwd", "Needs password", None);
         if !compact {
-            row("", "", "TORBOX", None);
+            row("", "TORBOX", None);
         }
-        row("torbox", CLOUD, "My TorBox", None);
+        row("torbox", "My TorBox", None);
         let waiting = s.count("waitTB").map_or_else(
             || "Waiting for TorBox".to_string(),
             |n| format!("Waiting for TorBox ({n})"),
         );
-        row("waitTB", glyph::CLOCK, &waiting, None);
-        row("fromTB", glyph::DOWNLOAD, "From TorBox", None);
+        row("waitTB", &waiting, None);
+        row("fromTB", "From TorBox", None);
         if !compact {
-            row("", "", "REMOTE FILES", None);
+            row("", "REMOTE FILES", None);
         }
-        row("sites-home", glyph::GLOBE, "All remotes", None);
+        row("sites-home", "All remotes", None);
         for item in s.remotes {
-            row(&format!("remote:{}", item.id), "", item.name, Some(item));
+            row(&format!("remote:{}", item.id), item.name, Some(item));
         }
-        row("sites-transfers", TORRENT, "Transfers", None);
+        row("sites-transfers", "Transfers", None);
         if !compact {
-            row("", "", "QUEUES", None);
+            row("", "QUEUES", None);
             for (_, key, name) in s.queues {
-                row(key, glyph::CLOCK, name, None);
+                row(key, name, None);
             }
         }
-        row("queues", MENU, "Manage live queues", None);
+        row("queues", "Manage live queues", None);
         if !compact && !s.categories.is_empty() {
-            row("categories", "", "CATEGORIES", None);
+            row("categories", "CATEGORIES", None);
             if open("all") {
                 for name in s.categories {
-                    row(&format!("cat:{name}"), "", name, None);
+                    row(&format!("cat:{name}"), name, None);
                 }
             }
         }

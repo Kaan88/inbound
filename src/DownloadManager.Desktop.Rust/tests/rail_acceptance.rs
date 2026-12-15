@@ -305,3 +305,121 @@ fn selected_row_actions_and_torrent_children_follow_rendered_targets() {
             .any(|k| k.starts_with("torrent-file:"))
     );
 }
+
+#[test]
+fn rail_vectors_have_distinct_colors_and_fit_their_slots() {
+    let mut bitmap = Bitmap::new(1600, 1100);
+    let mut hits = Vec::new();
+    let state = Shell {
+        dark: true,
+        active: "all",
+        enabled: Some(&|_| true),
+        categories: &[
+            "Compressed",
+            "Documents",
+            "Music",
+            "Programs",
+            "Video",
+            "Other",
+        ],
+        remotes: &[shell::Remote {
+            id: "drive",
+            name: "drive",
+            kind: "Drive",
+            tone: shell::Tone::Ok,
+            ..Default::default()
+        }],
+        counts: &[("all", 60), ("unf:active", 4), ("tor:downloading", 2)],
+        ..Default::default()
+    };
+    let body = shell::draw(
+        &mut Painter::new(&mut bitmap, &mut Gfx::new(), 1.),
+        WINDOW,
+        &state,
+        &mut |r, id| hits.push((r, id.to_owned())),
+    );
+    if let Some(path) = std::env::var_os("INBOUND_RAIL_PNG") {
+        let mut encoder = png::Encoder::new(
+            std::fs::File::create(path).unwrap(),
+            body.x as u32,
+            body.h as u32,
+        );
+        encoder.set_color(png::ColorType::Rgb);
+        encoder.set_depth(png::BitDepth::Eight);
+        let pixels: Vec<_> = bitmap
+            .pixels
+            .chunks_exact(bitmap.width as usize * 4)
+            .skip(body.y as usize)
+            .take(body.h as usize)
+            .flat_map(|row| {
+                row[..body.x as usize * 4]
+                    .chunks_exact(4)
+                    .flat_map(|p| [p[2], p[1], p[0]])
+            })
+            .collect();
+        encoder
+            .write_header()
+            .unwrap()
+            .write_image_data(&pixels)
+            .unwrap();
+    }
+
+    let blue = [104, 179, 246];
+    let amber = [255, 182, 76];
+    let purple = [186, 156, 219];
+    let green = [128, 207, 133];
+    let red = [245, 123, 120];
+    for (key, x, ink) in [
+        ("cat:Compressed", 37, amber),
+        ("cat:Documents", 37, blue),
+        ("cat:Music", 37, purple),
+        ("cat:Programs", 37, green),
+        ("cat:Video", 37, red),
+        ("cat:Other", 37, [168; 3]),
+        ("unf:active", 37, blue),
+        ("unf:queued", 37, amber),
+        ("unf:failed", 37, red),
+        ("completed", 22, green),
+        ("tor", 36, purple),
+        ("tor:downloading", 37, blue),
+        ("tor:seeding", 37, green),
+        ("tor:stopped", 37, amber),
+        ("extractions", 22, blue),
+        ("queues", 22, [168; 3]),
+        ("torbox", 22, blue),
+        ("waitTB", 22, blue),
+    ] {
+        let id = format!("nav:{key}");
+        let y = hits
+            .iter()
+            .find(|(r, k)| *k == id && r.x < body.x)
+            .unwrap()
+            .0
+            .cy() as usize;
+        let mut bounds = (x + 9, y + 9, x - 9, y - 9);
+        let mut colored = 0;
+        for row in y - 9..y + 9 {
+            for col in x - 9..x + 9 {
+                let i = (row * bitmap.width as usize + col) * 4;
+                let p = &bitmap.pixels[i..i + 3];
+                if [p[2], p[1], p[0]]
+                    .iter()
+                    .zip(ink)
+                    .all(|(a, b)| a.abs_diff(b) < 48)
+                {
+                    colored += 1;
+                    bounds = (
+                        bounds.0.min(col),
+                        bounds.1.min(row),
+                        bounds.2.max(col),
+                        bounds.3.max(row),
+                    );
+                }
+            }
+        }
+        assert!(
+            colored >= 8 && bounds.2 >= bounds.0 + 7 && bounds.3 >= bounds.1 + 5,
+            "{key}: {colored} ink pixels at {bounds:?}"
+        );
+    }
+}

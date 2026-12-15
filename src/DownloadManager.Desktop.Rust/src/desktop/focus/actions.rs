@@ -141,11 +141,11 @@ impl Desktop {
             self.select_shell_row(&id, mods);
         }
         if let Some((view, _)) = self.hits.iter().find(|(_, hit)| hit == "list:blank") {
-            let top = next as f32 * list::ROW;
+            let top = next as f32 * self.list.row_height();
             self.list.scroll_y = self
                 .list
                 .scroll_y
-                .clamp(top - (view.h - list::ROW).max(0.), top);
+                .clamp(top - (view.h - self.list.row_height()).max(0.), top);
         }
         true
     }

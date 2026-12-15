@@ -346,6 +346,15 @@ impl Desktop {
     }
 
     fn issue(&mut self, page: Page, req: Request) {
+        // Both direct actions and asynchronous save continuations end here.
+        if page == Options {
+            if let Some(dense) = self.screens.options.applied_density.take() {
+                let first = self.list.scroll_y / self.list.row_height();
+                self.list.dense = dense;
+                self.list.scroll_y = first * self.list.row_height();
+                self.save_view();
+            }
+        }
         if page == Tools
             && let Some(source) = self.screens.tools.take_review()
         {
@@ -720,7 +729,7 @@ impl Desktop {
             self.search("");
             self.filter("waitTB");
             if let Some(index) = self.list.provider.iter().position(|j| j["id"] == id) {
-                self.list.scroll_y = index as f32 * crate::list::ROW;
+                self.list.scroll_y = index as f32 * self.list.row_height();
                 self.select_shell_row(&format!("provider:{id}"), Mods::default());
             } else {
                 self.notice =
@@ -755,6 +764,8 @@ impl Desktop {
                     self.screens
                         .options
                         .open(&self.hello, &self.settings, false);
+                    self.screens.options.dense_rows = self.list.dense;
+                    self.screens.options.saved_density = self.list.dense;
                     self.screens.options.set_extension_status(&self.host_status);
                     self.screens.options.show_torrents();
                 }
@@ -895,6 +906,8 @@ impl Desktop {
                     &self.settings,
                     self.managed.remote() || self.hello["hostKind"] == "server",
                 );
+                self.screens.options.dense_rows = self.list.dense;
+                self.screens.options.saved_density = self.list.dense;
                 self.screens.options.set_extension_status(&self.host_status);
                 if !self.online {
                     self.screens.options.server_online(false);
@@ -1235,6 +1248,33 @@ fn completion_removal_requires_current_file_and_guard_capability() {
     assert!(d.check_completion_removal(&body).is_ok());
     d.jobs.clear();
     assert!(d.check_completion_removal(&body).is_err());
+}
+
+#[test]
+fn density_follows_a_successful_theme_save_without_going_to_the_host() {
+    let mut ui = Desktop::default();
+    let settings = json!({"revision":1,"theme":"Light"});
+    let o = &mut ui.screens.options;
+    o.open(
+        &json!({"hostKind":"windows","capabilities":["settings","settingsCompareAndSwap"]}),
+        &settings,
+        false,
+    );
+    o.action("options.density");
+    o.action("options.choose:theme:Dark");
+    assert_eq!(o.action("options.ok").unwrap().0, "settings.get");
+    o.reply("settings.result", &json!({"ok":true,"settings":settings}));
+    let body = o.take_request().unwrap().1;
+    assert_eq!(body["settings"]["theme"], "Dark");
+    assert!(body["settings"].get("denseRows").is_none());
+    o.reply(
+        "settings.result",
+        &json!({"ok":true,"settings":{"theme":"Dark","revision":2}}),
+    );
+    let follow = o.take_request();
+    assert!(!o.visible());
+    ui.issue(Options, follow);
+    assert!(ui.list.dense);
 }
 
 #[test]

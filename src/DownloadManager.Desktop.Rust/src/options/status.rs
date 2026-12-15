@@ -144,6 +144,8 @@ impl Options {
                 String::new()
             };
             self.partial_notice();
+        } else if self.dense_rows != self.saved_density {
+            self.saved_leg("Web UI".into());
         } else if self.close_after_save {
             *self = Self::default();
         } else {

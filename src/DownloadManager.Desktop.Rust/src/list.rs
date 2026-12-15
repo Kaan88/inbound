@@ -72,6 +72,7 @@ const TORRENT: &[&str] = &[
 
 #[derive(Default)]
 pub struct List {
+    pub dense: bool,
     pub(crate) queue_names: HashMap<i64, String>,
     pub(crate) stale_remote: bool,
     pub selected: HashSet<String>,
@@ -85,6 +86,8 @@ pub struct List {
     pub focus: Option<String>,
     pub hover: Option<String>,
     pub scroll_x: f32,
+    file_drag_columns: Vec<(f32, f32)>,
+    highlighted_files: HashSet<String>,
     pub scroll_y: f32,
     pub sort: Option<&'static str>,
     pub descending: bool,
@@ -115,6 +118,23 @@ pub struct List {
 }
 
 impl List {
+    pub(crate) fn file_drag_origin(&self, x: f32) -> bool {
+        self.file_drag_columns.iter().any(|&(a, b)| x >= a && x < b)
+    }
+    pub fn row_height(&self) -> f32 {
+        if self.dense { 31. } else { ROW }
+    }
+
+    fn provider_height(&self, count: usize, has_jobs: bool) -> f32 {
+        count as f32 * self.row_height() + if count > 0 && has_jobs { 4. } else { 0. }
+    }
+
+    fn visible_rows(&self, offset: f32, height: f32, count: usize) -> std::ops::Range<usize> {
+        let row = self.row_height();
+        ((offset / row).floor() as usize).min(count)
+            ..(((offset + height) / row).ceil() as usize).min(count)
+    }
+
     fn view(&self) -> usize {
         if self.torrents {
             1
@@ -165,6 +185,7 @@ impl List {
     }
 
     pub fn select_all(&mut self, jobs: &[Value]) {
+        self.highlighted_files.clear();
         self.inline.projected = false;
         self.inline.focus = None;
         self.selected_groups = self
@@ -181,6 +202,7 @@ impl List {
     }
 
     pub fn clear(&mut self) {
+        self.highlighted_files.clear();
         self.inline.projected = false;
         self.inline.focus = None;
         self.end_marquee();
@@ -455,6 +477,7 @@ impl List {
         {
             return;
         }
+        self.highlighted_files.clear();
         let target = order.owner(end, jobs);
         self.inline.focus = order.file(end, jobs).map(|f| f.key.clone());
         self.group_focus = order.package(target, jobs).map(|p| p.id().to_owned());
@@ -565,11 +588,12 @@ impl List {
             .and_then(|id| order.find(jobs, id));
         let index = choose(current, order.len(jobs));
         self.select(index, jobs, &order, false, extend);
-        let top = provider_height(self.provider_rows().count(), true) + index as f32 * ROW;
+        let row = self.row_height();
+        let top = self.provider_height(self.provider_rows().count(), true) + index as f32 * row;
         self.scroll_y = self
             .scroll_y
             .min(top)
-            .max(top + ROW - self.viewport.h)
+            .max(top + row - self.viewport.h)
             .min(top);
     }
 
@@ -1394,10 +1418,6 @@ impl Job<'_> {
     }
 }
 
-fn provider_height(count: usize, has_jobs: bool) -> f32 {
-    count as f32 * ROW + if count > 0 && has_jobs { 4. } else { 0. }
-}
-
 /// RemoteJobDto has no local speed or total. A caller may join `size` from
 /// remote.item.result.items by (provider, kind, itemId).
 fn provider_cell(j: &Value, key: &str) -> String {
@@ -1482,11 +1502,6 @@ fn provider_cell(j: &Value, key: &str) -> String {
         }
         _ => String::new(),
     }
-}
-
-fn visible_rows(offset: f32, height: f32, count: usize) -> std::ops::Range<usize> {
-    ((offset / ROW).floor() as usize).min(count)
-        ..(((offset + height) / ROW).ceil() as usize).min(count)
 }
 
 // The grid aligns text by baseline. Painter centres a line box instead, rounding
@@ -1582,10 +1597,11 @@ pub fn draw(
     let columns: Vec<_> = COLUMNS.iter().filter(|c| list.visible(c.key)).collect();
     let min_width = columns.iter().map(|c| list.base_width(c)).sum::<f32>();
     let count = list.provider_rows().count();
-    let prefix = provider_height(count, !jobs.is_empty());
+    let row_height = list.row_height();
+    let prefix = list.provider_height(count, !jobs.is_empty());
     let time = now();
     let order = list.order(jobs, time);
-    let height = prefix + order.len(jobs) as f32 * ROW;
+    let height = prefix + order.len(jobs) as f32 * row_height;
     let mut view = Rect::new(
         bounds.x,
         bounds.y + HEADER,
@@ -1613,6 +1629,7 @@ pub fn draw(
     );
     let hclip = p.clip(header);
     let header_cy = line_center(p, Face::Semibold, 12., bounds.y + HEADER / 2. + 5.);
+    list.file_drag_columns.clear();
     let mut visible = vec![];
     let fill = list.filling_key();
     for col in columns {
@@ -1628,6 +1645,9 @@ pub fn draw(
             continue;
         }
         visible.push((col, r));
+        if matches!(col.key, "name" | "icon") {
+            list.file_drag_columns.push((r.x, r.right()));
+        }
         if col.key == "icon" {
             continue;
         }
@@ -1679,32 +1699,34 @@ pub fn draw(
         // The incoming damage is in bitmap pixels. Leave a row of bleed
         // for rules, glyphs and icons at fractional DPI.
         let origin = p.origin().1 as f32;
-        let paint_top = (body.1 as f32 - origin) / p.scale - ROW;
-        let paint_bottom = (body.3 as f32 - origin) / p.scale + ROW;
+        let paint_top = (body.1 as f32 - origin) / p.scale - row_height;
+        let paint_bottom = (body.3 as f32 - origin) / p.scale + row_height;
         // Registered first: subsequent row, expander and inline control hits win.
         hit(view, "list:blank");
         let mut layouts = RichLayouts::new();
-        let range = visible_rows(list.scroll_y, view.h, count);
+        let range = list.visible_rows(list.scroll_y, view.h, count);
         let side = list
             .provider_rows()
             .enumerate()
             .skip(range.start)
             .take(range.len())
-            .map(|(i, j)| (j, i as f32 * ROW, true, false, None, None));
-        let local = visible_rows(list.scroll_y - prefix, view.h, order.len(jobs)).map(|i| {
-            let index = order.owner(i, jobs);
-            let j = jobs
-                .get(index)
-                .unwrap_or_else(|| &order.packages[index - jobs.len()].summary);
-            (
-                j,
-                prefix + i as f32 * ROW,
-                false,
-                index >= jobs.len(),
-                order.parent(index),
-                order.file(i, jobs),
-            )
-        });
+            .map(|(i, j)| (j, i as f32 * row_height, true, false, None, None));
+        let local = list
+            .visible_rows(list.scroll_y - prefix, view.h, order.len(jobs))
+            .map(|i| {
+                let index = order.owner(i, jobs);
+                let j = jobs
+                    .get(index)
+                    .unwrap_or_else(|| &order.packages[index - jobs.len()].summary);
+                (
+                    j,
+                    prefix + i as f32 * row_height,
+                    false,
+                    index >= jobs.len(),
+                    order.parent(index),
+                    order.file(i, jobs),
+                )
+            });
         if count > 0 && !jobs.is_empty() {
             p.fill_a(
                 Rect::new(view.x, view.y + prefix - 4. - list.scroll_y, view.w, 4.),
@@ -1718,7 +1740,7 @@ pub fn draw(
             let tor = file.is_none() && j["torrent"].is_object();
             let expandable = tor && torrent::shows_files(j);
             let y = view.y + offset - list.scroll_y;
-            let r = Rect::new(view.x, y, view.w, ROW);
+            let r = Rect::new(view.x, y, view.w, row_height);
             let top = y.max(view.y);
             let kind = if is_side {
                 "provider"
@@ -1754,13 +1776,15 @@ pub fn draw(
             }
             let background = Rect {
                 y: y + 1.,
-                h: ROW - 1.,
+                h: row_height - 1.,
                 ..r
             };
             let selected = if is_side {
                 list.provider_selected.contains(id)
             } else if file.is_some() {
-                list.inline.focus.as_ref() == Some(&action_id) && list.selected.contains(id)
+                (list.inline.focus.as_ref() == Some(&action_id)
+                    || (list.inline.projected && list.highlighted_files.contains(&action_id)))
+                    && list.selected.contains(id)
             } else if is_package {
                 list.selected_groups.contains(id)
             } else {
@@ -1771,7 +1795,7 @@ pub fn draw(
             if selected {
                 p.fill(background, color(0x2b3d51, 0xdfedfc));
                 if contrast.is_none() {
-                    p.rbox(Rect::new(r.x, r.y + 5., 3., ROW - 10.), 1.5, accent);
+                    p.rbox(Rect::new(r.x, r.y + 5., 3., row_height - 10.), 1.5, accent);
                 }
             } else if list
                 .hover
@@ -1827,7 +1851,7 @@ pub fn draw(
                         } else {
                             ("📄", ink, 1., 1.)
                         };
-                        let icon = Rect::new(cell.x + dx, y + dy, cell.w, ROW);
+                        let icon = Rect::new(cell.x + dx, y + dy, cell.w, row_height);
                         p.text_center(face, size, icon, glyph, tint);
                     } else if is_side {
                         p.rbox(Rect::new(cell.cx() - 5.5, cy - 1.5, 11., 5.), 2.5, accent);
@@ -1922,7 +1946,7 @@ pub fn draw(
                         p.scale,
                         &block,
                     );
-                    let clip = p.clip(Rect::new(left, y, width, ROW));
+                    let clip = p.clip(Rect::new(left, y, width, row_height));
                     draw_text(p, &layout, left, cy - layout.height() / 2.);
                     p.restore(clip);
                     continue;
@@ -1948,7 +1972,7 @@ pub fn draw(
                         if f > 0. && (f < 1. || row.seeding()) {
                             let bar = Rect::new(
                                 left.round(),
-                                y + if action.is_some() { 24. } else { 22. },
+                                r.cy() + if action.is_some() { 6. } else { 4. },
                                 width,
                                 5.,
                             );
@@ -2198,12 +2222,14 @@ mod tests {
 
     #[test]
     fn partial_rows_and_large_scroll() {
+        let list = List::default();
         assert_eq!(
-            visible_rows(ROW * 1_000_000., 2. * ROW, 2_000_000).start,
+            list.visible_rows(ROW * 1_000_000., 2. * ROW, 2_000_000)
+                .start,
             1_000_000
         );
-        assert_eq!(visible_rows(ROW - 1., 2. * ROW, 20), 0..3);
-        assert_eq!(visible_rows(ROW, 2. * ROW, 2), 1..2);
+        assert_eq!(list.visible_rows(ROW - 1., 2. * ROW, 20), 0..3);
+        assert_eq!(list.visible_rows(ROW, 2. * ROW, 2), 1..2);
     }
 
     #[test]
@@ -2234,10 +2260,10 @@ mod tests {
         assert_eq!(provider_cell(rows[0], "desc"), "In queue");
         assert_eq!(provider_cell(rows[0], "rate"), "");
         let prefix = 2. * ROW + 4.;
-        assert_eq!(provider_height(rows.len(), true), prefix);
-        assert_eq!(provider_height(rows.len(), false), 2. * ROW);
-        assert_eq!(visible_rows(-prefix, prefix - 1., 2), 0..0);
-        assert_eq!(visible_rows(-prefix, prefix + 1., 2), 0..1);
+        assert_eq!(list.provider_height(rows.len(), true), prefix);
+        assert_eq!(list.provider_height(rows.len(), false), 2. * ROW);
+        assert_eq!(list.visible_rows(-prefix, prefix - 1., 2), 0..0);
+        assert_eq!(list.visible_rows(-prefix, prefix + 1., 2), 0..1);
     }
 
     #[test]

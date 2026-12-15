@@ -1,5 +1,20 @@
 # Progress - session handoff
 
+## 2026-12-16 - Colored rail and drag selection from rows
+
+Owner WinUI sidebar screenshot compared to dark render (compareRail60.png).
+Original vectors for categories, states, torrent views, extractions, queues
+and cloud views; retain redesign section order, counts and fold controls.
+Drag on a row after 6 DIP, reserving completed local file name/icon for
+Explorer. Ctrl extends. Compact download rows in Options uses 31 DIP
+(usability-preview.html denseRows), normal stays 36. Per-target local layout.
+Review resolved mixed Options continuations, wheel/release recomputation and
+inline file range highlight. Regression coverage: desktop::tests::drag_from_,
+stationary_drag, density_follows, child_drag_highlights, layout_acceptance
+and rail_acceptance. final60.log 890 passed, 3 ignored; separate 150%
+render 55 passed/1 ignored. Preview 2B279B94 setup SHA-256
+CB8AC395B34EED4D8ACED14255BCAD2CC9582A73A76ADDB3F6345001D42FD48B.
+
 ## 2026-12-16 - Keep an update warning visible
 
 G27: scrolling through long notes does not move the footer. If downloads

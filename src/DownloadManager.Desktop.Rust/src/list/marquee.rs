@@ -8,10 +8,11 @@ pub(super) struct Marquee {
     jobs: HashSet<String>,
     groups: HashSet<String>,
     projected: bool,
+    files: HashSet<String>,
 }
 
 impl List {
-    /// Capture only a `list:blank` left press. All coordinates are window DIPs.
+    /// Capture a blank press or a row drag past the movement threshold. All coordinates are window DIPs.
     pub fn begin_marquee(&mut self, x: f32, y: f32, ctrl: bool) -> bool {
         let v = self.viewport;
         if !(x >= v.x && x < v.right() && y >= v.y && y < v.bottom()) {
@@ -28,6 +29,12 @@ impl List {
             jobs: self.selected.clone(),
             groups: self.selected_groups.clone(),
             projected: self.inline.projected,
+            files: self
+                .highlighted_files
+                .iter()
+                .chain(self.inline.focus.iter())
+                .cloned()
+                .collect(),
         });
         true
     }
@@ -43,9 +50,9 @@ impl List {
             let v = self.viewport;
             let start = drag.start_content.1;
             let end = (y - v.y).clamp(0., v.h) + self.scroll_y;
-            let prefix = provider_height(self.provider_rows().count(), !jobs.is_empty());
+            let prefix = self.provider_height(self.provider_rows().count(), !jobs.is_empty());
             let order = self.order(jobs, now());
-            let rows = visible_rows(
+            let rows = self.visible_rows(
                 start.min(end) - prefix,
                 (end - start).abs(),
                 order.len(jobs),
@@ -53,6 +60,7 @@ impl List {
             self.selected.clone_from(&drag.jobs);
             self.selected_groups.clone_from(&drag.groups);
             self.inline.projected = drag.projected;
+            self.highlighted_files.clone_from(&drag.files);
             self.focus = None;
             self.inline.focus = None;
             self.group_focus = None;
@@ -72,6 +80,17 @@ impl List {
                 self.group_focus = order.package(target, jobs).map(|p| p.id().to_owned());
                 self.focus = jobs.get(target).map(|j| text(j, "id").to_owned());
                 self.select_range(first, last, jobs, &order, false);
+                if self.inline.projected {
+                    self.inline.focus = order.file(last, jobs).map(|f| f.key.clone());
+                    self.anchor = order.file(first, jobs).map(|f| f.key.clone());
+                    for i in rows {
+                        if let Some(f) = order.file(i, jobs) {
+                            self.highlighted_files.insert(f.key.clone());
+                        }
+                    }
+                } else {
+                    self.highlighted_files.clear();
+                }
                 if self
                     .focus
                     .as_ref()
@@ -168,6 +187,47 @@ mod tests {
         assert!(!list.selected.contains("9"));
         assert!(list.end_marquee());
         assert!(!list.tick_marquee(&jobs));
+    }
+
+    #[test]
+    fn child_drag_highlights_the_files_but_targets_only_the_owner() {
+        let mut list = List {
+            viewport: Rect::new(0., 0., 500., 300.),
+            ..Default::default()
+        };
+        let jobs =
+            [json!({"id":"t","state":"downloading","torrent":{"hasMetadata":true,"fileCount":2}})];
+        assert!(list.activate("torrent-expand:t", &jobs, false, false));
+        assert_eq!(list.torrent_reads(&jobs), ["t"]);
+        list.track_torrent_read("t", Some("r".into()));
+        assert!(list.torrent_reply(
+            "r",
+            &json!({"ok":true,"files":[{"index":0,"path":"a"},{"index":1,"path":"b"}]})
+        ));
+        list.begin_marquee(100., ROW + 5., false);
+        list.update_marquee(240., 2. * ROW + 8., &jobs);
+        list.end_marquee();
+        assert_eq!(
+            list.highlighted_files,
+            HashSet::from(["torrent-file:t:0".into(), "torrent-file:t:1".into()])
+        );
+        assert_eq!(list.inline.focus.as_deref(), Some("torrent-file:t:1"));
+        assert_eq!(list.selected, HashSet::from(["t".into()]));
+    }
+
+    #[test]
+    fn compact_drag_selects_only_the_second_local_row_after_provider() {
+        let mut list = List {
+            dense: true,
+            viewport: Rect::new(0., 0., 300., 200.),
+            provider: vec![json!({"provider":"torbox","id":"side"})],
+            ..Default::default()
+        };
+        let jobs = [json!({"id":"a"}), json!({"id":"b"}), json!({"id":"c"})];
+        // Provider + divider + first local row = 31 + 4 + 31.
+        assert!(list.begin_marquee(299., 66., false));
+        list.update_marquee(20., 97., &jobs);
+        assert_eq!(list.selected, HashSet::from(["b".into()]));
     }
 
     #[test]

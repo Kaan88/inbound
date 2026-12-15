@@ -7,6 +7,10 @@ use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 
 fn render(list: &mut List, jobs: &[Value]) -> HashMap<String, Rect> {
+    render_pixels(list, jobs).0
+}
+
+fn render_pixels(list: &mut List, jobs: &[Value]) -> (HashMap<String, Rect>, Bitmap) {
     let mut bitmap = Bitmap::new(1400, 420);
     let mut gfx = Gfx::new();
     let mut hits = HashMap::new();
@@ -20,7 +24,44 @@ fn render(list: &mut List, jobs: &[Value]) -> HashMap<String, Rect> {
             hits.insert(key.to_owned(), rect);
         },
     );
-    hits
+    (hits, bitmap)
+}
+
+#[test]
+fn compact_rows_reflow_hits_progress_and_keyboard_reveal() {
+    let jobs: Vec<_> = (0..30)
+        .map(|i| json!({"id":i.to_string(),"state":"downloading","receivedBytes":50,"totalBytes":100}))
+        .collect();
+    let mut list = List::default();
+    list.provider = vec![json!({"id":"side","provider":"torbox","state":"waiting"})];
+    assert_eq!(list.row_height(), 36.);
+    let normal = render(&mut list, &jobs);
+    assert_eq!(normal["row:0"].h, 36.);
+    list.dense = true;
+    let (hits, bitmap) = render_pixels(&mut list, &jobs);
+    let view = hits["list:blank"];
+    assert_eq!(view.y, normal["list:blank"].y);
+    assert_eq!(hits["provider:side"].h, 31.);
+    assert_eq!(hits["row:0"].y, view.y + 35.);
+    assert_eq!(hits["row:1"].y, view.y + 66.);
+    assert_eq!(hits["row:1"].h, 31.);
+    assert!(hits.contains_key("row:11") && !normal.contains_key("row:11"));
+    // Sample the filled part of the progress bar, below the status text.
+    let x = hits["sort:status"].x as usize + 24;
+    let y = hits["row:1"].y as usize;
+    let pixel = |dy: usize| {
+        let i = ((y + dy) * bitmap.width as usize + x) * 4;
+        &bitmap.pixels[i..i + 3]
+    };
+    assert_eq!(pixel(21), &[0xfa, 0xa9, 0x4f]);
+    assert_ne!(pixel(25), pixel(21));
+
+    list.move_focus(&jobs, 1, false);
+    list.move_focus(&jobs, 29, false);
+    assert_eq!(list.scroll_y, 35. + 30. * 31. - view.h);
+    let bottom = render(&mut list, &jobs);
+    assert_eq!(bottom["row:29"].bottom(), view.bottom());
+    assert!(!bottom.contains_key("row:0"));
 }
 
 #[test]

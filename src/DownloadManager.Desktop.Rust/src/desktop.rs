@@ -137,6 +137,7 @@ pub struct Desktop {
     bulk_details: Vec<String>,
     refused: usize,
     press_origin: (f32, f32),
+    press_ctrl: bool,
 }
 
 fn can_drag(hello: &Value, job: &Value) -> bool {
@@ -178,6 +179,81 @@ mod tests {
         ui.apply(list("fresh", json!([new_job])));
         ui.apply(list("old", json!([])));
         assert_eq!(ui.provider, vec![new_job]);
+    }
+
+    #[test]
+    fn drag_from_download_cells_selects_rows_but_preserves_name_drag_and_clicks() {
+        let mut ui = Desktop::default();
+        ui.apply(Update::Ready {
+            hello: json!({"hostKind":"windows","capabilities":["fileDrag"]}),
+            snapshot: json!({"jobs":(0..12).map(|i|json!({"id":i.to_string(),"fileName":format!("Test{i}.bin"),"state":"completed","finalFilePath":"C:/Test.bin"})).collect::<Vec<_>>(),"settings":{}}),
+        });
+        let mut gfx = mdshared_ui::gfx::Gfx::new();
+        let mut image = mdshared_text::Bitmap::new(2100, 1080);
+        let bounds = Rect::new(0., 0., 1400., 720.);
+        for dense in [false, true] {
+            ui.list.dense = dense;
+            ui.list.clear();
+            ui.draw(&mut Painter::new(&mut image, &mut gfx, 1.5), bounds);
+            let cell = |id: &str| ui.hits.iter().find(|(_, k)| k == id).unwrap().0;
+            let (name, status) = (cell("sort:name").cx(), cell("sort:status").cx());
+            let rows: Vec<_> = ui
+                .hits
+                .iter()
+                .filter(|(_, id)| id.starts_with("row:"))
+                .cloned()
+                .collect();
+            let start = rows[1].0.cy();
+            let end = rows[7].0.cy();
+            ui.pressed = Some(ui.target(name, start));
+            assert_eq!(ui.pressed.as_ref(), Some(&rows[1].1));
+            ui.press_origin = (name, start);
+            ui.press_ctrl = false;
+            assert!(!ui.start_row_selection(name, end));
+            ui.press_origin = (status, start);
+            assert!(!ui.start_row_selection(status + 3., start));
+            assert!(ui.start_row_selection(status + 55., end));
+            ui.list.update_marquee(status + 55., end, &ui.jobs);
+            assert_eq!(ui.list.selected.len(), 7);
+            for (_, id) in &rows[1..8] {
+                assert!(ui.list.selected.contains(&id[4..]));
+            }
+            ui.list.end_marquee();
+            ui.pressed = Some(rows[10].1.clone());
+            ui.press_origin = (name, rows[10].0.cy());
+            ui.press_ctrl = true;
+            assert!(ui.start_row_selection(status, rows[9].0.cy()));
+            ui.list.update_marquee(status, rows[9].0.cy(), &ui.jobs);
+            assert_eq!(ui.list.selected.len(), 9);
+            ui.list.end_marquee();
+        }
+    }
+    #[test]
+    fn stationary_drag_tracks_wheel_scroll() {
+        let mut ui = Desktop::default();
+        ui.apply(Update::Ready {
+            hello: json!({}),
+            snapshot: json!({"jobs":(0..40).map(|i|json!({"id":i.to_string(),"fileName":format!("Test{i}.bin")})).collect::<Vec<_>>(),"settings":{}}),
+        });
+        let mut gfx = mdshared_ui::gfx::Gfx::new();
+        let mut image = mdshared_text::Bitmap::new(1200, 720);
+        ui.draw(
+            &mut Painter::new(&mut image, &mut gfx, 1.),
+            Rect::new(0., 0., 1200., 720.),
+        );
+        let start = ui
+            .hits
+            .iter()
+            .find(|(_, k)| k.starts_with("row:"))
+            .unwrap()
+            .0;
+        let y = start.cy() + list::ROW * 2.;
+        assert!(ui.list.begin_marquee(start.cx(), start.cy(), false));
+        ui.move_selection(start.cx(), y);
+        assert_eq!(ui.list.selected.len(), 3);
+        ui.list.scroll(0., list::ROW * 2.);
+        ui.move_selection(start.cx(), y);
+        assert_eq!(ui.list.selected.len(), 5);
     }
 
     #[test]
@@ -3111,6 +3187,52 @@ impl Desktop {
     }
 }
 
+impl Desktop {
+    fn move_selection(&mut self, x: f32, y: f32) {
+        let jobs = if self.active == "all" && self.query.is_empty() {
+            &self.jobs
+        } else {
+            &self.filtered
+        };
+        self.list.update_marquee(x, y, jobs);
+    }
+    // Keep simple clicks and double-clicks intact. Drag out a completed
+    // local file by its name or icon; Ctrl always extends the selection.
+    fn start_row_selection(&mut self, x: f32, y: f32) -> bool {
+        let Some(id) = self.pressed.as_deref() else {
+            return false;
+        };
+        let (sx, sy) = self.press_origin;
+        if !(id.starts_with("row:")
+            || id.starts_with("package:")
+            || id.starts_with("torrent-file:"))
+            || (x - sx).hypot(y - sy) < 6.
+            || !self.shell_input()
+        {
+            return false;
+        }
+        if !self.press_ctrl
+            && self.online
+            && let Some(key) = id.strip_prefix("row:")
+            && self.list.file_drag_origin(sx)
+            && self
+                .jobs
+                .iter()
+                .any(|job| job["id"] == key && can_drag(&self.hello, job))
+        {
+            return false;
+        }
+        if !self.list.begin_marquee(sx, sy, self.press_ctrl) {
+            return false;
+        }
+        self.list.provider_selected.clear();
+        self.list_focus = true;
+        self.searching = false;
+        self.pressed = Some("list:blank".into());
+        true
+    }
+}
+
 impl host::App for Desktop {
     fn damage_regions(&self) -> bool {
         true
@@ -3757,18 +3879,19 @@ impl host::App for Desktop {
                 if self.online && self.graph && self.chart.pointer(x, y) {
                     cx.request_redraw_all();
                 }
+                if self.start_row_selection(x, y) {
+                    cx.timer_at(
+                        "list.marquee",
+                        std::time::Instant::now() + std::time::Duration::from_millis(30),
+                    );
+                }
                 if self.pressed.as_deref() == Some("list:blank") {
-                    let jobs = if self.active == "all" && self.query.is_empty() {
-                        &self.jobs
-                    } else {
-                        &self.filtered
-                    };
-                    self.list.update_marquee(x, y, jobs);
+                    self.move_selection(x, y);
                     cx.request_redraw_all();
                     return;
                 }
                 #[cfg(windows)]
-                if (x - self.press_origin.0).hypot(y - self.press_origin.1) > 5.
+                if (x - self.press_origin.0).hypot(y - self.press_origin.1) >= 6.
                     && let Some(key) = self.pressed.as_deref().and_then(|s| s.strip_prefix("row:"))
                     && let Some(job) = self.jobs.iter().find(|j| j["id"] == key)
                     && self.online
@@ -3836,6 +3959,7 @@ impl host::App for Desktop {
                 clicks,
             } => {
                 self.press_origin = (x, y);
+                self.press_ctrl = cx.mods().ctrl;
                 self.pointer = (x, y);
                 let id = self.target(x, y);
                 if self.shell_input() {
@@ -3890,6 +4014,9 @@ impl host::App for Desktop {
                 button: Button::Left,
             } => {
                 let id = self.target(x, y);
+                if self.pressed.as_deref() == Some("list:blank") {
+                    self.move_selection(x, y);
+                }
                 if self.list.end_marquee() {
                     self.pressed = None;
                     self.list.provider_selected.clear();
@@ -3923,6 +4050,12 @@ impl host::App for Desktop {
                 self.pressed = None;
             }
             Event::Wheel { dx, dy, .. } => {
+                if self.pressed.as_deref() == Some("list:blank") {
+                    self.list.scroll(-dx, -dy);
+                    self.move_selection(self.pointer.0, self.pointer.1);
+                    cx.request_redraw_all();
+                    return;
+                }
                 if self.rail.wheel(self.pointer, dy) {
                     cx.request_redraw_all();
                     return;
