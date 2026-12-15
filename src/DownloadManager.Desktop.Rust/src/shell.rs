@@ -628,7 +628,8 @@ impl Chrome<'_, '_> {
             }
         };
         if !compact {
-            self.rail_heading(r.x + 10., y + 11., "WORKSPACE");
+            let heading = ((y + 11.) * self.p.scale + self.p.scale.fract()).ceil() * self.p.px();
+            self.rail_heading(r.x + 10., heading, "WORKSPACE");
         }
         let toggle = Rect::new(
             if compact {
@@ -718,7 +719,7 @@ impl Chrome<'_, '_> {
                     if open(id) { glyph::DOWN } else { glyph::RIGHT },
                     11.,
                     rect.x + 12.,
-                    cy,
+                    cy + 2.5,
                     ink,
                 );
                 x += 14.;
@@ -914,7 +915,7 @@ impl Chrome<'_, '_> {
             end -= 10.;
         }
         if !s.connection.is_empty() && end - x > 12. {
-            let w = (self.p.measure(Ui, 11.5, s.connection) + 12.)
+            let w = (self.p.measure(Ui, 11.5, s.connection) + 10.)
                 .min((r.w * 0.42).max(96.))
                 .min(end - x);
             end -= w;
@@ -922,7 +923,7 @@ impl Chrome<'_, '_> {
             self.p.rbox(Rect::new(end, cy - 3., 6., 6.), 3., ink);
             if w > 22. {
                 self.p
-                    .text(Ui, 11.5, end + 12., cy, s.connection, ink, w - 11.);
+                    .text(Ui, 11.5, end + 10., cy, s.connection, ink, w - 9.);
             }
             end -= 10.;
         }
@@ -1013,7 +1014,7 @@ impl Chrome<'_, '_> {
             }
             let w = self.p.measure(Ui, 11., text) + 18.;
             if x + w <= end {
-                let chip = Rect::new(x, cy - 10.5, w, 21.);
+                let chip = Rect::new((x * self.p.scale).floor() / self.p.scale, cy - 10.5, w, 21.);
                 self.p.frame(
                     chip,
                     10.,

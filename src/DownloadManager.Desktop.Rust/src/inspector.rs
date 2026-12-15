@@ -1072,7 +1072,7 @@ fn graph(d: &mut Dock<'_, '_>, r: Rect, s: &Inspector, job: &Value, package: boo
     d.p.frame(Rect::new(r.x, r.y, r.w, h), 8., d.card, d.line);
     let caption = r.y + 9.;
     let caption = if !tor && !package {
-        caption + ((caption * d.p.scale).round() - (caption * d.p.scale).floor()) * d.p.px()
+        (caption * d.p.scale + d.p.scale.fract()).ceil() * d.p.px()
     } else {
         caption
     };
@@ -1324,7 +1324,14 @@ fn overview(
         control_note(d, r, reason)
     } else {
         let seg = s.rows("segments");
-        d.text(Rect::new(r.x, r.y, r.w, 16.), Ui, 12., "Segments", d.muted);
+        let label_y = (r.y * d.p.scale + d.p.scale.fract()).ceil() * d.p.px();
+        d.text(
+            Rect::new(r.x, label_y, r.w, 16.),
+            Ui,
+            12.,
+            "Segments",
+            d.muted,
+        );
         segment_bar(d, Rect::new(r.x, r.y + 27., r.w, 10.), seg, j);
         r.y += 48.;
         r.y = d.prop(r, "Origin", &origin_line(j, s.active_connections(j)), Ui);

@@ -1866,7 +1866,7 @@ pub fn draw(
                         };
                         if f > 0. && (f < 1. || row.seeding()) {
                             let bar = Rect::new(
-                                left,
+                                left.round(),
                                 y + if action.is_some() { 24. } else { 22. },
                                 width,
                                 5.,
@@ -1879,7 +1879,11 @@ pub fn draw(
                             } else {
                                 accent
                             };
+                            // Clip the fill horizontally without losing a half-covered edge at fractional DPI.
+                            let top = (bar.y * p.scale).floor();
                             let progress = p.clip(Rect {
+                                y: top / p.scale,
+                                h: ((bar.bottom() * p.scale).ceil() - top) / p.scale,
                                 w: (width * f as f32).max(1. / p.scale),
                                 ..bar
                             });

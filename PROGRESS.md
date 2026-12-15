@@ -51,6 +51,12 @@ enabled Rename and Remove from package and disabled Group into package.
 [Backend feasibility research](docs/plans/rust-backend-feasibility.md):
 retain the current Host pending comparative recovery and resource evidence.
 
+After `77B61FE6`, adjusted progress fill clipping, Inspector caption
+baselines, rail and footer positions. Dropped tab and inline button
+experiments after measured regressions. 54 render tests passed at each
+scale, one ignored per run; 92/92 states each. Median/worst (>30 channel
+difference): 2.534/3.896% at 100%, 2.396/3.426% at 150%. Source only.
+
 ### File actions and installed clipboard checks, 2026-12-15
 
 Isolated Windows 11 guest, 1600×1000, no NIC or shared clipboard. With
