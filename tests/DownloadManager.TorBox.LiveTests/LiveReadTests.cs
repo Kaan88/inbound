@@ -14,7 +14,6 @@ namespace DownloadManager.TorBox.LiveTests;
 [Trait("Category", LiveAccount.ReadTrait)]
 public sealed class LiveReadTests(ITestOutputHelper output)
 {
-    private static readonly RemoteItemKind[] Kinds = [RemoteItemKind.Torrent, RemoteItemKind.WebDownload, RemoteItemKind.Usenet];
     private const string UnknownHash40 = "ffffffffffffffffffffffffffffffffffffffff";
     private const string UnknownHash32 = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
 
@@ -175,7 +174,7 @@ public sealed class LiveReadTests(ITestOutputHelper output)
 
     /// <summary>What a local job's path and identity are built from.</summary>
     [LiveFact]
-    public async Task EveryFileHasAUsablePathAndFileIdsRunFromZeroInEachItem()
+    public async Task EveryFileHasAUsablePathAndFileIdsAreUniqueWithinEachItem()
     {
         var items = await LiveAccount.EverythingAsync();
         var files = 0;
@@ -185,12 +184,14 @@ public sealed class LiveReadTests(ITestOutputHelper output)
         {
             files += item.Files.Count;
             refused += item.Files.Count(file => RemotePaths.ToSafeRelativePath(file.Path) is null);
-            var ids = item.Files.Select(file => long.Parse(file.FileId, System.Globalization.CultureInfo.InvariantCulture)).Order().ToList();
-            if (!ids.SequenceEqual(Enumerable.Range(0, ids.Count).Select(id => (long)id))) badIds++;
+            var ids = new HashSet<string>(StringComparer.Ordinal);
+            if (item.Files.Any(file => string.IsNullOrWhiteSpace(file.FileId) || !ids.Add(file.FileId))
+                || (item.Ref.Kind != RemoteItemKind.Usenet && !ids.SetEquals(Enumerable.Range(0, ids.Count)
+                    .Select(id => id.ToString(System.Globalization.CultureInfo.InvariantCulture))))) badIds++;
         }
 
         Assert.True(refused == 0, $"{refused} of {files} real paths were refused.");
-        Assert.True(badIds == 0, $"{badIds} of {items.Count} items don't number their files from 0.");
+        Assert.True(badIds == 0, $"{badIds} of {items.Count} items have missing, duplicate or unexpected file IDs.");
         var withError = items.Count(item => item.Stage == RemoteStage.Ready && !string.IsNullOrWhiteSpace(item.Error));
         Say($"{items.Count} items, {files} files; ready items with error set: {withError}");
     }
@@ -541,8 +542,12 @@ public sealed class LiveReadTests(ITestOutputHelper output)
     public async Task ALinkForAFileNotInTheItemIsAServiceErrorToo()
     {
         var target = (await LiveAccount.FetchableFilesAsync()).First();
+        var ids = target.Item.Files.Select(file => file.FileId).ToHashSet(StringComparer.Ordinal);
+        var missingId = Enumerable.Range(99999, ids.Count + 1)
+            .Select(id => id.ToString(System.Globalization.CultureInfo.InvariantCulture))
+            .First(id => !ids.Contains(id));
         var failure = await Assert.ThrowsAsync<RemoteProviderException>(() =>
-            LiveAccount.Client().ResolveLinkAsync(target.Item.Ref, "99999"));
+            LiveAccount.Client().ResolveLinkAsync(target.Item.Ref, missingId));
         Assert.Equal(RemoteFailureKind.ServiceError, failure.Kind);
     }
 }

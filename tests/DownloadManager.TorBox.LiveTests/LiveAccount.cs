@@ -47,12 +47,15 @@ internal static class LiveAccount
         new(() => Client().ListAsync(RemoteItemKind.Torrent, 0, 1000, fresh: true));
     private static readonly Lazy<Task<IReadOnlyList<RemoteItem>>> WebList =
         new(() => Client().ListAsync(RemoteItemKind.WebDownload, 0, 1000, fresh: true));
+    private static readonly Lazy<Task<IReadOnlyList<RemoteItem>>> UsenetList =
+        new(() => Client().ListAsync(RemoteItemKind.Usenet, 0, 1000, fresh: true));
 
     public static Task<IReadOnlyList<RemoteItem>> Torrents => TorrentList.Value;
     public static Task<IReadOnlyList<RemoteItem>> WebDownloads => WebList.Value;
+    public static Task<IReadOnlyList<RemoteItem>> Usenet => UsenetList.Value;
 
     public static async Task<IReadOnlyList<RemoteItem>> EverythingAsync() =>
-        [.. await Torrents.ConfigureAwait(false), .. await WebDownloads.ConfigureAwait(false)];
+        [.. await Torrents.ConfigureAwait(false), .. await WebDownloads.ConfigureAwait(false), .. await Usenet.ConfigureAwait(false)];
 
     /// <summary>Smallest first. Only what the provider says can be fetched.</summary>
     public static async Task<List<(RemoteItem Item, RemoteFile File)>> FetchableFilesAsync()

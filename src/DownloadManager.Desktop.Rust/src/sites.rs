@@ -435,11 +435,16 @@ impl Sites {
             },
         )
     }
+    pub(crate) fn bind_activity(&mut self, hello: &Value) {
+        self.hello = hello.clone();
+        self.status = Value::Null;
+        self.transfers.clear();
+    }
     pub(crate) fn footer_status(&self) -> String {
         if !self.enabled() {
             return String::new();
         }
-        let mut counts = [0usize; 3];
+        let mut counts = [0usize; 4];
         let mut speed = 0i64;
         for t in &self.transfers {
             match text(t, "state") {
@@ -450,14 +455,18 @@ impl Sites {
                 "waiting" => counts[1] += 1,
                 "paused" if t["waitsForSchedule"] == true => counts[1] += 1,
                 "paused" => counts[2] += 1,
+                "failed" => counts[3] += 1,
                 _ => {}
             }
         }
-        if counts == [0; 3] {
+        if counts == [0; 4] {
             return String::new();
         }
         let mut summary = String::from("Remote files");
-        for (n, state) in counts.into_iter().zip(["running", "waiting", "paused"]) {
+        for (n, state) in counts
+            .into_iter()
+            .zip(["running", "waiting", "paused", "failed"])
+        {
             if n > 0 {
                 summary.push_str(&format!(" · {n} {state}"));
             }

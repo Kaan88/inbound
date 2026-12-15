@@ -1653,6 +1653,7 @@ pub fn draw(
             } else {
                 row.action()
             };
+            let button_ink = if list.stale_remote { muted } else { ink };
             for (col, cell) in &visible {
                 let mut cy = text_cy;
                 let mut button_cy = r.cy();
@@ -1850,8 +1851,10 @@ pub fn draw(
                     let w = p.measure(Face::Ui, 11., title) + 16.;
                     let button = Rect::new(left + width - w, button_cy - 10., w, 20.);
                     p.frame(button, 4., color(0x292929, 0xffffff), line);
-                    p.text_center(Face::Ui, 11., button, title, ink);
-                    button_hit(view, button, hit, &format!("archive.details:{set}"));
+                    p.text_center(Face::Ui, 11., button, title, button_ink);
+                    if !list.stale_remote {
+                        button_hit(view, button, hit, &format!("archive.details:{set}"));
+                    }
                     width = (width - w - 6.).max(0.);
                 }
                 if let Some((action, title)) = action
@@ -1878,12 +1881,14 @@ pub fn draw(
                             13.,
                             button.cx(),
                             button_cy,
-                            ink,
+                            button_ink,
                         );
                     } else {
-                        p.text_center(Face::Ui, 11., button, title, ink);
+                        p.text_center(Face::Ui, 11., button, title, button_ink);
                     }
-                    button_hit(view, button, hit, &format!("{action}:{id}"));
+                    if !list.stale_remote {
+                        button_hit(view, button, hit, &format!("{action}:{id}"));
+                    }
                 }
                 if label.is_empty() {
                     continue;

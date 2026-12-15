@@ -64,7 +64,10 @@ fn package_primary_toggles_and_context_returns_to_package() {
 #[test]
 fn provider_selection_is_ordered_and_never_falls_through_to_local_delete() {
     let mut ui = shell(&["provider:b", "provider:a"]);
-    ui.list.provider = vec![json!({"id":"b"}), json!({"id":"a"})];
+    ui.list.provider = vec![
+        json!({"id":"b","provider":"torbox"}),
+        json!({"id":"a","provider":"torbox"}),
+    ];
     ui.list.selected.insert("local".into());
     ui.select_shell_row("provider:a", Mods::default());
     ui.select_shell_row(
@@ -83,6 +86,93 @@ fn provider_selection_is_ordered_and_never_falls_through_to_local_delete() {
     assert!(ui.waiting_command("remove").is_none());
     assert!(ui.focus_key(KeyName::Delete, Mods::default(), false));
     assert!(ui.removal.is_empty() && !ui.overlay.visible());
+}
+
+#[test]
+fn waiting_range_scrolls_beyond_hits_and_stops_before_local_jobs() {
+    let mut ui = shell(&["provider:a", "provider:b"]);
+    ui.hits
+        .push((Rect::new(0., 0., 400., 2. * list::ROW), "list:blank".into()));
+    ui.list.provider = vec![
+        json!({"id":"a","provider":"torbox"}),
+        json!({"id":"gone","provider":"torbox","state":"removed"}),
+        json!({"id":"b","provider":"torbox"}),
+        json!({"id":"c","provider":"torbox"}),
+    ];
+    ui.jobs = vec![json!({"id":"local"})];
+    ui.select_shell_row("provider:a", Mods::default());
+    let shift = Mods {
+        shift: true,
+        ..Default::default()
+    };
+    assert!(ui.focus_key(KeyName::Down, shift, false));
+    assert!(ui.focus_key(KeyName::Down, shift, true));
+    assert_eq!(ui.key_focus, "provider:c");
+    assert_eq!(ui.list.scroll_y, list::ROW);
+    assert!(ui.focus_key(KeyName::Down, shift, true));
+    assert_eq!(
+        ui.waiting_command("check").as_deref(),
+        Some("provider:waiting:check:a,b,c")
+    );
+    assert!(!ui.focus_key(KeyName::Down, Mods::default(), false));
+    assert!(ui.focus_key(KeyName::Up, shift, false));
+    assert_eq!(
+        ui.waiting_command("check").as_deref(),
+        Some("provider:waiting:check:a,b")
+    );
+    assert!(ui.focus_key(KeyName::Up, shift, false));
+    assert_eq!(ui.list.scroll_y, 0.);
+    assert!(ui.list.selected.is_empty());
+    ui.select_shell_row("provider:c", shift);
+    assert_eq!(ui.list.provider_selected.len(), 3);
+    ui.select_shell_row("provider:b", shift);
+    assert_eq!(
+        ui.waiting_command("check").as_deref(),
+        Some("provider:waiting:check:a,b")
+    );
+}
+
+#[test]
+fn waiting_ctrl_selection_uses_filtered_rows_and_never_toggles_on_repeat() {
+    let mut ui = shell(&["provider:a"]);
+    ui.list.provider = vec![
+        json!({"id":"a","provider":"torbox"}),
+        json!({"id":"started","provider":"torbox","state":"localStarted"}),
+        json!({"id":"invalid"}),
+        json!({"id":"b","provider":"torbox"}),
+        json!({"id":"c","provider":"torbox"}),
+    ];
+    ui.select_shell_row("provider:a", Mods::default());
+    let ctrl = Mods {
+        ctrl: true,
+        ..Default::default()
+    };
+    assert!(ui.focus_key(KeyName::Down, ctrl, false));
+    assert_eq!(ui.key_focus, "provider:b");
+    assert!(ui.waiting_command("remove").is_none());
+    assert!(ui.focus_key(KeyName::Space, ctrl, false));
+    assert!(ui.focus_key(KeyName::Space, ctrl, true));
+    assert_eq!(
+        ui.waiting_command("check").as_deref(),
+        Some("provider:waiting:check:a,b")
+    );
+    ui.searching = true;
+    assert!(!ui.focus_key(KeyName::Char('a'), ctrl, false));
+    assert_eq!(ui.list.provider_selected.len(), 2);
+    ui.searching = false;
+    ui.hits.clear();
+    ui.jobs = vec![json!({"id":"local"})];
+    ui.restore_shell_focus();
+    assert_eq!(ui.key_focus, "provider:b");
+    assert!(ui.focus_key(KeyName::Char('a'), ctrl, false));
+    assert_eq!(
+        ui.waiting_command("check").as_deref(),
+        Some("provider:waiting:check:a,b,c")
+    );
+    assert!(ui.focus_key(KeyName::Space, ctrl, false));
+    assert!(!ui.list.provider_selected.contains("b"));
+    assert!(ui.list.provider_selected.contains("a"));
+    assert!(ui.list.provider_selected.contains("c"));
 }
 
 #[test]

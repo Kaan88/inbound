@@ -277,6 +277,7 @@ impl Desktop {
                     | "host.status"
                     | "archive.list"
                     | "sites.list"
+                    | "sites.transfer.list"
                     | "remote.list"
                     | "remote.item.list"
                     | "torrent.network"

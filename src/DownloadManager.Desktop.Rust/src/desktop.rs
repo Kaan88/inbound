@@ -107,6 +107,8 @@ pub struct Desktop {
     sites: Vec<Value>,
     network: Value,
     items: Vec<Value>,
+    torbox_count: Option<usize>,
+    startup_transfers: Option<String>,
     provider: Vec<Value>,
     provider_configured: Option<bool>,
     provider_added: Option<crate::provider::Added>,
@@ -130,6 +132,63 @@ fn can_drag(hello: &Value, job: &Value) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn remote_activity_before_opening_sites_uses_the_latest_snapshot() {
+        let mut ui = Desktop::default();
+        for pushed in [false, true] {
+            ui.apply(Update::Ready {
+                hello: json!({"capabilities":["sites"]}),
+                snapshot: json!({"jobs":[],"settings":{}}),
+            });
+            assert!(ui.screens.sites.footer_status().is_empty());
+            ui.pending
+                .insert("boot".into(), ("sites.transfer.list".into(), None));
+            ui.startup_transfers = Some("boot".into());
+            assert!(!ui.pending_write());
+            if pushed {
+                ui.broadcast(
+                    "sites.transfer.changed",
+                    json!({"transfers":[{"state":"failed"}]}),
+                );
+            }
+            ui.apply(Update::Reply(json!({"type":"sites.transfer.listResult","replyTo":"boot",
+                "payload":{"transfers":[{"state":"waiting"},{"state":"paused","waitsForSchedule":true}]}})));
+            assert_eq!(
+                ui.screens.sites.footer_status(),
+                if pushed {
+                    "Remote files · 1 failed"
+                } else {
+                    "Remote files · 2 waiting"
+                }
+            );
+            ui.apply(Update::Offline);
+        }
+    }
+    #[cfg(windows)]
+    #[test]
+    fn disconnected_rows_drop_action_targets_but_keep_selection() {
+        let mut ui = Desktop::default();
+        ui.apply(Update::Ready {
+            hello: json!({}),
+            snapshot: json!({"jobs":[{"id":"failed","state":"failed","fileName":"a.zip",
+                "failure":{"kind":"expiredUrl"}}],"settings":{}}),
+        });
+        let mut bitmap = mdshared_text::Bitmap::new(1600, 1000);
+        let mut gfx = mdshared_ui::gfx::Gfx::new();
+        for online in [true, false] {
+            if !online {
+                ui.apply(Update::Offline);
+            }
+            ui.draw(
+                &mut Painter::new(&mut bitmap, &mut gfx, 1.),
+                Rect::new(0., 0., 1600., 1000.),
+            );
+            let has = |target: &str| ui.hits.iter().any(|(_, id)| id == target);
+            assert!(has("row:failed"));
+            assert_eq!(has("refreshUrl:failed"), online);
+        }
+    }
+
     #[test]
     fn inspector_scroll_press_retires_list_delete_focus() {
         for thumb in [true, false] {
@@ -509,6 +568,13 @@ impl Desktop {
             "showCompletionDialog":settings["showCompletionDialog"]
         });
     }
+    fn can_control_queue(&self) -> bool {
+        self.online
+            && self.supports("queueIdentity")
+            && self.supports("settings")
+            && self.supports("settingsCompareAndSwap")
+            && !self.pending_write()
+    }
     fn press_inspector_scroll(&mut self, x: f32, y: f32) -> bool {
         let Some((track, thumb)) = self.inspector.scrollbar() else {
             return false;
@@ -602,6 +668,9 @@ impl Desktop {
             self.server_notice
                 .local_latest(body["latestVersion"].as_str().unwrap_or_default());
         }
+        if kind == "sites.transfer.changed" {
+            self.startup_transfers = None;
+        }
         self.screen_event(kind, &body);
         self.panel_reply(kind, &body);
         match kind {
@@ -624,6 +693,17 @@ impl Desktop {
                 self.refresh_provider();
             }
             "remote.item.result" => {
+                // Only a complete cached list can supply a rail count. Paged
+                // provider-screen requests are handled by screen_response.
+                self.torbox_count = body["items"]
+                    .as_array()
+                    .filter(|_| {
+                        body["ok"] == true
+                            && body["offset"] == 0
+                            && body["hasMore"] == false
+                            && body["limit"].as_u64().is_some_and(|n| n > 0)
+                    })
+                    .map(|items| items.iter().filter(|i| i["provider"] == "torbox").count());
                 self.items = body["items"]
                     .as_array_mut()
                     .map(std::mem::take)
@@ -977,6 +1057,8 @@ impl Desktop {
                     );
                 }
                 self.hello = hello;
+                self.screens.sites.bind_activity(&self.hello);
+                self.startup_transfers = None;
                 self.provider_configured = None;
                 let may_have_provider = self.supports("remote");
                 if let Some(add) = &mut self.add {
@@ -987,6 +1069,7 @@ impl Desktop {
                 self.provider_added = None;
                 self.list.provider_selected.clear();
                 self.items.clear();
+                self.torbox_count = None;
                 self.sites.clear();
                 self.network = Value::Null;
                 self.list.extraction.clear();
@@ -1008,6 +1091,9 @@ impl Desktop {
                 self.refresh();
                 if self.client.is_some() {
                     self.refresh_history();
+                    if self.supports("sites") {
+                        self.startup_transfers = self.send("sites.transfer.list", json!({}), false);
+                    }
                     if self.supports("remote") {
                         self.send("remote.account.get", json!({"refresh":false}), true);
                     }
@@ -1105,6 +1191,8 @@ impl Desktop {
                                     .is_none_or(|p| p.eq_ignore_ascii_case("torbox"))
                             {
                                 self.screens.intake.account_replaced();
+                                self.torbox_count = None;
+                                self.items.clear();
                             }
                             if payload["account"].is_object() {
                                 let account = json!({"accounts":[payload["account"]]});
@@ -1237,6 +1325,36 @@ impl Desktop {
                     return;
                 }
                 let body = msg["payload"].take();
+                if kind == "sites.transfer.list" {
+                    // The open Sites page owns its own correlated reads. Never
+                    // replace a newer transfer push with the initial snapshot.
+                    if self.startup_transfers.as_deref() == msg["replyTo"].as_str()
+                        && msg["type"] == "sites.transfer.listResult"
+                        && body["transfers"].is_array()
+                        && !self.screens.sites.visible()
+                    {
+                        self.broadcast("sites.transfer.changed", body);
+                    }
+                    self.startup_transfers = None;
+                    return;
+                }
+                if kind == "queue.action" {
+                    if msg["type"] == "settings.result" && body["ok"] == true {
+                        let settings = &body["settings"];
+                        if settings["revision"].is_u64()
+                            && settings["revision"].as_u64() >= self.settings["revision"].as_u64()
+                        {
+                            self.settings = settings.clone();
+                            self.refresh();
+                        }
+                    } else {
+                        self.notice = body["error"]
+                            .as_str()
+                            .unwrap_or("Queue action not confirmed. Check Queues before retrying.")
+                            .into();
+                    }
+                    return;
+                }
                 // Screen-owned (possibly provider-specific) requests were
                 // consumed above. Startup asks for the full cached catalog.
                 if kind == "remote.account.get" && msg["type"] == "remote.account.result" {
@@ -1378,7 +1496,11 @@ impl Desktop {
     fn activate(&mut self, id: &str, mods: Mods) {
         if !self.online
             && (matches!(id, "update" | "speed" | "delete" | "delete-completed")
-                || id.starts_with("inspector."))
+                || id.starts_with("inspector.")
+                || id.starts_with("refreshUrl:")
+                || id.starts_with("password:")
+                || id.starts_with("extract:")
+                || id.starts_with("archive.details:"))
         {
             return;
         }
@@ -1498,8 +1620,25 @@ impl Desktop {
             self.add = Some(add);
             return;
         }
+        if let Some(index) = id.strip_prefix("quickQueue:") {
+            let request = self
+                .overlay
+                .queue_request(index, &self.settings, &self.jobs);
+            self.overlay.close();
+            if self.can_control_queue()
+                && let Some(body) = request
+            {
+                self.send("queue.action", body, false);
+            } else {
+                self.notice = "Queue changed or unavailable. Open the palette again.".into();
+            }
+            return;
+        }
         if matches!(id, "menu" | "palette" | "columns") {
             self.overlay.open(id);
+            if id == "palette" && self.can_control_queue() {
+                self.overlay.add_queues(&self.settings, &self.jobs);
+            }
             return;
         }
         if id == "delete-completed" && self.online {
@@ -1810,6 +1949,9 @@ impl Desktop {
                 .sum(),
         );
         let rail_key = self.screens.sites.rail_key();
+        if let Some(n) = self.torbox_count {
+            counts.push(("torbox", n));
+        }
         if let Some(queues) = self.settings["queues"].as_array() {
             counts.push(("queues", queues.len()));
         }
@@ -1904,6 +2046,7 @@ impl Desktop {
         let guarded_move = self.supports("moveSourceGuard");
         let repair = self.browser.can_repair();
         let can_exit = !self.pending_write() && !self.browser.running();
+        let queue_control = self.can_control_queue();
         let some = self.online && !self.list.selected.is_empty();
         let single = some && one.is_some();
         let enabled = |id: &str| {
@@ -1922,6 +2065,7 @@ impl Desktop {
                 || id == "browser.repair" && repair
                 || id == "options" && self.managed.remote()
                 || id == "exit" && can_exit
+                || queue_control && id.starts_with("quickQueue:")
                 || can_limit && (id == "limit" || id.starts_with("limit:"))
                 || job_commands.contains(&(id, true))
                 || local_tools && matches!(id, "export-list" | "import-list")
@@ -2643,6 +2787,15 @@ impl host::App for Desktop {
                 cx.request_redraw_all();
                 return;
             }
+            Event::Press {
+                x,
+                y,
+                button: Button::Left,
+                ..
+            } if self.shell_input()
+                && cx.mods().shift
+                && self.key_focus.starts_with("provider:")
+                && self.target(*x, *y).starts_with("provider:") => {}
             Event::Press { .. } if self.shell_input() => self.key_focus.clear(),
             _ => {}
         }

@@ -214,6 +214,18 @@ impl Desktop {
             self.list_focus = row(&self.key_focus);
             return;
         }
+        // The focused endpoint may be outside both the selected range
+        // (Ctrl+arrows) and the viewport. Keep chords in the provider list.
+        if let Some(id) = self.key_focus.strip_prefix("provider:")
+            && self
+                .list
+                .provider
+                .iter()
+                .any(|job| actions::provider_id(job) == Some(id))
+        {
+            self.list_focus = true;
+            return;
+        }
         let fallback = match pane(&self.key_focus) {
             Some(2) if row(&self.key_focus) => {
                 if self.current_row().as_ref() == Some(&self.key_focus) {

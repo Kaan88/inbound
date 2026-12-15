@@ -630,6 +630,29 @@ fn catalog(jobs: &[Value]) -> Provider {
     p
 }
 #[test]
+fn rail_count_needs_every_advertised_family_and_last_page() {
+    let mut p = catalog(&[]);
+    assert_eq!(p.catalog_count(), None);
+    p.action("provider.more").unwrap();
+    p.reply(
+        "remote.item.result",
+        &json!({"ok":true,"items":[item("third")],"hasMore":false}),
+    );
+    assert_eq!(p.catalog_count(), None);
+    for i in [1, 2] {
+        p.action(&format!("provider.tab:{i}")).unwrap();
+        let mut row = item("first");
+        row["kind"] = json!(KINDS[i]);
+        p.reply(
+            "remote.item.result",
+            &json!({"ok":true,"items":[row],"hasMore":false}),
+        );
+        assert_eq!(p.catalog_count(), (i == 2).then_some(5));
+    }
+    p.close();
+    assert_eq!(p.catalog_count(), None);
+}
+#[test]
 fn tree_and_item_scoped_choices() {
     let mut p = catalog(&[]);
     p.action("provider.tick:2");
@@ -701,7 +724,7 @@ fn page_offsets_count_duplicates_and_refresh_keeps_empty_choice() {
     );
     assert_eq!(p.current().rows.len(), 3);
     assert_eq!(p.current().offset, 4);
-    p.action("provider.refresh");
+    assert_eq!(p.action("provider.refresh").unwrap().1["refresh"], true);
     assert_eq!(allow_catalog(&mut p).1["fresh"], true);
     p.reply(
         "remote.item.result",

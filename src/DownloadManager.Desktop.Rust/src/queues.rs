@@ -90,6 +90,69 @@ fn identity(q: &Value) -> Option<i64> {
 fn member(j: &Value, q: &Value) -> bool {
     j["isQueued"] == true && j["queueId"] == q["id"]
 }
+
+// Duplicate names are legal, and queue numbers can be reused. Compare
+// the palette's original target with the current snapshot before dispatch.
+pub(crate) struct Shortcut {
+    id: i64,
+    generation: String,
+    name: String,
+    verb: &'static str,
+}
+impl Shortcut {
+    pub(crate) fn label(&self) -> String {
+        let verb = if self.verb == "start" {
+            "Start"
+        } else {
+            "Stop"
+        };
+        format!("{verb} queue #{} — {}", self.id, self.name)
+    }
+    pub(crate) fn request(&self, settings: &Value, jobs: &[Value]) -> Option<Value> {
+        let mut rows = list(&settings["queues"])
+            .iter()
+            .filter(|q| q["id"] == self.id);
+        let q = rows.next()?;
+        if rows.next().is_some()
+            || q["generation"] != self.generation
+            || q["name"] != self.name
+            || !eligible(q, jobs, self.verb)
+        {
+            return None;
+        }
+        Some(
+            json!({"queueId":self.id,"expectedQueueGeneration":self.generation,"action":self.verb}),
+        )
+    }
+}
+fn eligible(q: &Value, jobs: &[Value], verb: &str) -> bool {
+    match (q["isRunning"].as_bool(), verb) {
+        (Some(true), "stop") | (Some(false), "start") => true,
+        (Some(true), "start") => jobs.iter().any(|j| member(j, q) && waiting(j)),
+        _ => false,
+    }
+}
+pub(crate) fn shortcuts(settings: &Value, jobs: &[Value]) -> Vec<Shortcut> {
+    let mut rows = Vec::new();
+    for q in list(&settings["queues"]) {
+        let Some(id) = identity(q) else { continue };
+        let name = text(&q["name"]);
+        if name.trim().is_empty() {
+            continue;
+        }
+        for verb in ["start", "stop"] {
+            if eligible(q, jobs, verb) {
+                rows.push(Shortcut {
+                    id,
+                    generation: text(&q["generation"]).into(),
+                    name: name.into(),
+                    verb,
+                });
+            }
+        }
+    }
+    rows
+}
 fn waiting(j: &Value) -> bool {
     (j["state"] == "queued" && text(&j["startMode"]).eq_ignore_ascii_case("later"))
         || (j["state"] == "paused" && j["pausedByUser"] != true)

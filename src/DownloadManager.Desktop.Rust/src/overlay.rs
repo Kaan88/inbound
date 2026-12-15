@@ -206,6 +206,7 @@ impl LimitSpec {
 #[derive(Default)]
 pub struct Overlay {
     kind: Kind,
+    queues: Vec<crate::queues::Shortcut>,
     options_switch: Option<(String, Option<Value>)>,
     rows: Vec<Row>,
     query: TextField,
@@ -416,6 +417,30 @@ impl Overlay {
         if self.kind == Kind::Palette {
             self.editor = FieldInput::new().timer_name("inbound.palette.input");
         }
+    }
+
+    pub(crate) fn add_queues(&mut self, settings: &Value, jobs: &[Value]) {
+        self.queues = crate::queues::shortcuts(settings, jobs);
+        self.rows
+            .extend(self.queues.iter().enumerate().map(|(i, q)| Row {
+                label: q.label(),
+                id: format!("quickQueue:{i}"),
+                hint: "Queues".into(),
+                active: false,
+            }));
+    }
+    pub(crate) fn queue_request(
+        &self,
+        index: &str,
+        settings: &Value,
+        jobs: &[Value],
+    ) -> Option<Value> {
+        if self.kind != Kind::Palette {
+            return None;
+        }
+        self.queues
+            .get(index.parse::<usize>().ok()?)?
+            .request(settings, jobs)
     }
 
     /// Give the query and its context menu first refusal before command navigation.
@@ -1366,6 +1391,51 @@ mod tests {
         assert_eq!(o.pasted_link(), Some("https://example.org/download"));
         o.close();
         assert_eq!(o.pasted_link(), None);
+    }
+    #[test]
+    fn named_queues_follow_identity_not_index_and_reject_stale_actions() {
+        use serde_json::json;
+        let mut o = Overlay::default();
+        let a = "01010101-0000-4000-8000-000000000001";
+        let b = "02020202-0000-4000-8000-000000000002";
+        let mut settings = json!({"queues":[
+            {"id":7,"name":"Night","generation":a,"isRunning":false},
+            {"id":9,"name":"Night","generation":b,"isRunning":true}]});
+        o.open("palette");
+        o.add_queues(&settings, &[]);
+        o.capabilities(&|_| true);
+        o.event(&Event::Text("Night".into()));
+        assert_eq!(o.shown().len(), 2);
+        let choose = |o: &mut Overlay| {
+            key(o, Enter)
+                .unwrap()
+                .strip_prefix("quickQueue:")
+                .unwrap()
+                .to_owned()
+        };
+        let start = choose(&mut o);
+        key(&mut o, Down);
+        let stop = choose(&mut o);
+        settings["queues"].as_array_mut().unwrap().reverse();
+        assert_eq!(
+            o.queue_request(&start, &settings, &[]),
+            Some(json!({"action":"start","queueId":7,"expectedQueueGeneration":a}))
+        );
+        assert_eq!(
+            o.queue_request(&stop, &settings, &[]),
+            Some(json!({"action":"stop","queueId":9,"expectedQueueGeneration":b}))
+        );
+        for (field, value) in [
+            ("generation", json!(b)),
+            ("isRunning", json!(true)),
+            ("name", json!("Day")),
+        ] {
+            let mut changed = settings.clone();
+            changed["queues"][1][field] = value;
+            assert!(o.queue_request(&start, &changed, &[]).is_none());
+        }
+        o.close();
+        assert!(o.queue_request(&start, &settings, &[]).is_none());
     }
     #[test]
     fn palette_filters_and_discards_unavailable_matches() {

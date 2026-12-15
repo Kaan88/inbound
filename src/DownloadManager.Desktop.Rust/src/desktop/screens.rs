@@ -537,6 +537,9 @@ impl Desktop {
             self.issue(Sites, close);
             return true;
         }
+        if page == Provider && matches!(command, "remote.item.get" | "remote.deleteRemote") {
+            self.torbox_count = self.screens.provider.catalog_count();
+        }
         if page == Provider
             && let Some(added) = self.screens.provider.take_added()
         {
@@ -918,6 +921,7 @@ impl Desktop {
                 self.screens
                     .sites
                     .restore_local_navigation(&prefs, downloads);
+                self.startup_transfers = None;
                 (
                     Sites,
                     self.screens.sites.open(

@@ -20,6 +20,30 @@ stuck remote preview: immutable raw state now preserves request identity
 and the test reads the returned text. Extension worker: 406 tests passed,
 typecheck and Chrome/Firefox builds passed; store links not opened live.
 
+### Queue palette, provider focus and remote activity, 2026-12-15
+
+Ctrl+K offers named Start/Stop commands with queue number and generation.
+`named_queues_follow_identity_not_index_and_reject_stale_actions` covers
+duplicate names, reorder, replacement, rename and running-state changes
+visible before dispatch. The Host checks generation, not the displayed name.
+Waiting rows support Shift ranges, Ctrl navigation, Space toggles with Ctrl,
+and Ctrl+A. Review caught focus falling back to local jobs when both selected
+endpoints scrolled out; the offscreen regression and independent recheck passed.
+Remote files activity is read once on connection, before opening the page;
+newer pushes supersede the startup reply and the footer includes failed batches.
+
+Explicit TorBox Refresh rechecks the account. The catalog badge requires
+all advertised families and complete pages in the provider screen. The
+live suite includes Usenet in aggregate checks. `Category=TorBoxLive`:
+0 passed, 29 skipped, key unavailable. No external acceptance.
+
+`cargo test --locked --lib --tests`: 653 passed, 3 ignored, interactive
+and window probes not run. After adding multi-family count coverage the
+library rerun passed 591, 2 ignored. Render: 54 passed, one ignored per
+scale. `compare.py --all` 92/92 each, >30 median/worst 2.719% / 4.210%
+(main-disconnected) and 2.556% / 3.609% (torrent-add) at 100% and 150%.
+Smart Add 3.739% / 3.529%. No fresh installer run for this batch.
+
 ### Installed routing recheck and package comparisons, 2026-12-15
 
 Installed `D0DB4655…45B35AA6` in a fresh offline Windows 11 clone. The

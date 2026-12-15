@@ -1119,6 +1119,38 @@ fn offline_inspector_retains_checkpoints_and_history_but_not_live_metrics() {
 }
 
 #[test]
+fn disconnected_rail_keeps_complete_catalog_count_but_not_page_sizes() {
+    let jobs = main_jobs();
+    let mut canvas = Canvas::new(1.);
+    let mut render = |offset: usize, more: bool, n: usize| {
+        let mut ui = common_workspace(&jobs);
+        let items: Vec<_> = (0..n)
+            .map(|i| json!({"provider":"torbox","kind":"torrents","itemId":i.to_string()}))
+            .collect();
+        ui.broadcast(
+            "remote.item.result",
+            json!({"ok":true,"items":items,"offset":offset,"limit":50,"hasMore":more}),
+        );
+        ui.apply(Update::Offline);
+        canvas.draw(&mut ui);
+        canvas
+            .bitmap
+            .pixels
+            .chunks_exact(canvas.bitmap.width as usize * 4)
+            .flat_map(|row| row[..canvas.px(190) * 4].iter().copied())
+            .collect::<Vec<_>>()
+    };
+    let complete = render(0, false, 8);
+    assert!(complete != render(0, false, 7), "missing cached item count");
+    let partial = render(0, true, 8);
+    assert!(partial != complete, "first page shown as a total");
+    assert!(
+        partial == render(50, false, 7),
+        "last page shown as a total"
+    );
+}
+
+#[test]
 fn loading_empty_and_failed_connections_are_distinct() {
     let mut ui = Desktop::default();
     ui.dark = true;
@@ -1147,6 +1179,14 @@ fn loading_empty_and_failed_connections_are_distinct() {
         assert!(
             canvas.bitmap.pixels == disconnected,
             "{command} opened offline"
+        );
+    }
+    for (action, index) in [("refreshUrl", 4), ("password", 5), ("extract", 6)] {
+        ui.command(&format!("{action}:{}", jobs[index]["id"].as_str().unwrap()));
+        canvas.draw(&mut ui);
+        assert!(
+            canvas.bitmap.pixels == disconnected,
+            "{action} opened offline"
         );
     }
     let mut ui = http_workspace(&jobs);

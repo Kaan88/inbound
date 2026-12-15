@@ -1892,11 +1892,14 @@ impl Form<'_, '_> {
         }
     }
     fn select(&mut self, r: Rect, id: &str, label: &str, value: &str) {
-        self.label(Rect::new(r.x, r.y - 20., r.w, 16.), label);
+        let inline = label.is_empty();
+        if !inline {
+            self.label(Rect::new(r.x, r.y - 20., r.w, 16.), label);
+        }
         self.p.frame(r, 5., self.pal.field, self.pal.line);
         self.p.text(
             Face::Ui,
-            13.,
+            if inline { 12. } else { 13. },
             r.x + 14.,
             r.cy(),
             value,
@@ -1905,7 +1908,7 @@ impl Form<'_, '_> {
         );
         if !id.is_empty() {
             self.p
-                .icon(glyph::DOWN, 14., r.right() - 10., r.cy(), self.pal.text);
+                .icon(glyph::DOWN, 16., r.right() - 9., r.cy(), self.pal.text);
             self.register(r, id);
         }
     }
@@ -1949,7 +1952,7 @@ impl Form<'_, '_> {
         let clip = self.p.clip(r.inset(3.));
         self.p.text_center(
             if primary { Face::Semibold } else { Face::Ui },
-            12.5,
+            if id == "add.browse" { 12. } else { 12.5 },
             r,
             text,
             ink,
@@ -1968,18 +1971,20 @@ impl Form<'_, '_> {
         } else {
             self.p.frame(b, 3., self.pal.field, self.pal.faint);
         }
+        let review = id.starts_with("add.row.") || id.starts_with("add.range.");
+        // The toolkit's heaviest face is semibold. Give review names the
+        // stronger emphasis only when the full label (including size) fits.
+        let size = if review && self.p.measure(Face::Semibold, 13.5, text) <= r.w - 30. {
+            13.5
+        } else if id == "add.skip" {
+            12.5
+        } else {
+            13.
+        };
         self.p.text(
-            if id.starts_with("add.row.") || id.starts_with("add.range.") {
-                Face::Semibold
-            } else {
-                Face::Ui
-            },
-            if id == "add.skip" { 12.5 } else { 13. },
-            r.x + if id.starts_with("add.row.") || id.starts_with("add.range.") {
-                28.
-            } else {
-                27.
-            },
+            if review { Face::Semibold } else { Face::Ui },
+            size,
+            r.x + if review { 28. } else { 27. },
             r.cy(),
             text,
             self.pal.text,
@@ -2101,10 +2106,18 @@ pub fn draw(
     let y = panel.y;
     ui.p.fill_a(workspace, [0; 3], if dark { 0.54 } else { 0.28 });
     let clip = ui.p.clip(workspace);
-    for spread in [42., 32., 23., 15., 8., 2.] {
+    // Approximate the 20px-offset, 54px blur. The densest bands sit
+    // inside the shifted silhouette, visible only below the dialog.
+    for (spread, alpha) in [
+        (60_f32, 0.04),
+        (26., 0.08),
+        (11., 0.11),
+        (-3., 0.13),
+        (-14., 0.15),
+    ] {
         let mut shade = panel.inset(-spread);
         shade.y += 20.;
-        ui.p.rbox_a(shade, 10. + spread, [0; 3], 0.10);
+        ui.p.rbox_a(shade, 10. + spread.max(0.), [0; 3], alpha);
     }
     ui.p.frame(panel, 10., pal.popup, pal.popup_line);
     if let Some(menu) = state.choices.menu {
@@ -2615,7 +2628,7 @@ pub fn draw(
             );
         }
     }
-    ui.label(section(158., 20.), "Destination folder");
+    ui.label(section(157., 20.), "Destination folder");
     state.draw_space(&mut ui, section(157., 21.));
     let folder = state
         .destination()
@@ -2638,27 +2651,12 @@ pub fn draw(
         false,
     );
     let remember = Rect::new(x + w - 30., top + 183. * s, 30., 26. * s);
-    ui.p.frame(
-        remember,
-        6.,
-        if state.choices.is_favorite(state.destination()) {
-            pal.on
-        } else {
-            pal.pane
-        },
-        pal.line,
-    );
-    ui.p.icon(
-        glyph::STAR,
-        14.,
-        remember.cx(),
-        remember.cy(),
-        if state.choices.is_favorite(state.destination()) {
-            pal.accent
-        } else {
-            pal.text
-        },
-    );
+    ui.p.frame(remember, 6., pal.pane, pal.line);
+    if state.choices.is_favorite(state.destination()) {
+        ui.p.text_center(Face::Ui, 12., remember, "★", pal.text);
+    } else {
+        ui.p.icon(glyph::STAR, 14., remember.cx(), remember.cy(), pal.text);
+    }
     ui.register(remember, "add.favorites");
     let picker = |left, width| Rect::new(x + left, top + 241. * s, width, 30. * s);
     ui.select(
@@ -2865,14 +2863,6 @@ pub fn draw(
         state.later,
     );
     let cancel = Rect::new(right - cancel_width, footer, cancel_width, 30. * s);
-    if state.control.as_deref() == Some("add.cancel") {
-        ui.p.rbox(
-            cancel.inset(-4.),
-            10.,
-            if dark { DARK.accent } else { LIGHT.accent },
-        );
-        ui.p.rbox(cancel.inset(-2.), 8., pal.bar);
-    }
     ui.button(
         cancel,
         if stopping || state.picking {
@@ -2894,8 +2884,17 @@ pub fn draw(
             .iter()
             .find(|(t, _)| matches!(t,Target::Control(name) if name==id))
         {
-            let r = rect.inset(-2.);
-            if id != "add.cancel" {
+            if id == "add.cancel" || size_button.is_some_and(|(action, _)| action == id) {
+                // Check sizes retains focus after a metadata pass. Match
+                // the footer ring without painting over the button.
+                let outset = if id == "add.cancel" { 4. } else { 3. };
+                let color = if dark { DARK.accent } else { LIGHT.accent };
+                for px in 0..(2. * ui.p.scale).round().max(1.) as usize {
+                    let offset = outset - px as f32 / ui.p.scale;
+                    ui.p.outline(rect.inset(-offset), 6. + offset, color);
+                }
+            } else {
+                let r = rect.inset(-2.);
                 for edge in [
                     Rect::new(r.x, r.y, r.w, 1.5),
                     Rect::new(r.x, r.bottom() - 1.5, r.w, 1.5),

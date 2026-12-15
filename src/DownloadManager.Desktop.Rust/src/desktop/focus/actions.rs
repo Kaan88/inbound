@@ -1,18 +1,60 @@
 use super::*;
 
+// Match List::provider_rows, including rows outside the painted viewport.
+pub(super) fn provider_id(job: &Value) -> Option<&str> {
+    if matches!(job["state"].as_str(), Some("removed" | "localStarted"))
+        || job["provider"].as_str().is_none_or(str::is_empty)
+    {
+        return None;
+    }
+    job["id"].as_str().filter(|id| !id.is_empty())
+}
+
 impl Desktop {
     pub(in crate::desktop) fn select_shell_row(&mut self, id: &str, mods: Mods) {
         if let Some(key) = id.strip_prefix("provider:") {
-            if !self.list.provider.iter().any(|j| j["id"] == key) {
+            let rows: Vec<_> = self.list.provider.iter().filter_map(provider_id).collect();
+            let Some(end) = rows.iter().position(|&id| id == key) else {
                 return;
+            };
+            let selected = &mut self.list.provider_selected;
+            if mods.shift {
+                // Recover the opposite end of the focused run in current display
+                // order. Never reuse a row index across provider snapshots.
+                let mut start = self
+                    .key_focus
+                    .strip_prefix("provider:")
+                    .and_then(|focus| rows.iter().position(|&id| id == focus))
+                    .unwrap_or(end);
+                if !mods.ctrl && selected.contains(rows[start]) {
+                    if start > 0 && selected.contains(rows[start - 1]) {
+                        while start > 0 && selected.contains(rows[start - 1]) {
+                            start -= 1;
+                        }
+                    } else {
+                        while start + 1 < rows.len() && selected.contains(rows[start + 1]) {
+                            start += 1;
+                        }
+                    }
+                }
+                if !mods.ctrl {
+                    selected.clear();
+                }
+                selected.extend(
+                    rows[start.min(end)..=start.max(end)]
+                        .iter()
+                        .copied()
+                        .map(str::to_owned),
+                );
+            } else {
+                if !mods.ctrl {
+                    selected.clear();
+                }
+                if !mods.ctrl || !selected.remove(key) {
+                    selected.insert(key.into());
+                }
             }
             self.list.clear();
-            if !mods.ctrl {
-                self.list.provider_selected.clear();
-            }
-            if !mods.ctrl || !self.list.provider_selected.remove(key) {
-                self.list.provider_selected.insert(key.into());
-            }
             self.details();
         } else {
             self.list.provider_selected.clear();
@@ -31,9 +73,8 @@ impl Desktop {
             .list
             .provider
             .iter()
-            .filter(|j| !matches!(j["state"].as_str(), Some("removed" | "localStarted")))
-            .filter_map(|j| j["id"].as_str())
-            .filter(|id| selected.contains(*id) && !id.is_empty() && !id.contains(','))
+            .filter_map(provider_id)
+            .filter(|id| selected.contains(*id) && !id.contains(','))
             .collect();
         (ids.len() == selected.len())
             .then(|| format!("provider:waiting:{action}:{}", ids.join(",")))
@@ -46,24 +87,53 @@ impl Desktop {
         }
     }
 
-    fn step_provider(&mut self, name: KeyName) -> bool {
-        let Some(at) = self.hits.iter().position(|(_, id)| id == &self.key_focus) else {
+    fn provider_selection_key(&mut self, name: &KeyName, mods: Mods, repeat: bool) -> bool {
+        let Some(key) = self.key_focus.strip_prefix("provider:") else {
+            return false;
+        };
+        let rows: Vec<_> = self.list.provider.iter().filter_map(provider_id).collect();
+        let Some(at) = rows.iter().position(|&id| id == key) else {
+            // A snapshot retired the target. Don't redirect a chord to local jobs.
             return true;
         };
-        let next = if name == KeyName::Down {
-            self.hits[at + 1..]
-                .iter()
-                .find(|(_, id)| id.starts_with("provider:"))
-        } else {
-            self.hits[..at]
-                .iter()
-                .rfind(|(_, id)| id.starts_with("provider:"))
+        let next = match name {
+            KeyName::Char('a') if mods.ctrl && !mods.shift => {
+                if !repeat {
+                    let selected = rows.into_iter().map(str::to_owned).collect();
+                    self.list.clear();
+                    self.list.provider_selected = selected;
+                    self.details();
+                }
+                return true;
+            }
+            KeyName::Space if mods.ctrl && !mods.shift => {
+                if !repeat {
+                    self.select_shell_row(&self.key_focus.clone(), mods);
+                }
+                return true;
+            }
+            KeyName::Up => at.saturating_sub(1),
+            KeyName::Down if at + 1 < rows.len() => at + 1,
+            KeyName::Down => return mods.shift || mods.ctrl || self.visible().is_empty(),
+            _ => return false,
         };
-        if let Some((_, id)) = next.cloned() {
-            self.select_shell_row(&id, Mods::default());
+        if next == at {
             return true;
         }
-        name == KeyName::Up || self.visible().is_empty()
+        let id = format!("provider:{}", rows[next]);
+        if mods.ctrl && !mods.shift {
+            self.set_shell_focus(&id);
+        } else {
+            self.select_shell_row(&id, mods);
+        }
+        if let Some((view, _)) = self.hits.iter().find(|(_, hit)| hit == "list:blank") {
+            let top = next as f32 * list::ROW;
+            self.list.scroll_y = self
+                .list
+                .scroll_y
+                .clamp(top - (view.h - list::ROW).max(0.), top);
+        }
+        true
     }
 
     pub(in crate::desktop) fn primary_row(&mut self) {
@@ -144,6 +214,12 @@ impl Desktop {
         if self.searching || self.file_search {
             return false;
         }
+        if (matches!(name, KeyName::Up | KeyName::Down)
+            || mods.ctrl && !mods.shift && matches!(name, KeyName::Char('a') | KeyName::Space))
+            && self.provider_selection_key(&name, mods, repeat)
+        {
+            return true;
+        }
         if mods.ctrl {
             return !repeat && matches!(name, KeyName::Char(ch) if self.shortcut(ch, mods));
         }
@@ -176,7 +252,6 @@ impl Desktop {
         }
         if self.key_focus.starts_with("provider:") {
             let action = match name {
-                KeyName::Up | KeyName::Down => return self.step_provider(name),
                 KeyName::Enter => "enter",
                 KeyName::F(5) => "check",
                 KeyName::Delete => "remove",

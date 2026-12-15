@@ -207,6 +207,7 @@ struct Page {
     offset: usize,
     more: bool,
     loaded: bool,
+    complete: bool,
     scroll: f32,
     // None: ordinary browsing. Some: never substitute a different item for a deep link.
     target: Option<String>,
@@ -369,7 +370,7 @@ impl Provider {
         self.fresh = fresh;
         self.request(
             "remote.account.get",
-            json!({"provider":"torbox","refresh":false}),
+            json!({"provider":"torbox","refresh":fresh}),
         )
     }
     fn capable(&self, capability: &str) -> bool {
@@ -385,6 +386,22 @@ impl Provider {
             && list(&self.account, "itemKinds")
                 .iter()
                 .any(|k| k == KINDS[tab])
+    }
+    pub(crate) fn catalog_count(&self) -> Option<usize> {
+        let kinds = list(&self.account, "itemKinds");
+        if kinds.is_empty() || kinds.iter().any(|k| !KINDS.iter().any(|known| k == *known)) {
+            return None;
+        }
+        let mut count = 0;
+        for (i, page) in self.pages.iter().enumerate() {
+            if kinds.iter().any(|k| k == KINDS[i]) {
+                if !self.available(i) || !page.complete {
+                    return None;
+                }
+                count += page.rows.len();
+            }
+        }
+        Some(count)
     }
     fn apply_account(&mut self, body: &Value) {
         self.account = list(body, "accounts")
@@ -899,6 +916,9 @@ impl Provider {
         if !lookup {
             page.more = body["hasMore"] == true && !items.is_empty();
             page.offset = self.offset + items.len();
+            page.complete = body["hasMore"] == false
+                && body["items"].is_array()
+                && page.offset == page.rows.len();
             page.lookup = self.offset == 0 && page.more && target.is_some();
             page.reveal = page.target.is_some();
         }
