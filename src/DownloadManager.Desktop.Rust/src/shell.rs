@@ -350,7 +350,12 @@ impl Chrome<'_, '_> {
         }
         let face = if id == "add" { Semibold } else { Ui };
         let arrow = matches!(id, "server" | "limit") && !label.is_empty();
-        let mut x = r.x + if id == "torbox" { 7. } else { 10. };
+        let mut x = r.x
+            + match id {
+                "limit" => 15.,
+                "torbox" => 7.,
+                _ => 10.,
+            };
         if !icon.is_empty() {
             self.p.icon(
                 icon,
@@ -362,23 +367,45 @@ impl Chrome<'_, '_> {
             x += 17.;
         }
         if arrow {
+            let inset = if id == "limit" { 9. } else { 13. };
             self.p
-                .icon(glyph::DOWN, 11., r.right() - 13., r.cy(), fade(fg));
+                .icon(glyph::DOWN, 11., r.right() - inset, r.cy(), fade(fg));
         }
         if !label.is_empty() {
             if icon.is_empty() && !arrow {
-                self.p.text_center(face, 12., r, label, fade(fg));
+                // The dropdown glyph changes the run's vertical metrics.
+                let offset = match id {
+                    "add" => -1.5,
+                    "inspector" => -0.5,
+                    _ => 0.,
+                };
+                self.p.text_center(
+                    face,
+                    12.,
+                    Rect {
+                        y: r.y + offset,
+                        ..r
+                    },
+                    label,
+                    fade(fg),
+                );
             } else {
                 let right = r.right()
-                    - if arrow {
+                    - if id == "limit" {
+                        17.
+                    } else if arrow {
                         21.
                     } else if id == "torbox" {
                         5.
                     } else {
                         9.
                     };
-                self.p
-                    .text(face, 12., x, r.cy(), label, fade(fg), right - x);
+                let cy = if id == "limit" {
+                    (r.cy() * self.p.scale * 2.).round() / (self.p.scale * 2.)
+                } else {
+                    r.cy()
+                };
+                self.p.text(face, 12., x, cy, label, fade(fg), right - x);
             }
         }
     }
@@ -464,6 +491,7 @@ impl Chrome<'_, '_> {
         // The pill and the blank spacer both have flex:1, until the pill reaches 520.
         let w = (room * 0.5 + 7.).clamp(room.min(if compact { 220. } else { 296. }), 520.);
         let pill = Rect::new(left, r.y + 6.5, w, 32.);
+        let text_y = (pill.cy() * self.p.scale * 2.).round() / (self.p.scale * 2.);
         let key_w = if w >= 138. { 43.53125 + 11. } else { 0. };
         let frame = Rect {
             w: w - key_w,
@@ -499,7 +527,10 @@ impl Chrome<'_, '_> {
             self.p.text_center(
                 Ui,
                 10.5,
-                key,
+                Rect {
+                    y: text_y - 9.,
+                    ..key
+                },
                 "Ctrl+K",
                 if available {
                     self.muted
@@ -510,7 +541,7 @@ impl Chrome<'_, '_> {
             end = key.x - 8.;
         }
         let text_x = left + 38.859375;
-        if end > text_x {
+        if end > text_x + 2. {
             if enabled && let Some(layout) = s.search_layout {
                 let area = Rect::new(text_x, pill.y, end - text_x, pill.h);
                 layout.set(Some((frame, area, self.text, self.accent)));
@@ -528,8 +559,31 @@ impl Chrome<'_, '_> {
             } else {
                 self.text
             };
-            self.p
-                .text(Ui, 12.5, text_x, pill.cy(), text, color, end - text_x);
+            if s.query.is_empty() {
+                // An input clips the placeholder at its padding edge, without
+                // inserting a second ellipsis before the shortcut.
+                let clip = self
+                    .p
+                    .clip(Rect::new(text_x, pill.y, end - text_x - 2., pill.h));
+                self.p
+                    .text(Ui, 12.5, text_x, text_y, text, color, f32::INFINITY);
+                self.p.restore(clip);
+            } else {
+                self.p
+                    .text(Ui, 12.5, text_x, pill.cy(), text, color, end - text_x);
+            }
+        }
+    }
+
+    fn rail_heading(&mut self, mut x: f32, cy: f32, label: &str) {
+        // Both uppercase section headings use 0.04em letter spacing.
+        for ch in label.chars() {
+            let mut buf = [0; 4];
+            let glyph = ch.encode_utf8(&mut buf);
+            x += self
+                .p
+                .text(Semibold, 11., x, cy, glyph, self.muted, f32::INFINITY)
+                + 0.44;
         }
     }
 
@@ -574,21 +628,13 @@ impl Chrome<'_, '_> {
             }
         };
         if !compact {
-            self.p.text(
-                Semibold,
-                11.,
-                r.x + 10.,
-                y + 11.,
-                "WORKSPACE",
-                self.muted,
-                130.,
-            );
+            self.rail_heading(r.x + 10., y + 11., "WORKSPACE");
         }
         let toggle = Rect::new(
             if compact {
                 r.cx() - 11.
             } else {
-                r.right() - 33.
+                r.right() - 31.34375
             },
             y,
             22.,
@@ -622,15 +668,7 @@ impl Chrome<'_, '_> {
                 return;
             }
             if id.is_empty() {
-                self.p.text(
-                    Semibold,
-                    11.,
-                    rect.x + 8.,
-                    rect.cy() + 2.,
-                    label,
-                    self.muted,
-                    rect.w - 16.,
-                );
+                self.rail_heading(rect.x + 8., rect.cy() + 2., label);
                 return;
             }
             let inset = if group { 21. } else { 0. };
@@ -698,7 +736,7 @@ impl Chrome<'_, '_> {
                         Rect::new(
                             rect.x + 8.,
                             rect.bottom() - 3.,
-                            (rect.w - 16.) * item.progress.min(1.),
+                            (rect.w * item.progress).min(rect.w - 16.),
                             2.,
                         ),
                         1.,
@@ -731,7 +769,7 @@ impl Chrome<'_, '_> {
                 let w = (self.p.measure(Ui, 10., item.kind) + 12.).min(67.);
                 end -= w;
                 self.p
-                    .frame(Rect::new(end, cy - 7.5, w, 15.), 7.5, bg, self.line);
+                    .frame(Rect::new(end, cy - 7.5, w, 16.), 8., bg, self.line);
                 self.p.text(
                     Ui,
                     10.,
@@ -743,7 +781,7 @@ impl Chrome<'_, '_> {
                 );
                 if !item.activity.is_empty() {
                     let w = self.p.measure(Ui, 11., item.activity).min(40.);
-                    end -= w + 4.;
+                    end -= w + 3.;
                     self.p.text(
                         Ui,
                         11.,
@@ -903,8 +941,19 @@ impl Chrome<'_, '_> {
             width += w;
             labels.push((label, w, color));
         }
+        // Keep the summary stationary when live rates become unavailable.
+        // Reserve the reference rate slots only when both fit.
+        if labels.len() == 2 {
+            let down = labels[0].1.max(67.125 + 8.);
+            let up = labels[1].1.max(54.328125 + 8.);
+            let reserved = 86.375 + down + up;
+            if reserved <= end - x {
+                labels[0].1 = down;
+                width = reserved;
+            }
+        }
         if width <= end - x {
-            let spark = Rect::new(x, cy - 11., width, 22.);
+            let spark = Rect::new(x, cy - 10., width, 20.);
             let enabled = self.target(spark, "speed");
             let hot = enabled && s.hovered == "speed";
             self.p.frame(
@@ -921,8 +970,8 @@ impl Chrome<'_, '_> {
             }
             self.p.icon(
                 if s.speed_open { glyph::DOWN } else { glyph::UP },
-                12.,
-                spark.right() - 14.,
+                10.,
+                spark.right() - 12.1875,
                 cy,
                 if enabled { self.text } else { self.muted },
             );
@@ -961,7 +1010,7 @@ impl Chrome<'_, '_> {
             }
             let w = self.p.measure(Ui, 11., text) + 18.;
             if x + w <= end {
-                let chip = Rect::new(x, cy - 10., w, 20.);
+                let chip = Rect::new(x, cy - 10.5, w, 21.);
                 self.p.frame(
                     chip,
                     10.,

@@ -621,7 +621,7 @@ impl Ui<'_, '_> {
             width - 22.,
         );
 
-        // Reuse the review footer's focused Cancel, with a wider paste action.
+        // Reuse the review footer's Cancel button, with a wider paste action.
         let paste = r(panel.right() - 211., panel.bottom() - 43., 119., 30.);
         self.p
             .rbox(paste, 6., if self.active { accent } else { pal.field });

@@ -20,6 +20,45 @@ stuck remote preview: immutable raw state now preserves request identity
 and the test reads the returned text. Extension worker: 406 tests passed,
 typecheck and Chrome/Firefox builds passed; store links not opened live.
 
+### Pointer feedback, active upload and Scheduler, 2026-12-15
+
+Offline Windows 11 clone, isolated state. Installed `A6BAF72C` desktop:
+What's New (0.7.1 or earlier to 0.9.3) thumb at x=1063 was y=176–275,
+276–375 after a track click, 176–275 after clicking above, 734–833 after
+dragging off-track to the bottom. OK fill at (1011,861) went from RGB
+31/111/197 to 28/102/182 on hover, 25/90/160 held, then back to the
+original on drag-out and release. The dialog stayed open. Inspector click
+left no ring; Tab showed keyboard focus on My TorBox. Local captures:
+`artifacts/desktop-parity/{newsQA13,newsPage13,newsBack13,newsDrag13,button13,click13,tab13}.png`.
+New application scroll handlers also cover Options, provider, maintenance,
+Properties, archive, servers and Remote files. Pinned toolkit overflow menus
+remain separate. Review caught a retained Options drag behind the palette,
+misleading Remote files focus and an armed Maintenance confirmation on
+cancelled pointer clicks; corrected and re-reviewed.
+
+`HostFixture --installed-qa` command `upload` on `DF78D4BE` confirmed
+three consecutive dispatcher samples of 524288/196608 B/s. Installed graph,
+hover and footer showed 512/192 KB/s (`up13e.png`, `uploadGraph13.png`).
+Fake torrent worker, no real peer traffic. New graph bitmap tests include
+active zero upload, live fallback, recorded gaps and pause.
+
+Scheduler tests cover preserving drafts on disconnect, treating a pending
+preflight differently from a pending write, preserving GUID selection,
+revalidating permissions and destinations, merging unrelated edits against
+fresh settings, continuing independent moves and reviewing changed orders.
+Confirmed rejection allows manual retry; an ambiguous move does not. Conflicts
+still block the settings transaction. The installed Scheduler matrix is open.
+
+Final Setup SHA-256 `47A29515DD7A9588E2D088EFBE9F8EBB84626067D29CE5A8C9878A2AB24AD233`.
+The first silent reinstall left the preceding executable in place. After
+stopping the isolated test Host and rerunning Setup, guest certutil matched
+`A1D6E50CA55398D3CB7529272BB05FA946C889CFD6BECD0A7CE496509BD1F0E4`.
+Repeated What's New on this binary: thumb top 176 → 276 → 734, last notes
+visible (`checkFinal13`, `finalBar13`, `finalBarPage13`, `finalBarDrag13`).
+629 library + 9 integration + 54 render passed. An overlapping .NET publish
+locked the Contracts PDB on the first paired run; rerun passed. Compared
+92/92 at both scales, >30 median/worst 2.643/4.092% and 2.508/3.583%.
+
 ### Limits, graph and Statistics, 2026-12-15
 
 Offline Windows 11 VM, isolated HostFixture. Installed `19EE3D19…`

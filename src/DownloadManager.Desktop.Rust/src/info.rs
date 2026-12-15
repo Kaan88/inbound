@@ -63,6 +63,8 @@ pub struct Info {
     page: Page,
     offset: f32,
     max_scroll: f32,
+    bar: crate::scrollbar::Bar,
+    page_height: f32,
     stats: Value,
     status: Value,
     news: News,
@@ -79,6 +81,7 @@ impl Info {
         self.page = Page::Closed;
         self.offset = 0.;
         self.max_scroll = 0.;
+        self.bar.clear();
         self.stats = Value::Null;
         self.status = Value::Null;
         self.expanded = false;
@@ -88,6 +91,10 @@ impl Info {
     }
     pub fn scroll(&mut self, dy: f32) {
         self.offset = (self.offset - dy).clamp(0., self.max_scroll);
+    }
+    pub(crate) fn scrollbar_event(&mut self, event: &mdshared_ui::host::Event) -> bool {
+        self.bar
+            .event(event, &mut self.offset, self.max_scroll, self.page_height)
     }
 
     pub fn open(&mut self, id: &str, hello: &Value, _jobs: &[Value]) -> Option<(String, Value)> {
@@ -192,6 +199,7 @@ impl Info {
         p.fill_a(bounds, [0; 3], if dark { 0.54 } else { 0.28 });
         hit(bounds, "info.close");
         if w < 100. || bounds.h * 0.92 <= header + 56. {
+            self.bar.clear();
             p.restore(clip);
             return;
         }
@@ -296,9 +304,12 @@ impl Info {
             }
         }
         p.restore(body);
+        self.page_height = view.h;
         if self.max_scroll > 0. {
             let thumb = (view.h * view.h / height).max(10.).min(view.h);
-            p.fill(
+            self.bar.draw(
+                p,
+                Rect::new(r.right() - 14., view.y, 13., view.h),
                 Rect::new(
                     r.right() - 8.,
                     view.y + (view.h - thumb) * self.offset / self.max_scroll,
@@ -307,6 +318,8 @@ impl Info {
                 ),
                 c.muted,
             );
+        } else {
+            self.bar.clear();
         }
         let footer = Rect::new(r.x + 1., view.bottom(), w - 2., 55.);
         let old = p.clip(footer);
@@ -927,6 +940,61 @@ mod render_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn whats_new_track_pages_and_thumb_captures_outside_the_dialog() {
+        use mdshared_ui::host::{Button, Event};
+        let mut ui = Info::default();
+        ui.ready(false, &json!({"capabilities":["torrents"]}), &Value::Null);
+        ui.open("whats-new", &Value::Null, &[]);
+        let items = (1..=35)
+            .map(|n| json!({"text":format!("Release change {n}"),"tags":["desktop"]}))
+            .collect::<Vec<_>>();
+        assert!(ui.preview_release(
+            "0.9.3",
+            json!({"versions":[{"version":"0.9.3","sections":[{"title":"New","items":items}]}]})
+        ));
+        let mut bitmap = mdshared_text::Bitmap::new(800, 420);
+        let mut gfx = mdshared_ui::gfx::Gfx::new();
+        let mut paint = |ui: &mut Info| {
+            ui.draw(
+                &mut Painter::new(&mut bitmap, &mut gfx, 1.),
+                Rect::new(0., 0., 800., 420.),
+                true,
+                &mut |_, _| {},
+            );
+        };
+        paint(&mut ui);
+        let press = |y| Event::Press {
+            x: 663.,
+            y,
+            button: Button::Left,
+            clicks: 1,
+        };
+        let release = |y| Event::Release {
+            x: 663.,
+            y,
+            button: Button::Left,
+        };
+        assert!(ui.max_scroll > 0.);
+        assert!(ui.scrollbar_event(&press(332.)));
+        assert_eq!(ui.offset, ui.page_height.min(ui.max_scroll));
+        assert!(ui.scrollbar_event(&release(332.)));
+        ui.scroll(f32::MAX);
+        paint(&mut ui);
+        assert!(ui.scrollbar_event(&press(77.)));
+        assert!(ui.scrollbar_event(&Event::PointerMove { x: 45., y: 500. }));
+        assert_eq!(ui.offset, ui.max_scroll);
+        assert!(ui.scrollbar_event(&release(500.)));
+        ui.scrollbar_event(&Event::PointerMove { x: 663., y: 78. });
+        assert_eq!(ui.offset, ui.max_scroll);
+        paint(&mut ui);
+        assert!(ui.scrollbar_event(&press(330.)));
+        ui.scrollbar_event(&Event::PressLost {
+            button: Button::Left,
+        });
+        ui.scrollbar_event(&Event::PointerMove { x: 663., y: 80. });
+        assert_eq!(ui.offset, ui.max_scroll);
+    }
     #[test]
     fn refresh_only_requests_statistics_while_open() {
         let mut ui = Info::default();

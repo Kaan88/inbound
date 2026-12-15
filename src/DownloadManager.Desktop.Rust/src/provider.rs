@@ -222,6 +222,18 @@ struct Editor {
 }
 
 #[derive(Default)]
+struct ScrollBar {
+    bar: crate::scrollbar::Bar,
+    max: f32,
+    page: f32,
+}
+impl ScrollBar {
+    fn event(&mut self, event: &Event, offset: &mut f32) -> bool {
+        self.bar.event(event, offset, self.max, self.page)
+    }
+}
+
+#[derive(Default)]
 pub struct Provider {
     page: bool,
     hosters: bool,
@@ -243,6 +255,9 @@ pub struct Provider {
     grips: Vec<(Rect, usize)>,
     resizing: Option<(usize, f32, f32)>,
     tree_rect: Option<Rect>,
+    table_bar: ScrollBar,
+    tree_bar: ScrollBar,
+    modal_bar: ScrollBar,
     workspace: Option<Rect>,
     row_hits: Vec<(Rect, usize)>,
     menu: Option<(f32, f32)>,
@@ -1221,8 +1236,34 @@ impl Provider {
         }
         false
     }
+    fn scroll_input(&mut self, event: &Event) -> bool {
+        if self.resizing.is_some() || self.columns || self.menu.is_some() || self.confirm.is_some()
+        {
+            return false;
+        }
+        if let Some(w) = &mut self.waiting {
+            return self.modal_bar.event(event, &mut w.tree.scroll);
+        }
+        if self.hosters {
+            return self.modal_bar.event(event, &mut self.hosts_scroll);
+        }
+        if self.folder_menu {
+            return self.modal_bar.event(event, &mut self.folder_scroll);
+        }
+        if let Event::PointerMove { x, y } = event {
+            self.over_tree = self.tree_rect.is_some_and(|r| r.contains(*x, *y));
+        }
+        // Both bars need pointer moves when crossing directly between them.
+        let page = &mut self.pages[self.tab];
+        let table = self.table_bar.event(event, &mut page.scroll);
+        let tree = page
+            .selected
+            .and_then(|i| page.rows.get_mut(i))
+            .is_some_and(|row| self.tree_bar.event(event, &mut row.tree.scroll));
+        table || tree
+    }
     pub fn input<M: 'static>(&mut self, cx: &mut Cx<'_, M>, event: &Event) -> bool {
-        if self.header_input(event) {
+        if self.scroll_input(event) || self.header_input(event) {
             cx.request_redraw_all();
             return true;
         }
@@ -1266,9 +1307,6 @@ impl Provider {
         }
         if self.menu.is_some() {
             return false;
-        }
-        if let Event::PointerMove { x, y } = event {
-            self.over_tree = self.tree_rect.is_some_and(|r| r.contains(*x, *y))
         }
         if self.confirm.is_some()
             || self.folder_menu

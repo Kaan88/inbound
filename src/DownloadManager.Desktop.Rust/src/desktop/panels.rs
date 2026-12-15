@@ -388,6 +388,11 @@ impl Desktop {
         } else if self.server_notice.visible() {
             "docker.close"
         } else if self.info.visible() {
+            if self.info.scrollbar_event(event) {
+                self.pressed = None;
+                cx.request_redraw_all();
+                return true;
+            }
             "info.close"
         } else if self.updates.visible() {
             "update.close"

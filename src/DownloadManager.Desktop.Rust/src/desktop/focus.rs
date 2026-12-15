@@ -165,7 +165,10 @@ impl Desktop {
         if self.shell_input() {
             self.restore_shell_focus();
         }
-        if self.key_focus.is_empty() || self.shell_input() && (self.searching || self.file_search) {
+        if !crate::feedback::keyboard()
+            || self.key_focus.is_empty()
+            || self.shell_input() && (self.searching || self.file_search)
+        {
             return;
         }
         if let Some((r, _)) = self.hits.iter().rfind(|(_, id)| *id == self.key_focus) {

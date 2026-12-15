@@ -24,7 +24,7 @@ impl Ui<'_, '_> {
         let live = self.enabled && enabled;
         if live {
             self.register(r, id);
-            if self.focus == id {
+            if self.focus == id && crate::feedback::keyboard() {
                 if self.removing {
                     self.p.rbox(r.inset(-4.), 10., c.accent);
                     self.p.rbox(r.inset(-2.), 8., c.bar);
@@ -61,9 +61,10 @@ impl Ui<'_, '_> {
     fn row(&mut self, r: Rect, id: &str, label: &str, key: &str, selected: bool) -> Rect {
         let c = self.pal;
         self.register(r, id);
-        if self.focus == id || selected {
+        let focused = self.focus == id && crate::feedback::keyboard();
+        if focused || selected {
             self.p
-                .frame(r, 4., c.on, if self.focus == id { c.accent } else { c.on });
+                .frame(r, 4., c.on, if focused { c.accent } else { c.on });
         }
         let mut end = r.right() - 10.;
         if !key.is_empty() {
@@ -193,7 +194,7 @@ impl Servers {
             let row = Rect::new(
                 r.x + inset,
                 r.y + (i - self.offset) as f32 * h + inset,
-                r.w - inset * 2. - if n > self.capacity { 5. } else { 0. },
+                r.w - inset * 2. - if n > self.capacity { 12. } else { 0. },
                 h,
             );
             if !menu && i > self.offset {
@@ -259,10 +260,17 @@ impl Servers {
                 }
             }
         }
-        if n > self.capacity {
-            let thumb = (r.h * self.capacity as f32 / n as f32).max(12.);
+        if n > self.capacity && r.h > 0. {
+            let thumb = (r.h * self.capacity as f32 / n as f32).max(12.).min(r.h);
             let y = r.y + (r.h - thumb) * self.offset as f32 / (n - self.capacity) as f32;
-            ui.p.rbox(Rect::new(r.right() - 5., y, 4., thumb), 2., c.faint);
+            self.bar.draw(
+                ui.p,
+                Rect::new(r.right() - 12., r.y, 12., r.h),
+                Rect::new(r.right() - 5., y, 4., thumb),
+                c.faint,
+            );
+        } else {
+            self.bar.clear();
         }
     }
     pub fn draw(
@@ -273,6 +281,9 @@ impl Servers {
         hit: &mut dyn FnMut(Rect, &str),
     ) {
         self.caret = None;
+        if self.discard || !matches!(self.page, Page::Menu | Page::List | Page::Folder) {
+            self.bar.clear();
+        }
         if !self.visible() {
             return;
         }
@@ -562,7 +573,7 @@ impl Servers {
                 if insecure {
                     let check = Rect::new(x + 4., y + 236., 13., 13.);
                     ui.register(Rect::new(x, y + 229., w, 27.), "server.http");
-                    if self.focus == "server.http" {
+                    if self.focus == "server.http" && crate::feedback::keyboard() {
                         ui.p.frame(check.inset(-3.), 4., c.popup, c.accent);
                     }
                     let blue = [0, 120, 255];
@@ -728,9 +739,24 @@ impl Servers {
             self.fields[i].on_timer(cx, &mut self.inputs[i], *r, name);
         }
     }
+    fn scroll_input(&mut self, event: &Event) -> bool {
+        let max = self.count().saturating_sub(self.capacity);
+        let Some(offset) =
+            self.bar
+                .offset(event, self.offset as f32, max as f32, self.capacity as f32)
+        else {
+            return false;
+        };
+        self.offset = (offset.round() as usize).min(max);
+        true
+    }
     pub fn event<M: 'static>(&mut self, cx: &mut Cx<'_, M>, event: &Event) -> bool {
         if !self.visible() {
             return false;
+        }
+        if self.scroll_input(event) {
+            cx.request_redraw_all();
+            return true;
         }
         if self.pending.is_some() {
             if self.pending == Some("folders.browse")
@@ -871,4 +897,42 @@ impl Servers {
             _ => false,
         }
     }
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn menu_scrollbar_pages_by_visible_rows_and_consumes_release_over_row() {
+    use mdshared_text::Bitmap;
+    use mdshared_ui::{gfx::Gfx, host::Button};
+    let mut servers = Servers::default();
+    let entries: Vec<_> = (0..20)
+        .map(|i| {
+            json!({
+                "id": format!("{i:032x}"), "address":format!("https://server{i}.example/")
+            })
+        })
+        .collect();
+    servers.load(&entries, None);
+    servers.show(Page::Menu);
+    let mut bitmap = Bitmap::new(500, 300);
+    let mut gfx = Gfx::new();
+    servers.draw(
+        &mut Painter::new(&mut bitmap, &mut gfx, 1.),
+        Rect::new(0., 0., 500., 300.),
+        true,
+        &mut |_, _| {},
+    );
+    assert!(servers.scroll_input(&Event::Press {
+        x: 475.,
+        y: 120.,
+        button: Button::Left,
+        clicks: 1,
+    }));
+    assert_eq!(servers.offset, 5);
+    assert!(servers.scroll_input(&Event::Release {
+        x: 300.,
+        y: 50.,
+        button: Button::Left
+    }));
+    assert!(servers.take_action().is_none());
 }

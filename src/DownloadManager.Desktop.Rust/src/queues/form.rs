@@ -96,6 +96,9 @@ pub(super) fn normalize(settings: &mut Value, saved: &Value) -> Result<(), &'sta
         return Ok(());
     };
     for s in schedules {
+        if s["timedStartEnabled"] == false && !s["repeatEveryMinutes"].is_null() {
+            return Err("Periodic synchronization requires timed start.");
+        }
         if list(&saved["schedules"]).contains(s) {
             continue;
         }
@@ -218,7 +221,11 @@ impl Queues {
                                 && s["shutdownWhenDone"] == true
                             || sites && arg == "siteTransfers" =>
                     {
-                        s[arg] = json!(s[arg] != true)
+                        s[arg] = json!(if arg == "timedStartEnabled" {
+                            s[arg] == false
+                        } else {
+                            s[arg] != true
+                        })
                     }
                     "mode" if system && s["shutdownWhenDone"] == true => {
                         s["shutdownMode"] = json!(match text(&s["shutdownMode"]) {
@@ -227,7 +234,7 @@ impl Queues {
                             _ => "shutdown",
                         })
                     }
-                    "repeat" => {
+                    "repeat" if s["timedStartEnabled"] != false => {
                         s["repeatEveryMinutes"] = if s["repeatEveryMinutes"].is_null() {
                             json!(60)
                         } else {
@@ -272,6 +279,13 @@ impl Queues {
         }
     }
     pub fn event<M: 'static>(&mut self, cx: &mut Cx<'_, M>, event: &Event) -> bool {
+        if self.discard || self.page == Page::Delete {
+            match event {
+                Event::Key(_) | Event::Text(_) => return true,
+                Event::Press { .. } => self.confirmation_focus = Default::default(),
+                _ => {}
+            }
+        }
         if !self.visible() || self.pending.is_some() || self.discard || self.continuing {
             return false;
         }
@@ -414,4 +428,31 @@ impl Queues {
             e.input.draw_menu(p, pal, bounds);
         }
     }
+}
+
+#[test]
+fn startup_only_rejects_periodic_checks_without_losing_the_interval() {
+    let mut q = Queues {
+        draft: json!({"queues":[{"id":1}], "schedules":[{
+            "name":"Morning", "startTime":"09:00", "startOnHostStartup":true,
+            "repeatEveryMinutes":"45"
+        }]}),
+        schedule: Some(0),
+        ..Default::default()
+    };
+    let saved = q.draft.clone();
+    q.schedule_action("check", "timedStartEnabled");
+    q.schedule_action("repeat", "");
+    assert_eq!(q.schedules()[0]["repeatEveryMinutes"], "45");
+    assert_eq!(
+        normalize(&mut q.draft.clone(), &saved),
+        Err("Periodic synchronization requires timed start.")
+    );
+    q.schedule_action("check", "timedStartEnabled");
+    normalize(&mut q.draft, &saved).unwrap();
+    assert_eq!(q.schedules()[0]["repeatEveryMinutes"], 45);
+    q.schedule_action("repeat", "");
+    q.schedule_action("check", "timedStartEnabled");
+    normalize(&mut q.draft, &saved).unwrap();
+    assert!(q.schedules()[0]["repeatEveryMinutes"].is_null());
 }

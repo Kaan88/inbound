@@ -82,6 +82,7 @@ pub struct Desktop {
     hits: Vec<(Rect, String)>,
     hover: String,
     pressed: Option<String>,
+    feedback: crate::feedback::Feedback,
     pointer: (f32, f32),
     pane: Rect,
     pending: HashMap<String, (String, Option<String>)>,
@@ -1920,6 +1921,7 @@ impl Desktop {
         }
     }
     pub fn draw(&mut self, p: &mut Painter<'_>, bounds: Rect) {
+        let _modality = self.feedback.scope(self.contrast.is_some());
         self.list.contrast = self.contrast;
         let mut hits = Vec::new();
         let mut hit = |r: Rect, action: &str| hits.push((r, action.to_owned()));
@@ -2374,6 +2376,8 @@ impl Desktop {
             };
             crate::workspace::draw(p, area, state, self.dark, &mut hit);
         } else {
+            self.list
+                .scrollbar_state(&self.hover, self.pressed.as_deref());
             list::draw(p, area, &mut self.list, jobs, self.dark, &mut hit);
             if remote_error && self.contrast.is_none() {
                 p.fill_a(area, if self.dark { [23; 3] } else { [255; 3] }, 0.5);
@@ -2487,6 +2491,7 @@ impl Desktop {
                 .draw(p, bounds, self.dark, &mut |r, id| hits.push((r, id.into())));
         }
         self.hits = hits;
+        self.feedback.paint(p, &self.hits, self.dark);
         self.focus_frame(p);
         if search_focused {
             self.query.draw_menu(p, bounds, self.dark);
@@ -2805,6 +2810,16 @@ impl host::App for Desktop {
         cx.frost(p, title);
     }
     fn event(&mut self, cx: &mut Cx<'_, Update>, event: Event) {
+        if self.feedback.event(&event, &self.hits) {
+            cx.request_redraw_all();
+        }
+        if matches!(
+            event,
+            Event::PointerLeave | Event::Focus(false) | Event::Scale(_)
+        ) {
+            self.hover.clear();
+            self.list.hover = None;
+        }
         if matches!(event, Event::Resize { .. } | Event::Focus(false))
             && cx.window().is_minimized() == Some(true)
         {

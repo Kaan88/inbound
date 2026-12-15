@@ -1,10 +1,10 @@
 //! Options. SettingsModel owns the revisioned document. Account, archive, Web UI
 //! and rclone replies belong to separate Host contracts, never settings.update.
-use crate::settings_model::SettingsModel;
+use crate::{scrollbar::Bar, settings_model::SettingsModel};
 use mdshared_ui::{
     controls::field::{self, FramedField},
     gfx::{Face, Painter, Rect, rgb},
-    host::{Cx, Event},
+    host::{Button, Cx, Event},
     keys::KeyName,
     platform,
     textfield::{FieldColors, FieldInput, FieldOutcome},
@@ -86,6 +86,62 @@ impl Editor {
 }
 
 #[derive(Default)]
+struct AutoBar {
+    bar: Bar,
+    pressed: bool,
+}
+
+impl AutoBar {
+    fn event(&mut self, event: &Event, offset: &mut f32, max: f32, page: f32) -> bool {
+        let handled = self.bar.event(event, offset, max, page);
+        match event {
+            Event::Press {
+                button: Button::Left,
+                ..
+            } => self.pressed = handled,
+            Event::Release {
+                button: Button::Left,
+                ..
+            } => {
+                // A resize can remove the track before the button comes up.
+                return std::mem::take(&mut self.pressed) || handled;
+            }
+            Event::Focus(false)
+            | Event::Scale(_)
+            | Event::PressLost {
+                button: Button::Left,
+            } => self.pressed = false,
+            _ => {}
+        }
+        handled
+    }
+
+    fn draw(
+        &mut self,
+        p: &mut Painter<'_>,
+        view: Rect,
+        offset: f32,
+        max: f32,
+        hot: bool,
+        pal: &Palette,
+    ) {
+        if max <= 0. || view.h <= 0. || !(hot || offset > 0. || self.pressed) {
+            self.bar.clear();
+            return;
+        }
+        let h = (view.h * view.h / (view.h + max)).max(22.).min(view.h);
+        let track = Rect::new(view.right() - 12., view.y, 12., view.h);
+        let thumb = Rect::new(
+            view.right() - 7.,
+            view.y + (view.h - h) * offset / max,
+            4.,
+            h,
+        );
+        self.bar.draw(p, track, thumb, pal.faint);
+    }
+}
+
+#[derive(Default)]
 pub struct Options {
     visible: bool,
     managed: bool,
@@ -96,12 +152,15 @@ pub struct Options {
     page: usize,
     scroll: f32,
     max_scroll: f32,
+    content_bar: AutoBar,
+    nav_bar: AutoBar,
     nav_scroll: f32,
     nav_height: f32,
     nav: Rect,
     content: Rect,
     pointer: (f32, f32),
     focus: String,
+    keyboard_focus: bool,
     caret: Option<Rect>,
     order: Vec<(String, Rect)>,
     editors: HashMap<String, Editor>,
@@ -620,20 +679,54 @@ impl Options {
             e.field.on_timer(cx, &mut e.input, e.bounds, name);
         }
     }
+    pub(crate) fn cancel_scroll(&mut self) {
+        self.scrollbar_event(&Event::PressLost {
+            button: Button::Left,
+        });
+    }
+    fn scrollbar_event(&mut self, event: &Event) -> bool {
+        let nav_max = self.nav_max();
+        let nav = self
+            .nav_bar
+            .event(event, &mut self.nav_scroll, nav_max, self.nav.h);
+        let content =
+            self.content_bar
+                .event(event, &mut self.scroll, self.max_scroll, self.content.h);
+        nav || content
+    }
     pub fn event<M: 'static>(&mut self, cx: &mut Cx<'_, M>, event: &Event) -> bool {
         if !self.visible {
             return false;
         }
-        if let Event::PointerMove { x, y } = event {
-            self.pointer = (*x, *y);
+        let old_pointer = self.pointer;
+        match event {
+            Event::PointerMove { x, y } | Event::Release { x, y, .. } => self.pointer = (*x, *y),
+            Event::Press { x, y, .. } => {
+                self.pointer = (*x, *y);
+                self.keyboard_focus = false;
+            }
+            Event::PointerLeave => self.pointer = (-1., -1.),
+            _ => {}
         }
-        if self.busy() {
-            return false;
+        if [self.nav, self.content].iter().any(|view| {
+            view.contains(old_pointer.0, old_pointer.1)
+                != view.contains(self.pointer.0, self.pointer.1)
+        }) {
+            cx.request_redraw_all();
         }
         let menu = self
             .editors
             .get(&self.focus)
             .is_some_and(|e| e.input.menu_open());
+        if ((!menu && !self.busy()) || self.nav_bar.pressed || self.content_bar.pressed)
+            && self.scrollbar_event(event)
+        {
+            cx.request_redraw_all();
+            return true;
+        }
+        if self.busy() {
+            return false;
+        }
         if !menu {
             if let Event::Wheel { dy, .. } = event {
                 if self.nav.contains(self.pointer.0, self.pointer.1) {
@@ -669,6 +762,7 @@ impl Options {
                             self.scroll = reveal(self.scroll, self.content, r, self.max_scroll)
                         }
                         self.focus = id;
+                        self.keyboard_focus = true;
                         cx.request_redraw_all();
                         return true;
                     }
@@ -697,6 +791,7 @@ impl Options {
                         };
                         let id = format!("options.page:{index}");
                         if let Some((_, r)) = self.order.iter().find(|(target, _)| target == &id) {
+                            self.keyboard_focus = true;
                             self.nav_scroll = reveal(self.nav_scroll, self.nav, *r, self.nav_max());
                             self.pending_action = Some(id);
                         }
@@ -707,6 +802,7 @@ impl Options {
                             && self.order.iter().any(|(id, _)| id == &self.focus) =>
                     {
                         if !k.repeat {
+                            self.keyboard_focus = true;
                             self.pending_action = Some(self.focus.clone())
                         }
                         return true;
@@ -1704,6 +1800,11 @@ impl Options {
                 ui.register(r, &format!("page:{i}"), true)
             }
         }
+        let hot = ui.hot(nav);
+        let max = ui.state.nav_max();
+        ui.state
+            .nav_bar
+            .draw(ui.p, nav, ui.state.nav_scroll, max, hot, &pal);
         ui.p.restore(nc);
         ui.clip = content;
         let c = ui.p.clip(content);
@@ -1725,19 +1826,15 @@ impl Options {
         }
         ui.state.max_scroll = (ui.y - start + 21. - content.h).max(0.);
         ui.state.scroll = ui.state.scroll.min(ui.state.max_scroll);
-        if ui.state.max_scroll > 0. && (ui.hot(content) || ui.state.scroll > 0.) {
-            let bar = (content.h * content.h / (content.h + ui.state.max_scroll)).max(22.);
-            ui.p.rbox(
-                Rect::new(
-                    content.right() - 7.,
-                    content.y + (content.h - bar) * ui.state.scroll / ui.state.max_scroll,
-                    4.,
-                    bar,
-                ),
-                2.,
-                pal.faint,
-            );
-        }
+        let hot = ui.hot(content);
+        ui.state.content_bar.draw(
+            ui.p,
+            content,
+            ui.state.scroll,
+            ui.state.max_scroll,
+            hot,
+            &pal,
+        );
         ui.p.restore(c);
         ui.clip = panel;
         ui.enabled = true;
@@ -1824,7 +1921,7 @@ impl Form<'_, '_> {
         if let Some(part) = visible_part(r, self.clip) {
             (self.hit)(part, &id)
         }
-        if self.state.focus == id {
+        if self.state.keyboard_focus && self.state.focus == id {
             self.p.fill(
                 Rect::new(r.x + 3., r.bottom() - 2., r.w - 6., 1.5),
                 self.pal.accent,
@@ -3298,6 +3395,72 @@ mod tests {
 
     fn hello() -> Value {
         json!({"capabilities":["settings","settingsCompareAndSwap","torrents","archives","remote"]})
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn options_tracks_page_and_drag_independently_and_consume_release() {
+        use mdshared_text::Bitmap;
+        use mdshared_ui::gfx::Gfx;
+        let mut gfx = Gfx::new();
+        let mut bitmap = Bitmap::new(900, 800);
+        let mut p = Painter::new(&mut bitmap, &mut gfx, 1.);
+        let mut options = Options::default();
+        options.open(&hello(), &json!({"revision":1}), false);
+        let small = Rect::new(0., 0., 900., 300.);
+        let press = |x, y| Event::Press {
+            x,
+            y,
+            button: Button::Left,
+            clicks: 1,
+        };
+        let release = |x, y| Event::Release {
+            x,
+            y,
+            button: Button::Left,
+        };
+        options.pointer = (100., 100.);
+        options.draw(&mut p, small, false, &mut |_, _| {});
+        let nav = options.nav;
+        let content = options.content;
+        let nx = nav.right() - 10.;
+        let cx = content.right() - 10.;
+        assert!(options.scrollbar_event(&press(nx, nav.bottom() - 2.)));
+        assert_eq!(options.nav_scroll, nav.h);
+        assert_eq!(options.scroll, 0.);
+        assert!(options.scrollbar_event(&release(cx, content.cy())));
+        options.pointer = (cx, content.cy());
+        options.draw(&mut p, small, false, &mut |_, _| {});
+        assert!(options.scrollbar_event(&Event::PointerMove {
+            x: cx,
+            y: content.cy()
+        }));
+        assert!(options.scrollbar_event(&press(cx, content.y + 3.)));
+        options.pointer = (nx, nav.y);
+        options.draw(&mut p, small, false, &mut |_, _| {});
+        assert!(options.scrollbar_event(&Event::PointerMove {
+            x: nx,
+            y: nav.bottom()
+        }));
+        assert!(options.scroll > 0.);
+        assert_eq!(options.scroll, options.max_scroll);
+        assert_eq!(options.nav_scroll, nav.h);
+        assert!(options.scrollbar_event(&release(nx, nav.bottom())));
+        assert!(!options.scrollbar_event(&release(nx, nav.bottom())));
+        assert!(options.scrollbar_event(&press(nx, nav.y + 1.)));
+        let old = options.nav_scroll;
+        options.cancel_scroll();
+        options.scrollbar_event(&Event::PointerMove {
+            x: nx,
+            y: nav.bottom(),
+        });
+        assert_eq!(options.nav_scroll, old);
+        assert!(!options.scrollbar_event(&release(nx, nav.bottom())));
+        assert!(options.scrollbar_event(&press(nx, nav.y + 1.)));
+        options.draw(&mut p, Rect::new(0., 0., 900., 800.), false, &mut |_, _| {});
+        assert_eq!(options.nav_max(), 0.);
+        assert!(options.scrollbar_event(&release(750., 760.)));
+        assert!(!options.scrollbar_event(&press(nx, nav.y + 1.)));
     }
 
     #[test]

@@ -17,6 +17,15 @@ history gaps, local timestamps, active sampling, suspension and Statistics
 refresh. The desktop draw test checks expanded, summary-only and hidden
 graph hit targets separately. These extend the original mockup exercises.
 
+G06: installed graph and tooltip showed simultaneous 512/192 KB/s with
+the test worker; no live peers. G24: tests cover preserving drafts across
+outages, merging unrelated settings, refusing conflicting edits, reconciling
+changed membership and continuing independent moves after a refusal. The
+finish-file checkbox opens the completing download, as in WinUI. G09:
+pointer clicks suppress keyboard rings; Tab restores them. Track clicks and
+dragging verified in the installed multi-release What's New dialog. The
+pinned toolkit's overflow menu scroll indicator remains outside that check.
+
 | Area | Evidence in the Rust project or Host integration suite | Still to exercise |
 |---|---|---|
 | G01–10 | `tests/host_contract.rs`: reconnect, loopback HTTP, byte hash, stale and valid guarded removal. `tests/pipe.rs`: coalescing and disconnects. | Full installed keyboard, grouping, layout and restart matrix |

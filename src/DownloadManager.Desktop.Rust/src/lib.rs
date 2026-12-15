@@ -7,6 +7,7 @@ pub mod charts;
 pub mod desktop;
 #[cfg(windows)]
 mod drag;
+mod feedback;
 pub mod filters;
 pub mod info;
 pub mod inspector;
@@ -20,6 +21,7 @@ pub mod overlay;
 pub mod properties;
 pub mod provider;
 pub mod queues;
+mod scrollbar;
 pub mod servers;
 pub mod settings_model;
 pub mod shell;

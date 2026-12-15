@@ -75,6 +75,7 @@ pub struct Properties {
     menu_start: usize,
     scroll: f32,
     max_scroll: f32,
+    scrollbar: crate::scrollbar::Bar,
     view: Rect,
     caret: Option<Rect>,
     pending: Option<&'static str>,
@@ -104,6 +105,7 @@ impl Default for Properties {
             menu_start: 0,
             scroll: 0.,
             max_scroll: 0.,
+            scrollbar: Default::default(),
             view: Rect::default(),
             caret: None,
             pending: None,
@@ -666,9 +668,22 @@ impl Properties {
         cx.request_redraw_all();
     }
 
+    fn scroll_event(&mut self, event: &Event) -> bool {
+        self.menu.is_none()
+            && !self.input.menu_open()
+            && !self.description.menu_open()
+            && self
+                .scrollbar
+                .event(event, &mut self.scroll, self.max_scroll, self.view.h)
+    }
+
     pub fn event<M: 'static>(&mut self, cx: &mut Cx<'_, M>, event: &Event) -> bool {
         if !self.visible() {
             return false;
+        }
+        if self.scroll_event(event) {
+            cx.request_redraw_all();
+            return true;
         }
         if let Event::Key(k) = event
             && !self.input.menu_open()
@@ -830,7 +845,10 @@ impl Ui<'_, '_> {
         if hit.h > 0. && hit.w > 0. {
             (self.hit)(hit, id);
         }
-        if self.focus == id && !matches!(id, CANCEL | "properties.open") {
+        if self.focus == id
+            && !matches!(id, CANCEL | "properties.open")
+            && crate::feedback::keyboard()
+        {
             let c = self.c.accent;
             for x in [r.x, r.right() - 1.] {
                 self.p.fill(Rect::new(x, r.y, 1., r.h), c);
@@ -847,7 +865,11 @@ impl Ui<'_, '_> {
     fn button(&mut self, r: Rect, id: &str, s: &str, primary: bool) {
         let enabled = !id.is_empty() && (!self.busy || id == CANCEL);
         let c = self.c;
-        if enabled && self.focus == id && matches!(id, CANCEL | "properties.open") {
+        if enabled
+            && self.focus == id
+            && matches!(id, CANCEL | "properties.open")
+            && crate::feedback::keyboard()
+        {
             self.p.rbox(r.inset(-4.), 9., c.accent);
             self.p.rbox(
                 r.inset(-2.),
@@ -1529,18 +1551,21 @@ impl Properties {
             _ => {}
         }
         ui.p.restore(clip);
-        if self.max_scroll > 0. {
-            let scale = self.view.h / content;
-            ui.p.rbox(
+        if self.max_scroll > 0. && self.view.h > 0. {
+            let h = (self.view.h * self.view.h / content).max(12_f32.min(self.view.h / 2.));
+            self.scrollbar.draw(
+                ui.p,
+                Rect::new(panel.right() - 18., self.view.y, 18., self.view.h),
                 Rect::new(
                     panel.right() - 11.,
-                    self.view.y + scale * self.scroll,
+                    self.view.y + (self.view.h - h) * self.scroll / self.max_scroll,
                     4.,
-                    self.view.h * scale,
+                    h,
                 ),
-                2.,
                 c.thumb,
             );
+        } else {
+            self.scrollbar.clear();
         }
         ui.view = None;
         let notice = if busy {
@@ -1670,6 +1695,40 @@ impl Properties {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn outer_track_pages_and_consumes_release_over_content() {
+        use mdshared_text::Bitmap;
+        use mdshared_ui::{gfx::Gfx, host::Button};
+        let mut d = Properties::default();
+        d.open("properties", &json!({"id":"a"}), &json!({}));
+        let mut bitmap = Bitmap::new(620, 320);
+        let mut gfx = Gfx::new();
+        d.draw(
+            &mut Painter::new(&mut bitmap, &mut gfx, 1.),
+            Rect::new(0., 0., 620., 320.),
+            false,
+            &mut |_, _| {},
+        );
+        let press = Event::Press {
+            x: 604.,
+            y: d.view.bottom() - 1.,
+            button: Button::Left,
+            clicks: 1,
+        };
+        d.menu = Some("properties.category");
+        assert!(!d.scroll_event(&press));
+        d.menu = None;
+        assert!(d.scroll_event(&press));
+        assert_eq!(d.scroll, d.view.h);
+        let release = Event::Release {
+            x: 150.,
+            y: 130.,
+            button: Button::Left,
+        };
+        assert!(d.scroll_event(&release));
+        assert!(!d.scroll_event(&release));
+    }
 
     #[test]
     fn edit_keeps_category_unless_changed_and_distinguishes_disabled_from_inherited() {

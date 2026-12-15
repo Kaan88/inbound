@@ -136,6 +136,8 @@ pub struct Archive {
     bar_bounds: Option<Rect>,
     scroll: f32,
     scroll_max: f32,
+    scroll_page: f32,
+    scrollbar: crate::scrollbar::Bar,
     notifications_off: bool,
     remote: bool,
     password_target: Option<Value>,
@@ -280,6 +282,7 @@ impl Archive {
         self.password_target = None;
         self.scroll = 0.;
         self.scroll_max = 0.;
+        self.scrollbar.clear();
         self.view = view;
         self.target = id.to_owned();
         self.field = FramedField::new();
@@ -359,9 +362,21 @@ impl Archive {
         cx.request_redraw_all();
     }
 
+    fn scroll_event(&mut self, event: &Event) -> bool {
+        self.visible()
+            && !self.input.menu_open()
+            && self
+                .scrollbar
+                .event(event, &mut self.scroll, self.scroll_max, self.scroll_page)
+    }
+
     pub fn event<M: 'static>(&mut self, cx: &mut Cx<'_, M>, event: &Event) -> bool {
         if self.view == View::Closed {
             return false;
+        }
+        if self.scroll_event(event) {
+            cx.request_redraw_all();
+            return true;
         }
         if self.visible()
             && let Event::Wheel { dy, .. } = event
@@ -1152,6 +1167,7 @@ impl Archive {
         let full_h = ui.p.paragraph_height(Face::Ui, 12., w, &hint);
         let hint_h = full_h.min((bounds.h - 156. - message_h - extra).max(20.));
         self.scroll_max = (full_h - hint_h).max(0.);
+        self.scroll_page = hint_h;
         self.scroll = self.scroll.min(self.scroll_max);
         let height = 156. + message_h + hint_h + extra;
         let panel = Rect::new(
@@ -1195,16 +1211,19 @@ impl Archive {
         ui.p.restore(clip);
         if self.scroll_max > 0. {
             let h = (hint_h * hint_h / full_h).max(12.);
-            ui.p.rbox(
+            self.scrollbar.draw(
+                ui.p,
+                Rect::new(panel.right() - 18., y, 18., hint_h),
                 Rect::new(
                     panel.right() - 10.,
                     y + (hint_h - h) * self.scroll / self.scroll_max,
                     4.,
                     h,
                 ),
-                2.,
                 pal.muted,
             );
+        } else {
+            self.scrollbar.clear();
         }
         y += hint_h + 12.;
         if message_h > 0. {
@@ -1351,7 +1370,7 @@ impl Ui<'_, '_> {
         focused: bool,
     ) {
         let pal = self.pal;
-        if focused && enabled {
+        if focused && enabled && crate::feedback::keyboard() {
             self.p.rbox(r.inset(-2.), 6., pal.accent);
             self.p.rbox(r.inset(-1.), 5., pal.popup);
         }
@@ -1389,6 +1408,39 @@ impl Ui<'_, '_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hint_thumb_drags_outside_the_track_and_consumes_release() {
+        use mdshared_text::Bitmap;
+        use mdshared_ui::{gfx::Gfx, host::Button};
+        let mut a = Archive::default();
+        a.show(View::File, "");
+        let mut bitmap = Bitmap::new(320, 226);
+        let mut gfx = Gfx::new();
+        a.draw(
+            &mut Painter::new(&mut bitmap, &mut gfx, 1.),
+            Rect::new(0., 0., 320., 226.),
+            false,
+            &mut |_, _| {},
+        );
+        assert!(a.scroll_max > 0.);
+        assert!(a.scroll_event(&Event::Press {
+            x: 304.,
+            y: 74.,
+            button: Button::Left,
+            clicks: 1,
+        }));
+        assert!(a.scroll_event(&Event::PointerMove { x: 100., y: 140. }));
+        assert_eq!(a.scroll, a.scroll_max);
+        let release = Event::Release {
+            x: 100.,
+            y: 60.,
+            button: Button::Left,
+        };
+        assert!(a.scroll_event(&release));
+        assert_eq!(a.scroll, 0.);
+        assert!(!a.scroll_event(&release));
+    }
 
     fn locked() -> Value {
         json!({"id":"a", "name":"secret.zip", "state":"failed", "needsPassword":true,

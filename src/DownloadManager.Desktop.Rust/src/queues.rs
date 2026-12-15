@@ -12,13 +12,16 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use uuid::Uuid;
 
+mod files;
 mod form;
+mod merge;
+mod reconnect;
 #[cfg(test)]
 mod tests;
 mod view;
 
 type Command = (String, Value);
-const MEMBERSHIP_CHANGED: &str = "Queue membership changed. Reopen to reorder.";
+const MEMBERSHIP_CHANGED: &str = "Membership changed. Review files, then save again.";
 const DAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
@@ -46,7 +49,10 @@ pub struct Queues {
     tab: Tab,
     discard: bool,
     discard_for_exit: bool,
+    confirmation_focus: view::ConfirmationFocus,
     local_windows: bool,
+    offline: bool,
+    uncertain: bool,
     caps: Vec<String>,
     saved: Value,
     draft: Value,
@@ -58,6 +64,9 @@ pub struct Queues {
     original_editor: Value,
     file: usize,
     moves: VecDeque<Value>,
+    batch: files::Batch,
+    review: Option<(i64, Vec<String>)>,
+    uncertain_moves: Vec<Value>,
     // Each permutation also freezes membership. Hidden outgoing jobs stay
     // in it until the Host acknowledges their move.
     orders: BTreeMap<i64, Vec<String>>,
@@ -191,7 +200,7 @@ impl Queues {
         self.caps.iter().any(|c| c == cap)
     }
     fn writable(&self) -> bool {
-        self.has("settings") && self.has("queueIdentity")
+        !self.offline && !self.uncertain && self.has("settings") && self.has("queueIdentity")
     }
     fn completion_actions(&self) -> bool {
         self.local_windows && self.has("completionActions")
@@ -226,6 +235,7 @@ impl Queues {
             || (self.page == Page::Edit && self.editor != self.original_editor)
     }
     fn reset_view(&mut self) {
+        self.confirmation_focus = Default::default();
         self.fields.clear();
         self.focus = None;
         self.anchor = None;
@@ -351,6 +361,10 @@ impl Queues {
         let Some(source) = identity(self.q()) else {
             return;
         };
+        if matches!(id, "up" | "down") && self.order_uncertain(source) {
+            self.failure(files::UNCLEAR);
+            return;
+        }
         if self.membership_changed(self.q()) {
             self.failure(MEMBERSHIP_CHANGED);
             return;
@@ -360,6 +374,10 @@ impl Queues {
             return;
         };
         let job_id = text(&job["id"]).to_owned();
+        if self.uncertain_moves.iter().any(|m| m["jobId"] == job_id) {
+            self.failure(files::UNCLEAR);
+            return;
+        }
         if Uuid::parse_str(&job_id).is_err() {
             return;
         }
@@ -408,11 +426,15 @@ impl Queues {
         }
     }
     fn send(&mut self, kind: &str, body: Value) -> Option<Command> {
+        if !self.writable() {
+            return None;
+        }
         self.pending = Some((kind.to_owned(), body));
         self.notice = "Saving…".into();
         self.pending.clone()
     }
     fn queue_action(&mut self, action: &str, mut body: Value) -> Option<Command> {
+        self.batch = Default::default();
         body["action"] = json!(action);
         if action != "create" {
             body["queueId"] = json!(identity(self.q())?);
@@ -435,19 +457,7 @@ impl Queues {
                 json!({"settings":s,"expectedRevision":self.saved["revision"]}),
             );
         }
-        if let Some(m) = self.moves.front() {
-            return self.send("job.moveToQueue", m.clone());
-        }
-        if let Some((&id, order)) = self.orders.first_key_value() {
-            let source = self.queues().iter().find(|q| q["id"] == id)?;
-            identity(source)?;
-            if self.membership_changed(source) {
-                self.failure(MEMBERSHIP_CHANGED);
-                return None;
-            }
-            return self.send("queue.action",json!({"action":"reorderfiles","queueId":id,"expectedQueueGeneration":source["generation"],"jobOrder":order}));
-        }
-        None
+        self.apply_files()
     }
     /// Call after a correlated reply to drain a multi-command Apply. A shell
     /// without chaining can also use the visible Continue button.
@@ -481,6 +491,8 @@ impl Queues {
                 self.page = self.parent;
                 self.moves.clear();
                 self.orders.clear();
+                self.batch = Default::default();
+                self.review = None;
                 self.applied = 0;
                 self.notice.clear();
                 self.select(self.selected);
@@ -495,6 +507,9 @@ impl Queues {
             } else {
                 None
             };
+        }
+        if self.offline || self.uncertain {
+            return None;
         }
         let (verb, arg) = id.split_once(':').unwrap_or((id, ""));
         let index = arg.parse::<usize>().ok();
@@ -583,6 +598,8 @@ impl Queues {
             }
             "save" if scheduler || files => {
                 self.applied = 0;
+                self.batch = Default::default();
+                self.review_order();
                 return self.apply();
             }
             "up" | "down" | "detach" | "move" if files && self.has("jobs") => self.stage(verb),
@@ -624,10 +641,9 @@ impl Queues {
     }
     pub fn reply(&mut self, kind: &str, body: &Value) {
         // Follow membership while keeping the selected download by GUID.
-        if matches!(self.page, Page::Scheduler | Page::Files)
-            && matches!(kind, "job.event" | "jobs.snapshot")
-        {
-            let selected = self.files().get(self.file).map(|j| j["id"].clone());
+        if self.visible() && matches!(kind, "job.event" | "jobs.snapshot") {
+            let track = matches!(self.page, Page::Scheduler | Page::Files);
+            let selected = track.then(|| self.files().get(self.file).map(|j| j["id"].clone()));
             if kind == "jobs.snapshot" {
                 if let Some(jobs) = body["jobs"].as_array() {
                     self.jobs.clone_from(jobs);
@@ -644,11 +660,13 @@ impl Queues {
                     self.jobs.push(job.clone());
                 }
             }
-            self.file = self
-                .files()
-                .iter()
-                .position(|j| Some(&j["id"]) == selected.as_ref())
-                .unwrap_or(usize::MAX);
+            if let Some(selected) = selected {
+                self.file = self
+                    .files()
+                    .iter()
+                    .position(|j| Some(&j["id"]) == selected.as_ref())
+                    .unwrap_or(usize::MAX);
+            }
             return;
         }
         let Some((command, _)) = &self.pending else {
@@ -668,7 +686,17 @@ impl Queues {
             let error = body["error"]
                 .as_str()
                 .unwrap_or("Save failed. Reopen to refresh.");
-            self.failure(error);
+            if moved {
+                let rejected = kind == expected
+                    && body["ok"] == false
+                    && (body["job"].is_null() || body["job"]["id"] == request["jobId"]);
+                self.move_failed(request, error, rejected, kind.ends_with("error"));
+            } else if self.batch.failed() {
+                self.after_failure(true);
+                self.notice = format!("{error} {}", self.notice);
+            } else {
+                self.failure(error);
+            }
             return;
         }
         if moved {
@@ -678,7 +706,7 @@ impl Queues {
                 || (request["detach"] != true
                     && (job["queueId"] != request["queueId"] || job["isQueued"] != true))
             {
-                self.failure("Move result unclear. Reopen to refresh.");
+                self.move_failed(request, files::UNCLEAR, false, false);
                 return;
             }
             if let Some(j) = self.jobs.iter_mut().find(|j| j["id"] == job["id"]) {
@@ -739,6 +767,11 @@ impl Queues {
             if self.page == Page::Edit {
                 self.original_editor = self.editor.clone();
             }
+        }
+        if self.batch.failed() {
+            self.applied += 1;
+            self.after_failure(false);
+            return;
         }
         self.continuing = self.dirty();
         if self.continuing {

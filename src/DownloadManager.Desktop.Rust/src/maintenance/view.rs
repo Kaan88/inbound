@@ -29,9 +29,22 @@ impl Maintenance {
         self.focus = id;
         cx.request_redraw_all();
     }
+    fn scroll_input(&mut self, event: &Event) -> bool {
+        self.bar
+            .event(event, &mut self.scroll, self.max_scroll, self.scroll_page)
+    }
     pub fn event<M: 'static>(&mut self, cx: &mut Cx<'_, M>, event: &Event) -> bool {
         if !self.visible() {
             return false;
+        }
+        // Only a matching release may activate a button. A cancelled click
+        // must not leave a destructive action armed for Enter.
+        if matches!(event, Event::Press { .. }) && self.focus != FIELD {
+            self.focus(cx, CLOSE);
+        }
+        if self.scroll_input(event) {
+            cx.request_redraw_all();
+            return true;
         }
         if self.view == View::Path {
             let focused = self.focus == FIELD;
@@ -50,8 +63,12 @@ impl Maintenance {
         }
         match event {
             Event::Press { x, y, .. } => {
-                if let Some(&(id, _)) = self.controls.iter().find(|(_, r)| r.contains(*x, *y)) {
-                    self.focus(cx, id);
+                if self
+                    .controls
+                    .iter()
+                    .any(|(id, r)| *id != FIELD && r.contains(*x, *y))
+                {
+                    self.focus(cx, CLOSE);
                 }
                 return false;
             }
@@ -165,6 +182,7 @@ impl Maintenance {
         let full = p.paragraph_height(Face::Ui, 13., w - 10., &self.message);
         let h = full.min((bounds.h - 134. - extra).clamp(22., 320.));
         self.max_scroll = (full - h).max(0.);
+        self.scroll_page = h;
         self.scroll = self.scroll.min(self.max_scroll);
         let height = 134. + h + extra;
         let panel = Rect::new(
@@ -199,16 +217,19 @@ impl Maintenance {
         p.restore(clip);
         if self.max_scroll > 0. {
             let thumb = (h * h / full).max(16.);
-            p.rbox(
+            self.bar.draw(
+                p,
+                Rect::new(x + w - 12., y, 12., h),
                 Rect::new(
                     x + w - 4.,
                     y + (h - thumb) * self.scroll / self.max_scroll,
                     4.,
                     thumb,
                 ),
-                2.,
                 pal.muted,
             );
+        } else {
+            self.bar.clear();
         }
         if editing {
             p.text(
@@ -271,7 +292,7 @@ impl Maintenance {
                 bw,
                 32.,
             );
-            if self.focus == id {
+            if self.focus == id && crate::feedback::keyboard() {
                 p.rbox(r.inset(-2.), 6., pal.accent);
                 p.rbox(r.inset(-1.), 5., pal.popup);
             }
@@ -299,4 +320,36 @@ impl Maintenance {
             self.input.draw_menu(p, &pal, bounds);
         }
     }
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn message_scrollbar_pages_and_clears_when_dialog_changes() {
+    use mdshared_text::Bitmap;
+    use mdshared_ui::{gfx::Gfx, host::Button};
+    let mut dialog = Maintenance::default();
+    dialog.show(View::Result, CLEAN, "Leftover file\n".repeat(100));
+    let mut bitmap = Bitmap::new(600, 400);
+    let mut gfx = Gfx::new();
+    dialog.draw(
+        &mut Painter::new(&mut bitmap, &mut gfx, 1.),
+        Rect::new(0., 0., 600., 400.),
+        true,
+        &mut |_, _| {},
+    );
+    let press = Event::Press {
+        x: 541.,
+        y: 250.,
+        button: Button::Left,
+        clicks: 1,
+    };
+    assert!(dialog.scroll_input(&press));
+    assert_eq!(dialog.scroll, 266.);
+    assert!(dialog.scroll_input(&Event::Release {
+        x: 200.,
+        y: 360.,
+        button: Button::Left
+    }));
+    dialog.show(View::Result, CLEAN, "Done");
+    assert!(!dialog.scroll_input(&press));
 }

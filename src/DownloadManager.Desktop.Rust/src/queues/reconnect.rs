@@ -1,0 +1,77 @@
+use super::*;
+
+impl Queues {
+    pub(crate) fn suspend(&mut self, reading_settings: bool) {
+        self.offline = true;
+        self.uncertain |= self.pending.take().is_some() && !reading_settings;
+        self.continuing = false;
+        self.failure(if self.uncertain {
+            "Connection lost during a save. Close and verify before trying again."
+        } else {
+            "Disconnected. Your changes are kept until you close."
+        });
+    }
+
+    pub(crate) fn resume(&mut self, hello: &Value, settings: &Value, jobs: &[Value]) {
+        self.offline = false;
+        self.local_windows = hello["hostKind"] == "windows" && hello["managed"] != true;
+        self.caps = list(&hello["capabilities"])
+            .iter()
+            .map(|v| text(v).to_owned())
+            .collect();
+        self.reply("jobs.snapshot", &json!({"jobs":jobs}));
+        if self.uncertain {
+            self.failure("Save outcome unknown. Close and verify before trying again.");
+            return;
+        }
+        if self.dirty() && self.caps.iter().all(|c| c != "settingsCompareAndSwap") {
+            self.notice = "Read only: Host permissions changed.".into();
+        } else {
+            self.notice = "Reconnected. Review changes before saving.".into();
+        }
+        self.live_settings(settings);
+    }
+
+    pub(crate) fn live_settings(&mut self, settings: &Value) {
+        // Never retarget an editor, a confirmation or a staged change by index.
+        if !matches!(self.page, Page::List | Page::Scheduler)
+            || self.pending.is_some()
+            || self.continuing
+            || self.dirty()
+            || self.uncertain
+            || !settings["queues"].is_array()
+            || settings["revision"].as_u64() < self.saved["revision"].as_u64()
+        {
+            return;
+        }
+        let selected = self.q()["id"].clone();
+        let generation = self.q()["generation"].clone();
+        let file = self.files().get(self.file).map(|j| j["id"].clone());
+        let destination = self
+            .destination
+            .and_then(|i| self.queues().get(i))
+            .map(|q| (q["id"].clone(), q["generation"].clone()));
+        self.load(settings.clone(), &selected);
+        self.file = if self.q()["id"] == selected && self.q()["generation"] == generation {
+            self.files()
+                .iter()
+                .position(|j| Some(&j["id"]) == file.as_ref())
+                .unwrap_or(usize::MAX)
+        } else {
+            usize::MAX
+        };
+        self.destination = destination.and_then(|(id, generation)| {
+            self.queues().iter().position(|q| {
+                q["id"] == id && q["generation"] == generation && q["id"] != self.q()["id"]
+            })
+        });
+    }
+
+    pub(crate) fn checked_settings(&self, request: &Value, fresh: &Value) -> Result<Value, String> {
+        if !self.can_schedule() || request["expectedRevision"] != self.saved["revision"] {
+            return Err("Queue permissions changed. Review settings again.".into());
+        }
+        let settings = merge::merge(&self.saved, &request["settings"], fresh)?;
+        Ok(json!({"settings":settings,"expectedRevision":fresh["revision"]}))
+    }
+}

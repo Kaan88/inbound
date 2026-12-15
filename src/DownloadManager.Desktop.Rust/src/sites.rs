@@ -360,6 +360,8 @@ pub struct Sites {
     file_limit: usize,
     transfer_scroll: usize,
     home_scroll: usize,
+    bars: [view::RowBar; 4],
+    scrolling: Option<usize>,
     pending: Option<Command>,
     count_id: Option<String>,
     queue: VecDeque<Command>,

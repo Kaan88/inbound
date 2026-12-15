@@ -2884,6 +2884,10 @@ pub fn draw(
             .iter()
             .find(|(t, _)| matches!(t,Target::Control(name) if name==id))
         {
+            if !crate::feedback::keyboard() {
+                ui.p.restore(clip);
+                return;
+            }
             if id == "add.cancel" || size_button.is_some_and(|(action, _)| action == id) {
                 // Check sizes retains focus after a metadata pass. Match
                 // the footer ring without painting over the button.

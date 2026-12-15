@@ -22,11 +22,8 @@ struct Ui<'a, 'p> {
 impl Ui<'_, '_> {
     fn button(&mut self, r: Rect, id: &str, label: &str, primary: bool) {
         let enabled = !self.busy || id == "jt.cancel";
-        let line = if self.focus == id && enabled {
-            self.c.accent
-        } else {
-            self.c.line
-        };
+        let focused = self.focus == id && enabled && crate::feedback::keyboard();
+        let line = if focused { self.c.accent } else { self.c.line };
         let ink = if primary && enabled {
             self.p.rbox(r, 5., self.c.accent);
             self.c.on_accent
@@ -37,7 +34,7 @@ impl Ui<'_, '_> {
         if enabled {
             self.order.push(id.into());
             (self.hit)(r, id);
-            if id == self.focus && primary {
+            if focused && primary {
                 self.p
                     .frame(r.inset(2.), 4., self.c.accent, self.c.on_accent);
             }

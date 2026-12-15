@@ -477,7 +477,11 @@ impl Sites {
         {
             self.recycle.list_focus = false;
         }
-        if self.home_event(cx, event) || self.pane_event(cx, event) || self.preview_key(event) {
+        if self.scroll_event(event)
+            || self.home_event(cx, event)
+            || self.pane_event(cx, event)
+            || self.preview_key(event)
+        {
             if matches!(event, Event::Key(_) | Event::Text(_)) {
                 self.recycle.list_focus = false;
             }
@@ -551,12 +555,7 @@ impl Sites {
                 .iter()
                 .position(|r| r.contains(self.pointer.0, self.pointer.1))
             {
-                let s = match i {
-                    0 => &mut self.home_scroll,
-                    1 => &mut self.local.scroll,
-                    2 => &mut self.remote.scroll,
-                    _ => &mut self.transfer_scroll,
-                };
+                let s = self.row_scroll(i);
                 *s = s.saturating_add_signed(delta)
             }
             cx.request_redraw_all();

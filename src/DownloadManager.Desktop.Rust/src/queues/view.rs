@@ -1,13 +1,80 @@
 use super::*;
 
+#[derive(Clone, Copy, Default)]
+pub(super) enum ConfirmationFocus {
+    #[default]
+    Cancel,
+    Destination,
+    Primary,
+}
+
+impl Queues {
+    fn confirmation_id(&self) -> Option<&'static str> {
+        if !self.discard && self.page != Page::Delete {
+            return None;
+        }
+        Some(match self.confirmation_focus {
+            ConfirmationFocus::Cancel => "queue.cancel",
+            ConfirmationFocus::Destination if self.discard => "queue.cancel",
+            ConfirmationFocus::Destination => "queue.destination",
+            ConfirmationFocus::Primary if self.discard => "queue.discard",
+            ConfirmationFocus::Primary => "queue.confirm",
+        })
+    }
+
+    // Route activations through Desktop::command so a window-close discard
+    // retains its original intent and delete uses the normal request path.
+    pub(crate) fn confirmation_action(&mut self, event: &Event) -> Option<&'static str> {
+        use ConfirmationFocus::*;
+        let Event::Key(k) = event else { return None };
+        let id = self.confirmation_id()?;
+        if self.pending.is_some() || self.continuing || k.repeat || k.mods.ctrl || k.mods.alt {
+            return None;
+        }
+        match k.name.as_ref()? {
+            KeyName::Tab => {
+                let choice = !self.discard && self.queues().len() > 2;
+                self.confirmation_focus = match (self.confirmation_focus, k.mods.shift) {
+                    (Cancel, false) | (Primary, true) if choice => Destination,
+                    (Cancel, _) | (Destination, false) => Primary,
+                    _ => Cancel,
+                };
+                None
+            }
+            KeyName::Escape => {
+                self.confirmation_focus = Cancel;
+                Some("queue.cancel")
+            }
+            KeyName::Enter | KeyName::Space if !k.mods.shift => {
+                if id != "queue.destination" {
+                    self.confirmation_focus = Cancel;
+                }
+                Some(id)
+            }
+            _ => None,
+        }
+    }
+}
+
 struct Ui<'a, 'b> {
     p: &'a mut Painter<'b>,
     hit: &'a mut dyn FnMut(Rect, &str),
     pal: Palette,
     clip: Rect,
     busy: bool,
+    focused: Option<&'static str>,
 }
 impl Ui<'_, '_> {
+    fn focus_ring(&mut self, r: Rect, id: &str) {
+        if !self.busy && self.focused == Some(id) && crate::feedback::keyboard() {
+            self.p.frame(
+                Rect::new(r.x - 3., r.y - 3., r.w + 6., r.h + 6.),
+                9.,
+                self.pal.pane,
+                self.pal.accent,
+            );
+        }
+    }
     fn paragraph(&mut self, a: Rect, s: &str, main: bool) -> f32 {
         let size = if main { 13. } else { 12. };
         let mut line = String::new();
@@ -32,6 +99,7 @@ impl Ui<'_, '_> {
     }
     fn select_box(&mut self, r: Rect, id: &str, label: &str, enabled: bool) {
         let pal = self.pal;
+        self.focus_ring(r, id);
         self.p.frame(r, 6., pal.field, pal.line);
         self.p.text(
             Face::Ui,
@@ -90,6 +158,7 @@ impl Ui<'_, '_> {
         } else {
             pal.text
         };
+        self.focus_ring(r, id);
         if chip {
             self.p.frame(
                 r,
@@ -102,14 +171,6 @@ impl Ui<'_, '_> {
         } else if enabled && on {
             self.p.rbox(r, 5., pal.accent);
         } else {
-            if id == "cancel" && s == "Cancel" {
-                self.p.frame(
-                    Rect::new(r.x - 3., r.y - 3., r.w + 6., r.h + 6.),
-                    9.,
-                    pal.pane,
-                    pal.accent,
-                );
-            }
             self.p.frame(r, 6., pal.pane, pal.line);
         }
         let clip = self.p.clip(r.inset(2.));
@@ -230,6 +291,9 @@ impl Queues {
             hit,
             clip: panel,
             busy: self.pending.is_some(),
+            focused: self
+                .confirmation_id()
+                .and_then(|id| id.strip_prefix("queue.")),
         };
         ui.p.shadow(panel, 10., dark);
         ui.p.frame(panel, 10., pal.popup, pal.popup_line);
@@ -664,8 +728,13 @@ impl Queues {
     }
     fn destination_button(&self, ui: &mut Ui<'_, '_>, r: Rect) {
         let dest = self.destination.and_then(|i| self.queues().get(i));
-        let label = dest.map(|q| text(&q["name"])).unwrap_or("No other queue");
-        ui.select_box(r, "destination", label, dest.is_some());
+        let available = self.queues().len() > 1;
+        let label = dest.map(|q| text(&q["name"])).unwrap_or(if available {
+            "Choose a queue"
+        } else {
+            "No other queue"
+        });
+        ui.select_box(r, "destination", label, available);
     }
     fn file_list(&self, ui: &mut Ui<'_, '_>, a: Rect, scheduler: bool) -> f32 {
         let files = self.files();
@@ -1024,7 +1093,7 @@ impl Queues {
                 },
                 &format!("check:{key}"),
                 label,
-                s[key] == true,
+                s[key].as_bool().unwrap_or(key == "timedStartEnabled"),
                 can && enabled,
             )
         };
@@ -1149,18 +1218,19 @@ impl Queues {
             timing,
         );
         let repeat = !s["repeatEveryMinutes"].is_null();
+        let can_repeat = timing && s["timedStartEnabled"] != false;
         ui.check(
             r(0., 809., (a.w - 160.).min(280.)),
             "repeat",
             "Periodically check completed files for changes",
             repeat,
-            timing,
+            can_repeat,
         );
         ui.input(
             self,
             r((a.w - 150.).min(288.), 810., 80.),
             "repeatEveryMinutes",
-            timing && repeat,
+            can_repeat && repeat,
         );
         ui.label(r((a.w - 62.).min(376.), 810., 62.), "minutes", false);
         ui.paragraph(
@@ -1183,5 +1253,76 @@ impl Queues {
             false,
         );
         960.
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mdshared_ui::host::KeyPress;
+
+    fn key(name: KeyName, shift: bool, repeat: bool) -> Event {
+        let mut k = KeyPress {
+            name: Some(name),
+            mods: Default::default(),
+            text: None,
+            repeat,
+        };
+        k.mods.shift = shift;
+        Event::Key(k)
+    }
+
+    #[test]
+    fn discard_defaults_to_keep_and_reopening_resets_focus() {
+        let mut q = Queues {
+            page: Page::Scheduler,
+            draft: json!({"queues":[]}),
+            ..Default::default()
+        };
+        let enter = key(KeyName::Enter, false, false);
+        q.action("queue.cancel");
+        let cancel = q.confirmation_action(&enter).unwrap();
+        assert_eq!(cancel, "queue.cancel");
+        q.action(cancel);
+        assert!(q.dirty() && !q.discard);
+        q.action("queue.cancel");
+        q.confirmation_action(&key(KeyName::Tab, false, false));
+        assert_eq!(q.confirmation_id(), Some("queue.discard"));
+        q.action("queue.cancel");
+        q.action("queue.cancel");
+        assert_eq!(q.confirmation_action(&enter), Some("queue.cancel"));
+        q.confirmation_action(&key(KeyName::Tab, true, false));
+        assert_eq!(q.confirmation_action(&enter), Some("queue.discard"));
+    }
+
+    #[test]
+    fn delete_keyboard_cycles_destination_and_never_repeats_confirmation() {
+        let mut q = Queues {
+            page: Page::Delete,
+            draft: json!({"queues":[{}, {}, {}]}),
+            destination: Some(1),
+            ..Default::default()
+        };
+        let space = key(KeyName::Space, false, false);
+        let tab = key(KeyName::Tab, false, false);
+        assert_eq!(q.confirmation_action(&space), Some("queue.cancel"));
+        q.confirmation_action(&tab);
+        let change = q.confirmation_action(&space).unwrap();
+        assert_eq!(change, "queue.destination");
+        q.action(change);
+        assert_eq!(q.destination, Some(2));
+        q.confirmation_action(&tab);
+        assert_eq!(
+            q.confirmation_action(&key(KeyName::Enter, false, true)),
+            None
+        );
+        assert_eq!(q.confirmation_action(&space), Some("queue.confirm"));
+        assert_eq!(q.confirmation_action(&space), Some("queue.cancel"));
+        q.confirmation_action(&key(KeyName::Tab, true, false));
+        assert_eq!(q.confirmation_id(), Some("queue.confirm"));
+        assert_eq!(
+            q.confirmation_action(&key(KeyName::Escape, false, false)),
+            Some("queue.cancel")
+        );
     }
 }

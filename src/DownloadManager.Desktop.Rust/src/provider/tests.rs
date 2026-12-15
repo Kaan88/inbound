@@ -574,6 +574,51 @@ fn followups_use_account_and_host_folder_contract() {
 
 #[cfg(windows)]
 #[test]
+fn folder_scrollbar_captures_drag_and_leaves_catalog_alone() {
+    use mdshared_text::Bitmap;
+    use mdshared_ui::{
+        gfx::{Gfx, Painter},
+        host::Button,
+    };
+    let mut p = catalog(&[]);
+    p.folder_menu = true;
+    p.folders = (0..40).map(|i| format!("/folder/{i}")).collect();
+    let mut bitmap = Bitmap::new(800, 600);
+    let mut gfx = Gfx::new();
+    let mut render = |p: &mut Provider| {
+        p.draw(
+            &mut Painter::new(&mut bitmap, &mut gfx, 1.),
+            Rect::new(0., 0., 800., 600.),
+            true,
+            &mut |_, _| {},
+        );
+    };
+    render(&mut p);
+    let press = Event::Press {
+        x: 625.,
+        y: 162.,
+        button: Button::Left,
+        clicks: 1,
+    };
+    assert!(p.scroll_input(&Event::PointerMove { x: 625., y: 162. }));
+    assert!(p.scroll_input(&press));
+    render(&mut p);
+    assert!(p.scroll_input(&Event::PointerMove { x: 300., y: 500. }));
+    assert!(p.scroll_input(&Event::Release {
+        x: 300.,
+        y: 450.,
+        button: Button::Left
+    }));
+    assert_eq!(p.folder_scroll, p.modal_bar.max);
+    assert!(p.folder_scroll > 0.);
+    assert_eq!(p.current().scroll, 0.);
+    p.folders.truncate(1);
+    render(&mut p);
+    assert!(!p.scroll_input(&press));
+}
+
+#[cfg(windows)]
+#[test]
 fn modal_hits_exclude_background_actions() {
     use mdshared_text::Bitmap;
     use mdshared_ui::gfx::{Gfx, Painter};

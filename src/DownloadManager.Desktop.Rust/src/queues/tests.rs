@@ -19,6 +19,66 @@ fn open(id: &str) -> Queues {
 }
 
 #[test]
+fn reconnect_keeps_draft_but_only_a_read_can_safely_be_retried() {
+    for reading in [false, true] {
+        let mut q = open("scheduler");
+        q.action("queue.newSchedule");
+        let (_, request) = q.action("queue.save").unwrap();
+        let hello = json!({"capabilities": q.caps});
+        let mut live = q.saved.clone();
+        live["revision"] = json!(20);
+        live["recentUrls"] = json!(["new"]);
+        q.suspend(reading);
+        assert!(q.dirty() && q.action("queue.save").is_none());
+        q.resume(&hello, &live, &[]);
+        assert!(q.dirty() && q.take_command().is_none());
+        assert_eq!(q.action("queue.save").is_some(), reading);
+        if reading {
+            let write = q.checked_settings(&request, &live).unwrap();
+            assert_eq!(write["expectedRevision"], 20);
+            assert_eq!(write["settings"]["recentUrls"], live["recentUrls"]);
+            assert_eq!(
+                write["settings"]["schedules"],
+                request["settings"]["schedules"]
+            );
+        }
+    }
+}
+
+#[test]
+fn staged_move_cannot_run_after_reconnect_to_read_only_jobs() {
+    let mut q = open("scheduler");
+    q.action("queue.tab:files");
+    q.action("queue.move");
+    assert_eq!(q.moves.len(), 1);
+    let settings = q.saved.clone();
+    let jobs = q.jobs.clone();
+    q.suspend(false);
+    q.resume(
+        &json!({"capabilities":["settings","settingsCompareAndSwap","queueIdentity"]}),
+        &settings,
+        &jobs,
+    );
+    assert!(q.action("queue.save").is_none());
+    assert!(q.pending.is_none() && q.dirty());
+}
+
+#[test]
+fn settings_push_preserves_file_and_invalidates_replaced_destination() {
+    let mut q = open("scheduler");
+    q.action("queue.tab:files");
+    q.action(&format!("queue.file:{FIRST}"));
+    let mut live = q.saved.clone();
+    live["queues"][1]["generation"] = json!(THIRD);
+    live["revision"] = json!(20);
+    q.live_settings(&live);
+    assert_eq!(q.files()[q.file]["id"], FIRST);
+    assert_eq!(q.destination, None);
+    q.action("queue.move");
+    assert!(q.moves.is_empty());
+}
+
+#[test]
 fn delete_freezes_both_generations_and_protects_default() {
     let mut q = open("queues");
     q.action("queue.delete:0");

@@ -1120,7 +1120,7 @@ impl Updates {
             let width = p.measure(face, 12.5, label) + 26.;
             let area = Rect::new(end - width, footer.y + 13., width, 30.);
             end -= width + 8.;
-            if focus {
+            if focus && crate::feedback::keyboard() {
                 p.rbox(area.inset(-4.), 10., color(0x60cdff, 0x005fb8));
                 p.rbox(area.inset(-2.), 8., bar);
             }

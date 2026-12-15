@@ -1438,12 +1438,14 @@ impl Intake {
             status_w -= add_w + 8.;
         }
         ui.label(rect(0., foot + 8., status_w, 40.), status);
-        ui.p.rbox(
-            cancel.inset(-4.),
-            10.,
-            if dark { DARK.accent } else { pal.accent },
-        );
-        ui.p.rbox(cancel.inset(-2.), 8., pal.bar);
+        if crate::feedback::keyboard() {
+            ui.p.rbox(
+                cancel.inset(-4.),
+                10.,
+                if dark { DARK.accent } else { pal.accent },
+            );
+            ui.p.rbox(cancel.inset(-2.), 8., pal.bar);
+        }
         ui.button(
             cancel,
             if waiting {

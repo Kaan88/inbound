@@ -227,8 +227,12 @@ fn queue_move_requires_a_matching_job_reply_and_updates_both_counts() {
     ui.command("queue.files:1");
     ui.command("queue.move");
     ui.command("queue.save");
-    // An unchanged source membership does not acknowledge a move.
-    ui.broadcast("job.actionResult", json!({"ok":true,"job":job}));
+    // Only a confirmed rejection is retryable. An ambiguous success must
+    // not be retried (covered by queues::files::tests).
+    ui.broadcast(
+        "job.actionResult",
+        json!({"ok":false,"error":"Queue busy","job":job}),
+    );
     canvas.draw(&mut ui);
     let rejected = canvas.dialog_content();
     assert!(rejected != list);

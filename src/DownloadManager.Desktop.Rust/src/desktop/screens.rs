@@ -234,6 +234,12 @@ impl Desktop {
         }
     }
     pub(super) fn reconnect_options(&mut self) {
+        if self.screens.page() == Some(Queue) {
+            self.screens
+                .queues
+                .resume(&self.hello, &self.settings, &self.jobs);
+            return;
+        }
         if self.screens.page() != Some(Options) {
             return;
         }
@@ -491,14 +497,24 @@ impl Desktop {
             return true;
         }
         if let Some(draft) = draft {
+            let mut error =
+                "Settings changed or could not be refreshed. Reopen before saving.".to_string();
             if kind == "settings.result"
                 && body["ok"] == true
-                && let Some(request) = rebase(page, &draft, &body["settings"])
+                && let Some(request) = (if page == Queue {
+                    self.screens
+                        .queues
+                        .checked_settings(&draft, &body["settings"])
+                        .inspect_err(|reason| error.clone_from(reason))
+                        .ok()
+                } else {
+                    rebase(page, &draft, &body["settings"])
+                })
                 && let Some(id) = self.send("settings.update", request, false)
             {
                 self.screens.requests.insert(id, (page, generation));
             } else {
-                self.screens.deliver(page,"error",&json!({"error":"Settings changed or could not be refreshed. Reopen before saving."}));
+                self.screens.deliver(page, "error", &json!({"error":error}));
             }
             return true;
         }
@@ -566,8 +582,12 @@ impl Desktop {
         let Some(page) = self.screens.page() else {
             return;
         };
+        if page == Queue && kind == "settings.changed" {
+            self.screens.queues.live_settings(body);
+            return;
+        }
         let push = match page {
-            Queue => kind == "job.event",
+            Queue => matches!(kind, "job.event" | "jobs.snapshot"),
             Options => matches!(kind, "settings.changed" | "extensions.seen"),
             Properties => kind == "settings.changed",
             Sites => matches!(kind, "sites.changed" | "sites.transfer.changed"),
@@ -626,7 +646,13 @@ impl Desktop {
             self.issue(Options, refresh);
             return;
         }
-        if let Some(page) = self.screens.page() {
+        if self.screens.page() == Some(Queue) {
+            let reading =
+                self.screens.refresh.keys().any(|id| {
+                    self.screens.requests.get(id) == Some(&(Queue, self.screens.generation))
+                });
+            self.screens.queues.suspend(reading);
+        } else if let Some(page) = self.screens.page() {
             self.screens.deliver(page,"error",&json!({"ok":false,"error":"Connection lost. Verify the result before repeating the action."}));
             if page != Options {
                 let mut prefs = json!({});
@@ -951,6 +977,7 @@ impl Desktop {
         true
     }
     pub(super) fn options_shortcut(&mut self, ch: char, shift: bool) -> bool {
+        self.screens.options.cancel_scroll();
         match (ch, shift) {
             ('k', false) => self.command("palette"),
             ('0', false) => self.command("local"),
@@ -997,6 +1024,13 @@ impl Desktop {
                 );
                 cx.request_redraw_all();
             }
+            return true;
+        }
+        if page == Queue
+            && let Some(id) = self.screens.queues.confirmation_action(event)
+        {
+            self.command(id);
+            cx.request_redraw_all();
             return true;
         }
         let (handled, cancel) = match page {
@@ -1151,26 +1185,6 @@ fn rebase(page: Page, draft: &Value, fresh: &Value) -> Option<Value> {
     }
     let mut settings = fresh.clone();
     match page {
-        Queue => {
-            let rows = draft["settings"]["queues"].as_array()?;
-            let live = fresh["queues"].as_array()?;
-            if rows.len() != live.len()
-                || !rows.iter().all(|q| {
-                    q["generation"].is_string()
-                        && live
-                            .iter()
-                            .any(|v| v["id"] == q["id"] && v["generation"] == q["generation"])
-                })
-            {
-                return None;
-            }
-            settings["queues"] = Value::Array(rows.clone());
-            for key in ["schedules", "allowSystemCompletionActions"] {
-                if let Some(value) = draft["settings"].get(key) {
-                    settings[key] = value.clone();
-                }
-            }
-        }
         Properties => {
             settings["showCompletionDialog"] =
                 json!(draft["settings"]["showCompletionDialog"].as_bool()?)
@@ -1181,10 +1195,9 @@ fn rebase(page: Page, draft: &Value, fresh: &Value) -> Option<Value> {
 }
 
 #[test]
-fn refresh_retains_new_history_and_refuses_recreated_queue() {
+fn properties_refresh_retains_new_history() {
     let fresh = json!({"revision":5,"recentUrls":["new"],"queues":[{"id":1,"generation":"new"}]});
     let draft = json!({"expectedRevision":5,"settings":{"revision":5,"recentUrls":[],"showCompletionDialog":false,"queues":[{"id":1,"generation":"old"}]}});
-    assert!(rebase(Queue, &draft, &fresh).is_none());
     let write = rebase(Properties, &draft, &fresh).unwrap();
     assert_eq!(write["settings"]["recentUrls"], fresh["recentUrls"]);
     assert_eq!(write["settings"]["showCompletionDialog"], false);

@@ -21,7 +21,16 @@ pub(super) fn kind_label(v: &Value) -> String {
     }
 }
 
+#[derive(Default)]
+pub(super) struct RowBar {
+    bar: crate::scrollbar::Bar,
+    track: Rect,
+    max: usize,
+    page: usize,
+}
+
 struct Ui<'a, 'p> {
+    bars: [RowBar; 4],
     p: &'a mut Painter<'p>,
     pal: Palette,
     hit: &'a mut dyn FnMut(Rect, &str),
@@ -99,6 +108,82 @@ impl PaneGrid {
 }
 
 impl Sites {
+    pub(super) fn row_scroll(&mut self, i: usize) -> &mut usize {
+        match i {
+            0 => &mut self.home_scroll,
+            1 => &mut self.local.scroll,
+            2 => &mut self.remote.scroll,
+            _ => &mut self.transfer_scroll,
+        }
+    }
+
+    pub(super) fn scroll_event(&mut self, event: &Event) -> bool {
+        use mdshared_ui::host::Button::Left;
+        if matches!(
+            event,
+            Event::Focus(false) | Event::Scale(_) | Event::PressLost { button: Left }
+        ) {
+            self.scrolling = None;
+            for row in &mut self.bars {
+                row.bar.offset(event, 0., 0., 0.);
+            }
+            return false;
+        }
+        if self.scrolling.is_none()
+            && (self.modal()
+                || self.pending.is_some()
+                || self.home.menu_open()
+                || self.filter_menu_open()
+                || self.grid_pressed())
+        {
+            return false;
+        }
+        let i = match *event {
+            Event::Press { x, y, button, .. } => {
+                let Some(i) = self
+                    .bars
+                    .iter()
+                    .position(|b| b.max > 0 && b.track.contains(x, y))
+                else {
+                    return false;
+                };
+                if button != Left {
+                    return true;
+                }
+                self.scrolling = Some(i);
+                i
+            }
+            Event::PointerMove { x, y } => {
+                let Some(i) = self.scrolling else {
+                    // Hover never takes a move away from a row drag or editor.
+                    for row in &mut self.bars {
+                        row.bar.offset(event, 0., 0., 0.);
+                    }
+                    return false;
+                };
+                self.pointer = (x, y);
+                i
+            }
+            Event::Release { button: Left, x, y } => {
+                let Some(i) = self.scrolling.take() else {
+                    return false;
+                };
+                self.pointer = (x, y);
+                i
+            }
+            _ => return false,
+        };
+        let current = *self.row_scroll(i);
+        let row = &mut self.bars[i];
+        if let Some(next) = row
+            .bar
+            .offset(event, current as f32, row.max as f32, row.page as f32)
+        {
+            *self.row_scroll(i) = next.round() as usize;
+        }
+        true
+    }
+
     // Only listing rows participate in selection, drag and Explorer drops.
     // Keep the full card in regions for wheel routing, including its header.
     pub(super) fn grid_region(&self, left: bool) -> Rect {
@@ -162,7 +247,12 @@ impl Sites {
                 pal.page
             },
         );
+        // Keep the grab across paints, but retire any lane omitted this frame.
+        for row in &mut self.bars {
+            row.max = 0;
+        }
         let mut u = Ui {
+            bars: std::mem::take(&mut self.bars),
             p,
             pal,
             hit,
@@ -191,6 +281,14 @@ impl Sites {
         }
         u.p.restore(c);
         u.transfers(self, r(b.x, b.bottom() - h - gap, b.w, h));
+        self.bars = std::mem::take(&mut u.bars);
+        for row in &mut self.bars {
+            if !u.active || row.max == 0 {
+                // Even if a refresh removes the bar, consume its release.
+                row.bar.clear();
+                row.max = 0;
+            }
+        }
         u.p.restore(clip);
         if !self.modal() {
             self.navigation_menu(u.p, &pal, workspace);
@@ -819,20 +917,6 @@ impl Ui<'_, '_> {
                 self.hit(a, action);
             }
         }
-        self.p.rbox(
-            cancel.inset(-4.),
-            10.,
-            if pal.dark {
-                [96, 205, 255]
-            } else {
-                [0, 95, 184]
-            },
-        );
-        self.p.rbox(
-            cancel.inset(-2.),
-            8.,
-            if pal.dark { [38; 3] } else { [245; 3] },
-        );
         self.p.frame(
             cancel,
             6.,
@@ -1282,14 +1366,22 @@ impl Ui<'_, '_> {
             self.btn(r(b.x + i as f32 * w, b.y, w - 5., b.h), id, label, *on)
         }
     }
-    fn scroll(&mut self, b: Rect, count: usize, start: usize, n: usize) {
-        if count <= n {
+    fn scroll(&mut self, i: usize, b: Rect, count: usize, start: usize, n: usize) {
+        if count <= n || b.h <= 1. || b.w < 14. {
             return;
         }
-        let h = (b.h * n as f32 / count as f32).max(12.);
+        let row = &mut self.bars[i];
+        row.max = count - n;
+        row.page = n;
+        row.track = r(b.right() - 14., b.y, 14., b.h);
+        let h = (b.h * n as f32 / count as f32).max(12.).min(b.h - 1.);
         let y = b.y + (b.h - h) * start as f32 / (count - n) as f32;
-        self.p
-            .rbox(r(b.right() - 5., y, 3., h), 1.5, self.pal.thumb);
+        row.bar.draw(
+            self.p,
+            row.track,
+            r(b.right() - 5., y, 3., h),
+            self.pal.thumb,
+        );
     }
     fn editor(&mut self, e: &mut Editor, b: Rect, focused: bool) -> Option<Rect> {
         e.bounds = b;
@@ -1618,7 +1710,8 @@ impl Ui<'_, '_> {
             "Refresh",
             false,
         );
-        self.scroll(list, s.sites.len(), s.home_scroll, n)
+        let body = r(list.x, list.y + 29., list.w, list.h - 61.);
+        self.scroll(0, body, s.sites.len(), s.home_scroll, n)
     }
     fn browser(&mut self, s: &mut Sites, b: Rect) {
         let comparison = s.navigation_rows();
@@ -2568,7 +2661,13 @@ impl Ui<'_, '_> {
                 pal.muted,
             )
         }
-        self.scroll(list, visible.len(), pane.scroll, n);
+        self.scroll(
+            if local { 1 } else { 2 },
+            list,
+            visible.len(),
+            pane.scroll,
+            n,
+        );
         let y = b.bottom() - 30.;
         let count_width = if desktop { b.w - 286. } else { b.w - 80. };
         if count_width > 0.
@@ -2815,6 +2914,6 @@ impl Ui<'_, '_> {
                 }
             }
         }
-        self.scroll(list, count, s.transfer_scroll, n)
+        self.scroll(3, list, count, s.transfer_scroll, n)
     }
 }

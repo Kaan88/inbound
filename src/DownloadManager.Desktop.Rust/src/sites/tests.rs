@@ -3,6 +3,66 @@ use mdshared_text::Bitmap;
 use mdshared_ui::gfx::Gfx;
 
 #[test]
+fn keyboard_modality_does_not_focus_remote_cards_or_review_cancel() {
+    let _keyboard = crate::feedback::Feedback::default().scope(false);
+    let mut gfx = Gfx::new();
+    let mut draw = |s: &mut Sites| {
+        let mut bitmap = Bitmap::new(900, 600);
+        let mut hits = Vec::new();
+        s.draw(
+            &mut Painter::new(&mut bitmap, &mut gfx, 1.),
+            Rect::new(0., 0., 900., 600.),
+            true,
+            &mut |r, id| hits.push((r, id.to_owned())),
+        );
+        (bitmap, hits)
+    };
+    fn pixel(bitmap: &Bitmap, x: f32, y: f32) -> &[u8] {
+        let i = (y.round() as usize * bitmap.width as usize + x.round() as usize) * 4;
+        &bitmap.pixels[i..i + 4]
+    }
+
+    let mut kinds = listing();
+    kinds.dialog = Dialog::Kinds;
+    kinds.kinds = vec![json!({"kind":"sftp"}), json!({"kind":"ftp"})];
+    let (image, hits) = draw(&mut kinds);
+    let card = |id: &str| {
+        hits.iter()
+            .find(|(r, key)| key == id && r.h > 50.)
+            .unwrap()
+            .0
+    };
+    let first = card("sites.kind:0");
+    let second = card("sites.kind:1");
+    // Compare the straight top edges, away from the glyphs and rounded corners.
+    assert_ne!(
+        pixel(&image, first.cx(), first.y),
+        pixel(&image, first.cx(), first.y + 3.)
+    );
+    assert_eq!(
+        pixel(&image, first.cx(), first.y),
+        pixel(&image, second.cx(), second.y)
+    );
+
+    let mut review = listing();
+    review.action("sites.pick:0");
+    review.action("sites.delete");
+    let (image, hits) = draw(&mut review);
+    let cancel = hits
+        .iter()
+        .find(|(r, id)| id == "sites.cancel" && r.w > 40.)
+        .unwrap()
+        .0;
+    let background = pixel(&image, cancel.cx(), cancel.bottom() + 6.);
+    for dy in 1..=4 {
+        assert_eq!(
+            pixel(&image, cancel.cx(), cancel.bottom() + dy as f32),
+            background
+        );
+    }
+}
+
+#[test]
 fn modal_hits_are_isolated_and_long_confirmation_is_paged() {
     let mut s = listing();
     let mut gfx = Gfx::new();

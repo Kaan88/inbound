@@ -52,6 +52,8 @@ pub struct Maintenance {
     controls: Vec<(&'static str, Rect)>,
     scroll: f32,
     max_scroll: f32,
+    scroll_page: f32,
+    bar: crate::scrollbar::Bar,
     pending: &'static str,
     next: Option<Request>,
     paths: Vec<String>,
@@ -104,6 +106,7 @@ impl Maintenance {
         self.caret = None;
         self.scroll = 0.;
         self.max_scroll = 0.;
+        self.bar.clear();
     }
     fn finish(&mut self, title: &'static str, message: impl Into<String>) {
         self.show(View::Result, title, message);

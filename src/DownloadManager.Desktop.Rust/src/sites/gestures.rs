@@ -67,6 +67,10 @@ impl Grid {
 }
 
 impl Sites {
+    pub(super) fn grid_pressed(&self) -> bool {
+        self.gestures.press.is_some()
+    }
+
     pub(super) fn left_focused(&self) -> bool {
         self.two && self.gestures.left
     }
@@ -391,6 +395,88 @@ mod tests {
             false,
             false
         ));
+    }
+
+    #[test]
+    fn painted_scroll_lanes_page_drag_and_cancel_independently() {
+        use mdshared_text::Bitmap;
+        use mdshared_ui::gfx::Gfx;
+        let mut bitmap = Bitmap::new(1404, 820);
+        let mut gfx = Gfx::new();
+        let mut draw = |s: &mut Sites| {
+            s.draw(
+                &mut Painter::new(&mut bitmap, &mut gfx, 1.),
+                Rect::new(0., 0., 1404., 820.),
+                true,
+                &mut |_, _| {},
+            )
+        };
+        let mut s = setup(true);
+        for pane in [&mut s.local, &mut s.remote] {
+            pane.items = (0..100)
+                .map(|i| json!({"name":format!("file{i}")}))
+                .collect();
+            pane.total = pane.items.len();
+        }
+        s.expanded = true;
+        s.transfers = (0..100)
+            .map(|i| json!({"id":i.to_string(),"state":"running"}))
+            .collect();
+        let down = |x, y| Event::Press {
+            x,
+            y,
+            button: Button::Left,
+            clicks: 1,
+        };
+        let up = |x, y| Event::Release {
+            x,
+            y,
+            button: Button::Left,
+        };
+        for i in [1, 2, 3, 0] {
+            if i == 0 {
+                s.site = Value::Null;
+                s.sites = (0..100)
+                    .map(|j| json!({"id":j.to_string(),"name":"NAS"}))
+                    .collect();
+            }
+            draw(&mut s);
+            let b = s.regions[i];
+            let (top, bottom) = match i {
+                0 => (b.y + 29., b.bottom() - 32.),
+                3 => (b.y, b.bottom()),
+                _ => (s.grid_region(i == 1).y + 113., b.bottom() - 32.),
+            };
+            let x = b.right() - 12.;
+            assert!(!s.scroll_event(&down(x - 10., top + 3.)));
+            assert!(s.scroll_event(&down(x, bottom - 3.)));
+            assert!(s.scroll_event(&up(20., 20.)));
+            let page = *s.row_scroll(i);
+            assert!((1..50).contains(&page));
+            *s.row_scroll(i) = 0;
+            draw(&mut s);
+            assert!(s.scroll_event(&down(x, top + 3.)));
+            assert!(s.scroll_event(&Event::PointerMove { x: 0., y: 900. }));
+            assert_eq!(*s.row_scroll(i), 100 - page);
+            draw(&mut s);
+            assert!(s.scroll_event(&up(0., 0.)));
+            assert_eq!(*s.row_scroll(i), 0);
+            draw(&mut s);
+            assert!(s.scroll_event(&down(x, top + 3.)));
+            assert!(!s.scroll_event(&Event::Focus(false)));
+            assert!(!s.scroll_event(&Event::PointerMove { x, y: bottom }));
+            assert!(!s.scroll_event(&up(x, bottom)));
+            assert_eq!(*s.row_scroll(i), 0);
+            assert!(!s.grid_pressed());
+        }
+        let b = s.regions[0];
+        assert!(s.scroll_event(&down(b.right() - 12., b.y + 32.)));
+        s.sites.truncate(1);
+        s.expanded = false;
+        draw(&mut s);
+        assert!(s.scroll_event(&up(b.cx(), b.y + 32.)));
+        let b = s.regions[0];
+        assert!(!s.scroll_event(&down(b.right() - 12., b.y + 32.)));
     }
 
     #[test]

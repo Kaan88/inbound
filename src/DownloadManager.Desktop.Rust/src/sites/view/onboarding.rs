@@ -23,7 +23,7 @@ impl Ui<'_, '_> {
         s.last_page = s.kinds.len().saturating_sub(1) / n;
         s.page = s.page.min(s.last_page);
         let start = s.page * n;
-        // Cards open immediately; Next opens the highlighted first card.
+        // Cards open immediately; Next opens the first card on this page.
         if start < s.kinds.len() {
             self.btn(
                 r(body.right() - 133., body.bottom() + 26., 54., 31.),
@@ -49,8 +49,7 @@ impl Ui<'_, '_> {
                 _ => [text(k, "note"), ""],
             };
             let fill = if pal.dark { [41; 3] } else { pal.field };
-            self.p
-                .frame(tile, 7., fill, if i == 0 { pal.accent } else { pal.line });
+            self.p.frame(tile, 7., fill, pal.line);
             let x = tile.x + 12.;
             let w = tile.w - 22.;
             if matches!(kind, "drive" | "onedrive" | "dropbox") {

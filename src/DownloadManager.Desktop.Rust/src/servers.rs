@@ -135,6 +135,7 @@ pub struct Servers {
     message: String,
     offset: usize,
     capacity: usize,
+    bar: crate::scrollbar::Bar,
     folders: bool,
     listing: Value,
     chosen: Option<String>,
@@ -253,6 +254,7 @@ impl Servers {
         self.choose_after = false;
         self.discard = false;
         self.offset = 0;
+        self.bar.clear();
         self.message.clear();
         self.controls.clear();
         self.queued = None;

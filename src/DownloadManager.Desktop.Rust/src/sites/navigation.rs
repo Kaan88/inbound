@@ -267,6 +267,13 @@ impl Sites {
         result
     }
 
+    pub(in crate::sites) fn filter_menu_open(&self) -> bool {
+        self.nav
+            .filter
+            .as_ref()
+            .is_some_and(|e| e.input.menu_open())
+    }
+
     pub(in crate::sites) fn navigation_event<M: 'static>(
         &mut self,
         cx: &mut Cx<'_, M>,

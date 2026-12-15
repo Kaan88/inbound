@@ -120,18 +120,21 @@ impl Canvas<'_, '_> {
         (self.hit)(r, id);
         caret
     }
-    fn scroll_bar(&mut self, r: Rect, offset: &mut f32, height: f32) {
+    fn scroll_bar(&mut self, bar: &mut ScrollBar, r: Rect, offset: &mut f32, height: f32) {
         *offset = offset.clamp(0., (height - r.h).max(0.));
-        if height > r.h && r.h > 0. {
+        if height > r.h && r.h > 0. && r.w > 0. {
+            bar.max = height - r.h;
+            bar.page = r.h;
             let thumb = (r.h * r.h / height).max(15.).min(r.h);
-            self.p.rbox(
+            bar.bar.draw(
+                self.p,
+                rect(r.right() - 12., r.y, 12., r.h),
                 rect(
                     r.right() - 4.,
                     r.y + *offset * (r.h - thumb) / (height - r.h),
                     3.,
                     thumb,
                 ),
-                1.5,
                 self.muted,
             );
         }
@@ -214,7 +217,13 @@ impl Provider {
         dark: bool,
         hit: &mut dyn FnMut(Rect, &str),
     ) {
+        self.table_bar.page = 0.;
+        self.tree_bar.page = 0.;
+        self.modal_bar.page = 0.;
         if !self.visible() || bounds.w < 80. || bounds.h < 80. {
+            self.table_bar.bar.clear();
+            self.tree_bar.bar.clear();
+            self.modal_bar.bar.clear();
             return;
         }
         let color = |d: u32, l: u32| {
@@ -368,6 +377,7 @@ impl Provider {
             );
             let view = rect(r.x, r.y + 37., r.w, r.h - 37.);
             c.scroll_bar(
+                &mut self.modal_bar,
                 view,
                 &mut self.folder_scroll,
                 self.folders.len() as f32 * 33.,
@@ -378,7 +388,8 @@ impl Provider {
                 if y + 30. <= view.y || y >= view.bottom() {
                     continue;
                 }
-                let row = rect(view.x, y, view.w - 6., 30.);
+                let pad = if self.modal_bar.page > 0. { 12. } else { 6. };
+                let row = rect(view.x, y, view.w - pad, 30.);
                 if self.destination() == path {
                     c.p.rbox(row, 5., c.sel)
                 }
@@ -417,6 +428,15 @@ impl Provider {
                 true,
                 true,
             );
+        }
+        if self.modal() || self.table_bar.page == 0. {
+            self.table_bar.bar.clear();
+        }
+        if self.modal() || self.tree_bar.page == 0. {
+            self.tree_bar.bar.clear();
+        }
+        if self.modal_bar.page == 0. {
+            self.modal_bar.bar.clear();
         }
         if let Some(i) = self.focus {
             let theme = if dark { DARK } else { LIGHT };
@@ -504,6 +524,7 @@ impl Provider {
         } else if w.mode == "done" {
             let clip = c.p.clip(rect(r.x, top, r.w, y - top - 6.));
             c.scroll_bar(
+                &mut self.modal_bar,
                 rect(r.x, top, r.w, y - top - 6.),
                 &mut w.tree.scroll,
                 w.errors.len() as f32 * 24.,
@@ -582,7 +603,7 @@ impl Provider {
                 let tree = rect(r.x, top + 36., r.w, y - top - 72.);
                 c.p.frame(tree, 6., c.page, c.line);
                 self.tree_rect = Some(tree.inset(5.));
-                draw_tree(c, tree.inset(5.), &mut w.tree, true);
+                draw_tree(c, tree.inset(5.), &mut w.tree, &mut self.modal_bar, true);
                 c.button(
                     rect(r.x, y, 175., 30.),
                     "download",
@@ -705,6 +726,7 @@ impl Provider {
             .collect();
         let height = |h: &Value| if text(h, "note").is_empty() { 57. } else { 75. };
         c.scroll_bar(
+            &mut self.modal_bar,
             rect(view.x, view.y, view.w + 10., view.h),
             &mut self.hosts_scroll,
             hosts.iter().map(|h| height(h)).sum::<f32>()
@@ -958,7 +980,8 @@ impl Provider {
                 );
             }
             let sort = rect(x, header.y, header.w - tool - 4., header.h);
-            if free && !self.modal() && self.header_focus == Some(i) {
+            if free && !self.modal() && self.header_focus == Some(i) && crate::feedback::keyboard()
+            {
                 c.p.frame(
                     rect(x + 1., sort.y + 1., sort.w - 2., sort.h - 2.),
                     4.,
@@ -1020,6 +1043,7 @@ impl Provider {
             }
         }
         c.scroll_bar(
+            &mut self.table_bar,
             view,
             &mut self.pages[self.tab].scroll,
             rows.len() as f32 * step,
@@ -1030,7 +1054,7 @@ impl Provider {
             .ok()
             .map(|t| (t.as_secs() / 86400) as i64);
         let scroll_pad = if rows.len() as f32 * step > view.h {
-            5.
+            12.
         } else {
             0.
         };
@@ -1374,6 +1398,7 @@ impl Provider {
                 c,
                 tree.inset(9.),
                 &mut self.pages[self.tab].rows[i].tree,
+                &mut self.tree_bar,
                 free,
             )
         }
@@ -1387,14 +1412,15 @@ fn selected_bytes(tree: &Tree) -> String {
             .fold(0u64, |sum, n| sum.saturating_add(n.size)),
     ))
 }
-fn draw_tree(c: &mut Canvas<'_, '_>, r: Rect, tree: &mut Tree, free: bool) {
+fn draw_tree(c: &mut Canvas<'_, '_>, r: Rect, tree: &mut Tree, bar: &mut ScrollBar, free: bool) {
     let visible = tree.visible();
     let indent = if tree.nodes.iter().any(|n| n.folder) {
         17.
     } else {
         7.
     };
-    c.scroll_bar(r, &mut tree.scroll, visible.len() as f32 * 25.);
+    c.scroll_bar(bar, r, &mut tree.scroll, visible.len() as f32 * 25.);
+    let right = r.right() - if bar.page > 0. { 12. } else { 0. };
     let clip = c.p.clip(r);
     for (line, i) in visible
         .into_iter()
@@ -1447,19 +1473,19 @@ fn draw_tree(c: &mut Canvas<'_, '_>, r: Rect, tree: &mut Tree, free: bool) {
             y + 12.5,
             &label,
             if total > 0 { c.ink } else { c.muted },
-            (r.right() - start - 71.).max(0.),
+            (right - start - 71.).max(0.),
         );
         c.p.text_right(
             Ui,
             12.,
-            r.right() - 3.,
+            right - 3.,
             y + 12.5,
             &bytes(&Value::from(n.size)),
             c.muted,
         );
         if free && total > 0 {
             (c.hit)(
-                rect(mark.x - 1., top, r.right() - mark.x + 1., h),
+                rect(mark.x - 1., top, right - mark.x + 1., h),
                 &format!("provider.tick:{i}"),
             )
         }

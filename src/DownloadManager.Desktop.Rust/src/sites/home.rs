@@ -26,6 +26,10 @@ fn same(a: &Value, b: &Value) -> bool {
 }
 
 impl Home {
+    pub(super) fn menu_open(&self) -> bool {
+        self.menu.is_some() || self.address.as_ref().is_some_and(|e| e.input.menu_open())
+    }
+
     pub(super) fn initial_selection(&mut self, site: &Value) {
         // Bind once, like a click. Never retarget a cleared or stale selection
         // when a refresh replaces the first row.

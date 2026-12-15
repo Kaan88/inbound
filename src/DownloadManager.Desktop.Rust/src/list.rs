@@ -9,16 +9,13 @@ use std::time::{SystemTime, UNIX_EPOCH};
 mod layout;
 mod marquee;
 mod provider_layout;
+mod scroll;
 mod torrent;
 pub use provider_layout::ProviderLayout;
 
 pub const HEADER: f32 = 28.;
 pub const ROW: f32 = 31.;
-const TRACK: f32 = 10.;
-
-fn thumb_length(length: f32, max: f32) -> f32 {
-    (length * length / (length + max)).max(24.).min(length)
-}
+const TRACK: f32 = 14.;
 
 pub struct Column {
     pub key: &'static str,
@@ -109,6 +106,7 @@ pub struct List {
     toggles: [HashSet<&'static str>; 3],
     widths: [HashMap<&'static str, f32>; 3],
     marquee: Option<marquee::Marquee>,
+    scrollbar_widths: scroll::Widths,
     viewport: Rect,
     max_x: f32,
     max_y: f32,
@@ -156,21 +154,6 @@ impl List {
     pub fn scroll(&mut self, dx: f32, dy: f32) {
         self.scroll_x = (self.scroll_x + dx).clamp(0., self.max_x);
         self.scroll_y = (self.scroll_y + dy).clamp(0., self.max_y);
-    }
-
-    /// Pass the captured thumb hit and incremental pointer movement in logical pixels.
-    pub fn drag_thumb(&mut self, action: &str, dx: f32, dy: f32) -> bool {
-        let scale = |len, max| {
-            let travel = len - thumb_length(len, max);
-            if travel > 0. { max / travel } else { 0. }
-        };
-        match action {
-            "list:thumb-x" => self.scroll(dx * scale(self.viewport.w, self.max_x), 0.),
-            "list:thumb-y" => self.scroll(0., dy * scale(self.viewport.h, self.max_y)),
-            _ if action.starts_with("list:resize:") => return self.resize_column(action, dx),
-            _ => return false,
-        }
-        true
     }
 
     pub fn select_all(&mut self, jobs: &[Value]) {
@@ -1955,40 +1938,7 @@ pub fn draw(
         }
         p.restore(body);
         grid_rule(p, Rect::new(bounds.x, view.y, bounds.w, 1.), line);
-        for horizontal in [false, true] {
-            let (length, max, pos, before, after) = if horizontal {
-                (view.w, list.max_x, list.scroll_x, "list:left", "list:right")
-            } else {
-                (view.h, list.max_y, list.scroll_y, "list:up", "list:down")
-            };
-            if max <= 0. {
-                continue;
-            }
-            let rect = |start, len| {
-                if horizontal {
-                    Rect::new(view.x + start, view.bottom(), len, TRACK)
-                } else {
-                    Rect::new(view.right(), view.y + start, TRACK, len)
-                }
-            };
-            let thumb = thumb_length(length, max);
-            let start = (length - thumb) * pos / max;
-            if start > 0. {
-                hit(rect(0., start), before);
-            }
-            if start + thumb < length {
-                hit(rect(start + thumb, length - start - thumb), after);
-            }
-            hit(
-                rect(start, thumb),
-                if horizontal {
-                    "list:thumb-x"
-                } else {
-                    "list:thumb-y"
-                },
-            );
-            p.rbox_a(rect(start, thumb).inset(3.), 2., muted, 0.75);
-        }
+        list.draw_scrollbars(p, muted, hit);
     }
     p.restore(clip);
 }
