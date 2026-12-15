@@ -20,6 +20,8 @@ local. Live TorBox acceptance still requires an opt-in test credential. Continue
 closing visual differences and the flow matrix; acceptance is still open.
 Named queue shortcuts, waiting-list multiselect and startup transfer
 activity passed installed Windows 11 checks against isolated Runtime data.
+Installed checks also cover the limits palette, graph summary and Statistics
+suspension. Process I/O samples do not establish OS wake-up counts.
 Account isolation for Remote files now has synthetic rclone coverage.
 Windows 11 VM checks passed for focused Mica, Microsoft Korean IME in
 both Smart Add editors at both scales, cross-monitor repaint after settling,

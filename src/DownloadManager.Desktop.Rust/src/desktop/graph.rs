@@ -17,7 +17,9 @@ pub(super) struct Graph {
     seconds: u32,
     interval: u32,
     end: Option<i64>,
+    received: Instant,
     samples: Vec<(f64, f64)>,
+    live_upload: Option<f64>,
     scale: charts::SpeedScale,
     epoch: Instant,
     pointer: Option<(f32, f32)>,
@@ -30,7 +32,9 @@ impl Default for Graph {
             seconds: 1800,
             interval: 1,
             end: None,
+            received: Instant::now(),
             samples: Vec::new(),
+            live_upload: None,
             scale: Default::default(),
             epoch: Instant::now(),
             pointer: None,
@@ -41,6 +45,62 @@ impl Default for Graph {
 
 fn sample(value: &Value) -> f64 {
     value.as_u64().map_or(f64::NAN, |n| n as f64)
+}
+
+fn ago(seconds: usize) -> String {
+    match seconds {
+        0 | 1 => "now".into(),
+        2..60 => format!("{seconds} s ago"),
+        60..3600 => format!("{} min {:02} s ago", seconds / 60, seconds % 60),
+        _ => format!("{} h {:02} min ago", seconds / 3600, seconds / 60 % 60),
+    }
+}
+
+#[cfg(windows)]
+fn local_clock(seconds: i64) -> Option<String> {
+    use windows_sys::Win32::Foundation::{FILETIME, SYSTEMTIME};
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn FileTimeToSystemTime(file: *const FILETIME, utc: *mut SYSTEMTIME) -> i32;
+        fn SystemTimeToTzSpecificLocalTimeEx(
+            zone: *const std::ffi::c_void,
+            utc: *const SYSTEMTIME,
+            local: *mut SYSTEMTIME,
+        ) -> i32;
+    }
+    let ticks = u64::try_from(seconds.checked_add(11_644_473_600)?)
+        .ok()?
+        .checked_mul(10_000_000)?;
+    let file = FILETIME {
+        dwLowDateTime: ticks as u32,
+        dwHighDateTime: (ticks >> 32) as u32,
+    };
+    // SAFETY: SYSTEMTIME is all integer fields. Both outputs are writable for
+    // the calls; a null zone selects this PC's dynamic daylight-saving rules.
+    unsafe {
+        let mut utc: SYSTEMTIME = std::mem::zeroed();
+        let mut local: SYSTEMTIME = std::mem::zeroed();
+        if FileTimeToSystemTime(&file, &mut utc) == 0
+            || SystemTimeToTzSpecificLocalTimeEx(std::ptr::null(), &utc, &mut local) == 0
+        {
+            return None;
+        }
+        Some(format!(
+            "{:02}:{:02}:{:02}",
+            local.wHour, local.wMinute, local.wSecond
+        ))
+    }
+}
+
+#[cfg(not(windows))]
+fn local_clock(seconds: i64) -> Option<String> {
+    let t = seconds.rem_euclid(86400);
+    Some(format!(
+        "{:02}:{:02}:{:02} UTC",
+        t / 3600,
+        t / 60 % 60,
+        t % 60
+    ))
 }
 
 // Match charts::speed_history's axis label, including its measured gutter.
@@ -82,6 +142,45 @@ fn summary(samples: &[(f64, f64)]) -> [f64; 4] {
 }
 
 impl Graph {
+    /// Pass the unfiltered Host snapshot and Host Unix time in seconds.
+    /// A seed's UpdatedAt does not advance when its upload changes.
+    pub(super) fn sync_upload(&mut self, jobs: &[Value], host_now: f64) {
+        let mut total = None;
+        for job in jobs {
+            let torrent = &job["torrent"];
+            if !torrent.is_object() {
+                continue;
+            }
+            let state = job["state"].as_str().unwrap_or_default();
+            let seed = state == "completed" && torrent["seeding"] == true;
+            let active = matches!(
+                state,
+                "connecting" | "downloading" | "verifying" | "retryWaiting"
+            );
+            if !seed && !active {
+                continue;
+            }
+            let sum = total.get_or_insert(0.);
+            if seed
+                || job["updatedAt"]
+                    .as_str()
+                    .and_then(list::timestamp)
+                    .is_some_and(|updated| host_now - updated <= 10.)
+            {
+                *sum += torrent["uploadRate"].as_f64().unwrap_or_default().max(0.);
+            }
+        }
+        if self.live_upload.is_some() != total.is_some() {
+            self.scale = Default::default();
+        }
+        self.live_upload = total;
+    }
+
+    fn upload_figure(&self, sampled: f64) -> Option<f64> {
+        self.live_upload
+            .map(|live| if sampled.is_finite() { sampled } else { live })
+    }
+
     pub(super) fn request(&self) -> (&'static str, Value) {
         ("speed.history", json!({}))
     }
@@ -100,6 +199,12 @@ impl Graph {
         true
     }
 
+    pub(super) fn host_now(&self) -> f64 {
+        self.end.map_or_else(list::now, |end| {
+            end as f64 + self.received.elapsed().as_secs_f64()
+        })
+    }
+
     pub(super) fn reply(&mut self, kind: &str, body: &Value) -> bool {
         if kind != "speed.historyResult" || !body["jobId"].is_null() {
             return false;
@@ -115,6 +220,7 @@ impl Graph {
             .as_array()
             .filter(|v| v.len() == down.len());
         self.interval = interval as u32;
+        self.received = Instant::now();
         self.end = body["start"]
             .as_str()
             .and_then(list::timestamp)
@@ -145,14 +251,19 @@ impl Graph {
         before != self.pointer
     }
 
-    fn time(&self, age: usize) -> Option<String> {
-        let t = (self.end? - age as i64 * i64::from(self.interval)).rem_euclid(86400);
-        Some(format!(
-            "{:02}:{:02}:{:02} UTC",
-            t / 3600,
-            t / 60 % 60,
-            t % 60
-        ))
+    fn tooltip(&self, age: usize, (down, up): (f64, f64)) -> String {
+        let seconds = age * self.interval as usize;
+        let mut tip = if !down.is_finite() {
+            "No figure".to_owned()
+        } else if self.live_upload.is_some() && up.is_finite() {
+            format!("↓ {}   ↑ {}", label(down), label(up))
+        } else {
+            label(down)
+        };
+        if let Some(clock) = self.end.and_then(|end| local_clock(end - seconds as i64)) {
+            tip.push_str(&format!(" · {clock}"));
+        }
+        format!("{tip} · {}", ago(seconds))
     }
 
     pub(super) fn draw(
@@ -160,6 +271,7 @@ impl Graph {
         p: &mut Painter<'_>,
         area: Rect,
         dark: bool,
+        collapsed: bool,
         hit: &mut dyn FnMut(Rect, &str),
     ) -> Rect {
         self.plot = Rect::default();
@@ -176,7 +288,11 @@ impl Graph {
             1.
         };
         let header: f32 = 8. + rows * 24.;
-        let height = (header + 96.).min(area.h - 32.).max(header + 54.);
+        let height = if collapsed {
+            header
+        } else {
+            (header + 96.).min(area.h - 32.).max(header + 54.)
+        };
         let panel = Rect::new(area.x, area.bottom() - height, area.w, height);
         let clip = p.clip(panel);
         let bg = if dark { [32; 3] } else { [243; 3] };
@@ -186,6 +302,10 @@ impl Graph {
         let orange = if dark { [240, 163, 94] } else { [179, 92, 0] };
         p.fill(panel, bg);
         p.fill(Rect::new(panel.x, panel.y, panel.w, p.px()), edge);
+        let toggle = Rect::new(panel.x + 3., panel.y + 5., 24., 22.);
+        p.rbox(toggle, 4., edge);
+        p.text_center(Ui, 12., toggle, if collapsed { "▲" } else { "▼" }, text);
+        hit(toggle, "graph:summary");
         for (i, (seconds, caption)) in PERIODS.into_iter().enumerate() {
             let r = Rect::new(
                 panel.right() - 208. + 50. * i as f32,
@@ -201,6 +321,37 @@ impl Graph {
             hit(r, &format!("graph:{seconds}"));
         }
 
+        let [now, average, peak, up] = summary(self.visible());
+        let upload = self.upload_figure(up);
+        let figures = if upload.is_some() { 4 } else { 3 };
+        let columns = if rows == 3. { 2 } else { figures };
+        let w = (panel.w - if narrow { 12. } else { 246. }) / columns as f32;
+        for (i, (name, value, color)) in [
+            ("↓ Now", now, accent),
+            ("Average", average, text),
+            ("Peak", peak, text),
+            ("↑ Now", upload.unwrap_or(f64::NAN), orange),
+        ]
+        .into_iter()
+        .take(figures)
+        .enumerate()
+        {
+            let x = panel.x + if narrow { 6. } else { 32. } + (i % columns) as f32 * w;
+            let y = panel.y + 5. + if narrow { 24. } else { 0. } + (i / columns) as f32 * 24.;
+            p.text_center(
+                Ui,
+                11.,
+                Rect::new(x, y, w, 22.),
+                &format!("{name} {}", label(value)),
+                color,
+            );
+        }
+        let remaining = Rect::new(area.x, area.y, area.w, area.h - height);
+        if collapsed {
+            self.pointer = None;
+            p.restore(clip);
+            return remaining;
+        }
         let chart = Rect::new(
             panel.x + 10.,
             panel.y + header,
@@ -208,8 +359,13 @@ impl Graph {
             height - header - 5.,
         );
         let count = self.visible().len();
-        let values = &self.samples[self.samples.len() - count..];
-        let top = self.scale.update(values, self.epoch.elapsed());
+        let slots = (self.seconds / self.interval) as usize;
+        let mut series = vec![(f64::NAN, f64::NAN); slots + 1 - count];
+        series.extend(self.visible().iter().map(|&(down, up)| {
+            let shown = self.live_upload.is_some() && down.is_finite();
+            (down, if shown { up } else { f64::NAN })
+        }));
+        let top = self.scale.update(&series, self.epoch.elapsed());
         let margin = p.measure(Ui, 10., &label(top)) + 8.;
         self.plot = Rect::new(
             chart.x + margin,
@@ -220,47 +376,11 @@ impl Graph {
         if let Some((x, y)) = self.pointer {
             self.pointer(x, y);
         }
-        let slots = (self.seconds / self.interval) as usize;
         let age = self.pointer.map(|(x, _)| {
             let ratio = (x - self.plot.x) / self.plot.w;
             slots.saturating_sub((f64::from(ratio) * slots as f64).round() as usize)
         });
-        let values = self.visible();
-        let [now, average, peak, up] = summary(values);
-        let columns = if rows == 3. { 2 } else { 4 };
-        let w = (panel.w - if narrow { 12. } else { 220. }) / columns as f32;
-        for (i, (name, value, color)) in [
-            ("↓ Now", now, accent),
-            ("Average", average, text),
-            ("Peak", peak, text),
-            ("↑ Now", up, orange),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let x = panel.x + 6. + (i % columns) as f32 * w;
-            let y = panel.y + 5. + if narrow { 24. } else { 0. } + (i / columns) as f32 * 24.;
-            p.text_center(
-                Ui,
-                11.,
-                Rect::new(x, y, w, 22.),
-                &format!("{name} {}", label(value)),
-                color,
-            );
-        }
-
-        // Keep a newly started Host at the right of the selected period.
-        // Unknown seconds never enter the averages or the hover readout.
-        let missing = slots + 1 - count;
-        let mut padded = Vec::new();
-        let series = if missing > 0 {
-            padded.resize(missing, (f64::NAN, f64::NAN));
-            padded.extend_from_slice(values);
-            &padded[..]
-        } else {
-            values
-        };
-        charts::speed_history(p, chart, series, self.interval, top, None, false, dark);
+        let hover = age.map(|age| (age, series[slots - age]));
         let plot = self.plot;
         let x_at = |i: usize| {
             if slots == 0 {
@@ -269,21 +389,7 @@ impl Graph {
                 plot.x + plot.w * i as f32 / slots as f32
             }
         };
-        // The shared chart draws non-finite rates at zero. Erase unknown
-        // stretches, including the connecting strokes at either boundary.
-        let mut i = 0;
-        while i < series.len() {
-            if series[i].0.is_finite() {
-                i += 1;
-                continue;
-            }
-            let left = x_at(i.saturating_sub(1));
-            while i < series.len() && !series[i].0.is_finite() {
-                i += 1;
-            }
-            let right = x_at(i.min(slots));
-            p.fill(Rect::new(left, plot.y, right - left, plot.h), bg);
-        }
+        charts::speed_history(p, chart, &series, self.interval, top, None, false, dark);
         let mark = |p: &mut Painter<'_>, x: f32, (down, up): (f64, f64)| {
             for (v, color) in [(down, accent), (up, orange)] {
                 if v.is_finite() {
@@ -292,17 +398,10 @@ impl Graph {
                 }
             }
         };
-        if count == 1 {
-            mark(p, plot.right(), values[0]);
-        }
         if count == 0 {
             p.text_center(Ui, 12., plot, "No speed history", text);
-        } else if let Some(age) = age.filter(|&age| age < count) {
-            let (down, up) = series[slots - age];
-            let time = self
-                .time(age)
-                .unwrap_or_else(|| format!("−{} s", age * self.interval as usize));
-            let tip = format!("{time}   ↓ {}   ↑ {}", label(down), label(up));
+        } else if let Some((age, (down, up))) = hover {
+            let tip = self.tooltip(age, (down, up));
             let x = x_at(slots - age).min(plot.right() - p.px());
             p.fill(Rect::new(x, plot.y, p.px(), plot.h), text);
             mark(p, x, (down, up));
@@ -313,7 +412,7 @@ impl Graph {
             p.text_center(Ui, 11., r, &tip, text);
         }
         p.restore(clip);
-        Rect::new(area.x, area.y, area.w, area.h - height)
+        remaining
     }
 }
 
@@ -332,8 +431,15 @@ mod tests {
                 "bytesPerSecond":[900,0,60,30], "uploadBytesPerSecond":[0,0,5,12]
             })
         ));
-        assert_eq!(graph.time(0).as_deref(), Some("00:00:30 UTC"));
-        assert_eq!(graph.time(2).as_deref(), Some("23:59:30 UTC"));
+        let midnight = list::timestamp("2026-12-15T00:00:00Z").unwrap() as i64;
+        assert_eq!(graph.end, Some(midnight + 30));
+        let clock = local_clock(midnight - 30).unwrap();
+        #[cfg(windows)]
+        assert_eq!(clock.len(), 8);
+        assert_eq!(
+            graph.tooltip(2, (0., 0.)),
+            format!("0 B/s · {clock} · 1 min 00 s ago")
+        );
         assert!(graph.action("graph:60"));
         assert_eq!(summary(graph.visible()), [30., 30., 60., 12.]);
         assert!(!graph.action("graph:90"));
@@ -342,6 +448,43 @@ mod tests {
             assert!(graph.action(id));
             assert_eq!(summary(graph.visible())[2], 900.);
         }
+    }
+
+    #[test]
+    fn only_running_torrents_contribute_and_live_rates_never_fill_history() {
+        let mut graph = Graph::default();
+        let jobs = [
+            json!({"state":"downloading"}),
+            json!({"state":"paused","torrent":{"seeding":true,"uploadRate":200}}),
+            json!({"state":"completed","torrent":{"seeding":true,"uploadRate":7}}),
+            json!({"state":"retryWaiting","updatedAt":"1970-01-01T00:00:00Z",
+                   "torrent":{"uploadRate":5}}),
+        ];
+        graph.sync_upload(&jobs, 10.);
+        assert_eq!(graph.upload_figure(f64::NAN), Some(12.));
+        assert_eq!(graph.upload_figure(0.), Some(0.));
+        graph.sync_upload(&jobs, 11.);
+        assert_eq!(graph.upload_figure(f64::NAN), Some(7.));
+        assert_eq!(graph.tooltip(0, (3., f64::NAN)), "3 B/s · now");
+        assert_eq!(graph.tooltip(2, (3., 4.)), "↓ 3 B/s   ↑ 4 B/s · 2 s ago");
+        graph.sync_upload(&jobs[..2], 11.);
+        assert_eq!(graph.upload_figure(4.), None);
+        assert_eq!(graph.tooltip(2, (3., 4.)), "3 B/s · 2 s ago");
+    }
+
+    #[test]
+    fn hover_identifies_missing_history_without_inventing_a_clock_or_idle_rate() {
+        let mut graph = Graph::default();
+        graph.sync_upload(&[json!({"state":"downloading","torrent":{}})], 0.);
+        assert_eq!(graph.upload_figure(f64::NAN), Some(0.));
+        assert_eq!(
+            graph.tooltip(3600, (f64::NAN, f64::NAN)),
+            "No figure · 1 h 00 min ago"
+        );
+        assert_eq!(
+            graph.tooltip(65, (f64::NAN, 4.)),
+            "No figure · 1 min 05 s ago"
+        );
     }
 
     #[test]

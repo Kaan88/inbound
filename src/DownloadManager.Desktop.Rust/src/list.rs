@@ -610,12 +610,14 @@ impl List {
             "cancelled",
             "completed",
         ][rank];
+        let description =
+            multipart_description(jobs, members, &archive).unwrap_or_else(|| format!("{n} files"));
         let eta = total
             .filter(|_| rate > 0.)
             .map(|n| (n - received).max(0) as f64 / rate);
         serde_json::json!({
             "id":group["id"], "fileName":format!("{} ({n} files)",text(group,"name")),
-            "memberCount":n,"completedCount":completed,"description":format!("{n} files"),
+            "memberCount":n,"completedCount":completed,"description":description,
             "receivedBytes":received,"totalBytes":total,"bytesPerSecond":rate,"packageEta":eta,
             "updatedAt":latest.map(|(_,s)|s),"state":state,"isRemote":local,
             "isQueued":q.is_some() && !mixed,"queueId":q,"mixedQueue":mixed,"archiveText":archive
@@ -815,7 +817,46 @@ fn text<'a>(j: &'a Value, key: &str) -> &'a str {
 fn num(j: &Value, key: &str) -> f64 {
     j[key].as_f64().unwrap_or_default().max(0.)
 }
-fn now() -> f64 {
+fn multipart_description(jobs: &[Value], members: &[usize], status: &str) -> Option<String> {
+    let first = &jobs[*members.first()?];
+    let set = &first["archive"];
+    let id = set["id"].as_str().filter(|id| !id.is_empty())?;
+    if set["volumes"].as_array()?.len() < 2
+        || !text(set, "firstVolume")
+            .to_ascii_lowercase()
+            .ends_with(".rar")
+        || members.iter().any(|&i| jobs[i]["archive"]["id"] != id)
+    {
+        return None;
+    }
+    let host = |job: &Value| {
+        if job["addressHidden"] == true {
+            return None;
+        }
+        let (scheme, rest) = text(job, "url").split_once("://")?;
+        let site = rest.split(['/', '?', '#']).next()?;
+        (matches!(scheme, "http" | "https")
+            && !site.is_empty()
+            && site
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b".-:[]".contains(&c)))
+        .then(|| site.to_ascii_lowercase())
+    };
+    let mut description = String::from("Multi-part RAR");
+    if let Some(site) = host(first)
+        && members
+            .iter()
+            .all(|&i| host(&jobs[i]).as_ref() == Some(&site))
+    {
+        description.push_str(&format!(" · {site}"));
+    }
+    if !status.is_empty() {
+        description.push_str(&format!(" · {status}"));
+    }
+    Some(description)
+}
+
+pub(crate) fn now() -> f64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -1968,6 +2009,21 @@ mod tests {
             json!({"id":"b","fileName":"part2","state":"retryWaiting","receivedBytes":30,"totalBytes":80,"bytesPerSecond":5}),
         ];
         (list, jobs)
+    }
+
+    #[test]
+    fn multipart_description_requires_one_set_and_only_discloses_a_shared_visible_host() {
+        let (list, mut jobs) = grouped();
+        for i in [0, 2] {
+            jobs[i]["archive"] = json!({"id":"set","firstVolume":"x.part1.rar","volumes":["x.part1.rar","x.part2.rar"]});
+            jobs[i]["url"] = json!("https://cdn.example.org/x?private");
+        }
+        let desc = |jobs: &[Value]| list.packages(jobs).remove(0).summary["description"].clone();
+        assert_eq!(desc(&jobs), "Multi-part RAR · cdn.example.org");
+        jobs[0]["addressHidden"] = json!(true);
+        assert_eq!(desc(&jobs), "Multi-part RAR");
+        jobs[0]["archive"]["id"] = json!("other");
+        assert_eq!(desc(&jobs), "2 files");
     }
 
     #[test]

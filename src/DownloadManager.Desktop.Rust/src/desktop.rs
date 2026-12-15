@@ -6,6 +6,7 @@ mod limit;
 mod managed;
 mod options_guard;
 mod panels;
+mod polling;
 mod removal;
 mod screens;
 mod search;
@@ -71,6 +72,9 @@ pub struct Desktop {
     folded: HashSet<String>,
     compact: bool,
     graph: bool,
+    graph_summary: bool,
+    graph_suspended: Option<std::time::Instant>,
+    stats_suspended: bool,
     chart: graph::Graph,
     graph_refresh: bool,
     graph_timer: bool,
@@ -132,6 +136,42 @@ fn can_drag(hello: &Value, job: &Value) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn graph_summary_keeps_periods_and_gives_back_list_space() {
+        let mut ui = Desktop::default();
+        ui.apply(Update::Ready {
+            hello: json!({}),
+            snapshot: json!({"jobs":[],"settings":{}}),
+        });
+        let mut bitmap = mdshared_text::Bitmap::new(1000, 720);
+        let mut gfx = mdshared_ui::gfx::Gfx::new();
+        let mut draw = |ui: &mut Desktop| {
+            ui.draw(
+                &mut Painter::new(&mut bitmap, &mut gfx, 1.),
+                Rect::new(0., 0., 1000., 720.),
+            );
+            ui.hits
+                .iter()
+                .find(|(_, id)| id == "graph:300")
+                .map(|(r, _)| r.y)
+        };
+        ui.command("speed");
+        let expanded = draw(&mut ui).unwrap();
+        let toggle = ui
+            .hits
+            .iter()
+            .find(|(_, id)| id == "graph:summary")
+            .unwrap()
+            .0;
+        assert_eq!(ui.target(toggle.cx(), toggle.cy()), "graph:summary");
+        ui.command("graph:summary");
+        assert!(draw(&mut ui).unwrap() > expanded + 50.);
+        ui.command("graph:300");
+        ui.command("graph:summary");
+        assert_eq!(draw(&mut ui), Some(expanded));
+        ui.command("speed");
+        assert_eq!(draw(&mut ui), None);
+    }
     #[test]
     fn remote_activity_before_opening_sites_uses_the_latest_snapshot() {
         let mut ui = Desktop::default();
@@ -1520,6 +1560,10 @@ impl Desktop {
         if self.options_guard_action(id) {
             return;
         }
+        if id == "graph:summary" && self.online && self.graph {
+            self.graph_summary = !self.graph_summary;
+            return;
+        }
         if self.online && self.graph && self.chart.action(id) {
             return;
         }
@@ -1831,6 +1875,7 @@ impl Desktop {
                 "speed" => {
                     self.graph = !self.graph;
                     if self.graph {
+                        self.graph_summary = false;
                         self.refresh_history();
                     }
                 }
@@ -2181,7 +2226,8 @@ impl Desktop {
             |p, mut rest, hit| {
                 // The expanded chart labels the newest rates as "Now".
                 if self.online && self.graph {
-                    rest = self.chart.draw(p, rest, self.dark, hit);
+                    self.chart.sync_upload(&self.jobs, self.chart.host_now());
+                    rest = self.chart.draw(p, rest, self.dark, self.graph_summary, hit);
                 }
                 if self.disconnected {
                     let state = if self.pairing_ended {
@@ -2495,6 +2541,9 @@ impl host::App for Desktop {
         }
     }
     fn message(&mut self, cx: &mut Cx<'_, Update>, update: Update) {
+        if cx.hidden() || cx.window().is_minimized() == Some(true) {
+            self.suspend_graph();
+        }
         if matches!(update, Update::Activate(..)) {
             if cx.hidden() {
                 cx.show_window();
@@ -2568,7 +2617,9 @@ impl host::App for Desktop {
         }
         if name == "history.refresh" {
             self.graph_timer = false;
-            if !cx.hidden() && cx.window().is_minimized() != Some(true) && self.graph_refresh {
+            if cx.hidden() || cx.window().is_minimized() == Some(true) {
+                self.suspend_graph();
+            } else if self.history_due() {
                 self.refresh_history();
             }
         }
@@ -2620,14 +2671,9 @@ impl host::App for Desktop {
         }
         self.inspector.edit_timer(cx, name);
         self.archive.timer(cx, name);
-        if name == "statistics" && self.statistics && self.info.visible() && self.online {
-            if !self.pending.values().any(|(k, _)| k == "statistics.get") {
-                self.command("info.refresh");
-            }
-            cx.timer_at(
-                name,
-                std::time::Instant::now() + std::time::Duration::from_secs(2),
-            );
+        if name == "statistics" {
+            self.stats_timer = false;
+            self.schedule_stats(cx, true);
         }
         if name == "connecting" && !self.online && !self.disconnected {
             cx.request_redraw_all();
@@ -2695,7 +2741,11 @@ impl host::App for Desktop {
                 std::time::Instant::now() + std::time::Duration::from_millis(150),
             );
         }
-        if self.graph_refresh
+        let now = std::time::Instant::now();
+        if self.resume_history(now) {
+            self.refresh_history();
+        }
+        if self.history_due()
             && !self.graph_timer
             && self.online
             && !cx.hidden()
@@ -2707,15 +2757,7 @@ impl host::App for Desktop {
                 std::time::Instant::now() + std::time::Duration::from_secs(1),
             );
         }
-        if self.statistics && self.info.visible() && self.online && !self.stats_timer {
-            cx.timer_at(
-                "statistics",
-                std::time::Instant::now() + std::time::Duration::from_secs(2),
-            );
-            self.stats_timer = true;
-        } else if !self.statistics || !self.info.visible() || !self.online {
-            self.stats_timer = false;
-        }
+        self.schedule_stats(cx, false);
         if !self.online && !self.disconnected {
             cx.timer_at(
                 "connecting",
@@ -2763,6 +2805,11 @@ impl host::App for Desktop {
         cx.frost(p, title);
     }
     fn event(&mut self, cx: &mut Cx<'_, Update>, event: Event) {
+        if matches!(event, Event::Resize { .. } | Event::Focus(false))
+            && cx.window().is_minimized() == Some(true)
+        {
+            self.suspend_graph();
+        }
         if matches!(
             event,
             Event::Key(_) | Event::Press { .. } | Event::Focus(false)
@@ -2807,7 +2854,11 @@ impl host::App for Desktop {
                 match id.as_str() {
                     "window.close" => self.close_window(cx),
                     "window.max" => cx.toggle_maximize(),
-                    "window.min" => cx.minimize(),
+                    "window.min" => {
+                        self.suspend_graph();
+                        self.hide_telemetry();
+                        cx.minimize();
+                    }
                     _ => self.activate(&id, Mods::default()),
                 }
                 cx.request_redraw_all();
@@ -3110,6 +3161,7 @@ impl host::App for Desktop {
                         "window.close" => self.close_window(cx),
                         "window.max" => cx.toggle_maximize(),
                         "window.min" => {
+                            self.suspend_graph();
                             self.hide_telemetry();
                             cx.minimize();
                         }

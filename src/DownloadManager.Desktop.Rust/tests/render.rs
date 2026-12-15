@@ -286,6 +286,12 @@ fn main_jobs() -> Vec<Value> {
             "8 connections",
         ),
     ];
+    for i in [3, 14] {
+        jobs[i]["url"] = json!(format!(
+            "https://archive.org/download/apollo/{}",
+            jobs[i]["fileName"].as_str().unwrap()
+        ));
+    }
     let categories = [
         "video",
         "compressed",

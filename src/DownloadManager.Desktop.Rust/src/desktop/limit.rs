@@ -57,11 +57,15 @@ impl Desktop {
             return;
         }
         if let Some(spec) = LIMITS.iter().find(|s| id == s.prefix) {
-            let x = self
-                .hits
-                .iter()
-                .find(|(_, key)| key == "limit")
-                .map(|(r, _)| r.x);
+            // Palette and back rows share the toolbar command, not its anchor.
+            let x = if self.overlay.visible() {
+                None
+            } else {
+                self.hits
+                    .iter()
+                    .find(|(_, key)| key == "limit")
+                    .map(|(r, _)| r.x)
+            };
             self.overlay.limit(
                 x,
                 spec,
@@ -191,6 +195,21 @@ fn custom_limits_validate_units_and_bounds() {
         assert_eq!(custom(spec, "0"), None);
         assert_eq!(custom(spec, "1.5"), None);
     }
+}
+
+#[test]
+fn compact_palette_opens_limits_without_toolbar_hits() {
+    let mut ui = Desktop::default();
+    ui.apply(Update::Ready {
+        hello: json!({"capabilities":["settings", "settingsCompareAndSwap"]}),
+        snapshot: json!({"jobs":[],"settings":{"revision":17,"defaultConnections":8}}),
+    });
+    ui.command("palette");
+    assert!(ui.hits.is_empty());
+    ui.command("limit");
+    assert_eq!(ui.overlay.focused(), "limit:0");
+    ui.command("limit:download");
+    assert_eq!(ui.overlay.focused(), "limit:download:8");
 }
 
 #[test]

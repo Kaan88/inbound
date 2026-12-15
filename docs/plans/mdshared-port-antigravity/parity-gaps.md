@@ -10,6 +10,13 @@ The tables below describe the original acceptance exercises. The source
 audit now spans G01–36 and PR-01–09. Evidence is partial; these are not
 blanket passes. See [progress](../../../PROGRESS.md) for the Windows VM runs.
 
+G03/G06 follow-up: `desktop/limit.rs` and `overlay.rs` cover palette
+access without a toolbar anchor, conditional writes and binding server
+caps. `desktop/graph.rs` and `desktop/polling.rs` cover upload eligibility,
+history gaps, local timestamps, active sampling, suspension and Statistics
+refresh. The desktop draw test checks expanded, summary-only and hidden
+graph hit targets separately. These extend the original mockup exercises.
+
 | Area | Evidence in the Rust project or Host integration suite | Still to exercise |
 |---|---|---|
 | G01–10 | `tests/host_contract.rs`: reconnect, loopback HTTP, byte hash, stale and valid guarded removal. `tests/pipe.rs`: coalescing and disconnects. | Full installed keyboard, grouping, layout and restart matrix |

@@ -20,6 +20,27 @@ stuck remote preview: immutable raw state now preserves request identity
 and the test reads the returned text. Extension worker: 406 tests passed,
 typecheck and Chrome/Firefox builds passed; store links not opened live.
 
+### Limits, graph and Statistics, 2026-12-15
+
+Offline Windows 11 VM, isolated HostFixture. Installed `19EE3D19…`
+desktop: Ctrl+K → Download limits → 10 MB/s, reopened with 10 checked.
+One-hour graph hover showed “No figure”, local time and relative age;
+folded graph switched to 5 min. A subsequent focus fix keeps automatic
+Statistics refresh out of the keyboard command path.
+
+Final preview Setup SHA-256 `0AC5B1FDA0E77A755DE1B6826D01479CBA65AAB5CFBC19DB976E02D51B48AE95`,
+installed desktop `DF78D4BE7BD3370A93C95676BC34A24A99D3EC84B5AFC65F5567F442176CFAA7`.
+Statistics timestamp advanced with Close focused. Three alternating pairs
+of 6.3 s Win32_Process samples, 950 ms settling, IsIconic checked at both
+ends: visible 6 reads and 6 writes each, CPU 93.75/46.875/46.875 ms;
+minimized 0 reads, writes and recorded CPU ms in all three. These are UI
+process counters, not OS wake-ups or per-command traces.
+Local captures `artifacts/desktop-parity/{saved12,chartHover12,chartFold12,stats12,io12,readings12}.png`.
+
+Rust 600 library + 9 integration + 54 render passed. Both scales compared
+92/92: >30 median/worst 2.632/4.100% and 2.551/3.610% before the focus-only
+change. Full parity, physical checks and live TorBox remain open.
+
 ### Installed queue, waiting and startup activity checks, 2026-12-15
 
 Disposable offline Windows 11 VM, [installed-QA instructions](tools/DesktopParity/README.md).

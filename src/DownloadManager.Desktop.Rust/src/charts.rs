@@ -228,18 +228,32 @@ pub fn speed_history(
         }
         let color = if upload { up } else { down };
         let mut path = Path::new();
+        let mut previous = None;
+        let mut has_line = false;
         for (i, &(d, u)) in samples.iter().enumerate() {
             let value = if upload { u } else { d };
-            if samples.len() == 1 {
+            // Unknown intervals are gaps, not samples at zero. Start a new
+            // path after each gap and retain isolated measurements as dots.
+            if !value.is_finite() {
+                previous = None;
+                continue;
+            }
+            if previous.is_none()
+                && !samples
+                    .get(i + 1)
+                    .is_some_and(|&(d, u)| (if upload { u } else { d }).is_finite())
+            {
                 dot(p, i, value, color);
             }
-            path = if i == 0 {
+            path = if previous.is_none() {
                 path.move_to(x(i), y(value))
             } else {
+                has_line = true;
                 path.line_to(x(i), y(value))
             };
+            previous = Some(i);
         }
-        if samples.len() > 1 {
+        if has_line {
             p.stroke_path(&path, if compact || upload { 1.6 } else { 2.0 }, color, 1.0);
         }
     }

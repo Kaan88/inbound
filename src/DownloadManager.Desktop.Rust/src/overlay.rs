@@ -77,6 +77,7 @@ const PALETTE: &[Command] = &[
     ("server", "Show downloads of another server…", "Servers"),
     ("options", "Open Options", "Ctrl+,"),
     ("whats-new", "What's New…", "Help"),
+    ("limit", "Download limits…", "Throttle"),
     ("stop-all", "Stop All", "Downloads"),
     ("delete-completed", "Delete Completed…", "Downloads"),
 ];
@@ -146,7 +147,9 @@ fn disabled_reason(id: &str, enabled: &dyn Fn(&str) -> bool) -> &'static str {
         "clean-orphans" | "export-list" | "import-list" | "browser.diagnostics" => {
             "Connect to the local Windows Host."
         }
-        "limit:10" => "Requires current, writable Host settings and no pending limit change.",
+        "limit" | "limit:10" => {
+            "Requires current, writable Host settings and no pending limit change."
+        }
         _ => "Select at least one download.",
     }
 }
@@ -221,7 +224,7 @@ pub struct Overlay {
     files: bool,
     completed_only: bool,
     summary: Option<(usize, String, String)>,
-    limit_x: f32,
+    limit_x: Option<f32>,
     limit_spec: Option<&'static LimitSpec>,
     limit_original: Option<u64>,
     limit_error: bool,
@@ -249,7 +252,7 @@ impl Overlay {
         current: &str,
         edit: bool,
     ) {
-        let anchor = x.unwrap_or(self.limit_x);
+        let anchor = x.or(self.limit_x);
         self.close();
         self.limit_x = anchor;
         self.limit_spec = Some(spec);
@@ -300,14 +303,17 @@ impl Overlay {
         );
         if spec.speed() {
             for other in &LIMITS[1..] {
-                let value = settings[other.key]
-                    .as_u64()
-                    .map_or_else(String::new, |n| n.to_string());
-                add(
-                    other.prefix.into(),
-                    other.title.into(),
-                    format!("{value} ›"),
-                );
+                let hint = match (
+                    settings[other.key].as_u64(),
+                    settings["maxConnectionsPerHost"].as_u64(),
+                ) {
+                    (Some(n), Some(cap)) if other.key == "defaultConnections" && n > cap => {
+                        format!("{n} · cap {cap}/server ›")
+                    }
+                    (Some(n), _) => format!("{n} ›"),
+                    _ => "›".into(),
+                };
+                add(other.prefix.into(), other.title.into(), hint);
             }
         } else {
             add("limit".into(), "‹ All limits".into(), String::new());
@@ -754,7 +760,9 @@ impl Overlay {
         let x = if palette {
             (bounds.w - w) / 2.
         } else if self.limit_spec.is_some() {
-            (self.limit_x - bounds.x).clamp(0., (bounds.w - w).max(0.))
+            self.limit_x.map_or((bounds.w - w) / 2., |anchor| {
+                (anchor - bounds.x).clamp(0., (bounds.w - w).max(0.))
+            })
         } else if columns {
             (bounds.w - w - 18.).max(0.)
         } else {
@@ -1437,6 +1445,28 @@ mod tests {
         o.close();
         assert!(o.queue_request(&start, &settings, &[]).is_none());
     }
+    #[test]
+    fn compact_palette_offers_limits_only_when_writable() {
+        let mut o = Overlay::default();
+        o.open("palette");
+        o.capabilities(&|id| id == "add");
+        o.event(&Event::Text("download limits".into()));
+        assert_eq!(key(&mut o, Enter), None);
+        o.capabilities(&|id| id == "limit");
+        assert_eq!(key(&mut o, Enter).as_deref(), Some("limit"));
+    }
+
+    #[test]
+    fn download_hint_shows_only_a_binding_server_cap() {
+        let mut o = Overlay::default();
+        for (cap, expected) in [(8, "16 · cap 8/server ›"), (16, "16 ›"), (32, "16 ›")] {
+            let settings = serde_json::json!({"defaultConnections":16,"maxConnectionsPerHost":cap});
+            o.limit(None, &LIMITS[0], &settings, "", false);
+            let row = o.rows.iter().find(|r| r.id == "limit:download").unwrap();
+            assert_eq!(row.hint, expected);
+        }
+    }
+
     #[test]
     fn palette_filters_and_discards_unavailable_matches() {
         let mut o = Overlay::default();

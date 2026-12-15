@@ -115,7 +115,7 @@ impl Desktop {
         self.request_panel(req);
         true
     }
-    fn request_panel(&mut self, request: Option<(String, Value)>) {
+    pub(super) fn request_panel(&mut self, request: Option<(String, Value)>) {
         let Some((kind, payload)) = request else {
             return;
         };
