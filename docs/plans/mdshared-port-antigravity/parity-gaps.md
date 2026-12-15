@@ -10,6 +10,14 @@ The tables below describe the original acceptance exercises. The source
 audit now spans G01–36 and PR-01–09. Evidence is partial; these are not
 blanket passes. See [progress](../../../PROGRESS.md) for the Windows VM runs.
 
+Redesign follow-up: G03/G09/G24 include installed Download next, Ctrl+Z
+and deferred list-only cleanup. G08/G17 include an installed HTTP 404
+recovered to completion with a refreshed loopback URL and identical bytes.
+G11/G12 compact routing and expanded controls have additional render cases
+`redesign-cached` and `redesign-expanded`; G20 has unit coverage for
+advance passwords and standalone record keys. The 92 original scene
+comparisons do not certify the new design.
+
 G08 follow-up: Rust `job_tools`, `desktop/screens.rs` and `add/review/tests.rs`
 cover file-specific category errors, move refusal recovery, multiple-row
 grouping and the Smart Add route choice alongside direct redownload.

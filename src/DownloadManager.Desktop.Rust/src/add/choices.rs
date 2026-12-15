@@ -17,7 +17,7 @@ pub(super) struct Choices {
     pub(super) recent: Vec<String>,
     favorites: Vec<(String, String)>,
     recent_dirs: Vec<String>,
-    pending: Option<String>,
+    pub(super) pending: Option<String>,
     pub(super) space_due: Option<Instant>,
     pub(super) measured: Option<(String, Value)>,
     pub(super) needed: Option<u64>,
@@ -113,7 +113,7 @@ impl Choices {
     }
 }
 
-fn size(n: u64) -> String {
+pub(super) fn size(n: u64) -> String {
     let mut value = n as f64;
     for unit in ["B", "KiB", "MiB", "GiB", "TiB", "PiB"] {
         if value < 1024. {
@@ -124,7 +124,7 @@ fn size(n: u64) -> String {
     format!("{value:.1} EiB")
 }
 
-fn space_text(row: &Value, needed: Option<u64>) -> (String, bool) {
+pub(super) fn space_text(row: &Value, needed: Option<u64>) -> (String, bool) {
     if row["insideContainer"] == true {
         return (
             "Not mounted — files will be lost on container rebuild".into(),
@@ -214,7 +214,7 @@ impl Add {
                 (self.managed.is_none() && self.space_path().is_some()).then(Instant::now);
         }
     }
-    fn space_path(&self) -> Option<&str> {
+    pub(super) fn space_path(&self) -> Option<&str> {
         self.destination()
             .filter(|path| !path.contains("://") && !path.chars().any(char::is_control))
     }
@@ -262,7 +262,14 @@ impl Add {
         if let Some((p, row)) = &self.choices.measured
             && p == path
         {
-            let (text, problem) = space_text(row, self.choices.needed);
+            let (text, problem) = space_text(
+                row,
+                if self.rows.len() == 1 {
+                    self.single_needed()
+                } else {
+                    self.choices.needed
+                },
+            );
             let prefix = if self.destination().is_none() {
                 "Default: "
             } else {
@@ -361,8 +368,11 @@ impl Add {
                 match menu {
                     Menu::Route(i) => {
                         self.close_choices(menu);
-                        if !self.can_route(i) {
+                        if !self.can_route(i) || self.refused {
                             return None;
+                        }
+                        if self.rows.len() == 1 && self.rows[i].via.remote() != (index != 0) {
+                            self.invalidate();
                         }
                         let row = &mut self.rows[i];
                         row.via = match (row.ordinary_link, index) {

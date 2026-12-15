@@ -36,6 +36,7 @@ const JOBS: &[Command] = &[
     ("assignQueue", "Move to queue…", ""),
     ("detachQueue", "Remove from queue…", ""),
     ("archive.selected", "Extract selected", ""),
+    ("archive.passwordSelected", "Set archive password…", ""),
     ("delete", "Delete…", "Delete"),
 ];
 const MENU: &[Command] = &[
@@ -62,6 +63,7 @@ const MENU: &[Command] = &[
     ("import-list", "Import download list…", ""),
     ("clean-orphans", "Clean up orphaned files…", ""),
     ("archive.file", "Extract archive…", ""),
+    ("archive.passwordSelected", "Set archive password…", ""),
     ("archive.selected", "Extract selected", ""),
     ("exit", "Exit Inbound on this PC", ""),
 ];
@@ -92,6 +94,11 @@ const PALETTE: &[Command] = &[
     ),
     ("delete-completed", "Delete Completed…", "Downloads"),
     ("archive.file", "Extract archive…", "Downloads"),
+    (
+        "archive.passwordSelected",
+        "Set archive password…",
+        "Downloads",
+    ),
     ("archive.selected", "Extract selected", "Downloads"),
 ];
 
@@ -153,6 +160,7 @@ fn disabled_reason(id: &str, enabled: &dyn Fn(&str) -> bool) -> &'static str {
             "Select and focus a single download."
         }
         "archive.selected" if enabled("archive.file") => "Select a download to extract.",
+        "archive.passwordSelected" => "Select an editable archive or package on a supported Host.",
         "archive.file" | "archive.selected" => "This Host does not support archive extraction.",
         "update" => "This Host does not support update checks.",
         "remotes" => "This Host does not support Remote Files.",
@@ -562,6 +570,19 @@ impl Overlay {
         if self.kind == Kind::Palette {
             self.editor = FieldInput::new().timer_name("inbound.palette.input");
         }
+    }
+
+    pub(crate) fn add_next(&mut self) {
+        self.rows.insert(
+            1,
+            Row {
+                id: "downloadNext".into(),
+                label: "Download next".into(),
+                hint: String::new(),
+                active: true,
+            },
+        );
+        self.first();
     }
 
     pub(crate) fn add_meeting(&mut self, id: String, active: bool, hint: String) {

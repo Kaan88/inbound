@@ -305,6 +305,17 @@ impl Desktop {
             }
             _ if id.starts_with("update.") => self.updates.action(id),
             _ if id.starts_with("info.") => self.info.action(id),
+            "archive.passwordSelected"
+                if self.online && self.supports("archives") && !self.pending_write() =>
+            {
+                self.archive.password_selected(
+                    &self.jobs,
+                    &self.list.groups,
+                    self.list.package.as_deref(),
+                    &self.list.selected,
+                );
+                None
+            }
             "archive.selected" if self.online && self.supports("archives") => self
                 .archive
                 .extract_selected(&self.jobs, &self.list.selected),

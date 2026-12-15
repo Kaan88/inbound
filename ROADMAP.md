@@ -11,6 +11,10 @@ Add chevron and selection-dependent typography. Track motion and system
 material acceptance separately from static raster comparisons.
 Queue promotion and reversal: Host and real pipe verified; desktop and
 completed-list Undo acceptance tracked separately in PROGRESS.
+Installed loopback recovery, promotion/Undo and delayed cleanup checked.
+Smart Add now has compact and expanded views, provider choices and
+folder-level space estimates. Archive navigation and advance-password
+selection have source and test coverage; see G20 for remaining acceptance.
 The usability preview now incorporates the original Alternative B scenes,
 including Sites, with My TorBox in the workspace. Screen navigation checked;
 the owner approved this revision with system file icons. Native adoption is

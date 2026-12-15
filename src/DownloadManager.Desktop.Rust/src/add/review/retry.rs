@@ -42,19 +42,19 @@ fn local_magnet_keeps_local_submission_and_refreshes_cache_hint() {
     let mut result = json!({"ok":true,"kind":"magnet","providerName":"TorBox","cached":true,
         "files":[{"fileId":"7","relativePath":"a.zip","size":42,"selectable":true}]});
     let mut a = chosen(MAGNET, &result, "add.choice.0");
-    assert!(a.rows[0].torrent_badge.as_ref().unwrap().cached);
+    assert_eq!(a.rows[0].cached, Some(true));
     retry(&mut a, &json!({"ok":false}));
     assert!(a.rows[0].via == Route::LocalMagnet);
     assert!(a.rows[0].torrent_badge.is_none());
     result["cached"] = json!(false);
     retry(&mut a, &result);
-    assert!(!a.rows[0].torrent_badge.as_ref().unwrap().cached);
+    assert_eq!(a.rows[0].cached, Some(false));
     assert!(a.rows[0].label.contains("This PC"));
     result["files"] = Value::Null;
     result["cached"] = json!(true);
     retry(&mut a, &result);
     let badge = a.rows[0].torrent_badge.as_ref().unwrap();
-    assert!(badge.cached);
+    assert_eq!(a.rows[0].cached, Some(true));
     assert_eq!(badge.size, None);
     assert!(a.rows[0].files.is_some());
     let (kind, body) = a.action("add.start").unwrap();

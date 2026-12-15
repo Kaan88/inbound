@@ -93,6 +93,14 @@ impl Archive {
                 let body = json!({"filePath":file["path"]});
                 return self.send("archive.extract", body);
             }
+            PASSWORD_FILE => {
+                let (false, file) = picker.entry(picker.selected?)? else {
+                    return None;
+                };
+                let path = text(file, "path").to_owned();
+                let name = text(file, "name").to_owned();
+                self.open_file_password(path, Some(name), None);
+            }
             _ => {
                 let index = picker.page * ROWS.len() + ROWS.iter().position(|&r| r == id)?;
                 let (folder, item) = picker.entry(index)?;
@@ -218,16 +226,32 @@ impl Archive {
                 page + 1 < pages,
             );
         }
+        let right_avail = (width - if pages > 1 { 166. } else { 0. }).max(180.);
+        let close_w = 72.;
+        let extract_w = ((right_avail - close_w - 16.) * 0.42).clamp(64., 86.);
+        let pwd_w = (right_avail - close_w - extract_w - 16.).clamp(72., 116.);
         self.button(
             ui,
-            Rect::new(x + width - 166., foot, 86., 30.),
+            Rect::new(
+                x + width - close_w - 8. - extract_w - 8. - pwd_w,
+                foot,
+                pwd_w,
+                30.,
+            ),
+            PASSWORD_FILE,
+            "Set password…",
+            self.picker.selected.is_some(),
+        );
+        self.button(
+            ui,
+            Rect::new(x + width - close_w - 8. - extract_w, foot, extract_w, 30.),
             SUBMIT,
             "Extract",
             self.picker.selected.is_some(),
         );
         self.button(
             ui,
-            Rect::new(x + width - 72., foot, 72., 30.),
+            Rect::new(x + width - close_w, foot, close_w, 30.),
             CLOSE,
             "Cancel",
             true,
@@ -273,6 +297,59 @@ mod tests {
             a.action(SUBMIT),
             Some(("archive.extract".into(), json!({"filePath":"/data/a.zip"})))
         );
+    }
+
+    #[test]
+    fn server_picker_reaches_advance_password_only_for_selected_listed_file() {
+        use mdshared_text::Bitmap;
+        use mdshared_ui::gfx::Gfx;
+        let mut gfx = Gfx::new();
+        let mut bitmap = Bitmap::new(640, 480);
+        let mut p = Painter::new(&mut bitmap, &mut gfx, 1.);
+        let mut a = Archive::default();
+        a.configure(true, true);
+        assert!(a.action("archive.file").is_some());
+        a.reply(
+            "folders.browseResult",
+            &json!({
+                "ok":true,
+                "path":"/data",
+                "folders":[{"name":"sub","path":"/data/sub"}],
+                "files":[{"name":"secret.part1.rar","path":"/data/secret.part1.rar"}]
+            }),
+        );
+        // No file selected yet: Set password button disabled and action rejected.
+        let mut hits = Vec::new();
+        a.draw(&mut p, Rect::new(0., 0., 640., 480.), true, &mut |_, id| {
+            hits.push(id.to_owned())
+        });
+        assert!(!hits.contains(&PASSWORD_FILE.to_owned()));
+        assert!(a.action(PASSWORD_FILE).is_none() && a.view == View::ServerFiles);
+        // Arbitrary path in command ID stays blocked on remote Host.
+        assert!(
+            a.action("archive.passwordFile:/data/secret.part1.rar")
+                .is_none()
+        );
+        assert!(a.view == View::ServerFiles);
+
+        // Selecting the listed file enables Set password… and submits exclusive filePath.
+        assert!(a.action(ROWS[1]).is_none());
+        hits.clear();
+        a.draw(&mut p, Rect::new(0., 0., 640., 480.), true, &mut |_, id| {
+            hits.push(id.to_owned())
+        });
+        assert!(hits.contains(&PASSWORD_FILE.to_owned()));
+        assert!(a.action(PASSWORD_FILE).is_none() && a.view == View::Password);
+        assert!(a.field.field().is_secret());
+        a.field.field_mut().set_text("server-secret");
+        assert_eq!(
+            a.action(SUBMIT),
+            Some((
+                "archive.setPassword".into(),
+                json!({"filePath":"/data/secret.part1.rar","password":"server-secret"})
+            ))
+        );
+        assert!(a.field.is_empty());
     }
 
     #[test]

@@ -1082,6 +1082,28 @@ fn smart_add_checked_routes() {
         );
         capture(&mut single, scene);
     }
+    let mut magnet = Add::default();
+    magnet.set_route_capabilities(&json!({"capabilities":["torrents","remoteOrdinaryWeb"]}));
+    magnet.reply("jobs.snapshot", &snapshot);
+    magnet.set_provider_configured(true);
+    magnet.set_links(SMART_LINKS.lines().nth(1).unwrap());
+    magnet.action("add.review.open");
+    assert_eq!(
+        magnet.action("add.review.check").unwrap().0,
+        "remote.classify"
+    );
+    magnet.reply(
+        "remote.classifyResult",
+        &json!({"ok":true,"kind":"magnet",
+        "provider":"torbox","providerName":"TorBox","cached":true}),
+    );
+    magnet.action("add.review.done");
+    let compact = capture(&mut magnet, "redesign-cached");
+    assert!(compact.iter().any(|id| id == "add.advanced"));
+    assert!(compact.iter().any(|id| id == "add.routeLocal"));
+    magnet.action("add.advanced");
+    let expanded = capture(&mut magnet, "redesign-expanded");
+    assert!(expanded.len() > compact.len());
 }
 
 #[test]

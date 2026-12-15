@@ -15,6 +15,7 @@ mod screens;
 mod search;
 mod telemetry;
 mod torrent;
+mod undo;
 use crate::{
     filters,
     inspector::{self, Inspector},
@@ -114,6 +115,9 @@ pub struct Desktop {
     archive_pending: Option<String>,
     removal: Vec<Value>,
     removing: removal::Plan,
+    undo: Option<undo::Offer>,
+    next_review: Option<(Value, Value)>,
+    next_pending: Option<(String, Value)>,
     telemetry: telemetry::Telemetry,
     add: Option<crate::add::Add>,
     add_pending: std::collections::HashSet<String>,
@@ -411,6 +415,7 @@ impl Desktop {
         }
     }
     fn refresh(&mut self) {
+        self.archive.sync_jobs(&self.jobs);
         self.rail_queues = self.rail_queues();
         self.list.queue_names = self
             .rail_queues
@@ -1135,6 +1140,9 @@ impl Desktop {
                 self.pressed = None;
                 self.removal.clear();
                 self.removing = Default::default();
+                self.undo = None;
+                self.next_pending = None;
+                self.next_review = None;
                 self.telemetry = Default::default();
                 self.overlay.close();
                 if let Some(add) = &mut self.add {
@@ -1488,6 +1496,7 @@ impl Desktop {
                     return;
                 }
                 if kind == "queue.action" {
+                    self.order_reply(&msg, &body);
                     if msg["type"] == "settings.result" && body["ok"] == true {
                         let settings = &body["settings"];
                         if settings["revision"].is_u64()
@@ -1760,6 +1769,14 @@ impl Desktop {
             self.overlay.open(id);
             return;
         }
+        if id == "downloadNext" {
+            self.download_next();
+            return;
+        }
+        if id == "change.undo" {
+            self.finish_offer(true);
+            return;
+        }
         if let Some(key) = id.strip_prefix("column:") {
             if key == "reset" {
                 self.list.reset_columns()
@@ -1797,6 +1814,7 @@ impl Desktop {
         if matches!(id, "menu" | "palette" | "columns" | "queueMenu") {
             self.overlay.open(id);
             if id == "palette" {
+                self.add_next_command();
                 self.add_meeting_command();
             }
             if matches!(id, "menu" | "palette" | "queueMenu") && self.can_control_queue() {
@@ -1840,7 +1858,11 @@ impl Desktop {
             let frozen = std::mem::take(&mut self.removal);
             let completed = self.overlay.completed_only();
             self.overlay.close();
-            self.start_removal(frozen, completed, id == "confirm.deleteFiles");
+            if completed {
+                self.offer_cleanup(frozen);
+            } else {
+                self.start_removal(frozen, false, id == "confirm.deleteFiles");
+            }
             return;
         }
         self.overlay.close();
@@ -2078,6 +2100,7 @@ impl Desktop {
             .map(|cx| cx.anim());
         let _modality = self.feedback.scope(self.contrast.is_some());
         self.list.contrast = self.contrast;
+        self.cancel_obscured_cleanup();
         let mut hits = Vec::new();
         let mut hit = |r: Rect, action: &str| hits.push((r, action.to_owned()));
         let categories = filters::categories(&self.settings);
@@ -2267,11 +2290,23 @@ impl Desktop {
         let meeting_command = self.meeting_command();
         let remote = self.supports("remote");
         let sites = self.supports("sites");
-        let completed = self.online && self.jobs.iter().any(|j| j["state"] == "completed");
+        let completed = self.online
+            && self.undo.is_none()
+            && !self.pending_write()
+            && self.jobs.iter().any(|j| j["state"] == "completed");
         let pausable = self.online && self.jobs.iter().any(|j| j["canPause"] == true);
         let local_tools =
             self.online && !self.managed.remote() && self.hello["hostKind"] == "windows";
         let archive_file = self.online && self.supports("archives");
+        let password_selected = archive_file
+            && self.overlay.visible()
+            && !self.pending_write()
+            && self.archive.can_password_selected(
+                &self.jobs,
+                &self.list.groups,
+                self.list.package.as_deref(),
+                &self.list.selected,
+            );
         let cleanup = local_tools && self.supports("orphanScanGuard");
         let guarded_move = self.supports("moveSourceGuard");
         let repair = self.browser.can_repair();
@@ -2341,10 +2376,12 @@ impl Desktop {
                             && (!id.starts_with("limit:meeting:")
                                 || meeting_command.as_deref() == Some(id)))
                 || job_commands.contains(&(id, true))
+                || id == "downloadNext" && queue_control
                 || local_tools && matches!(id, "export-list" | "import-list")
                 || cleanup && id == "clean-orphans"
                 || archive_file && id == "archive.file"
                 || archive_file && some && id == "archive.selected"
+                || password_selected && id == "archive.passwordSelected"
                 || can_redownload && id == "redownload"
                 || can_move && id == "moveRename"
                 || can_group && id == "group"
@@ -2663,6 +2700,10 @@ impl Desktop {
         };
         let records_top = area.y;
         let area = if matches!(self.active.as_str(), "all" | "extractions") {
+            if self.key_focus.starts_with("archive.") {
+                self.archive
+                    .reveal_standalone(&self.key_focus, &self.jobs, self.query.text());
+            }
             self.archive
                 .standalone(p, area, self.dark, &self.jobs, self.query.text(), &mut hit)
         } else {
@@ -2693,7 +2734,35 @@ impl Desktop {
                 p.fill_a(area, if self.dark { [23; 3] } else { [255; 3] }, 0.5);
             }
         }
-        if self.notice.is_empty()
+        if let Some(offer) = &self.undo {
+            let bar = Rect::new(area.x, area.bottom() - 36., area.w, 36.);
+            p.fill(bar, [25, 58, 73]);
+            p.text(
+                Face::Ui,
+                13.,
+                bar.x + 12.,
+                bar.cy(),
+                &offer.message,
+                [255; 3],
+                (bar.w - 132.).max(0.),
+            );
+            let button = Rect::new(bar.right() - 114., bar.y, 114., 36.);
+            p.text(
+                Face::Semibold,
+                13.,
+                button.x + 6.,
+                button.cy(),
+                if self.searching || self.file_search {
+                    "Undo"
+                } else {
+                    "Undo  Ctrl+Z"
+                },
+                [166, 219, 255],
+                105.,
+            );
+            hit(bar, "noop");
+            hit(button, "change.undo");
+        } else if self.notice.is_empty()
             && let Some(added) = &self.provider_added
         {
             let bar = Rect::new(area.x, area.bottom() - 36., area.w, 36.);
@@ -2930,6 +2999,17 @@ impl host::App for Desktop {
         cx.request_redraw_all();
     }
     fn timer_fired(&mut self, cx: &mut Cx<'_, Update>, name: &str) {
+        if name == undo::TIMER {
+            if self
+                .undo
+                .as_ref()
+                .is_some_and(|o| o.until <= std::time::Instant::now())
+            {
+                self.finish_offer(false);
+            }
+            cx.request_redraw_all();
+            return;
+        }
         if name == "desktop.news" {
             cx.request_redraw_all();
             return;
@@ -3063,6 +3143,11 @@ impl host::App for Desktop {
         }
     }
     fn draw(&mut self, cx: &mut Cx<'_, Update>, p: &mut Painter<'_>, _: Rect) {
+        if let Some(offer) = &self.undo {
+            cx.timer_at(undo::TIMER, offer.until);
+        } else {
+            cx.cancel_timer(undo::TIMER);
+        }
         if self.finish_window_close(cx) {
             return;
         }
@@ -3508,6 +3593,7 @@ impl host::App for Desktop {
                     }
                     if !self.list.selected.is_empty() {
                         self.overlay.jobs(x, y);
+                        self.add_next_command();
                     }
                 } else if id.starts_with("sort:") {
                     self.set_shell_focus(&id);
@@ -3635,6 +3721,16 @@ impl host::App for Desktop {
                     &self.filtered
                 };
                 match key.name {
+                    Some(KeyName::Char('z'))
+                        if key.mods.ctrl
+                            && !key.mods.shift
+                            && !self.file_search
+                            && !self.searching
+                            && !key.repeat
+                            && self.undo.is_some() =>
+                    {
+                        self.finish_offer(true)
+                    }
                     Some(KeyName::Char('v')) if key.mods.ctrl && !self.searching => {
                         if let Some(text) = mdshared_ui::platform::clipboard_text() {
                             self.prefill(&text);

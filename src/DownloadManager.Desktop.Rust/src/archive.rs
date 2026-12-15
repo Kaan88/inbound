@@ -15,6 +15,43 @@ use std::collections::HashSet;
 mod notice_tests;
 mod selection;
 mod server_files;
+mod standalone;
+pub use standalone::StandaloneKey;
+
+pub(super) fn is_full_path(path: &str) -> bool {
+    let path = path.trim();
+    if path.is_empty()
+        || path.chars().any(char::is_control)
+        || path.starts_with(r"\\")
+        || path.starts_with("//")
+    {
+        return false;
+    }
+    let tail = if let Some(rest) = path.strip_prefix('/') {
+        rest
+    } else {
+        let bytes = path.as_bytes();
+        if bytes.len() < 3
+            || !bytes[0].is_ascii_alphabetic()
+            || bytes[1] != b':'
+            || !matches!(bytes[2], b'\\' | b'/')
+        {
+            return false;
+        }
+        &path[3..]
+    };
+    !tail.trim_matches(['/', '\\']).is_empty()
+}
+
+pub(super) fn file_name_of(path: &str) -> Option<&str> {
+    let path = path.trim();
+    if !is_full_path(path) || path.ends_with(['/', '\\']) {
+        return None;
+    }
+    path.rsplit(['/', '\\'])
+        .next()
+        .filter(|s| !s.is_empty() && *s != "." && *s != "..")
+}
 
 fn text<'a>(set: &'a Value, key: &str) -> &'a str {
     set[key].as_str().unwrap_or_default()
@@ -198,7 +235,9 @@ pub struct Archive {
     remote: bool,
     password_target: Option<Value>,
     package_scope: Option<PackageScope>,
+    file_job: Option<(String, String)>,
     record_page: usize,
+    record_page_size: usize,
     picker: server_files::Picker,
     review: Option<selection::Review>,
     retries: std::collections::VecDeque<(String, String)>,
@@ -209,6 +248,7 @@ const SUBMIT: &str = "archive.submit";
 const CLOSE: &str = "archive.close";
 const CONFIRM_SELECTION: &str = "archive.confirmSelection";
 const FORGET: &str = "archive.forget";
+const PASSWORD_FILE: &str = "archive.passwordFile";
 
 impl Archive {
     /// Call before updating the snapshot. Remote paths are display-only.
@@ -302,6 +342,19 @@ impl Archive {
                 target["needsPassword"] = json!(needed);
                 target["failureKind"] = json!(if wrong { "wrongPassword" } else { "" });
                 target["hasPassword"] = json!(saved);
+            } else if let Some((job_id, _)) = &self.file_job
+                && sets.iter().any(|s| {
+                    !editable(s)
+                        && s["jobIds"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(Value::as_str)
+                            .any(|id| id == job_id)
+                })
+            {
+                self.show(View::Closed, "");
+                self.notice = "That archive can no longer take a password.".into();
             }
         } else if !self.target.is_empty()
             && self.set(&self.target).is_none_or(|s| {
@@ -349,6 +402,7 @@ impl Archive {
         }
         self.password_target = None;
         self.package_scope = None;
+        self.file_job = None;
         self.scroll = 0.;
         self.scroll_max = 0.;
         self.scrollbar.clear();
@@ -370,6 +424,47 @@ impl Archive {
             self.notice.clear();
             self.show(View::Password, id);
         }
+    }
+
+    /// Revalidate an open job-originated advance-file password against the live jobs list.
+    pub fn sync_jobs(&mut self, jobs: &[Value]) {
+        let Some((job_id, path)) = &self.file_job else {
+            return;
+        };
+        let still_valid = jobs.iter().any(|job| {
+            job["id"] == *job_id
+                && job["fileRemovedAfterExtraction"] != true
+                && text(job, "finalFilePath").trim() == path
+        });
+        if !still_valid {
+            self.show(View::Closed, "");
+            self.notice = "The download changed. Select the archive and try again.".into();
+        }
+    }
+
+    pub(super) fn open_file_password(
+        &mut self,
+        path: String,
+        name: Option<String>,
+        job_id: Option<String>,
+    ) -> bool {
+        let path = path.trim().to_owned();
+        let Some(file_name) = file_name_of(&path) else {
+            self.notice = "Enter a full archive file path first.".into();
+            return false;
+        };
+        if !selection::archive_name(file_name) {
+            self.notice = "Choose an archive volume (RAR, 7z, ZIP, TAR or split .001).".into();
+            return false;
+        }
+        let display = name
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| file_name.to_owned());
+        self.notice.clear();
+        self.show(View::Password, "");
+        self.file_job = job_id.map(|id| (id, path.clone()));
+        self.password_target = Some(json!({"filePath":path,"name":display}));
+        true
     }
 
     fn package_changed(&mut self) {
@@ -605,12 +700,15 @@ impl Archive {
                     _ => self.notice = "Choose one archive or its first volume.".into(),
                 }
             }
-            "archive.passwordFile" if !self.remote && !arg.is_empty() => {
-                self.notice.clear();
-                self.show(View::Password, "");
-                self.password_target = Some(
-                    json!({"filePath":arg,"name":arg.rsplit(['/', '\\']).next().unwrap_or(arg)}),
-                );
+            PASSWORD_FILE if !self.remote => {
+                let path = if !arg.is_empty() {
+                    arg.trim().to_owned()
+                } else if self.view == View::File {
+                    self.field.text().trim().to_owned()
+                } else {
+                    return None;
+                };
+                self.open_file_password(path, None, None);
             }
             "archive.previous" => self.record_page = self.record_page.saturating_sub(1),
             "archive.next" => self.record_page = self.record_page.saturating_add(1),
@@ -925,111 +1023,6 @@ impl Archive {
             matches!(id, SUBMIT | "archive.confirm" | CONFIRM_SELECTION),
             self.focus == id,
         );
-    }
-
-    /// Place between the notice bar and the job list in All and Extractions.
-    /// A disk or server record has no job ID and must never enter job selection.
-    pub fn standalone(
-        &mut self,
-        p: &mut Painter<'_>,
-        area: Rect,
-        dark: bool,
-        jobs: &[Value],
-        query: &str,
-        hit: &mut dyn FnMut(Rect, &str),
-    ) -> Rect {
-        let query = query.trim().to_lowercase();
-        let rows: Vec<_> = self
-            .records(jobs, false)
-            .filter(|s| {
-                query.is_empty()
-                    || ["name", "directory", "destination", "stateText"]
-                        .iter()
-                        .any(|k| text(s, k).to_lowercase().contains(&query))
-                    || label(s).to_lowercase().contains(&query)
-            })
-            .collect();
-        if rows.is_empty() || area.h < 93. {
-            self.record_page = 0;
-            return area;
-        }
-        let size = ((area.h / 93.) as usize).clamp(1, 6);
-        let pages = rows.len().div_ceil(size);
-        let page = self.record_page.min(pages - 1);
-        let pal = if dark { DARK } else { LIGHT };
-        let mut ui = Ui { p, hit, pal, dark };
-        let mut rest = area;
-        if pages > 1 {
-            let r = ui.record_row(&mut rest);
-            ui.p.text(
-                Face::Semibold,
-                12.,
-                r.x,
-                r.cy(),
-                &format!("Extraction records · {} / {pages}", page + 1),
-                pal.muted,
-                r.w - 150.,
-            );
-            ui.button(
-                Rect::new(r.right() - 144., r.y, 72., 24.),
-                "archive.previous",
-                "Previous",
-                page > 0,
-                false,
-                false,
-            );
-            ui.button(
-                Rect::new(r.right() - 64., r.y, 64., 24.),
-                "archive.next",
-                "Next",
-                page + 1 < pages,
-                false,
-                false,
-            );
-        }
-        for set in rows.into_iter().skip(page * size).take(size) {
-            let r = ui.record_row(&mut rest);
-            let id = text(set, "id");
-            let name_w = (r.w - 100.) * 0.55;
-            ui.p.text(
-                Face::Ui,
-                12.5,
-                r.x,
-                r.cy(),
-                text(set, "name"),
-                pal.text,
-                name_w - 10.,
-            );
-            ui.p.text(
-                Face::Ui,
-                12.,
-                r.x + name_w,
-                r.cy(),
-                &label(set),
-                if set["needsPassword"] == true {
-                    pal.warn
-                } else {
-                    pal.muted
-                },
-                r.w - name_w - 95.,
-            );
-            if self.pending.is_none() {
-                (ui.hit)(
-                    Rect::new(r.x, r.y, r.w - 90., r.h),
-                    &format!("archive.primary:{id}"),
-                );
-            }
-            ui.button(
-                Rect::new(r.right() - 80., r.y, 80., 24.),
-                &format!("archive.details:{id}"),
-                "Details…",
-                self.pending.is_none(),
-                false,
-                false,
-            );
-        }
-        self.record_page = page;
-        rest
     }
 
     pub fn bar(
@@ -1462,21 +1455,39 @@ impl Archive {
                     saved,
                 );
             }
-            View::Again | View::Remove | View::File => {
-                let (id, label, enabled) = match self.view {
-                    View::File => (SUBMIT, "Extract", !self.field.text().trim().is_empty()),
+            View::File => {
+                let has_path = !self.field.text().trim().is_empty();
+                let pwd = ((w - 81.) * 0.54).min(132.);
+                let extract = (w - 81. - pwd).min(110.);
+                self.button(
+                    &mut ui,
+                    Rect::new(cancel.x - 16. - pwd - extract, y, extract, 30.),
+                    SUBMIT,
+                    "Extract",
+                    has_path,
+                );
+                self.button(
+                    &mut ui,
+                    Rect::new(cancel.x - 8. - pwd, y, pwd, 30.),
+                    PASSWORD_FILE,
+                    "Set password…",
+                    has_path,
+                );
+            }
+            View::Again | View::Remove => {
+                let (id, label) = match self.view {
                     View::Again => match &self.review {
-                        Some(review) => (CONFIRM_SELECTION, review.button(), true),
-                        None => ("archive.confirm", "Extract again", true),
+                        Some(review) => (CONFIRM_SELECTION, review.button()),
+                        None => ("archive.confirm", "Extract again"),
                     },
-                    _ => ("archive.confirm", "Delete", true),
+                    _ => ("archive.confirm", "Delete"),
                 };
                 self.button(
                     &mut ui,
                     Rect::new(cancel.x - 158., y, 150., 30.),
                     id,
                     label,
-                    enabled,
+                    true,
                 );
             }
             _ => {}
@@ -1983,6 +1994,50 @@ mod tests {
         );
         a.reply("error", &json!({"message":"Host disconnected."}));
         assert!(a.visible() && !a.field.is_empty());
+    }
+
+    #[test]
+    fn file_sheet_reaches_advance_password_and_rejects_invalid_paths() {
+        use mdshared_text::Bitmap;
+        use mdshared_ui::gfx::Gfx;
+        let mut gfx = Gfx::new();
+        let mut bitmap = Bitmap::new(640, 480);
+        let mut p = Painter::new(&mut bitmap, &mut gfx, 1.);
+        let mut a = Archive::default();
+        a.action("archive.file");
+        let mut hits = Vec::new();
+        a.draw(&mut p, Rect::new(0., 0., 640., 480.), true, &mut |_, id| {
+            hits.push(id.to_owned())
+        });
+        assert!(!hits.contains(&PASSWORD_FILE.to_owned()));
+        assert!(!hits.contains(&SUBMIT.to_owned()));
+
+        // Relative, UNC and non-archive paths stay in View::File with feedback.
+        for bad in ["secret.zip", r"\\server\share\secret.zip", r"C:\notes.txt"] {
+            a.field.field_mut().set_text(bad);
+            assert!(a.action(PASSWORD_FILE).is_none());
+            assert!(a.view == View::File && !a.notice.is_empty());
+        }
+
+        // Valid full archive path transitions to View::Password with secret editor.
+        a.field.field_mut().set_text(r"C:\archives\part1.rar");
+        hits.clear();
+        a.draw(&mut p, Rect::new(0., 0., 640., 480.), true, &mut |_, id| {
+            hits.push(id.to_owned())
+        });
+        assert!(hits.contains(&PASSWORD_FILE.to_owned()));
+        assert!(a.action(PASSWORD_FILE).is_none());
+        assert!(a.view == View::Password && a.field.is_empty() && a.field.field().is_secret());
+        assert!(a.action(FORGET).is_none());
+        a.field.field_mut().set_text("advance-pw");
+        assert_eq!(
+            a.action(SUBMIT),
+            Some((
+                "archive.setPassword".into(),
+                json!({"filePath":r"C:\archives\part1.rar","password":"advance-pw"})
+            ))
+        );
+        assert!(a.field.is_empty());
     }
 
     #[test]

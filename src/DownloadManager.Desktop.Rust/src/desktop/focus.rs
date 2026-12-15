@@ -15,6 +15,7 @@ fn pane(id: &str) -> Option<u8> {
         || matches!(
             id,
             "menu"
+                | "change.undo"
                 | "queueMenu"
                 | "add"
                 | "search"

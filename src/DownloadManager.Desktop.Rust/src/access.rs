@@ -214,6 +214,8 @@ fn name(key: &str) -> String {
         "speed" => "Toggle speed graph",
         "rail.toggle" => "Toggle sidebar",
         "dismiss" => "Dismiss message",
+        "change.undo" => "Undo last change",
+        "downloadNext" => "Download next",
         "window.min" => "Minimize",
         "window.max" => "Maximize or restore",
         "window.close" => "Close window",

@@ -22,6 +22,7 @@ mod clipboard;
 mod inputs;
 mod metadata;
 mod review;
+mod single;
 use choices::Choices;
 use review::{Panel, Review, Route, Save};
 
@@ -101,7 +102,6 @@ fn display_size(n: u64) -> String {
 // Presentation only. The review owns the route and file selection.
 struct TorrentBadge {
     provider: String,
-    cached: bool,
     size: Option<u64>,
 }
 
@@ -124,7 +124,6 @@ impl TorrentBadge {
         };
         Some(Self {
             provider: provider.to_owned(),
-            cached: reply["cached"] == true,
             size,
         })
     }
@@ -235,6 +234,7 @@ pub struct Add {
     close_rect: Rect,
     close_pressed: bool,
     existing: HashMap<String, String>,
+    unfinished: HashMap<String, (u64, usize)>,
     queues: Vec<Queue>,
     queue: usize,
     categories: Vec<(String, String)>,
@@ -309,6 +309,7 @@ impl Default for Add {
             close_rect: Rect::default(),
             close_pressed: false,
             existing: HashMap::new(),
+            unfinished: HashMap::new(),
             queues: vec![],
             queue: 0,
             categories: categories(),
@@ -1224,6 +1225,7 @@ impl Add {
             return self.check_before_submit();
         }
         let Some(headers) = self.headers() else {
+            self.advanced = true;
             self.notice = "Enter a user name without a colon and a password.".into();
             return None;
         };
@@ -1236,6 +1238,28 @@ impl Add {
     }
     /// Refresh duplicate information without rebuilding editors or discarding row choices.
     pub fn update_jobs(&mut self, jobs: &[Value]) {
+        self.unfinished.clear();
+        for job in jobs {
+            if matches!(job["state"].as_str(), Some("completed" | "cancelled")) {
+                continue;
+            }
+            let Some(folder) = job["destinationDirectory"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+            else {
+                continue;
+            };
+            let (bytes, unknown) = self
+                .unfinished
+                .entry(single::folder_key(folder))
+                .or_default();
+            match (job["totalBytes"].as_u64(), job["receivedBytes"].as_u64()) {
+                (Some(total), Some(received)) => {
+                    *bytes = bytes.saturating_add(total.saturating_sub(received))
+                }
+                _ => *unknown += 1,
+            }
+        }
         self.existing = jobs
             .iter()
             .filter(|j| {
@@ -1470,6 +1494,12 @@ impl Add {
             return self.review_action(action);
         }
         match id {
+            "add.routeLocal" => {
+                self.set_single_route(false);
+            }
+            "add.routeTorbox" => {
+                self.set_single_route(true);
+            }
             "add.cachedOnly" => {
                 self.apply_cached_only();
             }
@@ -1502,6 +1532,7 @@ impl Add {
                     self.forget_auth();
                 } else {
                     self.auth = true;
+                    self.advanced = true;
                 }
             }
             "add.category" => {
@@ -1523,6 +1554,9 @@ impl Add {
             "add.mode" => self.later = !self.later,
             "add.advanced" => {
                 self.advanced = !self.advanced;
+                if !self.advanced && self.focus != 0 {
+                    self.focus = 0;
+                }
                 self.control = Some("add.advanced".into());
             }
             "add.expand" => {
@@ -1595,10 +1629,12 @@ impl Add {
                 if (self.single_folder || POLICIES[self.policy] == "overwrite")
                     && self.destination().is_none()
                 {
+                    self.advanced = true;
                     self.notice = "Choose a destination folder.".into();
                     return None;
                 }
                 if self.auth && !self.credentials_valid() {
+                    self.advanced = true;
                     self.notice = "Enter a user name without a colon and a password.".into();
                     return None;
                 }
@@ -2152,7 +2188,25 @@ pub fn draw(
         busy,
         order: Vec::new(),
     };
-    let (workspace, panel, paste, s) = layout(bounds);
+    let (workspace, mut panel, mut paste, mut s) = layout(bounds);
+    let multi = state.rows.len() > 1;
+    let single_mode = !multi && state.review_state.panel == Panel::Closed;
+    if single_mode && state.choices.menu.is_none() {
+        if !state.single_expanded() {
+            let height = (workspace.h - 12.).clamp(0., single::COMPACT_HEIGHT);
+            let width = panel.w.min(566.);
+            panel = Rect::new(
+                (workspace.cx() - width / 2.).round(),
+                (workspace.cy() - height / 2.).round(),
+                width,
+                height,
+            );
+            s = (height / single::COMPACT_HEIGHT).max(0.);
+        } else {
+            s = (panel.h / 606.).max(0.);
+        }
+        paste = 44. * s;
+    }
     let x = panel.x + 19.;
     let w = panel.w - 38.;
     let y = panel.y;
@@ -2198,6 +2252,13 @@ pub fn draw(
             (" · ", ""),
             ("Containers", "add.container"),
         ]
+    } else if single_mode && !state.single_expanded() {
+        [
+            ("Smart Add", ""),
+            ("Torrent files", "add.torrent"),
+            ("    ", ""),
+            ("Import container", "add.container"),
+        ]
     } else if compact {
         [
             ("Add URLs, ranges, ", ""),
@@ -2225,6 +2286,9 @@ pub fn draw(
     };
     let mut left = x;
     for (index, (text, id)) in parts.into_iter().enumerate() {
+        if index == 1 && single_mode && !state.single_expanded() && state.managed.is_none() {
+            left = x + w - 254.;
+        }
         if index == 1
             && let Some(name) = state.managed.as_deref()
         {
@@ -2240,10 +2304,20 @@ pub fn draw(
             );
             left = x + w - 218.;
         }
+        let link = single_mode && !state.single_expanded() && state.managed.is_none() && index > 0;
+        let font = if link { 12.5 } else { 16. };
         let len =
-            ui.p.measure(Face::Semibold, 16., text)
+            ui.p.measure(Face::Semibold, font, text)
                 .min((x + w - left - 33.).max(0.));
-        ui.p.text(Face::Semibold, 16., left, header, text, pal.text, len + 1.);
+        ui.p.text(
+            Face::Semibold,
+            font,
+            left,
+            header,
+            text,
+            if link { pal.accent } else { pal.text },
+            len + 1.,
+        );
         if !id.is_empty() && route_row(id).is_none() {
             ui.register(Rect::new(left, header - 12., len, 24.), id);
         }
@@ -2261,9 +2335,8 @@ pub fn draw(
     for e in &mut state.fields {
         e.bounds = Rect::default();
     }
-    let multi = state.rows.len() > 1;
     let focused = state.control.is_none() && state.focus == 0 && !busy;
-    let box_rect = Rect::new(x, y + 72. * s, w, paste);
+    let box_rect = Rect::new(x, y + if single_mode { 66. } else { 72. } * s, w, paste);
     let size_button = state.size_button();
     let bottom_sizes =
         !state.expanded && state.review_state.panel == Panel::Closed && review.len() <= 4;
@@ -2310,388 +2383,280 @@ pub fn draw(
             false,
         );
     } else if recent_width > 0. {
+        let btn_h = (26. * s).clamp(20., 26.);
+        let btn_y = if box_rect.h >= 40. {
+            box_rect.y + 7.
+        } else {
+            box_rect.y + ((box_rect.h - btn_h) / 2.).round().max(2.)
+        };
         ui.button(
-            Rect::new(box_rect.right() - 81., box_rect.y + 7., 74., 26.),
+            Rect::new(box_rect.right() - 81., btn_y, 74., btn_h),
             "add.recent",
             "Recent ▾",
             false,
         );
     }
-    let top = box_rect.bottom() + 12. * s;
-    let section = |dy, h| Rect::new(x, top + dy * s, w, h * s);
-    let card = section(0., 147.);
-    ui.p.frame(card, 8., pal.pane, pal.line);
-    if state.review_state.panel != Panel::Closed {
-        state.draw_review(&mut ui, card, s);
-    } else if multi {
-        let cached_batch = state.cached_only_batch();
-        let good = if dark { [118, 213, 172] } else { [19, 116, 81] };
-        let on_good = if dark { [11, 26, 36] } else { [255; 3] };
-        if let Some(batch) = cached_batch {
-            let banner_h = 30. * s;
-            let banner = Rect::new(
-                card.x + 1.,
-                card.y + 1.,
-                card.w - 2.,
-                (banner_h - 1.).max(0.),
-            );
-            ui.p.rbox_a(banner, 7., good, if dark { 0.09 } else { 0.08 });
-            ui.p.fill(
-                Rect::new(card.x + 1., card.y + banner_h, card.w - 2., 1.),
-                pal.line,
-            );
-            let bcy = card.y + banner_h / 2.;
-            if batch.applied {
-                let pill_text = "✓ Cached only";
-                let pill_w =
-                    (ui.p.measure(Face::Semibold, 11., pill_text).ceil() + 18.).min(card.w - 24.);
-                let pill_h = (20. * s).clamp(16., 20.);
-                let pill = Rect::new(
-                    card.right() - 12. - pill_w,
-                    (bcy - pill_h / 2.).round(),
-                    pill_w,
-                    pill_h,
-                );
-                ui.p.rbox(pill, 10., good);
-                ui.p.text_center(Face::Semibold, 11., pill, pill_text, on_good);
-                let summary = format!(
-                    "TorBox for cached only · {} via TorBox · {} on This PC",
-                    batch.torbox, batch.local
-                );
-                ui.p.text(
-                    Face::Ui,
-                    12.,
-                    card.x + 12.,
-                    bcy,
-                    &summary,
-                    pal.text,
-                    (pill.x - card.x - 20.).max(0.),
-                );
-            } else {
-                let btn_text = "Use TorBox for cached only";
-                let btn_w =
-                    (ui.p.measure(Face::Semibold, 12., btn_text).ceil() + 20.).min(card.w - 24.);
-                let btn_h = (22. * s).clamp(18., 22.);
-                let btn = Rect::new(
-                    card.right() - 12. - btn_w,
-                    (bcy - btn_h / 2.).round(),
-                    btn_w,
-                    btn_h,
-                );
-                let can_apply = !busy && state.probe.is_none();
-                ui.p.frame(
-                    btn,
-                    5.,
-                    if can_apply { pal.pane } else { pal.field },
-                    if can_apply { pal.accent } else { pal.line },
-                );
-                let bclip = ui.p.clip(btn.inset(2.));
-                ui.p.text_center(
-                    Face::Semibold,
-                    12.,
-                    btn,
-                    btn_text,
-                    if can_apply { pal.accent } else { pal.muted },
-                );
-                ui.p.restore(bclip);
-                if can_apply {
-                    ui.register(btn, "add.cachedOnly");
-                }
-                let summary = format!(
-                    "{} cached · {} eligible · {} via TorBox · {} on This PC",
-                    batch.cached, batch.eligible, batch.torbox, batch.local
-                );
-                ui.p.text(
-                    Face::Ui,
-                    12.,
-                    card.x + 12.,
-                    bcy,
-                    &summary,
-                    pal.muted,
-                    (btn.x - card.x - 20.).max(0.),
-                );
-            }
-        }
-        let row_h = if cached_batch.is_some() {
-            24. * s
-        } else {
-            26. * s
-        };
-        let chip_h = if cached_batch.is_some() {
-            (20. * s).clamp(16., 20.)
-        } else {
-            21.
-        };
-        for (pos, &(i, count)) in review.iter().skip(first).take(4).enumerate() {
-            let item = &state.rows[i];
-            let rows = &state.rows[i..i + count];
-            let selected = rows.iter().filter(|r| r.selected).count();
-            let cy = if cached_batch.is_some() {
-                top + (45. + pos as f32 * 28.5 - if count > 1 { 1. } else { 0. }) * s
-            } else {
-                top + (25. + pos as f32 * 34. - if count > 1 { 2.5 } else { 0. }) * s
-            };
-            let end = x + w - 12.;
-            let group = count > 1;
-            let ordinary = rows.iter().all(|r| {
-                matches!(r.via, Route::Direct | Route::TorBoxWeb)
-                    && !r.duplicate
-                    && !r.accepted
-                    && r.ordinary_link
-            });
-            let badge = item.torrent_badge.as_ref().filter(|_| {
-                matches!(item.via, Route::Torrent | Route::LocalMagnet) && !item.accepted && !group
-            });
-            let magnet = badge.is_some()
-                || (matches!(item.via, Route::Torrent | Route::LocalMagnet)
-                    && item.input_route().is_some_and(|(k, _)| k == "Magnet")
-                    && !item.accepted
-                    && !group);
-            let kind = if rows.iter().all(|r| r.accepted) {
-                "Added"
-            } else if magnet {
-                "Magnet"
-            } else if ordinary {
-                "Ordinary link"
-            } else if item.via != Route::Plain {
-                item.via.name()
-            } else if let Some((kind, _)) = item.route() {
-                kind
-            } else if item.problem.is_some() {
-                "Unsupported"
-            } else if rows.iter().any(|r| r.duplicate) {
-                "Duplicate"
-            } else if state.provider_configured {
-                "Unchecked"
-            } else {
-                "Ordinary link"
-            };
-            let id = if group {
-                format!("add.range.{i}")
-            } else {
-                format!("add.row.{i}")
-            };
-            let label = if group && !ordinary && rows.iter().any(|r| r.via != Route::Plain) {
-                format!("{selected} of {count} selected · Review routes")
-            } else if group {
-                if selected > 0 && selected < count {
-                    format!("{selected} of {count} selected · {}", item.label)
-                } else {
-                    item.range.as_ref().unwrap().1.clone()
-                }
-            } else if ordinary {
-                address(&item.url)
-                    .ok()
-                    .map(|(host, file)| if file.is_empty() { host } else { file })
-                    .unwrap_or(&item.label)
-                    .to_owned()
-            } else if item.route().is_some() || magnet {
-                let name = item
-                    .url
-                    .split_once('?')
-                    .and_then(|(_, args)| args.split('&').find_map(|kv| kv.strip_prefix("dn=")))
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or(kind);
-                match badge.and_then(|b| b.size) {
-                    Some(n) => format!("{name} ({})", display_size(n)),
-                    None => name.to_owned(),
-                }
-            } else {
-                item.label.clone()
-            };
-            let label = match state.batch_size(i, count) {
-                Some(bytes) => format!("{label} ({})", display_size(bytes)),
-                None => label,
-            };
-            let right = if group { end - 128. } else { end - 89. };
-            let cached_pill =
-                (item.cached == Some(true) && magnet).then(|| badge.map(|b| b.provider.as_str()));
-            let uncached_pill = item.cached == Some(false) && magnet;
-            let width = if magnet { 56. } else { 80. };
-            let (pill_w, gap) = if let Some(provider) = cached_pill {
-                if provider.is_some() {
-                    (108., 116.)
-                } else {
-                    (64., 72.)
-                }
-            } else if uncached_pill {
-                (76., 84.)
-            } else {
-                (0., 0.)
-            };
-            let chip = Rect::new(right - gap - width, cy - chip_h / 2., width, chip_h);
-            let enabled = rows.iter().any(|r| !r.accepted && r.eligible());
-            ui.check(
-                Rect::new(x + 12., cy - row_h / 2., chip.x - x - 20., row_h),
-                if enabled { &id } else { "" },
-                &label,
-                selected != 0,
-            );
-            ui.chip(chip, kind, "");
-            if let Some(provider) = cached_pill {
-                let r = Rect::new(right - pill_w, cy - chip_h / 2., pill_w, chip_h);
-                ui.p.rbox(r, 10., good);
-                let text =
-                    provider.map_or_else(|| "Cached".to_owned(), |p| format!("Cached on {p}"));
-                let fits = ui.p.measure(Face::Semibold, 11., &text) <= pill_w - 8.;
-                ui.p.text_center(
-                    Face::Semibold,
-                    11.,
-                    r,
-                    if fits { &text } else { "Cached" },
-                    on_good,
-                );
-            } else if uncached_pill {
-                ui.chip(
-                    Rect::new(right - pill_w, cy - chip_h / 2., pill_w, chip_h),
-                    "Not cached",
-                    "",
-                );
-            }
-            if group {
-                ui.chip(
-                    Rect::new(end - 120., cy - chip_h / 2., 120., chip_h),
-                    if state.package {
-                        "Keep as one package"
-                    } else {
-                        "Review files ›"
-                    },
-                    &format!("add.expand.{i}"),
-                );
-            } else if let Some((kind, action)) = item.route() {
-                ui.button(
-                    Rect::new(end - 80., cy - row_h / 2., 80., row_h),
-                    &format!("{action}.{i}"),
-                    if kind == "Container" {
-                        "Import…"
-                    } else {
-                        "Torrents…"
-                    },
-                    false,
-                );
-            } else if state.can_route(i) {
-                ui.select(
-                    Rect::new(end - 81., cy - row_h / 2., 81., row_h),
-                    &format!("add.route.{i}"),
-                    "",
-                    if item.via.remote() {
-                        "TorBox"
-                    } else {
-                        "This PC"
-                    },
-                );
-            } else if (item.via.remote() || item.via == Route::LocalMagnet) && !item.accepted {
-                ui.chip(
-                    Rect::new(end - 80., cy - chip_h / 2., 80., chip_h),
-                    if item.via == Route::LocalMagnet {
-                        "This PC"
-                    } else if item.via == Route::TorBoxWeb {
-                        "TorBox"
-                    } else {
-                        badge.map_or("Provider", |b| b.provider.as_str())
-                    },
-                    "",
-                );
-            } else if item.problem.is_none() && item.via.direct() {
-                ui.chip(
-                    Rect::new(end - 80., cy - chip_h / 2., 80., chip_h),
-                    state.target_name(),
-                    "",
-                );
-            }
-        }
-        let cy = top + 350. * s;
-        if state.expanded {
-            ui.button(
-                Rect::new(x + 250., cy - 11., 86., 22.),
-                "add.expand",
-                "Collapse",
-                false,
-            );
-        }
-        if review.len() > 4 {
-            ui.label(
-                Rect::new(x + w - 170., cy - 11., 100., 22.),
-                &format!(
-                    "{}–{} of {}",
-                    first + 1,
-                    (first + 4).min(review.len()),
-                    review.len()
-                ),
-            );
-            if first > 0 {
-                ui.button(
-                    Rect::new(x + w - 64., cy - 11., 26., 22.),
-                    "add.prev",
-                    "‹",
-                    false,
-                );
-            }
-            if first + 4 < review.len() {
-                ui.button(
-                    Rect::new(x + w - 30., cy - 11., 26., 22.),
-                    "add.more",
-                    "›",
-                    false,
-                );
-            }
-        }
+    let top = box_rect.bottom() + if single_mode { 10. } else { 12. } * s;
+    if single_mode {
+        state.draw_single(&mut ui, x, top, w, s, dark);
     } else {
-        if let Some(item) = state.rows.first() {
-            let label = if item.duplicate {
-                format!("Already in list · {}", item.label)
-            } else {
-                item.label.clone()
-            };
-            if !item.via.direct() {
-                ui.check(
-                    Rect::new(x + 12., top + 8. * s, w - 121., 27. * s),
-                    if item.eligible() && !item.accepted {
-                        "add.row.0"
-                    } else {
-                        ""
-                    },
-                    &item.label,
-                    item.selected,
+        let section = |dy, h| Rect::new(x, top + dy * s, w, h * s);
+        let card = section(0., 147.);
+        ui.p.frame(card, 8., pal.pane, pal.line);
+        if state.review_state.panel != Panel::Closed {
+            state.draw_review(&mut ui, card, s);
+        } else {
+            let cached_batch = state.cached_only_batch();
+            let good = if dark { [118, 213, 172] } else { [19, 116, 81] };
+            let on_good = if dark { [11, 26, 36] } else { [255; 3] };
+            if let Some(batch) = cached_batch {
+                let banner_h = 30. * s;
+                let banner = Rect::new(
+                    card.x + 1.,
+                    card.y + 1.,
+                    card.w - 2.,
+                    (banner_h - 1.).max(0.),
                 );
-                ui.button(
-                    Rect::new(x + 12., top + 42. * s, 180., 28. * s),
-                    "add.review.open",
-                    "Provider options…",
-                    false,
+                ui.p.rbox_a(banner, 7., good, if dark { 0.09 } else { 0.08 });
+                ui.p.fill(
+                    Rect::new(card.x + 1., card.y + banner_h, card.w - 2., 1.),
+                    pal.line,
                 );
-                if let Some(badge) = item.torrent_badge.as_ref().filter(|b| {
-                    b.cached
-                        && !item.accepted
-                        && matches!(item.via, Route::Torrent | Route::LocalMagnet)
-                }) {
-                    let badge_rect =
-                        Rect::new(x + 204., top + 44. * s, (w - 218.).clamp(0., 172.), 24. * s);
-                    if badge_rect.w >= 110. {
-                        let label = ui.p.elide(
-                            Face::Semibold,
-                            12.,
-                            &format!("Cached on {}", badge.provider),
-                            badge_rect.w - 12.,
-                        );
-                        ui.p.rbox(
-                            badge_rect,
-                            10.,
-                            if dark { [118, 213, 172] } else { [19, 116, 81] },
-                        );
-                        ui.p.text_center(
-                            Face::Semibold,
-                            12.,
-                            badge_rect,
-                            &label,
-                            if dark { [11, 26, 36] } else { [255; 3] },
-                        );
+                let bcy = card.y + banner_h / 2.;
+                if batch.applied {
+                    let pill_text = "✓ Cached only";
+                    let pill_w = (ui.p.measure(Face::Semibold, 11., pill_text).ceil() + 18.)
+                        .min(card.w - 24.);
+                    let pill_h = (20. * s).clamp(16., 20.);
+                    let pill = Rect::new(
+                        card.right() - 12. - pill_w,
+                        (bcy - pill_h / 2.).round(),
+                        pill_w,
+                        pill_h,
+                    );
+                    ui.p.rbox(pill, 10., good);
+                    ui.p.text_center(Face::Semibold, 11., pill, pill_text, on_good);
+                    let summary = format!(
+                        "TorBox for cached only · {} via TorBox · {} on This PC",
+                        batch.torbox, batch.local
+                    );
+                    ui.p.text(
+                        Face::Ui,
+                        12.,
+                        card.x + 12.,
+                        bcy,
+                        &summary,
+                        pal.text,
+                        (pill.x - card.x - 20.).max(0.),
+                    );
+                } else {
+                    let btn_text = "Use TorBox for cached only";
+                    let btn_w = (ui.p.measure(Face::Semibold, 12., btn_text).ceil() + 20.)
+                        .min(card.w - 24.);
+                    let btn_h = (22. * s).clamp(18., 22.);
+                    let btn = Rect::new(
+                        card.right() - 12. - btn_w,
+                        (bcy - btn_h / 2.).round(),
+                        btn_w,
+                        btn_h,
+                    );
+                    let can_apply = !busy && state.probe.is_none();
+                    ui.p.frame(
+                        btn,
+                        5.,
+                        if can_apply { pal.pane } else { pal.field },
+                        if can_apply { pal.accent } else { pal.line },
+                    );
+                    let bclip = ui.p.clip(btn.inset(2.));
+                    ui.p.text_center(
+                        Face::Semibold,
+                        12.,
+                        btn,
+                        btn_text,
+                        if can_apply { pal.accent } else { pal.muted },
+                    );
+                    ui.p.restore(bclip);
+                    if can_apply {
+                        ui.register(btn, "add.cachedOnly");
                     }
+                    let summary = format!(
+                        "{} cached · {} eligible · {} via TorBox · {} on This PC",
+                        batch.cached, batch.eligible, batch.torbox, batch.local
+                    );
+                    ui.p.text(
+                        Face::Ui,
+                        12.,
+                        card.x + 12.,
+                        bcy,
+                        &summary,
+                        pal.muted,
+                        (btn.x - card.x - 20.).max(0.),
+                    );
                 }
-                if state.can_route(0) {
+            }
+            let row_h = if cached_batch.is_some() {
+                24. * s
+            } else {
+                26. * s
+            };
+            let chip_h = if cached_batch.is_some() {
+                (20. * s).clamp(16., 20.)
+            } else {
+                21.
+            };
+            for (pos, &(i, count)) in review.iter().skip(first).take(4).enumerate() {
+                let item = &state.rows[i];
+                let rows = &state.rows[i..i + count];
+                let selected = rows.iter().filter(|r| r.selected).count();
+                let cy = if cached_batch.is_some() {
+                    top + (45. + pos as f32 * 28.5 - if count > 1 { 1. } else { 0. }) * s
+                } else {
+                    top + (25. + pos as f32 * 34. - if count > 1 { 2.5 } else { 0. }) * s
+                };
+                let end = x + w - 12.;
+                let group = count > 1;
+                let ordinary = rows.iter().all(|r| {
+                    matches!(r.via, Route::Direct | Route::TorBoxWeb)
+                        && !r.duplicate
+                        && !r.accepted
+                        && r.ordinary_link
+                });
+                let badge = item.torrent_badge.as_ref().filter(|_| {
+                    matches!(item.via, Route::Torrent | Route::LocalMagnet)
+                        && !item.accepted
+                        && !group
+                });
+                let magnet = badge.is_some()
+                    || (matches!(item.via, Route::Torrent | Route::LocalMagnet)
+                        && item.input_route().is_some_and(|(k, _)| k == "Magnet")
+                        && !item.accepted
+                        && !group);
+                let kind = if rows.iter().all(|r| r.accepted) {
+                    "Added"
+                } else if magnet {
+                    "Magnet"
+                } else if ordinary {
+                    "Ordinary link"
+                } else if item.via != Route::Plain {
+                    item.via.name()
+                } else if let Some((kind, _)) = item.route() {
+                    kind
+                } else if item.problem.is_some() {
+                    "Unsupported"
+                } else if rows.iter().any(|r| r.duplicate) {
+                    "Duplicate"
+                } else if state.provider_configured {
+                    "Unchecked"
+                } else {
+                    "Ordinary link"
+                };
+                let id = if group {
+                    format!("add.range.{i}")
+                } else {
+                    format!("add.row.{i}")
+                };
+                let label = if group && !ordinary && rows.iter().any(|r| r.via != Route::Plain) {
+                    format!("{selected} of {count} selected · Review routes")
+                } else if group {
+                    if selected > 0 && selected < count {
+                        format!("{selected} of {count} selected · {}", item.label)
+                    } else {
+                        item.range.as_ref().unwrap().1.clone()
+                    }
+                } else if ordinary {
+                    address(&item.url)
+                        .ok()
+                        .map(|(host, file)| if file.is_empty() { host } else { file })
+                        .unwrap_or(&item.label)
+                        .to_owned()
+                } else if item.route().is_some() || magnet {
+                    let name = item
+                        .url
+                        .split_once('?')
+                        .and_then(|(_, args)| args.split('&').find_map(|kv| kv.strip_prefix("dn=")))
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(kind);
+                    match badge.and_then(|b| b.size) {
+                        Some(n) => format!("{name} ({})", display_size(n)),
+                        None => name.to_owned(),
+                    }
+                } else {
+                    item.label.clone()
+                };
+                let label = match state.batch_size(i, count) {
+                    Some(bytes) => format!("{label} ({})", display_size(bytes)),
+                    None => label,
+                };
+                let right = if group { end - 128. } else { end - 89. };
+                let cached_pill = (item.cached == Some(true) && magnet)
+                    .then(|| badge.map(|b| b.provider.as_str()));
+                let uncached_pill = item.cached == Some(false) && magnet;
+                let width = if magnet { 56. } else { 80. };
+                let (pill_w, gap) = if let Some(provider) = cached_pill {
+                    if provider.is_some() {
+                        (108., 116.)
+                    } else {
+                        (64., 72.)
+                    }
+                } else if uncached_pill {
+                    (76., 84.)
+                } else {
+                    (0., 0.)
+                };
+                let chip = Rect::new(right - gap - width, cy - chip_h / 2., width, chip_h);
+                let enabled = rows.iter().any(|r| !r.accepted && r.eligible());
+                ui.check(
+                    Rect::new(x + 12., cy - row_h / 2., chip.x - x - 20., row_h),
+                    if enabled { &id } else { "" },
+                    &label,
+                    selected != 0,
+                );
+                ui.chip(chip, kind, "");
+                if let Some(provider) = cached_pill {
+                    let r = Rect::new(right - pill_w, cy - chip_h / 2., pill_w, chip_h);
+                    ui.p.rbox(r, 10., good);
+                    let text =
+                        provider.map_or_else(|| "Cached".to_owned(), |p| format!("Cached on {p}"));
+                    let fits = ui.p.measure(Face::Semibold, 11., &text) <= pill_w - 8.;
+                    ui.p.text_center(
+                        Face::Semibold,
+                        11.,
+                        r,
+                        if fits { &text } else { "Cached" },
+                        on_good,
+                    );
+                } else if uncached_pill {
+                    ui.chip(
+                        Rect::new(right - pill_w, cy - chip_h / 2., pill_w, chip_h),
+                        "Not cached",
+                        "",
+                    );
+                }
+                if group {
+                    ui.chip(
+                        Rect::new(end - 120., cy - chip_h / 2., 120., chip_h),
+                        if state.package {
+                            "Keep as one package"
+                        } else {
+                            "Review files ›"
+                        },
+                        &format!("add.expand.{i}"),
+                    );
+                } else if let Some((kind, action)) = item.route() {
+                    ui.button(
+                        Rect::new(end - 80., cy - row_h / 2., 80., row_h),
+                        &format!("{action}.{i}"),
+                        if kind == "Container" {
+                            "Import…"
+                        } else {
+                            "Torrents…"
+                        },
+                        false,
+                    );
+                } else if state.can_route(i) {
                     ui.select(
-                        Rect::new(x + w - 94., top + 8. * s, 82., 26. * s),
-                        "add.route.0",
+                        Rect::new(end - 81., cy - row_h / 2., 81., row_h),
+                        &format!("add.route.{i}"),
                         "",
                         if item.via.remote() {
                             "TorBox"
@@ -2699,299 +2664,222 @@ pub fn draw(
                             "This PC"
                         },
                     );
-                }
-            } else if let Some((kind, action)) = item.route() {
-                ui.button(
-                    Rect::new(x + 12., top + 28. * s, 190., 30. * s),
-                    &format!("{action}.0"),
-                    if kind == "Container" {
-                        "Import link container…"
-                    } else {
-                        "Add torrent or magnet…"
-                    },
-                    false,
-                );
-            } else if item.problem.is_some() {
-                ui.label(section(31., 28.).inset(4.), &label);
-            } else {
-                let existing = state.existing_id().is_some();
-                ui.check(
-                    Rect::new(x + 12., top + 5. * s, w - 140., 24. * s),
-                    "add.row.0",
-                    &label,
-                    item.selected,
-                );
-                if state.can_route(0) && (!existing || item.allow_duplicate) {
-                    ui.select(
-                        Rect::new(x + w - 94., top + 5. * s, 82., 26. * s),
-                        "add.route.0",
+                } else if (item.via.remote() || item.via == Route::LocalMagnet) && !item.accepted {
+                    ui.chip(
+                        Rect::new(end - 80., cy - chip_h / 2., 80., chip_h),
+                        if item.via == Route::LocalMagnet {
+                            "This PC"
+                        } else if item.via == Route::TorBoxWeb {
+                            "TorBox"
+                        } else {
+                            badge.map_or("Provider", |b| b.provider.as_str())
+                        },
                         "",
-                        "This PC",
                     );
-                } else if existing {
-                    ui.button(
-                        Rect::new(x + w - 126., top + 5. * s, 114., 24. * s),
-                        "add.selectExisting",
-                        "Select existing",
-                        false,
-                    );
-                } else {
-                    ui.label(
-                        Rect::new(x + w - 125., top + 5. * s, 120., 24. * s),
-                        &format!(
-                            "{} · {}",
-                            if state.provider_configured && item.via == Route::Plain {
-                                "Unchecked"
-                            } else {
-                                "Direct"
-                            },
-                            state.target_name()
-                        ),
+                } else if item.problem.is_none() && item.via.direct() {
+                    ui.chip(
+                        Rect::new(end - 80., cy - chip_h / 2., 80., chip_h),
+                        state.target_name(),
+                        "",
                     );
                 }
-                let checking = state.probe == Some(state.revision);
-                ui.label(
-                    Rect::new(x + 12., top + 35. * s, w - 144., 27. * s),
-                    if checking {
-                        "Checking file information…"
-                    } else if state.provider_configured && item.via == Route::Plain {
-                        "Check the provider route before adding."
-                    } else if state.preview.is_empty() && state.managed.is_some() {
-                        "Optional: check the file name and size before adding."
-                    } else if state.preview.is_empty() {
-                        "Check the file name and size before adding."
-                    } else {
-                        &state.preview
-                    },
-                );
+            }
+            let cy = top + 350. * s;
+            if state.expanded {
                 ui.button(
-                    Rect::new(x + w - 118., top + 35. * s, 106., 27. * s),
-                    if state.probe.is_some() {
-                        "add.cancelCheck"
-                    } else {
-                        "add.check"
-                    },
-                    if state.probe.is_some() {
-                        "Cancel check"
-                    } else if state.managed.is_some() {
-                        "Check on server"
-                    } else {
-                        "Check again"
-                    },
+                    Rect::new(x + 250., cy - 11., 86., 22.),
+                    "add.expand",
+                    "Collapse",
                     false,
                 );
             }
-        } else {
-            ui.label(
-                Rect::new(x + 12., top + 7., w - 24., 30.),
-                "Enter a direct link, paste a list or expand a range such as [01-24].",
-            );
+            if review.len() > 4 {
+                ui.label(
+                    Rect::new(x + w - 170., cy - 11., 100., 22.),
+                    &format!(
+                        "{}–{} of {}",
+                        first + 1,
+                        (first + 4).min(review.len()),
+                        review.len()
+                    ),
+                );
+                if first > 0 {
+                    ui.button(
+                        Rect::new(x + w - 64., cy - 11., 26., 22.),
+                        "add.prev",
+                        "‹",
+                        false,
+                    );
+                }
+                if first + 4 < review.len() {
+                    ui.button(
+                        Rect::new(x + w - 30., cy - 11., 26., 22.),
+                        "add.more",
+                        "›",
+                        false,
+                    );
+                }
+            }
         }
-        if state.can_auth() {
-            ui.check(
-                Rect::new(x + 12., top + 69. * s, w - 24., 22. * s),
-                "add.auth",
-                "Use HTTP Basic authentication for this HTTPS address",
-                state.auth,
-            );
-        }
-        if let Some(name) = state.managed.as_deref()
-            && state.single()
-        {
-            ui.label(
-                Rect::new(x + 12., top + 69. * s, w - 24., 22. * s),
-                &format!(
-                    "Check, Start and Queue send the full URL, including its query, to {name}."
-                ),
-            );
-        }
-        if state.auth && state.can_auth() {
-            let third = (w - 36.) / 3.;
-            ui.editor(
-                state,
-                NAME,
-                Rect::new(x + 10., top + 102. * s, third, 32. * s),
-                "File name (optional)",
-            );
-            ui.editor(
-                state,
-                USER,
-                Rect::new(x + 18. + third, top + 102. * s, third, 32. * s),
-                "User name",
-            );
-            ui.editor(
-                state,
-                PASSWORD,
-                Rect::new(x + 26. + 2. * third, top + 102. * s, third, 32. * s),
-                "Password",
-            );
-        } else if state.rows.first().is_none_or(|r| r.via.direct()) {
-            ui.editor(
-                state,
-                NAME,
-                Rect::new(x + 10., top + 102. * s, w - 20., 32. * s),
-                "File name (optional)",
-            );
-        }
-    }
-    ui.label(section(157., 20.), "Destination folder");
-    state.draw_space(&mut ui, section(157., 21.));
-    let folder = state
-        .destination()
-        .unwrap_or(if state.rows.len() > 1 {
-            "Automatic by category or Host folder"
-        } else {
-            "Host download folder"
-        })
-        .to_owned();
-    ui.editor(
-        state,
-        DEST,
-        Rect::new(x, top + 179. * s, w - 118., 30. * s),
-        &folder,
-    );
-    ui.button(
-        Rect::new(x + w - 110., top + 183. * s, 72., 26. * s),
-        "add.browse",
-        "Browse…",
-        false,
-    );
-    let remember = Rect::new(x + w - 30., top + 183. * s, 30., 26. * s);
-    ui.p.frame(remember, 6., pal.pane, pal.line);
-    if state.choices.is_favorite(state.destination()) {
-        ui.p.text_center(Face::Ui, 12., remember, "★", pal.text);
-    } else {
-        ui.p.icon(glyph::STAR, 14., remember.cx(), remember.cy(), pal.text);
-    }
-    ui.register(remember, "add.favorites");
-    let picker = |left, width| Rect::new(x + left, top + 241. * s, width, 30. * s);
-    ui.select(
-        picker(0., 200.),
-        "add.folders",
-        "Folders",
-        if state.single_folder || state.value(DEST).is_some() {
-            "Single folder"
-        } else {
-            "Auto category folders"
-        },
-    );
-    ui.select(
-        picker(208., 150.),
-        "add.mode",
-        "Start",
-        if state.later {
-            "Download later"
-        } else {
-            "Start now"
-        },
-    );
-    ui.select(
-        picker(366., 150.),
-        if state.queues.len() > 1 {
-            "add.queue"
-        } else {
-            ""
-        },
-        "Queue",
-        state
-            .queues
-            .get(state.queue)
-            .map_or("Default queue", |q| q.name.as_str()),
-    );
-    // Keep the action strip free for pagination and never hide edited fields.
-    let simple = multi
-        && bottom_sizes
-        && state.category == 0
-        && state.value(DESCRIPTION).is_none()
-        && state.value(PACKAGE).is_none()
-        && state.package;
-    let details = !simple || state.advanced;
-    if multi && details {
-        ui.check(
-            Rect::new(x + 524., top + 241. * s, w - 524., 30. * s),
-            "add.package",
-            if compact { "Package" } else { "One package" },
-            state.package,
-        );
-    }
-    let policy = Rect::new(x, top + 299. * s, 220., 30. * s);
-    ui.select(
-        policy,
-        "add.policy",
-        "If a file exists",
-        [
-            "Rename the new file",
-            "Overwrite existing file",
-            "Fail the new download",
-        ][state.policy],
-    );
-    if details {
-        ui.select(
-            Rect::new(x + 228., policy.y, 116., policy.h),
-            "add.category",
-            "Category",
-            &state.categories[state.category].1,
-        );
-        ui.button(
-            Rect::new(x + 348., policy.y, 30., policy.h),
-            "add.review.category",
-            "+",
-            false,
-        );
+        ui.label(section(157., 20.), "Destination folder");
+        state.draw_space(&mut ui, section(157., 21.));
+        let folder = state
+            .destination()
+            .unwrap_or(if state.rows.len() > 1 {
+                "Automatic by category or Host folder"
+            } else {
+                "Host download folder"
+            })
+            .to_owned();
         ui.editor(
             state,
-            DESCRIPTION,
-            Rect::new(x + 386., policy.y, w - 386., policy.h),
-            "Description (optional)",
+            DEST,
+            Rect::new(x, top + 179. * s, w - 118., 30. * s),
+            &folder,
         );
-    }
-    ui.check(
-        Rect::new(x, top + 338. * s, 246., 24. * s),
-        "add.skip",
-        if state.rows.iter().any(|r| r.allow_duplicate) {
-            "Skip other URLs already in the list"
+        ui.button(
+            Rect::new(x + w - 110., top + 183. * s, 72., 26. * s),
+            "add.browse",
+            "Browse…",
+            false,
+        );
+        let remember = Rect::new(x + w - 30., top + 183. * s, 30., 26. * s);
+        ui.p.frame(remember, 6., pal.pane, pal.line);
+        if state.choices.is_favorite(state.destination()) {
+            ui.p.text_center(Face::Ui, 12., remember, "★", pal.text);
         } else {
-            "Skip URLs that are already in the list"
-        },
-        state.skip,
-    );
+            ui.p.icon(glyph::STAR, 14., remember.cx(), remember.cy(), pal.text);
+        }
+        ui.register(remember, "add.favorites");
+        let picker = |left, width| Rect::new(x + left, top + 241. * s, width, 30. * s);
+        ui.select(
+            picker(0., 200.),
+            "add.folders",
+            "Folders",
+            if state.single_folder || state.value(DEST).is_some() {
+                "Single folder"
+            } else {
+                "Auto category folders"
+            },
+        );
+        ui.select(
+            picker(208., 150.),
+            "add.mode",
+            "Start",
+            if state.later {
+                "Download later"
+            } else {
+                "Start now"
+            },
+        );
+        ui.select(
+            picker(366., 150.),
+            if state.queues.len() > 1 {
+                "add.queue"
+            } else {
+                ""
+            },
+            "Queue",
+            state
+                .queues
+                .get(state.queue)
+                .map_or("Default queue", |q| q.name.as_str()),
+        );
+        // Keep the action strip free for pagination and never hide edited fields.
+        let simple = multi
+            && bottom_sizes
+            && state.category == 0
+            && state.value(DESCRIPTION).is_none()
+            && state.value(PACKAGE).is_none()
+            && state.package;
+        let details = !simple || state.advanced;
+        if multi && details {
+            ui.check(
+                Rect::new(x + 524., top + 241. * s, w - 524., 30. * s),
+                "add.package",
+                if compact { "Package" } else { "One package" },
+                state.package,
+            );
+        }
+        let policy = Rect::new(x, top + 299. * s, 220., 30. * s);
+        ui.select(
+            policy,
+            "add.policy",
+            "If a file exists",
+            [
+                "Rename the new file",
+                "Overwrite existing file",
+                "Fail the new download",
+            ][state.policy],
+        );
+        if details {
+            ui.select(
+                Rect::new(x + 228., policy.y, 116., policy.h),
+                "add.category",
+                "Category",
+                &state.categories[state.category].1,
+            );
+            ui.button(
+                Rect::new(x + 348., policy.y, 30., policy.h),
+                "add.review.category",
+                "+",
+                false,
+            );
+            ui.editor(
+                state,
+                DESCRIPTION,
+                Rect::new(x + 386., policy.y, w - 386., policy.h),
+                "Description (optional)",
+            );
+        }
+        ui.check(
+            Rect::new(x, top + 338. * s, 246., 24. * s),
+            "add.skip",
+            if state.rows.iter().any(|r| r.allow_duplicate) {
+                "Skip other URLs already in the list"
+            } else {
+                "Skip URLs that are already in the list"
+            },
+            state.skip,
+        );
+        if simple {
+            ui.button(
+                Rect::new(x + w - 196., top + 338. * s, 90., 24. * s),
+                "add.advanced",
+                if state.advanced { "Less" } else { "More…" },
+                false,
+            );
+        }
+        if !state.expanded
+            && state.review_state.panel == Panel::Closed
+            && (multi || state.rows.first().is_none_or(|r| r.via.direct()))
+        {
+            ui.button(
+                Rect::new(
+                    x + 248.,
+                    top + 338. * s,
+                    if simple {
+                        (w - 450.).clamp(95., 195.)
+                    } else {
+                        (w - 420.).clamp(100., 210.)
+                    },
+                    24. * s,
+                ),
+                "add.review.open",
+                "Provider / passwords…",
+                false,
+            );
+        }
+        if let Some((id, text)) = size_button.filter(|_| bottom_sizes) {
+            ui.button(
+                Rect::new(x + w - 100., top + 338. * s, 100., 24. * s),
+                id,
+                text,
+                false,
+            );
+        }
+    }
     let selected = state.rows.iter().filter(|r| r.selected).count();
-    if simple {
-        ui.button(
-            Rect::new(x + w - 196., top + 338. * s, 90., 24. * s),
-            "add.advanced",
-            if state.advanced { "Less" } else { "More…" },
-            false,
-        );
-    }
-    if !state.expanded
-        && state.review_state.panel == Panel::Closed
-        && (multi || state.rows.first().is_none_or(|r| r.via.direct()))
-    {
-        ui.button(
-            Rect::new(
-                x + 248.,
-                top + 338. * s,
-                if simple {
-                    (w - 450.).clamp(95., 195.)
-                } else {
-                    (w - 420.).clamp(100., 210.)
-                },
-                24. * s,
-            ),
-            "add.review.open",
-            "Provider / passwords…",
-            false,
-        );
-    }
-    if let Some((id, text)) = size_button.filter(|_| bottom_sizes) {
-        ui.button(
-            Rect::new(x + w - 100., top + 338. * s, 100., 24. * s),
-            id,
-            text,
-            false,
-        );
-    }
     let stopping = state.submission.as_ref().is_some_and(|b| b.stopping);
     let status = if stopping {
         "Stopping after the current download request…".into()
@@ -3036,6 +2924,16 @@ pub fn draw(
                 ""
             }
         )
+    } else if state.rows.len() == 1 && state.rows[0].via.remote() {
+        let provider = state.rows[0]
+            .torrent_badge
+            .as_ref()
+            .map_or("TorBox", |b| b.provider.as_str());
+        if state.rows[0].duplicate {
+            format!("Download again via {provider}")
+        } else {
+            format!("Start now via {provider}")
+        }
     } else if state.single() && state.rows[0].duplicate {
         "Download again".into()
     } else {

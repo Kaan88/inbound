@@ -228,6 +228,32 @@ impl Desktop {
         if self.searching || self.file_search {
             return false;
         }
+        if self.online
+            && matches!(self.active.as_str(), "all" | "extractions")
+            && (self.key_focus.starts_with("archive.") || self.key_focus.is_empty())
+        {
+            use crate::archive::StandaloneKey;
+            let has_rows = !self.visible().is_empty() || !self.list.provider.is_empty();
+            match self.archive.standalone_key(
+                &mut self.key_focus,
+                &self.jobs,
+                self.query.text(),
+                has_rows,
+                name.clone(),
+                mods,
+                repeat,
+            ) {
+                StandaloneKey::Ignored => {}
+                StandaloneKey::Handled => {
+                    self.list_focus = false;
+                    return true;
+                }
+                StandaloneKey::Action(action) => {
+                    self.activate(&action, mods);
+                    return true;
+                }
+            }
+        }
         if (matches!(name, KeyName::Up | KeyName::Down)
             || mods.ctrl && !mods.shift && matches!(name, KeyName::Char('a') | KeyName::Space))
             && self.provider_selection_key(&name, mods, repeat)
@@ -286,6 +312,7 @@ impl Desktop {
                     Some(id) == target.as_ref() || (id == &self.key_focus && row(id))
                 }) {
                     self.overlay.jobs(r.x + 40., r.bottom());
+                    self.add_next_command();
                 }
             }
             return true;

@@ -9,6 +9,7 @@ use serde_json::Value;
 use std::borrow::Cow;
 mod edit;
 mod live;
+mod recovery;
 pub use edit::Edit;
 pub use live::Live;
 use live::choosing;
@@ -203,6 +204,7 @@ fn status_text(j: &Value, status: &str) -> String {
             };
             format!("{activity} · {n} peer{}", if n == 1 { "" } else { "s" })
         }
+        "paused" if recovery::is_disk_full_pause(j, status) => "Stopped · Disk full".into(),
         "downloading" | "checking" | "paused" => {
             let name = label(status);
             if let Some(f) = progress(j).filter(|&f| f > 0. && f < 1.) {
@@ -213,9 +215,11 @@ fn status_text(j: &Value, status: &str) -> String {
             }
         }
         "seeding" => format!("Seeding · {:.2}×", num(&t["ratio"])),
-        "failed" if j["failure"]["httpStatus"].is_number() => {
-            format!("Failed (HTTP {})", j["failure"]["httpStatus"])
+        "failed" if recovery::has_scheduled_queue_retry(j) => "Queue retry scheduled".into(),
+        "failed" if let Some(code) = recovery::http_status(j) => {
+            format!("Failed (HTTP {code})")
         }
+        "failed" if j["failure"]["kind"] == "expiredUrl" => "Link expired".into(),
         _ => label(status),
     }
 }
@@ -436,6 +440,27 @@ impl Dock<'_, '_> {
         }
         self.target(r, id);
     }
+    fn actions_height(&mut self, width: f32, buttons: &[(&str, &str, u8)]) -> f32 {
+        if buttons.is_empty() {
+            return 0.;
+        }
+        let mut x = 0.;
+        let mut y = 0.;
+        for &(title, _, style) in buttons {
+            let w = (self
+                .p
+                .measure(if style == 0 { Ui } else { Semibold }, 12., title)
+                + 20.)
+                .max(28.4)
+                .min(width);
+            if x > 0. && x + w > width {
+                x = 0.;
+                y += 34.;
+            }
+            x += w + 8.;
+        }
+        y + 26.
+    }
     fn actions(&mut self, r: Rect, buttons: &[(&str, &str, u8)]) -> f32 {
         let mut x = r.x;
         let mut y = r.y;
@@ -455,7 +480,14 @@ impl Dock<'_, '_> {
         }
         y + 26.
     }
-    fn http_actions(&mut self, r: Rect, j: &Value, failed: bool) -> f32 {
+    fn http_actions(
+        &mut self,
+        r: Rect,
+        j: &Value,
+        failed: bool,
+        handled: &[&str],
+        primary_taken: bool,
+    ) -> f32 {
         // The mockup's inline flex row wraps at the control boundary. Keep
         // logical widths stable across DirectWrite and fallback font metrics.
         let mut x = r.x;
@@ -477,6 +509,9 @@ impl Dock<'_, '_> {
         .into_iter()
         .chain(cancel)
         {
+            if handled.contains(&id) {
+                continue;
+            }
             if x > r.x && x + width > r.right() {
                 x = r.x;
                 y += 34.;
@@ -487,9 +522,10 @@ impl Dock<'_, '_> {
             } else if matches!(id, "inspector.properties" | "inspector.cancel") {
                 self.button(b, title, id, 0);
             } else {
-                let primary = id == first.1;
+                let primary = id == first.1 && !primary_taken;
                 let enabled = match id {
                     "inspector.resume" => j["canResume"] == true,
+                    "inspector.retry" => recovery::can_retry(j),
                     "inspector.stop" => j["canPause"] == true,
                     "inspector.folder" => !self.folder_disabled,
                     _ => true,
@@ -1217,39 +1253,13 @@ fn overview(
         );
         r.y += h + 11.;
     }
-    if failed && !tor {
-        let msg = string(&j["failure"]["message"]);
-        let msg = if msg.is_empty() {
-            "Download failed"
-        } else {
-            msg
-        };
-        let h = (d.p.paragraph_height(Ui, 12., (r.w - 126.).max(1.), msg) + 20.).max(46.);
-        d.p.rbox(
-            Rect::new(r.x, r.y, r.w, h),
-            6.,
-            if d.dark {
-                [52, 32, 30]
-            } else {
-                [253, 241, 240]
-            },
-        );
-        d.p.paragraph(
-            Ui,
-            12.,
-            r.x + 10.,
-            r.y + 10.,
-            (r.w - 126.).max(1.),
-            msg,
-            d.ink,
-        );
-        d.button(
-            Rect::new(r.right() - 104., r.y + h / 2. - 13., 94., 26.),
-            "Refresh URL",
-            "inspector.refreshUrl",
-            1,
-        );
-        r.y += h + 11.;
+    let card = recovery::plan(j, status, d.folder_disabled);
+    let handled = card
+        .as_ref()
+        .map_or_else(Vec::new, recovery::Card::action_ids);
+    let primary_taken = card.as_ref().is_some_and(recovery::Card::has_primary);
+    if let Some(card) = &card {
+        r.y = recovery::draw_card(d, r, card);
     }
     let time = ("Time left", eta(&j["estimatedRemaining"]), String::new());
     let rate = speed(&j["bytesPerSecond"]);
@@ -1350,7 +1360,10 @@ fn overview(
             ),
             ("Copy magnet link", "inspector.magnet", 0),
         ];
-        if let Some(action) = live::torrent_action(j, s.can_start_seeding) {
+        if let Some(action) = live::torrent_action(j, s.can_start_seeding)
+            && !handled.contains(&action.1)
+            && !(failed && handled.contains(&"inspector.retry") && action.1 == "inspector.resume")
+        {
             actions.push(action);
         }
         actions.push(("", "inspector.delete", 2));
@@ -1383,7 +1396,7 @@ fn overview(
             },
             Ui,
         ) + 6.;
-        d.http_actions(r, j, failed)
+        d.http_actions(r, j, failed, &handled, primary_taken)
     }
 }
 
@@ -2864,6 +2877,33 @@ mod tests {
             status_text(&json!({"progress":0.99999}), "downloading"),
             "Downloading 99.9%"
         );
+        assert!(
+            status_text(
+                &json!({"state":"paused","failure":{"kind":"diskFull"}}),
+                "paused"
+            ) == "Stopped · Disk full"
+        );
+        assert_eq!(
+            status_text(
+                &json!({"state":"failed","queueRetryAt":"2026-12-15T14:32:10+03:00","failure":{"httpStatus":503}}),
+                "failed"
+            ),
+            "Queue retry scheduled"
+        );
+        assert_eq!(
+            status_text(
+                &json!({"state":"failed","failure":{"kind":"expiredUrl"}}),
+                "failed"
+            ),
+            "Link expired"
+        );
+        assert_eq!(
+            status_text(
+                &json!({"state":"failed","failure":{"httpStatus":403}}),
+                "failed"
+            ),
+            "Failed (HTTP 403)"
+        );
         assert_eq!(
             origin(&json!({"addressHidden":true,"url":"https://example.org","source":"browser"})),
             "browser"
@@ -2957,5 +2997,117 @@ mod tests {
             revealed,
             "scrolling to the end must expose the whole action"
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn recovery_cards_emit_unique_guarded_hits_and_keep_queue_guidance_intact() {
+        use mdshared_text::Bitmap;
+        use mdshared_ui::gfx::Gfx;
+        use std::collections::HashSet;
+        let mut bitmap = Bitmap::new(420, 760);
+        let mut gfx = Gfx::new();
+        let mut render = |state: &mut Inspector, job: &Value, dark: bool| {
+            let mut hits = Vec::new();
+            draw(
+                &mut Painter::new(&mut bitmap, &mut gfx, 1.),
+                Rect::new(0., 46., 320., 700.),
+                state,
+                job,
+                dark,
+                &mut |r, id| hits.push((id.to_owned(), r)),
+            );
+            let mut seen = HashSet::new();
+            for (id, _) in &hits {
+                assert!(
+                    seen.insert(id.clone()),
+                    "duplicate inspector hit id {id} in {hits:?}"
+                );
+            }
+            hits
+        };
+        let has = |hits: &[(String, Rect)], id: &str| hits.iter().any(|(k, _)| k == id);
+        let rect =
+            |hits: &[(String, Rect)], id: &str| hits.iter().find(|(k, _)| k == id).unwrap().1;
+
+        let expired = json!({
+            "state": "failed",
+            "url": "https://cdn.example/video.zip?sig=secret",
+            "receivedBytes": 1_073_741_824_u64,
+            "totalBytes": 2_147_483_648_u64,
+            "canResume": true,
+            "canCancel": true,
+            "failure": {"kind": "expiredUrl", "httpStatus": 403, "message": "Signed link expired"}
+        });
+        let mut state = Inspector::default();
+        let hits = render(&mut state, &expired, true);
+        assert!(has(&hits, "inspector.refreshUrl"));
+        assert!(has(&hits, "inspector.retry"));
+        assert!(
+            rect(&hits, "inspector.refreshUrl").y < rect(&hits, "inspector.retry").y,
+            "recovery card action must render above the bottom action row"
+        );
+
+        let provider_failed = json!({
+            "state": "failed",
+            "isRemote": true,
+            "remoteProvider": "TorBox",
+            "url": "remote://torbox/web/1/2",
+            "canResume": true,
+            "failure": {"kind": "expiredUrl", "httpStatus": 410, "message": "Expired"}
+        });
+        let hits = render(&mut state, &provider_failed, false);
+        assert!(!has(&hits, "inspector.refreshUrl"));
+        assert!(has(&hits, "inspector.retry"));
+
+        let scheduled_retry = json!({
+            "state": "failed",
+            "url": "https://mirror.example/file.iso",
+            "canResume": true,
+            "canPause": true,
+            "queueRetryCount": 1,
+            "queueRetryAt": "2026-12-15T14:32:10+03:00",
+            "failure": {"kind": "timeout", "message": "Timed out", "isRetryable": true}
+        });
+        let hits = render(&mut state, &scheduled_retry, true);
+        assert!(has(&hits, "inspector.retry"));
+        assert!(has(&hits, "inspector.stop"));
+        assert!(!has(&hits, "inspector.queue"));
+
+        let retry_waiting = json!({
+            "state": "retryWaiting",
+            "waitingForHost": "mirror.example",
+            "canPause": true
+        });
+        let hits = render(&mut state, &retry_waiting, true);
+        assert!(has(&hits, "inspector.stop"));
+
+        let unsupported = json!({
+            "state": "failed",
+            "isTerminal": true,
+            "canResume": false,
+            "failure": {"kind": "unsupported", "message": "FTP addresses aren't supported."}
+        });
+        let hits = render(&mut state, &unsupported, true);
+        assert!(!has(&hits, "inspector.retry"));
+        assert!(!has(&hits, "inspector.refreshUrl"));
+
+        let disk_full_torrent = json!({
+            "state": "paused",
+            "canResume": true,
+            "torrent": {"fileCount": 4, "peers": 0, "seeds": 0},
+            "failure": {"kind": "diskFull", "message": "Disk full"}
+        });
+        state.folder_disabled = false;
+        let hits = render(&mut state, &disk_full_torrent, true);
+        assert!(has(&hits, "inspector.resume"));
+        assert!(has(&hits, "inspector.folder"));
+        assert!(!has(&hits, "inspector.refreshUrl"));
+
+        let queued = json!({"state": "queued", "isQueued": true});
+        state.waiting_note = Some("Main · Queue stopped.".into());
+        let hits = render(&mut state, &queued, true);
+        assert!(has(&hits, "inspector.queue"));
+        assert!(!has(&hits, "inspector.refreshUrl"));
     }
 }

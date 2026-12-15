@@ -101,7 +101,7 @@ impl TorrentFiles {
         self.confirmed = old.later || (old.confirmed && self.count() == selected.len());
     }
 
-    pub(super) fn summary(&self) -> String {
+    pub(in crate::add) fn summary(&self) -> String {
         if !self.available() {
             return "No selectable files · View files…".into();
         }

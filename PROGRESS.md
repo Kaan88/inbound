@@ -1,5 +1,48 @@
 # Progress - session handoff
 
+## 2026-12-15 - Desktop recovery, Smart Add and Undo (partial)
+
+Windows 11 isolated `Redesign27`, app `4DA23DDB`: Ctrl+K / Download next
+on deferred Third.zip displayed an acknowledged promotion (`promoted27`).
+After Ctrl+Z the action was offered again and `disk27` showed empty
+jobOrder. Delete Completed confirmed two entries; after cancelling the
+first grace period and repeating through expiry, CLI listed only the three
+queued and one failed job. `bytes27` compared Ready.txt and Notes.txt with
+their sources (`fc /b`: both identical). The Inspector's HTTP 404 card
+opened Refresh URL, switching to the loopback Ready.txt URL completed
+Expired.zip with 16 bytes, and `idle27b` shows `fc /b` identical.
+`idle27b` also shows a truncated benchmark argument; discard that attempt.
+`perf27` reran the hash-guarded `Measure-IdleThreads.ps1` with the full
+hash. Three unminimized intervals (10.29/10.26/10.23 s) and three
+minimized (10.50/10.25/10.25 s) all recorded zero UI thread switches
+and 0.00 ms process CPU at counter resolution. The console partially
+covered the unminimized window. Not a physical CPU wake measurement.
+`stop27` verified the isolated Host PID exited before Setup.
+
+`artifacts/recheck29.log`: 729 library, 10 integration and 55 render
+tests passed. A preceding simultaneous publish and contract build hit
+CS2012 on the .NET PDBs; rerunning after publish passed. The original
+100% baseline compared 92/92 (median 4.813%, worst 12.003% on
+`main-package--extraction`), not a measurement against the new shell.
+
+The four previously skipped worker cases were included in a focused
+`INBOUND_TORRENT_WORKER` rerun (8 passed, 0 skipped). Release 500-row
+offscreen test at 150%, 5 active: elapsed per draw median/worst
+7.769/7.907 ms (3 x 10); CPU 7.578/7.891 ms (3 x 200 unpaced).
+These figures exclude presentation. `artifacts/pair28.png` compares the
+approved cached magnet with a native checked magnet. The live-value
+design differs in route default, file, size availability and submission
+labels. Folder forecast excludes unknown sizes, other destination folders,
+completed and cancelled items; this is not a whole-volume reservation.
+
+Review fixes: correlate the moved reply body, guard pending promotion,
+cancel obscured cleanup, preserve notices and report failed reversals;
+independent recheck found no blocker. Do not assume a verification failure
+deleted a partial file: the engine may retain it. Retire route-specific
+metadata on switch, share the size source and normalize Windows folder
+keys. The Host only signals `addRefused` for scoped callers; managed
+sessions cannot switch to TorBox. Do not bypass a refusal.
+
 ## 2026-12-15 - Guarded Download next and verification (partial)
 
 `queueMoveNext` compares queue generation, explicit order and waiting
