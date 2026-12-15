@@ -11,6 +11,8 @@ mod feedback;
 mod field_input;
 mod file_icons;
 pub mod filters;
+#[cfg(windows)]
+mod floating;
 pub mod info;
 pub mod inspector;
 pub mod intake;

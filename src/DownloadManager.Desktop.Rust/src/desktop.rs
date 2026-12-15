@@ -4,6 +4,8 @@ mod graph;
 mod lifecycle;
 mod limit;
 mod managed;
+#[cfg(windows)]
+mod mini;
 mod options_guard;
 mod panels;
 mod polling;
@@ -38,6 +40,8 @@ struct FileRead {
 
 #[derive(Default)]
 pub struct Desktop {
+    #[cfg(windows)]
+    floating: Option<crate::floating::Floating>,
     pub dark: bool,
     acrylic: bool,
     contrast: Option<mdshared_ui::tokens::SystemColors>,
@@ -57,6 +61,7 @@ pub struct Desktop {
     settings: Value,
     host_status: Value,
     limit: Option<(String, crate::settings_model::SettingsModel)>,
+    meeting: Option<limit::Meeting>,
     jobs: Vec<Value>,
     filtered: Vec<Value>,
     list: List,
@@ -774,6 +779,10 @@ impl Desktop {
     }
 
     pub fn broadcast(&mut self, kind: &str, mut body: Value) {
+        if kind == "speed.meetingState" {
+            self.observe_meeting(&body);
+            return;
+        }
         if kind == "extensions.seen" && !self.managed.remote() && body["seen"].is_object() {
             if !self.host_status.is_object() {
                 self.host_status = json!({});
@@ -1042,6 +1051,8 @@ impl Desktop {
     pub fn apply(&mut self, update: Update) {
         match update {
             Update::FileIconsReady => {}
+            #[cfg(windows)]
+            Update::Floating(..) => {}
             Update::ExitResult(ok) if self.lifecycle.exit_pending => {
                 self.lifecycle.exit_pending = false;
                 if ok {
@@ -1102,6 +1113,7 @@ impl Desktop {
                     self.inspector.edit_reply("error", &Value::Null);
                 }
                 self.limit = None;
+                self.meeting = None;
                 // A reconnect can precede the completed job event. A target
                 // switch, unlike this transport outage, rebuilds Desktop.
                 self.disconnect_screens();
@@ -1176,6 +1188,7 @@ impl Desktop {
                     );
                 }
                 self.hello = hello;
+                self.meeting = None;
                 self.screens.sites.bind_activity(&self.hello);
                 self.startup_transfers = None;
                 self.provider_configured = None;
@@ -1209,6 +1222,9 @@ impl Desktop {
                 self.reconnect_options();
                 self.refresh();
                 if self.client.is_some() {
+                    if self.supports("meetingLimit") && !self.managed.remote() {
+                        self.send("speed.meeting", json!({}), false);
+                    }
                     self.refresh_history();
                     if self.supports("sites") {
                         self.startup_transfers = self.send("sites.transfer.list", json!({}), false);
@@ -1397,6 +1413,20 @@ impl Desktop {
                     // Even a refused edit may have deferred an expansion during the write.
                     self.list.invalidate_torrent_reads(Some(id));
                     self.refresh_inline_files();
+                }
+                if kind == "speed.meeting" {
+                    if msg["type"] == "speed.meetingState" {
+                        self.observe_meeting(&msg["payload"]);
+                        if msg["payload"]["ok"] != true {
+                            self.notice =
+                                "Meeting mode changed. Check the limit before trying again.".into();
+                        }
+                    } else {
+                        self.meeting = None;
+                        self.notice =
+                            "Could not confirm meeting mode. Reconnect to check the limit.".into();
+                    }
+                    return;
                 }
                 if self.archive_response(&msg)
                     || self.folder_reply(&msg)
@@ -1766,6 +1796,9 @@ impl Desktop {
         }
         if matches!(id, "menu" | "palette" | "columns" | "queueMenu") {
             self.overlay.open(id);
+            if id == "palette" {
+                self.add_meeting_command();
+            }
             if matches!(id, "menu" | "palette" | "queueMenu") && self.can_control_queue() {
                 self.overlay.add_queues(&self.settings, &self.jobs);
             }
@@ -1929,7 +1962,13 @@ impl Desktop {
                     }
                     .into();
                 }
-                "theme" => self.dark = !self.dark,
+                "theme" => {
+                    self.dark = !self.dark;
+                    #[cfg(windows)]
+                    if let (Some(f), Some(post)) = (&self.floating, &self.managed.notify) {
+                        post(Update::Floating(f.token, crate::floating::Action::Redraw));
+                    }
+                }
                 "material.mica" => self.acrylic = false,
                 "material.acrylic" => self.acrylic = true,
                 "stop-all" if self.online => {
@@ -1968,6 +2007,8 @@ impl Desktop {
                     }
                 }
                 "rail.toggle" => self.compact = !self.compact,
+                #[cfg(windows)]
+                "inspector.float" => self.open_mini(),
                 "inspector.popout" => {
                     self.inspector.expanded = !self.inspector.expanded;
                     self.inspector.scroll = 0.;
@@ -2193,6 +2234,7 @@ impl Desktop {
                 one.is_some_and(|j| self.shell_file_allowed(j, id == "open"))
             }
             "properties" => one.is_some(),
+            "inspector.float" => one.is_some() && self.list.package.is_none(),
             "inspector.retry" => one.is_some_and(|j| j["state"] == "failed"),
             "inspector.refreshUrl" => one.is_some_and(|j| {
                 j["torrent"].is_null() && j["isRemote"] != true && j["remoteSource"].is_null()
@@ -2212,6 +2254,7 @@ impl Desktop {
             "catalog.show",
             "open",
             "inspector.folder",
+            "inspector.float",
             "properties",
             "inspector.retry",
             "inspector.refreshUrl",
@@ -2220,7 +2263,8 @@ impl Desktop {
             "stop",
         ]
         .map(|key| (key, self.online && job_action(key)));
-        let limit = limit::label(&self.settings);
+        let limit = self.limit_label();
+        let meeting_command = self.meeting_command();
         let remote = self.supports("remote");
         let sites = self.supports("sites");
         let completed = self.online && self.jobs.iter().any(|j| j["state"] == "completed");
@@ -2291,7 +2335,11 @@ impl Desktop {
                 || id == "exit" && can_exit
                 || queue_control && (id == "queueMenu" || id.starts_with("quickQueue:"))
                 || toolbar_queue.as_ref().is_some_and(|bar| bar.enabled(id))
-                || can_limit && (id == "limit" || id.starts_with("limit:"))
+                || can_limit
+                    && (id == "limit"
+                        || id.starts_with("limit:")
+                            && (!id.starts_with("limit:meeting:")
+                                || meeting_command.as_deref() == Some(id)))
                 || job_commands.contains(&(id, true))
                 || local_tools && matches!(id, "export-list" | "import-list")
                 || cleanup && id == "clean-orphans"
@@ -2564,6 +2612,12 @@ impl Desktop {
             self.inspector.can_start_seeding =
                 self.supports("torrents") && self.settings["torrentsEnabled"] == true;
             self.inspector.pointer = Some(self.pointer);
+            self.inspector.waiting_note =
+                if self.online && package.is_none() && self.supports("settings") {
+                    queue_menu::waiting_note(&self.settings, job)
+                } else {
+                    None
+                };
             self.inspector.folder_disabled = if package.is_some() {
                 let target = self.detail_id();
                 !self
@@ -2830,7 +2884,25 @@ impl host::App for Desktop {
             self.connect_selected();
         }
     }
+    #[cfg(windows)]
+    fn raw(&mut self, cx: &mut Cx<'_, Update>, event: &winit::event::WindowEvent) {
+        if matches!(
+            event,
+            winit::event::WindowEvent::Resized(_) | winit::event::WindowEvent::Focused(_)
+        ) {
+            if let Some(f) = &mut self.floating {
+                f.visibility(cx.hidden() || cx.window().is_minimized() == Some(true));
+            }
+        }
+    }
     fn message(&mut self, cx: &mut Cx<'_, Update>, update: Update) {
+        #[cfg(windows)]
+        if let Update::Floating(token, action) = update {
+            self.mini_action(cx, token, action);
+            self.sync_mini(cx);
+            cx.request_redraw_all();
+            return;
+        }
         if cx.hidden() || cx.window().is_minimized() == Some(true) {
             self.suspend_graph();
         }
@@ -2846,6 +2918,8 @@ impl host::App for Desktop {
         self.overlay.invalidate_glass();
         self.managed.ui.invalidate_glass();
         self.apply(update);
+        #[cfg(windows)]
+        self.sync_mini(cx);
         if self.lifecycle.exiting {
             self.save_window(cx);
             cx.exit();
@@ -3161,11 +3235,15 @@ impl host::App for Desktop {
         match &event {
             Event::Theme { dark } => {
                 self.dark = *dark;
+                #[cfg(windows)]
+                self.sync_mini(cx);
                 cx.request_redraw_all();
                 return;
             }
             Event::Contrast(_) => {
                 self.contrast = mdshared_ui::platform::system_contrast_colors();
+                #[cfg(windows)]
+                self.sync_mini(cx);
                 cx.request_redraw_all();
                 return;
             }
@@ -3585,6 +3663,17 @@ impl host::App for Desktop {
                         self.search("");
                     }
                     _ if self.searching => {}
+                    #[cfg(windows)]
+                    Some(KeyName::Char('p'))
+                        if !key.repeat
+                            && !key.mods.ctrl
+                            && !key.mods.alt
+                            && !key.mods.shift
+                            && self.shell_input()
+                            && self.list_focus =>
+                    {
+                        self.open_mini()
+                    }
                     Some(KeyName::Char('a'))
                         if key.mods.ctrl
                             && !key.mods.alt

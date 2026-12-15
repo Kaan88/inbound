@@ -65,6 +65,8 @@ struct Row {
     via: Route,
     ordinary_link: bool,
     web_account: Option<String>,
+    cached: Option<bool>,
+    only_if_cached: bool,
     torrent_badge: Option<TorrentBadge>,
     files: Option<review::TorrentFiles>,
     url: String,
@@ -946,6 +948,9 @@ impl Add {
         {
             return false;
         }
+        self.row_can_switch(i)
+    }
+    fn row_can_switch(&self, i: usize) -> bool {
         let Some(row) = self.rows.get(i).filter(|row| !row.accepted) else {
             return false;
         };
@@ -1112,6 +1117,8 @@ impl Add {
                     via: Route::Plain,
                     ordinary_link: false,
                     web_account: None,
+                    cached: None,
+                    only_if_cached: false,
                     torrent_badge: None,
                     files: None,
                     url,
@@ -1463,6 +1470,9 @@ impl Add {
             return self.review_action(action);
         }
         match id {
+            "add.cachedOnly" => {
+                self.apply_cached_only();
+            }
             "add.space" => return self.measure_space(),
             "add.cancelCheck" => {
                 if self.rows.len() > 1 {
@@ -2314,11 +2324,113 @@ pub fn draw(
     if state.review_state.panel != Panel::Closed {
         state.draw_review(&mut ui, card, s);
     } else if multi {
+        let cached_batch = state.cached_only_batch();
+        let good = if dark { [118, 213, 172] } else { [19, 116, 81] };
+        let on_good = if dark { [11, 26, 36] } else { [255; 3] };
+        if let Some(batch) = cached_batch {
+            let banner_h = 30. * s;
+            let banner = Rect::new(
+                card.x + 1.,
+                card.y + 1.,
+                card.w - 2.,
+                (banner_h - 1.).max(0.),
+            );
+            ui.p.rbox_a(banner, 7., good, if dark { 0.09 } else { 0.08 });
+            ui.p.fill(
+                Rect::new(card.x + 1., card.y + banner_h, card.w - 2., 1.),
+                pal.line,
+            );
+            let bcy = card.y + banner_h / 2.;
+            if batch.applied {
+                let pill_text = "✓ Cached only";
+                let pill_w =
+                    (ui.p.measure(Face::Semibold, 11., pill_text).ceil() + 18.).min(card.w - 24.);
+                let pill_h = (20. * s).clamp(16., 20.);
+                let pill = Rect::new(
+                    card.right() - 12. - pill_w,
+                    (bcy - pill_h / 2.).round(),
+                    pill_w,
+                    pill_h,
+                );
+                ui.p.rbox(pill, 10., good);
+                ui.p.text_center(Face::Semibold, 11., pill, pill_text, on_good);
+                let summary = format!(
+                    "TorBox for cached only · {} via TorBox · {} on This PC",
+                    batch.torbox, batch.local
+                );
+                ui.p.text(
+                    Face::Ui,
+                    12.,
+                    card.x + 12.,
+                    bcy,
+                    &summary,
+                    pal.text,
+                    (pill.x - card.x - 20.).max(0.),
+                );
+            } else {
+                let btn_text = "Use TorBox for cached only";
+                let btn_w =
+                    (ui.p.measure(Face::Semibold, 12., btn_text).ceil() + 20.).min(card.w - 24.);
+                let btn_h = (22. * s).clamp(18., 22.);
+                let btn = Rect::new(
+                    card.right() - 12. - btn_w,
+                    (bcy - btn_h / 2.).round(),
+                    btn_w,
+                    btn_h,
+                );
+                let can_apply = !busy && state.probe.is_none();
+                ui.p.frame(
+                    btn,
+                    5.,
+                    if can_apply { pal.pane } else { pal.field },
+                    if can_apply { pal.accent } else { pal.line },
+                );
+                let bclip = ui.p.clip(btn.inset(2.));
+                ui.p.text_center(
+                    Face::Semibold,
+                    12.,
+                    btn,
+                    btn_text,
+                    if can_apply { pal.accent } else { pal.muted },
+                );
+                ui.p.restore(bclip);
+                if can_apply {
+                    ui.register(btn, "add.cachedOnly");
+                }
+                let summary = format!(
+                    "{} cached · {} eligible · {} via TorBox · {} on This PC",
+                    batch.cached, batch.eligible, batch.torbox, batch.local
+                );
+                ui.p.text(
+                    Face::Ui,
+                    12.,
+                    card.x + 12.,
+                    bcy,
+                    &summary,
+                    pal.muted,
+                    (btn.x - card.x - 20.).max(0.),
+                );
+            }
+        }
+        let row_h = if cached_batch.is_some() {
+            24. * s
+        } else {
+            26. * s
+        };
+        let chip_h = if cached_batch.is_some() {
+            (20. * s).clamp(16., 20.)
+        } else {
+            21.
+        };
         for (pos, &(i, count)) in review.iter().skip(first).take(4).enumerate() {
             let item = &state.rows[i];
             let rows = &state.rows[i..i + count];
             let selected = rows.iter().filter(|r| r.selected).count();
-            let cy = top + (25. + pos as f32 * 34. - if count > 1 { 2.5 } else { 0. }) * s;
+            let cy = if cached_batch.is_some() {
+                top + (45. + pos as f32 * 28.5 - if count > 1 { 1. } else { 0. }) * s
+            } else {
+                top + (25. + pos as f32 * 34. - if count > 1 { 2.5 } else { 0. }) * s
+            };
             let end = x + w - 12.;
             let group = count > 1;
             let ordinary = rows.iter().all(|r| {
@@ -2330,9 +2442,14 @@ pub fn draw(
             let badge = item.torrent_badge.as_ref().filter(|_| {
                 matches!(item.via, Route::Torrent | Route::LocalMagnet) && !item.accepted && !group
             });
+            let magnet = badge.is_some()
+                || (matches!(item.via, Route::Torrent | Route::LocalMagnet)
+                    && item.input_route().is_some_and(|(k, _)| k == "Magnet")
+                    && !item.accepted
+                    && !group);
             let kind = if rows.iter().all(|r| r.accepted) {
                 "Added"
-            } else if badge.is_some() {
+            } else if magnet {
                 "Magnet"
             } else if ordinary {
                 "Ordinary link"
@@ -2368,7 +2485,7 @@ pub fn draw(
                     .map(|(host, file)| if file.is_empty() { host } else { file })
                     .unwrap_or(&item.label)
                     .to_owned()
-            } else if item.route().is_some() || badge.is_some() {
+            } else if item.route().is_some() || magnet {
                 let name = item
                     .url
                     .split_once('?')
@@ -2387,34 +2504,53 @@ pub fn draw(
                 None => label,
             };
             let right = if group { end - 128. } else { end - 89. };
-            let cached = badge.filter(|b| b.cached);
-            let width = if badge.is_some() { 56. } else { 80. };
-            let gap = if cached.is_some() { 116. } else { 0. };
-            let chip = Rect::new(right - gap - width, cy - 10.5, width, 21.);
+            let cached_pill =
+                (item.cached == Some(true) && magnet).then(|| badge.map(|b| b.provider.as_str()));
+            let uncached_pill = item.cached == Some(false) && magnet;
+            let width = if magnet { 56. } else { 80. };
+            let (pill_w, gap) = if let Some(provider) = cached_pill {
+                if provider.is_some() {
+                    (108., 116.)
+                } else {
+                    (64., 72.)
+                }
+            } else if uncached_pill {
+                (76., 84.)
+            } else {
+                (0., 0.)
+            };
+            let chip = Rect::new(right - gap - width, cy - chip_h / 2., width, chip_h);
             let enabled = rows.iter().any(|r| !r.accepted && r.eligible());
             ui.check(
-                Rect::new(x + 12., cy - 13. * s, chip.x - x - 20., 26. * s),
+                Rect::new(x + 12., cy - row_h / 2., chip.x - x - 20., row_h),
                 if enabled { &id } else { "" },
                 &label,
                 selected != 0,
             );
             ui.chip(chip, kind, "");
-            if let Some(badge) = cached {
-                let r = Rect::new(right - 108., cy - 10.5, 108., 21.);
-                ui.p.rbox(r, 10., if dark { [118, 213, 172] } else { [19, 116, 81] });
-                let text = format!("Cached on {}", badge.provider);
-                let fits = ui.p.measure(Face::Semibold, 11., &text) <= 100.;
+            if let Some(provider) = cached_pill {
+                let r = Rect::new(right - pill_w, cy - chip_h / 2., pill_w, chip_h);
+                ui.p.rbox(r, 10., good);
+                let text =
+                    provider.map_or_else(|| "Cached".to_owned(), |p| format!("Cached on {p}"));
+                let fits = ui.p.measure(Face::Semibold, 11., &text) <= pill_w - 8.;
                 ui.p.text_center(
                     Face::Semibold,
                     11.,
                     r,
                     if fits { &text } else { "Cached" },
-                    if dark { [11, 26, 36] } else { [255; 3] },
+                    on_good,
+                );
+            } else if uncached_pill {
+                ui.chip(
+                    Rect::new(right - pill_w, cy - chip_h / 2., pill_w, chip_h),
+                    "Not cached",
+                    "",
                 );
             }
             if group {
                 ui.chip(
-                    Rect::new(end - 120., cy - 10., 120., 20.),
+                    Rect::new(end - 120., cy - chip_h / 2., 120., chip_h),
                     if state.package {
                         "Keep as one package"
                     } else {
@@ -2424,7 +2560,7 @@ pub fn draw(
                 );
             } else if let Some((kind, action)) = item.route() {
                 ui.button(
-                    Rect::new(end - 80., cy - 12. * s, 80., 24. * s),
+                    Rect::new(end - 80., cy - row_h / 2., 80., row_h),
                     &format!("{action}.{i}"),
                     if kind == "Container" {
                         "Import…"
@@ -2435,7 +2571,7 @@ pub fn draw(
                 );
             } else if state.can_route(i) {
                 ui.select(
-                    Rect::new(end - 81., cy - 13. * s, 81., 26. * s),
+                    Rect::new(end - 81., cy - row_h / 2., 81., row_h),
                     &format!("add.route.{i}"),
                     "",
                     if item.via.remote() {
@@ -2446,7 +2582,7 @@ pub fn draw(
                 );
             } else if (item.via.remote() || item.via == Route::LocalMagnet) && !item.accepted {
                 ui.chip(
-                    Rect::new(end - 80., cy - 11., 80., 22.),
+                    Rect::new(end - 80., cy - chip_h / 2., 80., chip_h),
                     if item.via == Route::LocalMagnet {
                         "This PC"
                     } else if item.via == Route::TorBoxWeb {
@@ -2458,7 +2594,7 @@ pub fn draw(
                 );
             } else if item.problem.is_none() && item.via.direct() {
                 ui.chip(
-                    Rect::new(end - 80., cy - 11., 80., 22.),
+                    Rect::new(end - 80., cy - chip_h / 2., 80., chip_h),
                     state.target_name(),
                     "",
                 );

@@ -19,7 +19,19 @@ pub(crate) mod bridge;
 #[cfg(windows)]
 mod owner;
 
+#[cfg(windows)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FloatingAction {
+    Pin,
+    Locate,
+    Close,
+    Primary,
+    Redraw,
+}
+
 pub enum Update {
+    #[cfg(windows)]
+    Floating(uuid::Uuid, FloatingAction),
     FileIconsReady,
     /// A replacement transport cannot publish its command queues before the UI
     /// has invalidated this session's request IDs, including delayed GETs.

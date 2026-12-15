@@ -20,6 +20,7 @@ pub struct Inspector {
     pub pointer: Option<(f32, f32)>,
     pub child_view: bool,
     pub folder_disabled: bool,
+    pub(crate) waiting_note: Option<String>,
     /// Set when the Host offers torrents and settings enable them.
     pub can_start_seeding: bool,
     /// Connection-scoped result of the empty-job torrent.options probe.
@@ -86,7 +87,7 @@ fn string(v: &Value) -> &str {
 fn num(v: &Value) -> f64 {
     v.as_f64().unwrap_or_default()
 }
-fn label(s: &str) -> String {
+pub(crate) fn label(s: &str) -> String {
     match s {
         "" => "—".into(),
         "paused" => "Stopped".into(),
@@ -126,7 +127,7 @@ fn amount(mut n: f64) -> String {
 fn size(v: &Value) -> String {
     v.as_f64().map_or_else(|| "—".into(), amount)
 }
-fn speed(v: &Value) -> String {
+pub(crate) fn speed(v: &Value) -> String {
     v.as_f64().map_or_else(|| "—".into(), rate)
 }
 fn rate(mut n: f64) -> String {
@@ -149,7 +150,7 @@ fn duration(s: u64) -> String {
         _ => format!("{s}s"),
     }
 }
-fn eta(v: &Value) -> String {
+pub(crate) fn eta(v: &Value) -> String {
     // System.Text.Json TimeSpan: [d.]hh:mm:ss[.fffffff]
     let parse = || {
         let mut parts = string(v).split(':');
@@ -169,7 +170,7 @@ fn eta(v: &Value) -> String {
 pub(crate) fn downloading_percent(f: f64) -> f64 {
     (f.max(0.) * 1000.).round().min(999.) / 10.
 }
-fn percent(f: f64) -> String {
+pub(crate) fn percent(f: f64) -> String {
     let n = if f >= 1. {
         100.
     } else {
@@ -177,7 +178,7 @@ fn percent(f: f64) -> String {
     };
     format!("{n}%")
 }
-fn progress(j: &Value) -> Option<f64> {
+pub(crate) fn progress(j: &Value) -> Option<f64> {
     if j["state"] == "completed" {
         Some(1.)
     } else {
@@ -886,9 +887,15 @@ pub fn draw(
     } else {
         0.
     };
+    let floating = cfg!(windows) && !package;
     crate::shell::heading(
         d.p,
-        Rect::new(x + left, y + text_offset, w - left - chip - 39., title_h),
+        Rect::new(
+            x + left,
+            y + text_offset,
+            w - left - chip - if floating { 73. } else { 39. },
+            title_h,
+        ),
         name,
         d.ink,
     );
@@ -901,6 +908,18 @@ pub fn draw(
     };
     d.p.icon(expand_icon, 12., pop.cx(), pop.cy(), d.ink);
     d.target(pop, "inspector.popout");
+    if floating {
+        let mini = Rect::new(pop.x - 34., y, 29., 26.);
+        d.p.frame(mini, 6., d.card, d.line);
+        d.p.icon(
+            "M2 3H14V13H2ZM8 8H14V13H8Z",
+            14.,
+            mini.cx(),
+            mini.cy(),
+            d.ink,
+        );
+        d.target(mini, "inspector.float");
+    }
     if package {
         let r = Rect::new(pop.x - 11. - chip, y, chip, 21.);
         d.p.frame(r, 10., d.bg, tone);
@@ -1183,6 +1202,21 @@ fn overview(
     let t = &j["torrent"];
     let tor = t.is_object();
     let failed = status == "failed";
+    if status == "queued"
+        && let Some(note) = &s.waiting_note
+    {
+        let w = (r.w - 120.).max(1.);
+        let h = (d.p.paragraph_height(Ui, 12., w, note) + 20.).max(46.);
+        d.p.rbox(Rect::new(r.x, r.y, r.w, h), 6., d.card);
+        d.p.paragraph(Ui, 12., r.x + 10., r.y + 10., w, note, d.ink);
+        d.button(
+            Rect::new(r.right() - 100., r.y + h / 2. - 13., 90., 26.),
+            "View queue",
+            "inspector.queue",
+            0,
+        );
+        r.y += h + 11.;
+    }
     if failed && !tor {
         let msg = string(&j["failure"]["message"]);
         let msg = if msg.is_empty() {

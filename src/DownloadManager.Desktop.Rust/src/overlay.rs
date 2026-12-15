@@ -18,6 +18,8 @@ const JOBS: &[Command] = &[
     ("open", "Open", "Enter"),
     ("torrent.openJob", "Open as Torrent…", ""),
     ("inspector.folder", "Open folder", ""),
+    #[cfg(windows)]
+    ("inspector.float", "Pop out progress", "P"),
     ("resume", "Resume", ""),
     ("stop", "Stop", ""),
     ("inspector.retry", "Retry", ""),
@@ -80,6 +82,8 @@ const PALETTE: &[Command] = &[
     ("whats-new", "What's New…", "Help"),
     ("limit", "Download limits…", "Throttle"),
     ("stop-all", "Stop All", "Downloads"),
+    #[cfg(windows)]
+    ("inspector.float", "Pop out progress", "P"),
     ("material.mica", "Use Mica window backdrop", "Appearance"),
     (
         "material.acrylic",
@@ -155,6 +159,9 @@ fn disabled_reason(id: &str, enabled: &dyn Fn(&str) -> bool) -> &'static str {
         "clean-orphans" if enabled("export-list") => "This Host does not support guarded cleanup.",
         "clean-orphans" | "export-list" | "import-list" | "browser.diagnostics" => {
             "Connect to the local Windows Host."
+        }
+        _ if id.starts_with("limit:meeting:") => {
+            "Meeting mode changed or is updating. Reopen the menu."
         }
         "limit" | "limit:10" => {
             "Requires current, writable Host settings and no pending limit change."
@@ -327,7 +334,7 @@ impl Overlay {
         };
         self.tab = hits.iter().rev().find(|(_, k)| k == key).map(|(r, _)| *r);
         if key == "limit" {
-            self.limit_title = format!("Limit: {}", if limit.is_empty() { "-" } else { limit });
+            self.limit_title = crate::shell::limit_title(limit);
         }
     }
 
@@ -557,6 +564,19 @@ impl Overlay {
         }
     }
 
+    pub(crate) fn add_meeting(&mut self, id: String, active: bool, hint: String) {
+        self.rows.push(Row {
+            id,
+            label: if active {
+                "End meeting mode"
+            } else {
+                "Meeting mode"
+            }
+            .into(),
+            hint,
+            active: true,
+        });
+    }
     pub(crate) fn add_queues(&mut self, settings: &Value, jobs: &[Value]) {
         self.queues = crate::queues::shortcuts(settings, jobs);
         let at = self

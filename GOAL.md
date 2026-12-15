@@ -10,6 +10,11 @@ the complete Alternative B screen set. Keep My TorBox and Remote files
 inside the main workspace, with the navigation rail and toolbar available.
 Keep the connected This PC / server selector dropdown with keyboard
 shortcuts, Servers… and Add server… in the same window (owner, 2026-12-15).
+Meeting mode must expire in the Host even with the desktop closed. Preserve
+stricter caps and the latest saved settings. Explain queued downloads using
+the Host's current queue state, without predicting an unreported start time.
+Keep floating progress attached to its original download across selection
+changes. Smart Add's cached-only action must use confirmed TorBox results.
 
 Seven web and extension fixes landed on the audit branch (`3b1239ee`).
 Finish Alternative B Rust desktop feasibility (physical tearing and wake-up

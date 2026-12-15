@@ -901,6 +901,26 @@ impl Desktop {
                 }
                 (Options, None)
             }
+            "inspector.queue" => {
+                let Some(job) = self
+                    .detail_id()
+                    .and_then(|key| self.jobs.iter().find(|j| j["id"] == key))
+                else {
+                    return true;
+                };
+                if !self.online
+                    || !self.supports("settings")
+                    || super::queue_menu::waiting_note(&self.settings, job).is_none()
+                {
+                    return true;
+                }
+                let target = job["queueId"].clone();
+                self.screens
+                    .queues
+                    .open("queues", &self.hello, &self.settings, &self.jobs);
+                self.screens.queues.focus_queue(&target);
+                (Queue, None)
+            }
             "scheduler" | "queues" => (
                 Queue,
                 self.screens

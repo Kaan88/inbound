@@ -1,6 +1,96 @@
 use super::*;
 use crate::job_tools::queue;
 
+// Describe only observable blockers. Queue order alone cannot predict the
+// next admission (global slots, worker state and other queues also matter).
+pub(super) fn waiting_note(settings: &Value, job: &Value) -> Option<String> {
+    if job["state"] != "queued" || job["isQueued"] != true {
+        return None;
+    }
+    let q = queue(settings["queues"].as_array()?, &job["queueId"])?;
+    let name = q["name"].as_str()?.trim();
+    let reason = if q["quotaEnabled"] == true
+        && q["quotaBytes"]
+            .as_u64()
+            .is_some_and(|n| n > 0 && q["quotaBytesUsed"].as_u64().is_some_and(|used| used >= n))
+    {
+        "Transfer quota reached. Check the quota or wait for it to reset."
+    } else if q["isRunning"] == false {
+        "Queue stopped. Start it to allow downloads."
+    } else if let Some(reason) = q["conditionWaitReason"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+    {
+        reason
+    } else if job["torrent"].is_object() && settings["torrentsEnabled"] == false {
+        "Torrents are turned off in Options."
+    } else if job["startMode"]
+        .as_str()
+        .is_some_and(|s| s.eq_ignore_ascii_case("later"))
+    {
+        "Set to download later. Start the queue to release waiting items."
+    } else {
+        "Waiting to start. Check the queue order and download limits."
+    };
+    Some(format!("{name} · {reason}"))
+}
+
+#[test]
+#[cfg(windows)]
+fn queued_inspector_opens_the_members_queue_instead_of_the_default() {
+    let mut ui = Desktop::default();
+    ui.apply(Update::Ready {
+        hello: json!({"capabilities":["settings","settingsCompareAndSwap","queueIdentity","jobs"]}),
+        snapshot: json!({"jobs":[{"id":"waiting","fileName":"file.zip","state":"queued","queueId":7,"isQueued":true,"startMode":"later"}],
+            "settings":{"revision":1,"defaultQueueId":0,"queues":[
+                {"id":0,"name":"Main","generation":"e503282d-962b-4d24-901a-0ee1fdf6e4f0"},
+                {"id":7,"name":"Films","isRunning":false,"generation":"e503282d-962b-4d24-901a-0ee1fdf6e4f1"}]}}),
+    });
+    ui.command("row:waiting");
+    let mut bitmap = mdshared_text::Bitmap::new(1440, 900);
+    let mut gfx = mdshared_ui::gfx::Gfx::new();
+    ui.draw(
+        &mut Painter::new(&mut bitmap, &mut gfx, 1.),
+        Rect::new(0., 0., 1440., 900.),
+    );
+    assert!(ui.hits.iter().any(|(_, id)| id == "inspector.queue"));
+    ui.command("inspector.queue");
+    let (kind, request) = ui.screens.queues.action("queue.start").unwrap();
+    assert_eq!(kind, "queue.action");
+    assert_eq!(request["queueId"], 7);
+}
+
+#[test]
+fn waiting_reasons_follow_the_current_queue_and_never_guess_a_slot() {
+    let mut settings = json!({"queues":[{"id":2,"generation":"a90803c7-d670-4cf6-a281-9966047294d0","name":"Films","isRunning":false,"quotaEnabled":true,"quotaBytes":42,"quotaBytesUsed":42}]});
+    let mut j = json!({"state":"queued","queueId":2,"isQueued":true,"startMode":"later"});
+    assert!(
+        waiting_note(&settings, &j)
+            .unwrap()
+            .contains("quota reached")
+    );
+    settings["queues"][0]["quotaBytesUsed"] = json!(12);
+    assert!(
+        waiting_note(&settings, &j)
+            .unwrap()
+            .contains("Queue stopped")
+    );
+    settings["queues"][0]["isRunning"] = json!(true);
+    settings["queues"][0]["conditionWaitReason"] = json!("Waiting for Wi-Fi");
+    assert_eq!(
+        waiting_note(&settings, &j).unwrap(),
+        "Films · Waiting for Wi-Fi"
+    );
+    settings["queues"][0]["conditionWaitReason"] = Value::Null;
+    assert!(
+        waiting_note(&settings, &j)
+            .unwrap()
+            .contains("download later")
+    );
+    j["isQueued"] = json!(false);
+    assert_eq!(waiting_note(&settings, &j), None);
+}
+
 pub(super) struct Toolbar {
     pub label: String,
     pub start: String,

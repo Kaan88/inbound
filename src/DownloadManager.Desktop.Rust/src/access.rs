@@ -220,6 +220,8 @@ fn name(key: &str) -> String {
         "list" => return format!("Scroll {arg}"),
         "inspector.popout" => "Expand or restore Inspector",
         "inspector.folder" => "Open folder",
+        "inspector.queue" => "View queue",
+        "inspector.float" => "Pop out progress",
         "inspector.magnet" => "Copy magnet link",
         "inspector.recheck" => "Force recheck",
         "inspector.announce" => "Announce now",

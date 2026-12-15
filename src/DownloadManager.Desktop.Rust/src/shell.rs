@@ -186,6 +186,16 @@ fn inspector_fits_at_minimum_width_and_keeps_the_wide_mockup_size() {
     }
 }
 
+pub(crate) fn limit_title(limit: &str) -> String {
+    if limit.is_empty() {
+        "Limit: —".into()
+    } else if limit.starts_with("Meeting · ") {
+        limit.into()
+    } else {
+        format!("Limit: {limit}")
+    }
+}
+
 struct Chrome<'a, 'b> {
     p: &'a mut Painter<'b>,
     s: &'a Shell<'a>,
@@ -451,11 +461,7 @@ impl Chrome<'_, '_> {
         let mut right = r.right() - 10.;
         let s = self.s;
         let server_w = (self.p.measure(Ui, 12., s.server) + 50.).clamp(91.46875, 172.);
-        let limit = if s.limit.is_empty() {
-            "Limit: —".to_owned()
-        } else {
-            format!("Limit: {}", s.limit)
-        };
+        let limit = limit_title(s.limit);
         let limit_w = (self.p.measure(Ui, 12., &limit) + 36.).clamp(126., 164.);
         let inspect = if s.inspector_open {
             "Hide Inspector"

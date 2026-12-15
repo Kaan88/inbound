@@ -18,6 +18,11 @@ Native shell pass 1: Windows file-type icons, queue controls and filters,
 responsive list/Inspector and Remote files navigation. Preserve the
 connected This PC selector inside the toolbar. Full redesign acceptance
 remains open; see PROGRESS for installed coverage.
+Pass 2 (partial): Host-owned Meeting mode and queued Inspector guidance
+with a link to the job's own queue. Priority changes and undo are separate
+from the read-only explanation.
+Pass 2 also covers floating single-download progress and cached-only
+batch routing. The larger Smart Add layout remains in progress.
 
 **Checkpoint:** seven fixes in `3b1239ee`. Rust Phase 0 partial:
 real Host transport/Runtime fixture and synthetic restart tests pass.

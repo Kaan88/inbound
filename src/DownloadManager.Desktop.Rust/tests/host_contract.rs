@@ -225,6 +225,46 @@ fn both_pipes_round_trip_and_reconnect_to_runtime() {
     assert_eq!(hello["protocolVersion"], 1);
     assert_eq!(snapshot["jobs"], json!([]));
 
+    assert!(
+        hello["capabilities"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s == "meetingLimit")
+    );
+    for (revision, enabled) in [(0, true), (1, false)] {
+        let request = client
+            .send(
+                "speed.meeting",
+                json!({"enabled":enabled,"expectedRevision":revision}),
+                false,
+            )
+            .unwrap();
+        let (mut replied, mut pushed) = (false, false);
+        while !replied || !pushed {
+            match next() {
+                Update::Reply(msg) => {
+                    assert_eq!(msg["replyTo"], request);
+                    assert_eq!(msg["type"], "speed.meetingState");
+                    assert_eq!(msg["payload"]["ok"], true);
+                    assert_eq!(msg["payload"]["enabled"], enabled);
+                    assert_eq!(msg["payload"]["untilUtc"].is_string(), enabled);
+                    replied = true;
+                }
+                Update::Events(batch) => {
+                    for msg in batch {
+                        if msg["type"] == "speed.meetingState" {
+                            assert_eq!(msg["payload"]["revision"], revision + 1);
+                            assert_eq!(msg["payload"]["enabled"], enabled);
+                            pushed = true;
+                        }
+                    }
+                }
+                _ => panic!("disconnected during meeting mode change"),
+            }
+        }
+    }
+
     // The eventless second pipe replies to the add; the main pipe receives its broadcast.
     let add = client
         .send(
@@ -278,6 +318,8 @@ fn both_pipes_round_trip_and_reconnect_to_runtime() {
     loop {
         match next() {
             Update::Offline => offline = true,
+            #[cfg(windows)]
+            Update::Floating(..) => panic!("unexpected floating event on local pipe"),
             Update::FileIconsReady => panic!("unexpected UI event on local pipe"),
             Update::PairingEnded => panic!("unexpected remote pairing result on local pipe"),
             Update::Retire(ack) => {

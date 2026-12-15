@@ -165,6 +165,10 @@ impl Desktop {
         self.save_window(cx);
         if self.lifecycle.close_completely == Some(false) {
             self.suspend_graph();
+            #[cfg(windows)]
+            if let Some(f) = &mut self.floating {
+                f.visibility(true);
+            }
             cx.hide_window()
         } else {
             cx.exit()

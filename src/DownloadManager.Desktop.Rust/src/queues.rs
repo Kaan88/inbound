@@ -261,6 +261,11 @@ impl Queues {
             .position(|q| q["id"] == self.draft["defaultQueueId"] && q["id"] != self.q()["id"])
             .or_else(|| (0..self.queues().len()).find(|n| *n != self.selected))
     }
+    pub(crate) fn focus_queue(&mut self, id: &Value) {
+        if let Some(i) = self.queues().iter().position(|q| q["id"] == *id) {
+            self.select(i);
+        }
+    }
     fn select(&mut self, i: usize) {
         self.selected = i.min(self.queues().len().saturating_sub(1));
         self.destination = if self.choose_destination {

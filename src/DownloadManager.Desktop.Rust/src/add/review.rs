@@ -1,12 +1,23 @@
 //! Explicit provider review, with one outstanding request per batch.
 use super::*;
 
+#[cfg(test)]
+mod cached_only;
 mod files;
 #[cfg(test)]
 mod retry;
 #[cfg(test)]
 mod tests;
 pub(super) use files::TorrentFiles;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct CachedOnlyBatch {
+    pub(super) cached: usize,
+    pub(super) eligible: usize,
+    pub(super) torbox: usize,
+    pub(super) local: usize,
+    pub(super) applied: bool,
+}
 
 #[derive(Default, PartialEq, Eq)]
 pub(super) enum Panel {
@@ -63,7 +74,15 @@ impl Row {
     pub(super) fn clear_hints(&mut self) {
         self.ordinary_link = false;
         self.web_account = None;
+        self.cached = None;
+        self.only_if_cached = false;
         self.torrent_badge = None;
+    }
+
+    pub(super) fn is_cached(&self) -> bool {
+        self.cached == Some(true)
+            && !self.accepted
+            && matches!(self.via, Route::Torrent | Route::LocalMagnet)
     }
 
     pub(super) fn eligible(&self) -> bool {
@@ -254,6 +273,117 @@ impl Add {
         self.classify_next()
     }
 
+    pub(super) fn cached_only_batch(&self) -> Option<CachedOnlyBatch> {
+        if self.rows.len() <= 1
+            || self.managed.is_some()
+            || self.auth
+            || !self.provider_configured
+            || self.uncertain.is_some()
+            || self.review_state.routes_stale
+            || self.complete
+            || self.needs_classification()
+        {
+            return None;
+        }
+        let mut cached = 0usize;
+        let mut switchable_non_cached = 0usize;
+        let mut torbox = 0usize;
+        let mut local = 0usize;
+        let mut applied = true;
+        for (i, row) in self.rows.iter().enumerate() {
+            if !row.selected || row.accepted || !row.eligible() {
+                continue;
+            }
+            if row.via == Route::LocalMagnet && (!self.local_torrents || self.torrents_disabled)
+                || row.via == Route::TorBoxWeb && !self.ordinary_web
+            {
+                return None;
+            }
+            if row.via.remote() {
+                torbox += 1;
+            } else {
+                local += 1;
+            }
+            if row.is_cached() {
+                if row.via == Route::LocalMagnet && !self.row_can_switch(i) {
+                    return None;
+                }
+                cached += 1;
+                applied &= row.via == Route::Torrent && row.only_if_cached;
+            } else if self.row_can_switch(i) {
+                switchable_non_cached += 1;
+                applied &= !row.via.remote();
+            } else if row.via.remote() {
+                // An uncached/unknown provider-only row (hoster, folder, .torrent file,
+                // or uncached magnet without local torrents) cannot move to This PC and
+                // must not be approved uncached by this action.
+                return None;
+            }
+        }
+        if cached == 0 || switchable_non_cached == 0 {
+            return None;
+        }
+        Some(CachedOnlyBatch {
+            cached,
+            eligible: cached + switchable_non_cached,
+            torbox,
+            local,
+            applied,
+        })
+    }
+
+    pub(super) fn apply_cached_only(&mut self) -> bool {
+        if !matches!(self.review_state.panel, Panel::Closed | Panel::Links)
+            || self.busy()
+            || self.probe.is_some()
+        {
+            return false;
+        }
+        let Some(batch) = self.cached_only_batch() else {
+            return false;
+        };
+        if batch.applied {
+            return false;
+        }
+        for i in 0..self.rows.len() {
+            if !self.rows[i].selected || self.rows[i].accepted || !self.rows[i].eligible() {
+                continue;
+            }
+            if self.rows[i].is_cached() {
+                let row = &mut self.rows[i];
+                if row.via != Route::Torrent {
+                    row.via = Route::Torrent;
+                    row.label = format!("Link {} · {}", i + 1, row.via.name());
+                }
+                row.only_if_cached = true;
+            } else if self.row_can_switch(i) {
+                let target = if self.rows[i].ordinary_link {
+                    Route::Direct
+                } else {
+                    Route::LocalMagnet
+                };
+                let row = &mut self.rows[i];
+                if row.via != target {
+                    row.via = target;
+                    row.label = format!("Link {} · {}", i + 1, row.via.name());
+                }
+                row.only_if_cached = false;
+            }
+        }
+        self.notice =
+            "Using TorBox for cached items only. Other selected links will download on this PC."
+                .into();
+        self.control = Some(
+            if self.review_state.panel == Panel::Links {
+                "add.review.done"
+            } else {
+                "add.cancel"
+            }
+            .into(),
+        );
+        true
+    }
+
     pub(super) fn busy(&self) -> bool {
         self.submission.is_some()
             || self.picking
@@ -418,8 +548,18 @@ impl Add {
         // Cache status is per check. Route choices belong to the last
         // confirmed classification, even when a retry fails.
         row.torrent_badge = None;
+        row.cached = None;
         let web = row.problem.is_none();
         let field = |key: &str| p[key].as_str().filter(|s| !s.trim().is_empty());
+        let magnet_cached = if p["ok"] == true
+            && self.managed.is_none()
+            && field("kind") == Some("magnet")
+            && row.input_route().is_some_and(|(kind, _)| kind == "Magnet")
+        {
+            p["cached"].as_bool()
+        } else {
+            None
+        };
         let unavailable = p["hosterAvailable"] == false
             || p["hosterDailyLinksLeft"] == 0
             || p["hosterDailyBytesLeft"] == 0;
@@ -468,6 +608,7 @@ impl Add {
         row.web_account = revision;
         if route == Route::Torrent && row.files.is_some() && p["files"].is_null() {
             row.torrent_badge = TorrentBadge::read(p);
+            row.cached = magnet_cached;
             self.notice = "File list unavailable. Keeping the previous file selection.".into();
             return;
         }
@@ -498,11 +639,16 @@ impl Add {
         row.ordinary_link = ordinary;
         if row.via == Route::Torrent {
             row.torrent_badge = TorrentBadge::read(p);
+            row.cached = magnet_cached;
             if local_magnet {
                 row.via = Route::LocalMagnet;
+                row.only_if_cached = false;
             }
-        } else if ordinary && torbox_web && !changed_web {
-            row.via = Route::TorBoxWeb;
+        } else {
+            row.only_if_cached = false;
+            if ordinary && torbox_web && !changed_web {
+                row.via = Route::TorBoxWeb;
+            }
         }
         // Persist the exclusion through further retries, including recovery
         // from a malformed file list that invalidated a local choice.
@@ -541,9 +687,10 @@ impl Add {
 
     pub(super) fn remote_request(&self, i: usize, later: bool) -> (String, Value) {
         let row = &self.rows[i];
+        let approve_uncached = !(row.only_if_cached && row.via == Route::Torrent);
         let mut body = json!({"destination":self.destination(),
             "queueId":self.queues.get(self.queue).map_or(0,|q|q.id),
-            "startMode":if later {"later"} else {"startNow"},"approveUncached":true});
+            "startMode":if later {"later"} else {"startNow"},"approveUncached":approve_uncached});
         match &row.via {
             Route::TorBoxWeb => {
                 body["input"] = json!(row.url);
@@ -840,6 +987,7 @@ impl Add {
         };
         ui.label(r(0., 35., w, 21.), &disclosure);
         let hoster = row.via == Route::Hoster && local && !row.accepted;
+        let cached_batch = self.cached_only_batch();
         if hoster {
             ui.label(
                 r(0., 56., w, 21.),
@@ -847,6 +995,16 @@ impl Add {
                     "{} · Start or Queue approves uncached fetches.",
                     password_target(&row.url)
                 ),
+            );
+        } else if row.only_if_cached && row.via == Route::Torrent {
+            ui.label(
+                r(0., 56., w, 21.),
+                "TorBox will only fetch this item if it stays cached. Other selected links use this PC.",
+            );
+        } else if cached_batch.is_some_and(|b| b.applied) {
+            ui.label(
+                r(0., 56., w, 21.),
+                "Using TorBox for cached items only. Other selected links will download on this PC.",
             );
         } else {
             ui.label(
@@ -906,19 +1064,56 @@ impl Add {
                 },
             );
         }
-        if local
+        let show_package = local
             && self.package
             && self
                 .rows
                 .iter()
                 .filter(|r| r.selected && r.via.direct())
                 .count()
-                > 1
-        {
+                > 1;
+        let cached_slot = cached_batch.map(|batch| {
+            let dark = ui.pal.pane[0] < 128;
+            let good = if dark { [118, 213, 172] } else { [19, 116, 81] };
+            let on_good = if dark { [11, 26, 36] } else { [255; 3] };
+            if batch.applied {
+                let text = "✓ TorBox for cached only";
+                let width = (ui.p.measure(Face::Semibold, 11.5, text).ceil() + 20.).min(w);
+                let rect = r(w - width, 114., width, 24.);
+                ui.p.rbox(rect, 10., good);
+                ui.p.text_center(Face::Semibold, 11.5, rect, text, on_good);
+                width + 8.
+            } else {
+                let text = "Use TorBox for cached only";
+                let width = (ui.p.measure(Face::Semibold, 12., text).ceil() + 20.).min(w);
+                let rect = r(w - width, 112., width, 28.);
+                let enabled = !self.busy() && self.probe.is_none();
+                ui.p.frame(
+                    rect,
+                    6.,
+                    if enabled { ui.pal.pane } else { ui.pal.field },
+                    if enabled { ui.pal.accent } else { ui.pal.line },
+                );
+                let clip = ui.p.clip(rect.inset(2.));
+                ui.p.text_center(
+                    Face::Semibold,
+                    12.,
+                    rect,
+                    text,
+                    if enabled { ui.pal.accent } else { ui.pal.muted },
+                );
+                ui.p.restore(clip);
+                if enabled {
+                    ui.register(rect, "add.cachedOnly");
+                }
+                width + 8.
+            }
+        });
+        if show_package {
             ui.editor(
                 self,
                 PACKAGE,
-                r(0., 112., w, 28.),
+                r(0., 112., (w - cached_slot.unwrap_or(0.)).max(0.), 28.),
                 "Package archive password · grouped direct links only",
             );
         }

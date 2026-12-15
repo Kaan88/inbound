@@ -371,6 +371,7 @@ impl Add {
                             (false, 0) => Route::LocalMagnet,
                             (false, _) => Route::Torrent,
                         };
+                        row.only_if_cached = false;
                         row.label = format!("Link {} · {}", i + 1, row.via.name());
                         self.notice.clear();
                     }

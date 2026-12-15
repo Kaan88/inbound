@@ -42,6 +42,8 @@ try
     await using var http = await TestServerHost.StartAsync();
     var mock = http.TorBox;
     mock.Reset();
+    // Installed Smart Add QA: a mixed pair of all-1 and all-2 info hashes.
+    if (installed) mock.AddCached(new string('1', 40), "CachedFilm.mkv");
     var selected = MockTorBoxFile.Of(73, "Contract/second.bin", 2048, 2);
     var item = mock.AddItem(RemoteItemKind.Torrent, "Contract", [
         MockTorBoxFile.Of(41, "Contract/first.bin", 1024, 1),

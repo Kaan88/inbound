@@ -5,6 +5,11 @@ use crate::settings_model::SettingsModel;
 const KEY: &str = LIMITS[0].key;
 const MB: u64 = 1024 * 1024;
 
+pub(super) struct Meeting {
+    revision: u64,
+    until: Option<String>,
+}
+
 fn custom(spec: &LimitSpec, text: &str) -> Option<u64> {
     if spec.speed() {
         if !text
@@ -45,6 +50,74 @@ pub(super) fn label(settings: &Value) -> String {
 }
 
 impl Desktop {
+    pub(super) fn observe_meeting(&mut self, body: &Value) {
+        if self.managed.remote() || !self.online || !self.supports("meetingLimit") {
+            return;
+        }
+        let (Some(revision), Some(active)) = (body["revision"].as_u64(), body["enabled"].as_bool())
+        else {
+            return;
+        };
+        if self
+            .meeting
+            .as_ref()
+            .is_some_and(|m| revision <= m.revision)
+        {
+            return;
+        }
+        let until = if active {
+            let Some(stamp) = body["untilUtc"]
+                .as_str()
+                .filter(|s| crate::list::timestamp(s).is_some())
+            else {
+                return;
+            };
+            Some(format!("{} UTC", stamp.get(11..16).unwrap_or_default()))
+        } else {
+            None
+        };
+        self.meeting = Some(Meeting { revision, until });
+    }
+    pub(super) fn limit_label(&self) -> String {
+        let saved = label(&self.settings);
+        if self.meeting.as_ref().is_some_and(|m| m.until.is_some()) {
+            let cap = match self.settings[KEY].as_u64() {
+                Some(n) if n > 0 && n < 2 * MB => saved,
+                _ => "2 MB/s".into(),
+            };
+            format!("Meeting · {cap}")
+        } else {
+            saved
+        }
+    }
+    pub(super) fn meeting_command(&self) -> Option<String> {
+        if !self.can_limit()
+            || self.managed.remote()
+            || !self.supports("meetingLimit")
+            || self
+                .pending
+                .values()
+                .any(|(kind, _)| kind == "speed.meeting")
+        {
+            return None;
+        }
+        let m = self.meeting.as_ref()?;
+        Some(format!(
+            "limit:meeting:{}:{}",
+            m.revision,
+            m.until.is_none()
+        ))
+    }
+    pub(super) fn add_meeting_command(&mut self) {
+        if let Some(id) = self.meeting_command() {
+            let until = self.meeting.as_ref().and_then(|m| m.until.as_ref());
+            self.overlay.add_meeting(
+                id,
+                until.is_some(),
+                until.cloned().unwrap_or_else(|| "2 MB/s · 15 min".into()),
+            );
+        }
+    }
     pub(super) fn can_limit(&self) -> bool {
         self.online
             && self.limit.is_none()
@@ -54,6 +127,19 @@ impl Desktop {
     }
     pub(super) fn set_limit(&mut self, id: &str) {
         if !self.can_limit() {
+            return;
+        }
+        if id.starts_with("limit:meeting:") {
+            self.overlay.close();
+            if self.meeting_command().as_deref() == Some(id)
+                && let Some(m) = &self.meeting
+            {
+                self.send(
+                    "speed.meeting",
+                    json!({"enabled":m.until.is_none(),"expectedRevision":m.revision}),
+                    false,
+                );
+            }
             return;
         }
         if let Some(spec) = LIMITS.iter().find(|s| id == s.prefix) {
@@ -73,6 +159,9 @@ impl Desktop {
                 &current(spec, &self.settings),
                 false,
             );
+            if spec.speed() {
+                self.add_meeting_command();
+            }
             return;
         }
         let Some((prefix, action)) = id.rsplit_once(':') else {
@@ -178,6 +267,52 @@ impl Desktop {
         }
         true
     }
+}
+
+#[test]
+fn meeting_commands_expire_with_the_host_revision_and_keep_stricter_limits() {
+    let mut ui = Desktop::default();
+    ui.apply(Update::Ready {
+        hello: json!({"capabilities":["settings","settingsCompareAndSwap","meetingLimit"]}),
+        snapshot: json!({"jobs":[],"settings":{"revision":1}}),
+    });
+    assert!(ui.meeting_command().is_none());
+    ui.broadcast("speed.meetingState", json!({"revision":0,"enabled":false}));
+    let start = ui.meeting_command().unwrap();
+    ui.broadcast(
+        "speed.meetingState",
+        json!({"revision":1,"enabled":true,"untilUtc":"2026-12-15T15:45:12.1234567+00:00"}),
+    );
+    assert_eq!(ui.limit_label(), "Meeting · 2 MB/s");
+    assert_eq!(
+        crate::shell::limit_title(&ui.limit_label()),
+        "Meeting · 2 MB/s"
+    );
+    for menu in ["palette", "limit"] {
+        ui.command(menu);
+        if menu == "palette" {
+            ui.overlay
+                .event(&mdshared_ui::host::Event::Text("meeting".into()));
+        }
+        let mut bitmap = mdshared_text::Bitmap::new(1440, 900);
+        let mut gfx = mdshared_ui::gfx::Gfx::new();
+        ui.draw(
+            &mut Painter::new(&mut bitmap, &mut gfx, 1.),
+            Rect::new(0., 0., 1440., 900.),
+        );
+        assert!(
+            ui.hits.iter().any(|(_, id)| id == "limit:meeting:1:false"),
+            "{menu}"
+        );
+        ui.overlay.close();
+    }
+    ui.settings[KEY] = json!(MB);
+    assert_eq!(ui.limit_label(), "Meeting · 1 MB/s");
+    ui.broadcast("speed.meetingState", json!({"revision":0,"enabled":false}));
+    assert_ne!(ui.meeting_command().unwrap(), start);
+    ui.broadcast("speed.meetingState", json!({"revision":2,"enabled":false}));
+    assert_eq!(ui.limit_label(), "1 MB/s");
+    assert_ne!(ui.meeting_command().unwrap(), start);
 }
 
 #[test]

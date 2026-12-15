@@ -1,5 +1,49 @@
 # Progress - session handoff
 
+## 2026-12-15 - Meeting mode and queue guidance (partial)
+
+The Windows desktop session advertises `meetingLimit`. `speed.meeting`
+reads or conditionally changes a 15-minute, 2 MiB/s ceiling on the shared
+Host budget. A single Host timer ends it without a desktop client. It
+does not survive Host shutdown or rewrite saved settings. Start and End
+are available in Limit and Ctrl+K. The Inspector shows observed queue
+conditions, stopped state, quota or deferred start and opens the job's
+queue. No guessed queue positions or start times.
+
+`HostCommandDispatcherTests|GoldenFrame`: 365 passed, four worker cases
+skipped. StepTime exercised 899/900 seconds, lower caps, a concurrent
+settings edit, early end and stale cancellation. Rust `host_contract`
+checked both replies and pushes over real pipes. Focused Rust tests checked
+out-of-order state and a nondefault queue target through a rendered hit.
+After review, 5/5 targeted .NET checks passed including simulated resume
+past expiry and refusal/no broadcasts for web sessions. On the installed
+6A5D01AE build, the Limit menu changed Unlimited → Meeting · 2 MB/s →
+Unlimited, and View queue showed Main with six waiting for Start.
+That build also reproduced two faults: missing Ctrl+K results and a
+clipped joined dropdown title. Both fixes passed the Rust meeting test.
+
+Floating progress uses a same-thread Windows popup with the toolkit's
+font cache. It follows the original job via Host events; there is no
+progress polling timer. Use P, the Inspector or the job menu. Smart Add
+offers cached-only routing for eligible mixed local reviews. Confirmed
+cached magnets send `approveUncached:false`; other switchable rows use
+the PC. Eight focused tests cover routing, retries, duplicates, manual
+overrides, eligibility and hit targets. HostFixture seeds a synthetic
+all-1 cache hit for installed QA. `cargo test --locked --lib --tests`:
+771 passed, three ignored; 150% render 55 passed, one ignored.
+
+Installed Windows 11, app `1D7B50BF`, Setup `F4155FAD`: `popB26`,
+`pause26`, `resume26`, `palette26`, `joined26` show the pinned
+Landscape.bin window staying on the original transfer after selecting
+Notes.txt and minimizing, Stop at 22.9% → Resume to 25.9%, Locate,
+the Ctrl+K meeting action and full joined title. `checked26`, `cached26`,
+`send26` show one confirmed cached and one uncached synthetic magnet
+going from two TorBox routes to one provider check and one local torrent.
+No live provider submission. `why25` showed an earlier upgrade refused
+because a Host remained after CLI shutdown; rebooted the disposable
+guest. `stop26` showed PID 6456 gone after shutdown with both instance
+and data overrides set. Cause of the earlier refusal not established.
+
 ## 2026-12-15 - Native redesign, shell pass 1 (partial)
 
 Windows looks up file associations on a worker using synthetic type names
