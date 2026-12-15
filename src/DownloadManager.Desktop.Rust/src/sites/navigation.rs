@@ -325,8 +325,8 @@ impl Sites {
             cx.set_ime_focus(self.caret);
         }
         let outcome = e
-            .field
-            .on_event(cx, &mut e.input, e.bounds, self.nav.focused, event);
+            .input
+            .framed_event(cx, &mut e.field, e.bounds, self.nav.focused, event);
         if matches!(outcome, FieldOutcome::Focus | FieldOutcome::Edited)
             || outcome.taken() && matches!(event, Event::Press { .. })
         {

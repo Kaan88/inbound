@@ -9,8 +9,9 @@ mod list;
 mod tests;
 mod view;
 
+use crate::field_input::FieldInput;
 use list::text;
-use mdshared_ui::{controls::field::FramedField, gfx::Rect, textfield::FieldInput};
+use mdshared_ui::{controls::field::FramedField, gfx::Rect};
 use serde_json::{Value, json};
 use std::collections::{HashSet, VecDeque};
 

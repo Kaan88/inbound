@@ -38,7 +38,7 @@ struct Form<'a, 'p> {
     pal: Palette,
     hit: &'a mut dyn FnMut(Rect, &str),
     locked: bool,
-    container_sheet: bool,
+    sheet: bool,
     viewport: Rect,
 }
 impl Form<'_, '_> {
@@ -83,18 +83,18 @@ impl Form<'_, '_> {
         }
         let clip = self.p.clip(r.inset(2.));
         let mut caption = r;
-        if self.container_sheet {
+        if self.sheet {
             caption.y -= 0.75;
         }
         self.p.text_center(
-            if self.container_sheet && (primary || r.h <= 26.) {
+            if self.sheet && (primary || r.h <= 26.) {
                 Face::Semibold
             } else {
                 Face::Ui
             },
             if r.h <= 26. {
                 12.
-            } else if self.container_sheet {
+            } else if self.sheet {
                 12.5
             } else {
                 13.
@@ -132,13 +132,7 @@ impl Form<'_, '_> {
         self.p.frame(r, 6., self.pal.field, self.pal.line);
         self.p.text(
             Face::Ui,
-            if r.h == 26. {
-                12.
-            } else if self.container_sheet {
-                12.5
-            } else {
-                13.
-            },
+            if r.h == 26. { 12. } else { 12.5 },
             r.x + 14.,
             r.cy(),
             s,
@@ -208,9 +202,9 @@ impl Form<'_, '_> {
                 },
             );
             e.area = Area::new(
-                Rect::new(r.x + 11., r.y + 8., r.w - 22., r.h - 16.),
+                Rect::new(r.x + 11., r.y + 9., r.w - 22., r.h - 18.),
                 Face::Ui,
-                13.,
+                12.5,
                 self.p.scale,
             );
             // A newly pasted tracker URL must not be painted even for the
@@ -258,11 +252,17 @@ impl Form<'_, '_> {
         }
         let r = e.dest.text_rect(dest);
         let face = e.dest.face();
+        // Keep actual input metrics in sync with the field's hit testing.
+        let font_size = if source.is_some() && e.dest.text().is_empty() && !focused {
+            12.5
+        } else {
+            field::TEXT
+        };
         let caret = e.dest.field_mut().draw_with_caret(
             self.p,
             r,
             face,
-            field::TEXT,
+            font_size,
             &FieldColors {
                 text: pal.text,
                 placeholder: pal.faint,
@@ -395,11 +395,12 @@ impl Form<'_, '_> {
             g.chosen(),
             !g.all(),
         );
+        // The toolkit's heaviest face is semibold; match the bold title's advance.
         self.p.text(
             Face::Semibold,
-            13.,
+            13.5,
             x + 28.,
-            y + 13.,
+            y + 12.,
             &g.name,
             self.pal.text,
             (end - x - 28.).max(0.),
@@ -462,7 +463,7 @@ impl Form<'_, '_> {
             .icon(glyph::DOWN, 12., toggle.cx(), toggle.cy(), self.pal.text);
         self.target(toggle, &id("expand"));
         self.check(
-            Rect::new(x + 30., tree.y + 5., r.w - 40., 22.),
+            Rect::new(x + 30.375, tree.y + 7., r.w - 40., 19.),
             &group,
             g.chosen(),
             !g.all(),
@@ -518,7 +519,7 @@ impl Form<'_, '_> {
                 Face::Ui,
                 12.,
                 x + 79.,
-                top + 10.5,
+                top + 10.,
                 &item.name,
                 if item.enabled {
                     self.pal.text
@@ -905,7 +906,10 @@ impl Intake {
         // The handoff hint occupies two 12px lines at 1.45 line height.
         let hint_line = 12. * 1.45;
         let handoff_h = 24. + 2. * hint_line + 6. + 26.;
-        let h = bounds.h.min(if c { 610. + handoff_h } else { 780. });
+        // Two textarea lines at 1.45 spacing and one 12px hint line.
+        let source_h = 18. + 2. * 12.5 * 1.45;
+        let torrent_h = 709. + source_h + hint_line;
+        let h = bounds.h.min(if c { 610. + handoff_h } else { torrent_h });
         let panel = Rect::new(bounds.cx() - width / 2., bounds.cy() - h / 2., width, h);
         let pal = if dark {
             Palette {
@@ -914,8 +918,8 @@ impl Intake {
                 bar: [38; 3],
                 popup_line: [68; 3],
                 accent: [74, 163, 240],
-                muted: [175; 3],
-                text: [240; 3],
+                muted: if c { [175; 3] } else { [163; 3] },
+                text: if c { [240; 3] } else { [230; 3] },
                 ..DARK
             }
         } else {
@@ -926,7 +930,7 @@ impl Intake {
             pal,
             hit,
             locked: self.busy(),
-            container_sheet: c && self.review.is_none() && !self.cleanup_sent,
+            sheet: self.review.is_none() && !self.cleanup_sent,
             viewport: bounds,
         };
         if self.cleanup_sent {
@@ -954,7 +958,7 @@ impl Intake {
             Face::Semibold,
             16.,
             x,
-            y + if c { 27.5 } else { 28. },
+            y + 27.5,
             if c {
                 "Import Link Container"
             } else {
@@ -973,14 +977,14 @@ impl Intake {
             ui.link(rect(w - 133., 15., 92., 26.), "intake.pick", "Choose file…");
         }
         let n = self.chosen();
-        let top = if c { 166. } else { 189. };
+        let top = if c { 166. } else { 135. + source_h };
         let compact = h < if c { 590. } else { 606. };
         let bottom = h - if c {
             if compact { 215. } else { 208. + handoff_h }
         } else if compact {
             204.
         } else {
-            274.
+            257. + hint_line
         };
         let card = line(top, (bottom - top).max(34.));
         let padding = if c { 1 } else { 12 };
@@ -1082,9 +1086,9 @@ impl Intake {
                 );
                 ui.p.text(
                     Face::Ui,
-                    13.,
+                    12.5,
                     x + 27.,
-                    y + 167.5,
+                    y + top - 21.5,
                     "Select all",
                     pal.text,
                     80.,
@@ -1142,7 +1146,7 @@ impl Intake {
                 ui.label(line(119., 22.), note);
                 None
             } else {
-                Some(line(92., 54.))
+                Some(line(92., source_h))
             }
         };
         if self.max_scroll > 0 {
@@ -1206,12 +1210,17 @@ impl Intake {
         ui.p.restore(list_clip);
         ui.viewport = bounds;
         if !c {
+            let mut routed = self.groups.iter().filter(|g| g.provider).peekable();
+            let cached = routed.peek().is_some() && routed.all(|g| g.cache == "Cached on TorBox");
             let warning = match (self.managed.is_some(), self.can_provider()) {
                 (true, true) => {
                     "Server: other peers see the server's address. TorBox can fetch uncached files."
                 }
-                (false, true) => {
+                (false, true) if !cached => {
                     "This PC: other peers see this PC's address. TorBox: TorBox fetches uncached files, then sends them over HTTPS."
+                }
+                (false, true) => {
+                    "This PC: other peers see this PC's address. TorBox: TorBox downloads it, then the files come over HTTPS."
                 }
                 (true, false) => {
                     "Other peers see the server's address. TorBox requires a usable torrent account."
@@ -1220,9 +1229,9 @@ impl Intake {
                     "Other peers see this PC's address. TorBox requires a usable torrent account."
                 }
             };
-            ui.label(line(bottom + 12., 17.), warning);
+            ui.label(line(bottom + 12., hint_line), warning);
         }
-        let folder = bottom + if c { 12. } else { 41. };
+        let folder = bottom + if c { 12. } else { 24. + hint_line };
         ui.label(
             line(folder, 16.),
             if self.managed.is_some() {
@@ -1424,7 +1433,7 @@ impl Intake {
                     if c { "Add".into() } else { format!("Add {n}") },
                 )
             };
-            let add_w = (ui.p.measure(Face::Ui, 13., &title) + 26.).max(50.);
+            let add_w = (ui.p.measure(Face::Semibold, 12.5, &title) + 26.).max(50.);
             ui.button(
                 rect(w - cancel_w - 8. - add_w, foot + 13., add_w, 30.),
                 if self.pending.is_none_or(|(kind, _)| kind == SPACE) {
@@ -1528,8 +1537,8 @@ impl Intake {
                     }
                 } else if !source {
                     let result =
-                        e.dest
-                            .on_event(cx, &mut e.input, e.bounds, !e.focus_source, event);
+                        e.input
+                            .framed_event(cx, &mut e.dest, e.bounds, !e.focus_source, event);
                     if result == FieldOutcome::Focus {
                         e.focus_source = false
                     }

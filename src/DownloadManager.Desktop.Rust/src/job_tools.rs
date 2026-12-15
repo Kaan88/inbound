@@ -1,10 +1,7 @@
 //! Snapshot-based commands. Screens owns request ID + dialog generation correlation;
 //! this dialog additionally checks the expected result and returned target.
-use mdshared_ui::{
-    controls::field::FramedField,
-    gfx::Rect,
-    textfield::{EditKey, FieldInput},
-};
+use crate::field_input::FieldInput;
+use mdshared_ui::{controls::field::FramedField, gfx::Rect, textfield::EditKey};
 use serde_json::{Value, json};
 use std::collections::{HashSet, VecDeque};
 use uuid::Uuid;

@@ -781,7 +781,7 @@ impl Servers {
                 continue;
             };
             let result =
-                self.fields[i].on_event(cx, &mut self.inputs[i], *r, Some(i) == active, event);
+                self.inputs[i].framed_event(cx, &mut self.fields[i], *r, Some(i) == active, event);
             if result == FieldOutcome::Focus {
                 self.focus(cx, FIELDS[i].into());
             }

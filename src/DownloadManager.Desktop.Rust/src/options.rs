@@ -1,5 +1,6 @@
 //! Options. SettingsModel owns the revisioned document. Account, archive, Web UI
 //! and rclone replies belong to separate Host contracts, never settings.update.
+use crate::field_input::FieldInput;
 use crate::{scrollbar::Bar, settings_model::SettingsModel};
 use mdshared_ui::{
     controls::field::{self, FramedField},
@@ -7,7 +8,7 @@ use mdshared_ui::{
     host::{Button, Cx, Event},
     keys::KeyName,
     platform,
-    textfield::{FieldColors, FieldInput, FieldOutcome},
+    textfield::{FieldColors, FieldOutcome},
     theme::{DARK, LIGHT, Palette},
 };
 use serde_json::{Value, json};
@@ -833,9 +834,9 @@ impl Options {
             let Some(e) = self.editors.get_mut(&key) else {
                 continue;
             };
-            let outcome = e
-                .field
-                .on_event(cx, &mut e.input, e.bounds, key == self.focus, event);
+            let outcome =
+                e.input
+                    .framed_event(cx, &mut e.field, e.bounds, key == self.focus, event);
             match outcome {
                 FieldOutcome::Focus => {
                     if self.focus != key {

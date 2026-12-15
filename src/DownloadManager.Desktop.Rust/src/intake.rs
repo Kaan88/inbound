@@ -1,12 +1,13 @@
 //! Smart Add for local files and magnets. The shell correlates replies by request id.
 //! Dispatch `action("intake.next")` once after a reply for multi-line batches.
+use crate::field_input::FieldInput;
 use mdshared_ui::{
     controls::field::{self, FramedField},
     gfx::{Face, Painter, Rect},
     host::{Cx, Event},
     keys::KeyName,
     textarea::{Area, AreaColors, Outcome, TabKey, TextArea},
-    textfield::{FieldColors, FieldInput, FieldOutcome},
+    textfield::{FieldColors, FieldOutcome},
     theme::{DARK, LIGHT, Palette},
 };
 use serde_json::{Value, json};
@@ -418,6 +419,7 @@ fn index(v: &Value) -> Option<i32> {
 
 struct Editors {
     source: TextArea,
+    source_menu_bar: crate::menu_bar::MenuBar,
     reviewed: String,
     area: Area,
     dest: FramedField,
@@ -431,6 +433,7 @@ impl Default for Editors {
         let mut dest = FramedField::new().with_undo();
         dest.set_escape_clears(false);
         Self {
+            source_menu_bar: Default::default(),
             source: TextArea::new()
                 .tab_key(TabKey::MoveFocus)
                 .placeholder("Magnet links or .torrent file paths, one per line"),
@@ -507,6 +510,27 @@ pub struct Intake {
     page: usize,
 }
 impl Intake {
+    pub fn source_menu_event<M: 'static>(&mut self, cx: &mut Cx<'_, M>, event: &Event) -> bool {
+        let busy =
+            (self.busy() && !self.inspecting()) || self.review.is_some() || self.cleanup_sent;
+        let e = &mut self.editors;
+        if self.visible
+            && !busy
+            && !self.container
+            && self.source_job.is_none()
+            && e.focus_source
+            && let Some(menu) = e.source.menu_mut()
+        {
+            if e.source_menu_bar.event(menu, event) {
+                cx.request_redraw_all();
+                return true;
+            }
+        } else {
+            e.source_menu_bar.clear();
+        }
+        false
+    }
+
     fn reset(&mut self) {
         // Account state belongs to the connection, not to a single sheet.
         *self = Self {

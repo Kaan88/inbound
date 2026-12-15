@@ -1,11 +1,12 @@
 //! Queue management and Scheduler share one frozen editing snapshot. A reply
 //! never silently rebases an open editor onto a new queue with a reused ID.
+use crate::field_input::FieldInput;
 use mdshared_ui::{
     controls::field::{self, FramedField},
     gfx::{Face, Painter, Rect},
     host::{Cx, Event},
     keys::KeyName,
-    textfield::{FieldColors, FieldInput, FieldOutcome},
+    textfield::{FieldColors, FieldOutcome},
     theme::{DARK, LIGHT, Palette},
 };
 use serde_json::{Value, json};
@@ -59,6 +60,8 @@ pub struct Queues {
     jobs: Vec<Value>,
     selected: usize,
     destination: Option<usize>,
+    choose_destination: bool,
+    deferred_settings: Option<Value>,
     schedule: Option<usize>,
     editor: Value,
     original_editor: Value,
@@ -79,6 +82,8 @@ pub struct Queues {
     anchor: Option<Rect>,
     scroll: f32,
     max_scroll: f32,
+    scroll_bar: crate::scrollbar::Bar,
+    scroll_page: f32,
     sidebar: usize,
 }
 
@@ -241,14 +246,21 @@ impl Queues {
         self.anchor = None;
         self.scroll = 0.;
         self.max_scroll = 0.;
+        self.scroll_bar.clear();
+    }
+    fn default_destination(&self) -> Option<usize> {
+        self.queues()
+            .iter()
+            .position(|q| q["id"] == self.draft["defaultQueueId"] && q["id"] != self.q()["id"])
+            .or_else(|| (0..self.queues().len()).find(|n| *n != self.selected))
     }
     fn select(&mut self, i: usize) {
         self.selected = i.min(self.queues().len().saturating_sub(1));
-        self.destination = self
-            .queues()
-            .iter()
-            .position(|q| q["id"] == self.draft["defaultQueueId"] && q["id"] != self.q()["id"])
-            .or_else(|| (0..self.queues().len()).find(|n| *n != self.selected));
+        self.destination = if self.choose_destination {
+            None
+        } else {
+            self.default_destination()
+        };
         self.schedule = self
             .schedules()
             .iter()
@@ -536,6 +548,9 @@ impl Queues {
             "file" if files => self.file = self.files().iter().position(|j| j["id"] == arg)?,
             "destination" if files || self.page == Page::Delete => {
                 let n = self.queues().len();
+                if files {
+                    self.choose_destination = false;
+                }
                 self.destination = (1..=n)
                     .map(|k| (self.destination.unwrap_or_default() + k) % n)
                     .find(|i| *i != self.selected);
@@ -567,6 +582,7 @@ impl Queues {
                     "files" if !scheduler => self.page = Page::Files,
                     "files" => return None,
                     "delete" => {
+                        self.destination = self.default_destination();
                         if self.q()["id"] != self.saved["defaultQueueId"]
                             && self.destination.is_some()
                         {
@@ -721,6 +737,9 @@ impl Queues {
                 order.push(text(&request["jobId"]).to_owned());
             }
             self.moves.pop_front();
+            if self.moves.is_empty() {
+                self.deferred_settings = None;
+            }
         } else {
             let settings = &body["settings"];
             if !settings["queues"].is_array() {
@@ -763,7 +782,24 @@ impl Queues {
                 self.failure("Queue replaced. Close and reopen.");
                 return;
             }
+            // A chained reorder may complete after another queue refused a move.
+            // Loading the reply must not select the first row for the user's retry.
+            let retry = self.choose_destination.then(|| {
+                (
+                    self.q()["generation"].clone(),
+                    self.files().get(self.file).map(|j| j["id"].clone()),
+                )
+            });
             self.load(settings.clone(), &selected);
+            if let Some((generation, id)) = retry {
+                self.file = self
+                    .files()
+                    .iter()
+                    .position(|j| {
+                        self.q()["generation"] == generation && Some(&j["id"]) == id.as_ref()
+                    })
+                    .unwrap_or(usize::MAX);
+            }
             if self.page == Page::Edit {
                 self.original_editor = self.editor.clone();
             }

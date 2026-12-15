@@ -1,11 +1,12 @@
 //! Extraction notices, inline password entry and archive sheets. The shell owns
 //! request correlation, host changes, file picking and local folder activation.
+use crate::field_input::FieldInput;
 use mdshared_ui::{
     controls::field::{self, FramedField},
     gfx::{Face, Painter, Rect},
     host::{Cx, Event},
     keys::KeyName,
-    textfield::{FieldColors, FieldInput, FieldOutcome},
+    textfield::{FieldColors, FieldOutcome},
     theme::{DARK, LIGHT, Palette},
 };
 use serde_json::{Value, json};
@@ -391,8 +392,8 @@ impl Archive {
                 cx.set_ime_focus(Some(self.caret.unwrap_or(Rect::new(0., 0., -1., -1.))));
             }
             let result = self
-                .field
-                .on_event(cx, &mut self.input, self.rect, focused, event);
+                .input
+                .framed_event(cx, &mut self.field, self.rect, focused, event);
             if result == FieldOutcome::Focus {
                 self.focus(cx, FIELD);
             } else if result == FieldOutcome::Edited {

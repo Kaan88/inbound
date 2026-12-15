@@ -1,4 +1,5 @@
 //! Smart Add. The shell owns the modal, command transport and reply correlation.
+use crate::field_input::FieldInput;
 use mdshared_ui::{
     controls::field::{self, FramedField},
     gfx::{Face, Painter, Rect},
@@ -6,7 +7,7 @@ use mdshared_ui::{
     host::{Button, Cx, Event},
     keys::KeyName,
     textarea::{Area, AreaColors, Outcome, TabKey, TextArea},
-    textfield::{FieldColors, FieldInput, FieldOutcome},
+    textfield::{FieldColors, FieldOutcome},
     theme::{DARK, LIGHT, Palette},
 };
 use serde_json::{Value, json};
@@ -214,6 +215,7 @@ pub struct Add {
     choices: Choices,
     managed: Option<String>,
     links: TextArea,
+    links_menu_bar: crate::menu_bar::MenuBar,
     area: Area,
     fields: [Editor; 11],
     focus: usize,
@@ -283,6 +285,7 @@ impl Default for Add {
             review_state: Review::default(),
             choices: Choices::default(),
             managed: None,
+            links_menu_bar: Default::default(),
             links: TextArea::new()
                 .tab_key(TabKey::MoveFocus)
                 .line_height(1.44)
@@ -592,6 +595,7 @@ impl Add {
             if self.focus == 0 {
                 self.links.set_preedit(None);
                 self.links.cancel();
+                self.links_menu_bar.clear();
             } else {
                 let old = &mut self.fields[self.focus];
                 old.field.field_mut().set_preedit(None);
@@ -677,6 +681,14 @@ impl Add {
             let i = (self.focus + offset) % self.fields.len();
             let focused = i == self.focus && self.control.is_none();
             if i == 0 {
+                if let Some(menu) = self.links.menu_mut() {
+                    if self.links_menu_bar.event(menu, event) {
+                        cx.request_redraw_all();
+                        return true;
+                    }
+                } else {
+                    self.links_menu_bar.clear();
+                }
                 let result = self.links.on_event(cx, self.area, focused, event);
                 if result == Outcome::Focus {
                     self.focus(cx, Target::Editor(0));
@@ -696,7 +708,9 @@ impl Add {
                 if e.bounds.w == 0. {
                     continue;
                 }
-                let result = e.field.on_event(cx, &mut e.input, e.bounds, focused, event);
+                let result = e
+                    .input
+                    .framed_event(cx, &mut e.field, e.bounds, focused, event);
                 if result == FieldOutcome::Focus {
                     self.focus(cx, Target::Editor(i));
                 }

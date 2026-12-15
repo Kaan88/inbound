@@ -24,7 +24,9 @@ changed membership and continuing independent moves after a refusal. The
 finish-file checkbox opens the completing download, as in WinUI. G09:
 pointer clicks suppress keyboard rings; Tab restores them. Track clicks and
 dragging verified in the installed multi-release What's New dialog. The
-pinned toolkit's overflow menu scroll indicator remains outside that check.
+pinned toolkit's overflow menu is now exercised by a constrained Cascade
+test (paging, off-track drag and release over a command). Installed tests
+covered the desktop's own main menu and palette, not every editor menu.
 
 | Area | Evidence in the Rust project or Host integration suite | Still to exercise |
 |---|---|---|

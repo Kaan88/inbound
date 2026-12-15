@@ -1,11 +1,12 @@
 //! Remote files. The shell correlates replies and drains `next_command` after each reply.
 //! A push can update the lists, but never supplies the target of a pending confirmation.
+use crate::field_input::FieldInput;
 use mdshared_ui::{
     controls::field::{self, FramedField},
     gfx::{Face, Painter, Rect},
     host::{Cx, Event},
     keys::KeyName,
-    textfield::{FieldColors, FieldInput, FieldOutcome},
+    textfield::{FieldColors, FieldOutcome},
     theme::{DARK, LIGHT, Palette},
 };
 use serde_json::{Value, json};

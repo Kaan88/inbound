@@ -399,6 +399,17 @@ impl Queues {
         ui.clip = panel;
         self.max_scroll = (content - body.h).max(0.);
         self.scroll = self.scroll.min(self.max_scroll);
+        self.scroll_page = body.h;
+        let lane = Rect::new(panel.right() - 16., body.y, 12., body.h);
+        if let Some((track, mut thumb)) =
+            mdshared_ui::scroll::scrollbar(lane, content, body.h, self.scroll)
+        {
+            thumb.x += 4.;
+            thumb.w = 4.;
+            self.scroll_bar.draw(ui.p, track, thumb, pal.muted);
+        } else {
+            self.scroll_bar.clear();
+        }
         ui.p.rbox(
             Rect::new(panel.x + 1., bottom, w - 2., 55.),
             9.,
@@ -1224,7 +1235,7 @@ impl Queues {
             "repeat",
             "Periodically check completed files for changes",
             repeat,
-            can_repeat,
+            can_repeat || (timing && repeat),
         );
         ui.input(
             self,
@@ -1240,19 +1251,19 @@ impl Queues {
         );
         let retry = !self.q()["retryLimit"].is_null();
         ui.check(
-            r(0., 900., 175.),
+            r(0., 900., 208.),
             "retry",
             "Limit retries after a file fails",
             retry,
             can,
         );
-        ui.input(self, r(183., 901., 80.), "retryLimit", can && retry);
+        ui.input(self, r(216., 901., 80.), "retryLimit", can && retry);
         ui.label(
             row(935.),
             "Unchecked: unlimited retries. Use 0 to disable retries or 1–100 to limit them.",
             false,
         );
-        960.
+        980.
     }
 }
 

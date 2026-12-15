@@ -1,4 +1,5 @@
 //! Alternative B popups. The shell owns dispatch and the frozen deletion targets.
+use crate::field_input::FieldInput;
 use crate::list::{COLUMNS, List};
 use mdshared_ui::{
     gfx::{
@@ -7,7 +8,7 @@ use mdshared_ui::{
     },
     host::{Cx, Event},
     keys::KeyName,
-    textfield::{FieldArea, FieldColors, FieldHit, FieldInput, FieldOutcome, TextField},
+    textfield::{FieldArea, FieldColors, FieldHit, FieldOutcome, TextField},
     theme::{DARK, LIGHT},
 };
 use serde_json::Value;
@@ -220,6 +221,9 @@ pub struct Overlay {
     keyboard: bool,
     pointer: Option<(f32, f32)>,
     scroll: f32,
+    bar: crate::scrollbar::Bar,
+    bar_max: f32,
+    bar_page: f32,
     reveal: bool,
     files: bool,
     completed_only: bool,
@@ -451,6 +455,10 @@ impl Overlay {
 
     /// Give the query and its context menu first refusal before command navigation.
     pub fn input<M: 'static>(&mut self, cx: &mut Cx<'_, M>, event: &Event) -> bool {
+        if !self.editor.menu_open() && self.bar_input(event) {
+            cx.request_redraw_all();
+            return true;
+        }
         if matches!(event, Event::PointerLeave) && self.pointer.take().is_some() {
             cx.request_redraw_all();
         }
@@ -462,6 +470,20 @@ impl Overlay {
             self.first();
         }
         outcome.taken()
+    }
+
+    fn bar_input(&mut self, event: &Event) -> bool {
+        let held = self.bar.captured();
+        if self
+            .bar
+            .event(event, &mut self.scroll, self.bar_max, self.bar_page)
+            && (held || self.bar.captured())
+        {
+            self.pointer = None;
+            self.reveal = false;
+            return true;
+        }
+        false
     }
 
     pub fn timer<M: 'static>(&mut self, cx: &mut Cx<'_, M>, name: &str) {
@@ -527,6 +549,7 @@ impl Overlay {
             .unwrap_or(usize::MAX);
         self.pointer = None;
         self.scroll = 0.;
+        self.bar.clear();
         self.reveal = true;
     }
 
@@ -884,7 +907,10 @@ impl Overlay {
             }
             self.reveal = false;
         }
-        self.scroll = self.scroll.min((height - view.h).max(0.));
+        self.bar_max = (height - view.h).max(0.);
+        self.bar_page = view.h;
+        self.scroll = self.scroll.min(self.bar_max);
+        let bar = mdshared_ui::scroll::scrollbar(view, height, view.h, self.scroll);
         let mut hint = None;
         let clip_rows = p.clip(view);
         for (i, y, rh, gap) in rows {
@@ -898,7 +924,7 @@ impl Overlay {
             if end <= start {
                 continue;
             }
-            let target = Rect::new(r.x, start, r.w, end - start);
+            let target = Rect::new(r.x, start, r.w - bar.map_or(0., |(t, _)| t.w), end - start);
             if row.active {
                 hit(target, &row.id);
             }
@@ -982,6 +1008,13 @@ impl Overlay {
             );
         }
         p.restore(clip_rows);
+        if let Some((track, mut thumb)) = bar {
+            thumb.x = track.right() - 7.;
+            thumb.w = 4.;
+            self.bar.draw(p, track, thumb, c.muted);
+        } else {
+            self.bar.clear();
+        }
         p.restore(inside);
         if let Some((target, reason)) = hint {
             let width = (p.measure(Ui, 12., reason) + 20.).min(bounds.w);
@@ -1479,6 +1512,43 @@ mod tests {
         key(&mut o, Backspace);
         assert_eq!(key(&mut o, Enter).as_deref(), Some("options"));
     }
+    #[test]
+    fn clipped_palette_reserves_the_track_and_releases_over_a_command() {
+        use mdshared_ui::gfx::Gfx;
+        use mdshared_ui::host::Button;
+        let mut o = Overlay::default();
+        o.open("palette");
+        let mut image = mdshared_text::Bitmap::new(800, 400);
+        let mut gfx = Gfx::new();
+        let mut rows = Vec::new();
+        o.draw(
+            &mut Painter::new(&mut image, &mut gfx, 1.),
+            Rect::new(0., 0., 800., 400.),
+            &List::default(),
+            &[],
+            true,
+            &|_| true,
+            &mut |r, id| rows.push((r, id.to_owned())),
+        );
+        let x = 694.;
+        assert!(rows.iter().any(|(r, id)| id == "add" && r.right() < x));
+        assert!(o.bar_input(&Event::Press {
+            x,
+            y: 152.,
+            button: Button::Left,
+            clicks: 1
+        }));
+        assert!(o.bar_input(&Event::PointerMove { x: 400., y: 340. }));
+        assert!(o.bar_input(&Event::Release {
+            x: 400.,
+            y: 340.,
+            button: Button::Left
+        }));
+        assert!(o.scroll > 0. && o.scroll == o.bar_max && o.visible());
+        assert!(!o.bar_input(&Event::PointerMove { x: 400., y: 160. }));
+        assert_eq!(o.scroll, o.bar_max);
+    }
+
     #[test]
     fn palette_wraps_to_extra_commands_and_preserves_disabled_focus_on_redraw() {
         let mut o = Overlay::default();

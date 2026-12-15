@@ -1,9 +1,10 @@
 //! The toolbar owns the pill geometry; the editor owns its selection, IME and scroll.
 use super::*;
+use crate::field_input::FieldInput;
 use mdshared_ui::{
     submenu::Outcome,
     textarea::MenuAction,
-    textfield::{FieldArea, FieldColors, FieldHit, FieldInput, FieldOutcome, TextField},
+    textfield::{FieldArea, FieldColors, FieldHit, FieldOutcome, TextField},
     theme::{DARK, LIGHT},
 };
 
@@ -164,6 +165,18 @@ impl Desktop {
         };
         // Intercept Paste before the single-line editor flattens a batch or
         // saves a signed URL to undo history. The toolkit still owns menu state.
+        if self.query.input.edit_menu().is_some()
+            && matches!(
+                event,
+                Event::Press {
+                    button: Button::Left,
+                    ..
+                } | Event::Key(_)
+            )
+            && self.query.input.bar_event(cx, event)
+        {
+            return true;
+        }
         if let Some(menu) = self.query.input.edit_menu_mut() {
             let outcome = match event {
                 Event::Press {

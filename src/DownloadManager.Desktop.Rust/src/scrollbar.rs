@@ -14,6 +14,14 @@ pub(crate) struct Bar {
 }
 
 impl Bar {
+    pub(crate) fn captured(&self) -> bool {
+        self.grab.is_some() || self.paging
+    }
+
+    pub(crate) fn place(&mut self, track: Rect, thumb: Rect) {
+        self.geometry = Some((track, thumb));
+    }
+
     pub(crate) fn clear(&mut self) {
         *self = Self::default();
     }

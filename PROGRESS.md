@@ -20,6 +20,47 @@ stuck remote preview: immutable raw state now preserves request identity
 and the test reads the returned text. Extension worker: 406 tests passed,
 typecheck and Chrome/Firefox builds passed; store links not opened live.
 
+### Overflow menus and Scheduler recovery, 2026-12-15
+
+Windows 11 offline clone at 1280×720, isolated data. Guest certutil matched
+`15CBC01A95ED6F8D7F3C6C35F60949D3A03F075738D39ED59236EE546270AEDD`.
+Main menu: click below thumb → Queues through Exit, above → Add at top,
+drag thumb off track and release over Extract selected → still open at bottom.
+Measured thumb top at x=240: 93 → 231 → 93 → 231 physical pixels.
+Ctrl+K: drag → last Main queue command visible; typed Scheduler and opened it.
+Palette thumb at x=934 moved from y=188 to 289.
+Local `artifacts/desktop-parity/{top,page,back,drag,paletteTop,paletteEnd,sched}14.png`.
+The toolkit context menu test separately exercises a real 32-row Cascade;
+the desktop intercepts track clicks before text editor or Remote files
+commands. The toolkit checkout and pinned version are unchanged.
+
+Scheduler: `badRepeat14.png` reproduced a checked but disabled periodic
+option that blocked startup-only Apply. Allow clearing it while still
+preventing new periodic checks without timed start. Added a draggable
+Scheduler body scrollbar. Confirmed rejected moves now return to the
+file list for explicit retargeting. Review exposed a chained reorder
+redirecting the retry from job 02020202 to 01010101; the regression
+failed with those IDs before preserving the selected GUID on reload.
+Re-review cleared that path. Updated the render test to select a new
+destination and stage a fresh Move after rejection, rather than blindly Apply.
+
+Torrent Add typography and geometry: pixels differing by >30 fell from
+4.092% to 3.454% at 100%, 3.583% to 3.398% at 150%. Compared 92/92
+at each scale: median/worst 2.671/4.042% (disconnected), 2.508/3.499%
+(Smart Add). The 100% median rose from 2.643%. The offline mockup shows
+live rates and enabled actions; the disconnected app suppresses them.
+
+Final desktop `6F60C183` matched guest certutil. Installed Scheduler:
+dragged to the end, triggered the periodic/timed-start validation,
+cleared periodic checks directly, tried to enable them again (blocked),
+set retry limit to 3 and saw Saved. Closed and reopened Scheduler, paged
+down twice and verified startup on, timed and periodic off, retry 3.
+Captures: `artifacts/desktop-parity/{installed,scheduleBottom,validation,corrected,saved,reopened}14.png`.
+697 automated passes (634 library, 1 Host, 5 paired suite, 3 pipe, 54 render).
+Concurrent publishing locked Persistence.pdb (CS2012); paired passed
+after publishing. Cargo fmt and diff checks passed. Live key absent at
+process, user and machine scopes; no live acceptance credited.
+
 ### Pointer feedback, active upload and Scheduler, 2026-12-15
 
 Offline Windows 11 clone, isolated state. Installed `A6BAF72C` desktop:

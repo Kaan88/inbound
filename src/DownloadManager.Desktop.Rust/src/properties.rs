@@ -1,5 +1,6 @@
 //! Download dialogs. The shell correlates replies and drains take_action
 //! after keyboard events. A changed job.refreshUrl belongs on the slow connection.
+use crate::field_input::FieldInput;
 use mdshared_ui::{
     controls::field::{self, FramedField},
     gfx::{Face, Painter, Path, Rect},
@@ -7,7 +8,7 @@ use mdshared_ui::{
     keys::KeyName,
     platform,
     textarea::{Area, AreaColors, Outcome, TabKey, TextArea},
-    textfield::{FieldColors, FieldInput, FieldOutcome},
+    textfield::{FieldColors, FieldOutcome},
     theme::{DARK, LIGHT, Palette},
 };
 use serde_json::{Value, json};
@@ -65,6 +66,7 @@ pub struct Properties {
     settings: Value,
     form: Form,
     description: TextArea,
+    description_menu_bar: crate::menu_bar::MenuBar,
     area: Area,
     field: FramedField,
     input: FieldInput,
@@ -95,6 +97,7 @@ impl Default for Properties {
             settings: Value::Null,
             form: Form::default(),
             description: TextArea::new().tab_key(TabKey::MoveFocus),
+            description_menu_bar: Default::default(),
             area: Area::new(Rect::default(), Face::Ui, 12., 1.),
             field,
             input: FieldInput::new(),
@@ -660,6 +663,7 @@ impl Properties {
         cx.cancel_ime_composition();
         self.description.set_preedit(None);
         self.description.cancel();
+        self.description_menu_bar.clear();
         self.field.field_mut().set_preedit(None);
         self.field.cancel_press();
         self.input.cancel();
@@ -741,6 +745,14 @@ impl Properties {
             let outside =
                 matches!(event,Event::Press{y,..} if *y<self.view.y || *y>=self.view.bottom());
             if self.page == Page::Edit && (!outside || self.description.menu_open()) {
+                if let Some(menu) = self.description.menu_mut() {
+                    if self.description_menu_bar.event(menu, event) {
+                        cx.request_redraw_all();
+                        return true;
+                    }
+                } else {
+                    self.description_menu_bar.clear();
+                }
                 let result = self
                     .description
                     .on_event(cx, self.area, self.focus == DESC, event);
@@ -756,9 +768,13 @@ impl Properties {
                 }
             }
             if self.rect.w > 0. && (!outside || self.input.menu_open()) {
-                let result =
-                    self.field
-                        .on_event(cx, &mut self.input, self.rect, self.focus == FIELD, event);
+                let result = self.input.framed_event(
+                    cx,
+                    &mut self.field,
+                    self.rect,
+                    self.focus == FIELD,
+                    event,
+                );
                 if result == FieldOutcome::Focus {
                     self.focus(cx, FIELD.into());
                 }

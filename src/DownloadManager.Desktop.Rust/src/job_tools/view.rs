@@ -365,8 +365,8 @@ impl JobTools {
                 continue;
             }
             let outcome =
-                e.field
-                    .on_event(cx, &mut e.input, e.rect, self.focus == FIELDS[i], event);
+                e.input
+                    .framed_event(cx, &mut e.field, e.rect, self.focus == FIELDS[i], event);
             if outcome == FieldOutcome::Focus {
                 self.focus(cx, FIELDS[i].into());
                 return true;

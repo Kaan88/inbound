@@ -589,8 +589,8 @@ impl Sites {
                 continue;
             }
             let result = e
-                .field
-                .on_event(cx, &mut e.input, e.bounds, i == self.focus, event);
+                .input
+                .framed_event(cx, &mut e.field, e.bounds, i == self.focus, event);
             if result == FieldOutcome::Focus {
                 self.focus = i
             }

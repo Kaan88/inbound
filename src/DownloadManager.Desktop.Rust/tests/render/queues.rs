@@ -227,8 +227,8 @@ fn queue_move_requires_a_matching_job_reply_and_updates_both_counts() {
     ui.command("queue.files:1");
     ui.command("queue.move");
     ui.command("queue.save");
-    // Only a confirmed rejection is retryable. An ambiguous success must
-    // not be retried (covered by queues::files::tests).
+    // A confirmed rejection returns the file for explicit retargeting.
+    // An ambiguous success must not be retried (queues::files::tests).
     ui.broadcast(
         "job.actionResult",
         json!({"ok":false,"error":"Queue busy","job":job}),
@@ -236,6 +236,8 @@ fn queue_move_requires_a_matching_job_reply_and_updates_both_counts() {
     canvas.draw(&mut ui);
     let rejected = canvas.dialog_content();
     assert!(rejected != list);
+    ui.command("queue.destination");
+    ui.command("queue.move");
     ui.command("queue.save");
     job["queueId"] = json!(1);
     job["queueName"] = json!("Main queue");

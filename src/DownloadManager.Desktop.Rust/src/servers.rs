@@ -3,12 +3,13 @@
 //! `server.test` probes the address without credentials. Only `server.save`
 //! carries a one-use password. A null id means add, or This PC for switch.
 //! Refresh `load` after changes; forward server.hello on each connection.
+use crate::field_input::FieldInput;
 use mdshared_ui::{
     controls::field::{self, FramedField},
     gfx::{Face, Painter, Rect},
     host::{Cx, Event},
     keys::KeyName,
-    textfield::{FieldColors, FieldInput, FieldOutcome},
+    textfield::{FieldColors, FieldOutcome},
     theme::{DARK, LIGHT, Palette},
 };
 use serde_json::{Value, json};

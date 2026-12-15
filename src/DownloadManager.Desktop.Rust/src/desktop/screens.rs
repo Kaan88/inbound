@@ -1045,7 +1045,11 @@ impl Desktop {
                 "properties.cancel",
             ),
             Queue => (self.screens.queues.event(cx, event), "queue.cancel"),
-            Intake => (self.screens.intake.event(cx, event), "intake.cancel"),
+            Intake => (
+                self.screens.intake.source_menu_event(cx, event)
+                    || self.screens.intake.event(cx, event),
+                "intake.cancel",
+            ),
             Provider => (self.screens.provider.input(cx, event), "provider.cancel"),
             Sites => (
                 self.screens.sites.transfer_event(event) || self.screens.sites.event(cx, event),

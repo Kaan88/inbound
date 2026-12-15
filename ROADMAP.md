@@ -20,9 +20,12 @@ removal from the list while retaining all mock catalog entries.
 G03/G06 partial: installed speed preset, graph gap hover, summary period
 and minimized Statistics checks passed. Active upload graph checked with
 synthetic worker rates. G24 reconnect, settings merge and staged changes
-have automated coverage; full installed Scheduler acceptance remains open.
+have automated coverage; installed startup-only correction and retry limit
+save/reopen passed. Full installed Scheduler acceptance remains open.
 Scrollbars and button feedback: What's New installed checks passed; other
-application bars covered by focused tests. Toolkit overflow menus still open.
+application bars covered by focused tests. The desktop routes pointer input
+to scrolling toolkit context menus; automated capture and release tests pass.
+The main menu and palette also passed installed overflow checks at 1280×720.
 F0.2 passed focused 150% Mica; process CPU below WinUI in the
 [synthetic comparison](tools/DesktopParity/WinUiBenchmark/README.md),
 UI-thread CPU above. VM frame sampling only; physical tearing and OS wakes open.

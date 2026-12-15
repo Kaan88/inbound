@@ -14,6 +14,7 @@ pub(super) struct Home {
     selected: Option<Value>,
     initialized: bool,
     menu: Option<Cascade<&'static str>>,
+    menu_bar: crate::menu_bar::MenuBar,
     pub(super) reviewing: bool,
 }
 
@@ -67,6 +68,7 @@ impl Home {
                 .hint("Delete")
                 .sep(),
         );
+        self.menu_bar.clear();
         self.menu = Some(Cascade::at(
             items.into_iter().map(Node::new).collect(),
             x,
@@ -205,6 +207,10 @@ impl Sites {
             return false;
         }
         if let Some(menu) = &mut self.home.menu {
+            if self.home.menu_bar.event(menu, event) {
+                cx.request_redraw_all();
+                return true;
+            }
             let result = match event {
                 Event::PointerMove { x, y } => {
                     menu.pointer(*x, *y, std::time::Instant::now());
@@ -264,9 +270,9 @@ impl Sites {
                     }
                 }
             }
-            let outcome = e
-                .field
-                .on_event(cx, &mut e.input, e.bounds, self.home.focused, event);
+            let outcome =
+                e.input
+                    .framed_event(cx, &mut e.field, e.bounds, self.home.focused, event);
             if outcome.taken() {
                 self.home.focused = true;
                 self.home.selected = None;

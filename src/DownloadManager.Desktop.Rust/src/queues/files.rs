@@ -8,8 +8,9 @@ pub(super) const UNCLEAR: &str = "Move unconfirmed. Reopen to verify.";
 
 #[derive(Default)]
 pub(super) struct Batch {
-    // Confirmed rejections rotate to the back for the next manual Apply.
+    // Rejected detaches rotate to the back for the next manual Apply.
     rejected: usize,
+    deferred_orders: HashSet<i64>,
     failures: Vec<String>,
 }
 
@@ -31,6 +32,7 @@ impl Queues {
     fn independent_order(&self) -> Option<i64> {
         self.orders.keys().copied().find(|&id| {
             !self.order_uncertain(id)
+                && !self.batch.deferred_orders.contains(&id)
                 && !self.moves.iter().any(|m| touches(m, id))
                 && self
                     .queues()
@@ -54,14 +56,36 @@ impl Queues {
             .map(|j| text(&j["fileName"]))
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| text(&request["jobId"]));
-        self.batch.failures.push(format!(
-            "{name}: {}",
-            if rejected { error } else { UNCLEAR }
-        ));
-        if rejected {
+        if rejected && request["detach"] == false {
+            self.batch.failures.push(format!(
+                "{name}: {error} Choose a destination and move again."
+            ));
+            // Restore the row, but don't let this batch commit an order
+            // that was staged in anticipation of the move succeeding.
+            self.batch.deferred_orders.extend([
+                number(&request["expectedQueueId"]),
+                number(&request["queueId"]),
+            ]);
+            self.choose_destination = true;
+            self.destination = None;
+            if let Some(settings) = self.deferred_settings.take() {
+                self.live_settings(&settings);
+            }
+            if self.q()["id"] == request["expectedQueueId"]
+                && self.q()["generation"] == request["expectedSourceQueueGeneration"]
+            {
+                self.file = self
+                    .files()
+                    .iter()
+                    .position(|j| j["id"] == request["jobId"])
+                    .unwrap_or(usize::MAX);
+            }
+        } else if rejected {
+            self.batch.failures.push(format!("{name}: {error}"));
             self.moves.push_back(request);
             self.batch.rejected += 1;
         } else {
+            self.batch.failures.push(format!("{name}: {UNCLEAR}"));
             // Never offer to resend an ambiguous move or write an order
             // depending on its outcome, even on another manual Apply.
             self.uncertain_moves.push(request);

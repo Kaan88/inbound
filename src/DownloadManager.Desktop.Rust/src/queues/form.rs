@@ -234,7 +234,10 @@ impl Queues {
                             _ => "shutdown",
                         })
                     }
-                    "repeat" if s["timedStartEnabled"] != false => {
+                    "repeat"
+                        if s["timedStartEnabled"] != false
+                            || !s["repeatEveryMinutes"].is_null() =>
+                    {
                         s["repeatEveryMinutes"] = if s["repeatEveryMinutes"].is_null() {
                             json!(60)
                         } else {
@@ -290,6 +293,13 @@ impl Queues {
             return false;
         }
         if !self.fields.iter().any(|e| e.input.menu_open()) {
+            if self
+                .scroll_bar
+                .event(event, &mut self.scroll, self.max_scroll, self.scroll_page)
+            {
+                cx.request_redraw_all();
+                return true;
+            }
             if let Event::Wheel { dy, .. } = event {
                 self.scroll = (self.scroll - dy).clamp(0., self.max_scroll);
                 cx.request_redraw_all();
@@ -330,8 +340,8 @@ impl Queues {
                 continue;
             }
             let out = e
-                .field
-                .on_event(cx, &mut e.input, e.bounds, focus == Some(i), event);
+                .input
+                .framed_event(cx, &mut e.field, e.bounds, focus == Some(i), event);
             if out == FieldOutcome::Edited {
                 let (key, val) = (e.key, e.field.text().to_owned());
                 self.owner(key)[key] = json!(val);
@@ -431,7 +441,7 @@ impl Queues {
 }
 
 #[test]
-fn startup_only_rejects_periodic_checks_without_losing_the_interval() {
+fn startup_only_allows_clearing_but_not_enabling_periodic_checks() {
     let mut q = Queues {
         draft: json!({"queues":[{"id":1}], "schedules":[{
             "name":"Morning", "startTime":"09:00", "startOnHostStartup":true,
@@ -442,7 +452,6 @@ fn startup_only_rejects_periodic_checks_without_losing_the_interval() {
     };
     let saved = q.draft.clone();
     q.schedule_action("check", "timedStartEnabled");
-    q.schedule_action("repeat", "");
     assert_eq!(q.schedules()[0]["repeatEveryMinutes"], "45");
     assert_eq!(
         normalize(&mut q.draft.clone(), &saved),
@@ -451,8 +460,10 @@ fn startup_only_rejects_periodic_checks_without_losing_the_interval() {
     q.schedule_action("check", "timedStartEnabled");
     normalize(&mut q.draft, &saved).unwrap();
     assert_eq!(q.schedules()[0]["repeatEveryMinutes"], 45);
-    q.schedule_action("repeat", "");
     q.schedule_action("check", "timedStartEnabled");
+    q.schedule_action("repeat", "");
     normalize(&mut q.draft, &saved).unwrap();
+    assert!(q.schedules()[0]["repeatEveryMinutes"].is_null());
+    q.schedule_action("repeat", "");
     assert!(q.schedules()[0]["repeatEveryMinutes"].is_null());
 }

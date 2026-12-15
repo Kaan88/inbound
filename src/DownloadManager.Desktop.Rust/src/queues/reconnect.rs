@@ -34,16 +34,42 @@ impl Queues {
 
     pub(crate) fn live_settings(&mut self, settings: &Value) {
         // Never retarget an editor, a confirmation or a staged change by index.
-        if !matches!(self.page, Page::List | Page::Scheduler)
-            || self.pending.is_some()
-            || self.continuing
-            || self.dirty()
+        if !matches!(self.page, Page::List | Page::Scheduler | Page::Files)
             || self.uncertain
             || !settings["queues"].is_array()
             || settings["revision"].as_u64() < self.saved["revision"].as_u64()
+            || self
+                .deferred_settings
+                .as_ref()
+                .is_some_and(|last| settings["revision"].as_u64() < last["revision"].as_u64())
         {
             return;
         }
+        if self.pending.is_some() || self.continuing || self.dirty() && !self.choose_destination {
+            if !self.moves.is_empty() {
+                self.deferred_settings = Some(settings.clone());
+            }
+            return;
+        }
+        // Only file drafts can survive a refresh. Orders are keyed by ID,
+        // so verify their generations before loading a replacement snapshot.
+        if self.choose_destination || self.page == Page::Files {
+            let retained = |q: &Value| {
+                list(&settings["queues"])
+                    .iter()
+                    .any(|new| new["id"] == q["id"] && new["generation"] == q["generation"])
+            };
+            if self.saved != self.draft
+                || !retained(self.q())
+                || self
+                    .orders
+                    .keys()
+                    .any(|id| !self.queues().iter().any(|q| q["id"] == *id && retained(q)))
+            {
+                return;
+            }
+        }
+        self.deferred_settings = None;
         let selected = self.q()["id"].clone();
         let generation = self.q()["generation"].clone();
         let file = self.files().get(self.file).map(|j| j["id"].clone());

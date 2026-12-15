@@ -52,8 +52,8 @@ impl Maintenance {
                 cx.set_ime_focus(Some(self.caret.unwrap_or(self.rect)));
             }
             let outcome = self
-                .field
-                .on_event(cx, &mut self.input, self.rect, focused, event);
+                .input
+                .framed_event(cx, &mut self.field, self.rect, focused, event);
             if outcome == FieldOutcome::Focus {
                 self.focus(cx, FIELD);
             }

@@ -1,10 +1,11 @@
 //! The dock owns its draft; the desktop correlates requests and routes responses.
 //! Never keep a copy of a submitted archive password in the draft or pending state.
 use super::{Dock, Inspector, Rect, Ui, string};
+use crate::field_input::FieldInput;
 use mdshared_ui::{
     host::{Cx, Event},
     keys::KeyName,
-    textfield::{FieldArea, FieldColors, FieldHit, FieldInput, FieldOutcome, TextField},
+    textfield::{FieldArea, FieldColors, FieldHit, FieldOutcome, TextField},
     theme::{DARK, LIGHT},
 };
 use serde_json::{Value, json};

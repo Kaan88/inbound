@@ -5,11 +5,12 @@ mod tests;
 pub(crate) mod tree;
 mod view;
 mod waiting;
+use crate::field_input::FieldInput;
 use mdshared_ui::{
     gfx::Rect,
     host::{Cx, Event},
     keys::{KeyName, Mods},
-    textfield::{FieldArea, FieldInput, FieldOutcome, TextField},
+    textfield::{FieldArea, FieldOutcome, TextField},
 };
 use serde_json::{Value, json};
 use tree::Tree;

@@ -8,6 +8,7 @@ pub mod desktop;
 #[cfg(windows)]
 mod drag;
 mod feedback;
+mod field_input;
 pub mod filters;
 pub mod info;
 pub mod inspector;
@@ -16,6 +17,7 @@ pub mod ipc;
 pub mod job_tools;
 pub mod list;
 pub mod maintenance;
+mod menu_bar;
 pub mod options;
 pub mod overlay;
 pub mod properties;
