@@ -1127,10 +1127,13 @@ public sealed partial class DownloadManagerService
         Schedule();
 
         var settingsChanged = false;
-        if (!browserDownload && request.RememberDestination != false &&
-            !string.IsNullOrWhiteSpace(request.DestinationDirectory))
+        // AddWithNameSettledAsync holds the settings gate. Publish the remembered
+        // values and their revision together so a concurrent snapshot cannot pair
+        // the new revision with old folders or history.
+        lock (_sync)
         {
-            lock (_sync)
+            if (!browserDownload && request.RememberDestination != false &&
+                !string.IsNullOrWhiteSpace(request.DestinationDirectory))
             {
                 // UI.B6: a category's folder changes only when the add asks for it. Re-adds, imports and other
                 // clients that don't say leave the Options value alone; the manual-download folder is still remembered.
@@ -1147,13 +1150,10 @@ public sealed partial class DownloadManagerService
                 }
                 else _settings.LastDestinationDirectory = destination;
                 _settings.RecentDestinationDirectories = DownloadFolders.Remember(_settings.RecentDestinationDirectories, destination);
+                settingsChanged = true;
             }
-            settingsChanged = true;
-        }
 
-        if (source is not (DownloadSource.Import or DownloadSource.CliImport or DownloadSource.Remote) && protectedUrl is null)
-        {
-            lock (_sync)
+            if (source is not (DownloadSource.Import or DownloadSource.CliImport or DownloadSource.Remote) && protectedUrl is null)
             {
                 // A new list, not a change to the one a save may be writing out (audit 2 M19).
                 var recent = new List<string>(_settings.RecentUrls ?? new List<string>());
@@ -1165,9 +1165,10 @@ public sealed partial class DownloadManagerService
                     recent.RemoveRange(20, recent.Count - 20);
                 }
                 _settings.RecentUrls = recent;
+                settingsChanged = true;
             }
 
-            settingsChanged = true;
+            if (settingsChanged) _settings.Revision++;
         }
 
         if (settingsChanged)

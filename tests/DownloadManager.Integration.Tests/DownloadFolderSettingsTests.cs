@@ -5,6 +5,27 @@ namespace DownloadManager.Integration.Tests;
 public sealed partial class RuntimeServiceTests
 {
     [Fact]
+    public async Task AddBetweenRefreshAndSaveRejectsStaleSettingsWithoutLosingRememberedFolder()
+    {
+        await using var ctx = await ServiceContext.CreateAsync(_server);
+        var draft = ctx.Service.GetSnapshot().Settings;
+        var path = Path.Combine(ctx.Destination, "remember");
+        var url = $"{_server.BaseAddress}/file/remember.zip";
+        var add = await ctx.Service.AddJobWithoutAskingServerAsync(new AddJobRequest
+        {
+            Url = url, FileName = "remember.zip", Source = "cli", StartMode = "later",
+            RememberDestination = true, DestinationDirectory = path,
+        });
+        Assert.True(add.Accepted, add.Error);
+        draft.Theme = "Dark";
+        var write = await ctx.Service.UpdateSettingsAsync(draft, expectedRevision: draft.Revision);
+        Assert.False(write.Ok);
+        var current = ctx.Service.GetSnapshot().Settings;
+        Assert.Equal(path, current.LastDestinationDirectory);
+        Assert.Contains(url, current.RecentUrls);
+    }
+
+    [Fact]
     public async Task FavoriteFoldersAreSavedNormalizedAndKeptAcrossRestart()
     {
         await using var ctx = await ServiceContext.CreateAsync(_server);

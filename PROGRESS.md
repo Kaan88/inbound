@@ -20,6 +20,15 @@ stuck remote preview: immutable raw state now preserves request identity
 and the test reads the returned text. Extension worker: 406 tests passed,
 typecheck and Chrome/Firefox builds passed; store links not opened live.
 
+### Host settings race, 2026-12-15
+
+Rust review found that an add between a fresh settings read and the
+conditional update could overwrite a remembered folder. The add now
+advances the revision with the folder/history change under the same lock.
+`DownloadFolderSettingsTests.cs` — `AddBetweenRefreshAndSaveRejectsStaleSettingsWithoutLosingRememberedFolder`
+failed before the fix (stale save accepted); after, six focused Release
+integration tests passed, including the regression and legacy folder saves.
+
 ### Rust feasibility in progress
 
 `mdfile` coordination: pinned toolkit `53d40202`; verified PathBar, status
