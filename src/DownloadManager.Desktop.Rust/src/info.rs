@@ -255,7 +255,7 @@ impl Info {
             h,
         );
         hit(r, "info.body");
-        p.shadow(r, 10., dark);
+        crate::overlay::modal_shadow(p, r, dark);
         p.frame(r, 10., c.popup, c.edge);
         let mid = r.y + header / 2.;
         p.text(Semibold, 16., r.x + inset, mid, &title, c.text, w - 68.);

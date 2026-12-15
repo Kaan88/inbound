@@ -83,6 +83,11 @@ pub fn banner(
     let x = bounds.x + 12.;
     let room = edit.unwrap_or(primary).x - 10. - x;
     if room > 0. {
+        let detail = if error && !message.trim().is_empty() {
+            " is unreachable. Showing the last known list; speeds and times are hidden."
+        } else {
+            detail
+        };
         let lead = if message.trim().is_empty() {
             lead
         } else {

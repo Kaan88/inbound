@@ -74,6 +74,7 @@ const TORRENT: &[&str] = &[
 
 #[derive(Default)]
 pub struct List {
+    pub(crate) stale_remote: bool,
     pub selected: HashSet<String>,
     /// DownloadGroupDto snapshots. Group IDs never enter `selected` or `focus`.
     pub groups: Vec<Value>,
@@ -1575,6 +1576,9 @@ pub fn draw(
                 let mut left = cell.x + 8.;
                 let mut width = cell.w - 16.;
                 let key = col.key;
+                if list.stale_remote && matches!(key, "rate" | "eta" | "up") {
+                    continue;
+                }
                 if key == "icon" {
                     if is_side {
                         p.icon(

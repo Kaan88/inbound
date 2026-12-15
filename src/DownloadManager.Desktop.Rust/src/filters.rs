@@ -317,7 +317,16 @@ pub fn draw_with_counts(
     let right = bounds.right() - 10.;
     let room = bounds.w - 20.;
     let heading = title(active);
-    let title_w = (p.measure(Semibold, 13., &heading) + 1.).min(room);
+    let heading_min = match active {
+        "all" => 87.765625,
+        "tor" => 50.328125,
+        "extractions" => 67.859375,
+        "waitTB" => 116.125,
+        _ => 0.,
+    };
+    let title_w = (p.measure(Semibold, 13., &heading) + 1.)
+        .max(heading_min)
+        .min(room);
     let mut x = left + title_w + 12.;
     let mut y = bounds.y + 4.;
     let mut chips = Vec::new();
@@ -327,7 +336,21 @@ pub fn draw_with_counts(
         }
         let label = format!("{name} ({})", state.totals[i]);
         let face = if key == active { Semibold } else { Ui };
-        let width = (p.measure(face, 12., &label) + 22.).min(room);
+        // Browser buttons use a different font from the native UI. Preserve
+        // their one-digit outer widths and grow with the live count.
+        let (normal, selected) = match key {
+            "all" => (53.34375, 55.34375),
+            "unf:active" => (72.6875, 76.015625),
+            "tor" => (83.359375, 87.796875),
+            "unf:failed" => (72.6875, 74.671875),
+            "pwd" => (130.71875, 136.03125),
+            _ => unreachable!(),
+        };
+        let base = if key == active { selected } else { normal };
+        let extra_digits = state.totals[i].checked_ilog10().unwrap_or(0);
+        let width = (p.measure(face, 12., &label) + 22.)
+            .max(base + extra_digits as f32 * 6.671875)
+            .min(room);
         if x + width > right {
             x = left;
             y += 31.;
@@ -338,7 +361,7 @@ pub fn draw_with_counts(
     // main-http.json: 1px divider, 10px inset, three 5px gaps.
     let compact = room < 262.14;
     let widths = if compact {
-        [30.; 4]
+        [((room - 26.) / 4.).clamp(18., 30.); 4]
     } else {
         [78.36, 60.03, 67.75, 30.]
     };
@@ -383,11 +406,11 @@ pub fn draw_with_counts(
         p.text(
             face,
             12.,
-            r.x + 10.,
+            r.x + 11.,
             r.cy(),
             &label,
             tone.unwrap_or(if on { ink } else { muted }),
-            r.w - 20.,
+            r.w - 21.,
         );
         if r.bottom() <= bar.bottom() {
             hit(r, &format!("nav:{key}"));

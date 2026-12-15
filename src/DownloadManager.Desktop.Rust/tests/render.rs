@@ -38,11 +38,20 @@ struct Canvas {
 
 impl Canvas {
     fn new(scale: f32) -> Self {
+        let scale = if std::env::var("INBOUND_PARITY_150").as_deref() == Ok("1") {
+            1.5
+        } else {
+            scale
+        };
         Self {
             gfx: Gfx::new(),
             bitmap: Bitmap::new((BOUNDS.w * scale) as u32, (BOUNDS.h * scale) as u32),
             scale,
         }
+    }
+
+    fn px(&self, dip: usize) -> usize {
+        (dip as f32 * self.scale).round() as usize
     }
 
     fn draw(&mut self, ui: &mut Desktop) {
@@ -94,8 +103,11 @@ impl Canvas {
     }
 
     fn save(&self, scene: &str) {
-        let dir =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../artifacts/desktop-parity/native");
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join(if self.scale == 1.5 {
+            "../../artifacts/desktop-parity-150/native"
+        } else {
+            "../../artifacts/desktop-parity/native"
+        });
         fs::create_dir_all(&dir).unwrap();
         let out = BufWriter::new(fs::File::create(dir.join(format!("{scene}.png"))).unwrap());
         let mut encoder = png::Encoder::new(out, self.bitmap.width, self.bitmap.height);
@@ -134,7 +146,8 @@ fn job(
     })
 }
 
-// Main HTTP scene's local jobs. The two waiting TorBox records are not JobDtos.
+// Keep both volumes at stable indices 3 and 14 for the expanded package tests.
+// The two waiting TorBox records are not JobDtos.
 fn main_jobs() -> Vec<Value> {
     let mut jobs = vec![
         job(
@@ -299,20 +312,20 @@ fn main_jobs() -> Vec<Value> {
         if !time.is_empty() {
             job["updatedAt"] = json!(format!("2026-12-{time}:00Z"));
         }
-        if job["isQueued"] == true {
-            job["startMode"] = json!("queue");
-            job["queueId"] = json!(2);
-            job["queueName"] = json!("Night queue");
-        }
     }
-    for (i, files, peers, seeds) in [
-        (0usize, 9, 7, 4),
-        (2, 1, 42, 148),
-        (12, 1, 0, 0),
-        (13, 1, 0, 0),
+    // The list shows the zero-based queue ID plus one in Q.
+    for (i, queue, name) in [(10, 0, "Main queue"), (11, 1, "Night queue")] {
+        jobs[i]["startMode"] = json!("queue");
+        jobs[i]["queueId"] = json!(queue);
+        jobs[i]["queueName"] = json!(name);
+    }
+    for (i, files, peers, seeds, hash) in [
+        (0usize, 9, 7, 4, "847ade80641d57b5cd77da6640b90f14408aa7d8"),
+        (2, 1, 42, 148, "c9e15763f722f23e98a29decdfae341b98d53056"),
+        (12, 1, 0, 0, "6a2b8b4f09e1c3f1d56dd1f4c57e1b2b9a0d71ce"),
+        (13, 1, 0, 0, "0b1f6c7d4a9e38b25c01d4f7e86a3c92b5d7e1f0"),
     ] {
         let j = &mut jobs[i];
-        let hash = format!("847ade80641d{i:023x}aa7d8");
         j["url"] = json!(format!("magnet:?xt=urn:btih:{hash}"));
         j["destinationDirectory"] = json!(if i == 0 {
             r"C:\Users\me\Downloads\Torrents\Video"
@@ -379,7 +392,7 @@ fn ready(jobs: &[Value]) -> Update {
             "capabilities":["updater","archives","completionActions","programSettings","sites","remote","torrents","settings","settingsCompareAndSwap"]}),
         snapshot: json!({"jobs":jobs,"settings":{"revision":1,
             "customCategories":[{"id":"datasets","name":"Datasets","extensions":["tar.gz"]}],
-            "queues":[{"id":1,"name":"Main queue"},{"id":2,"name":"Night queue"}],"defaultQueueId":1,
+            "queues":[{"id":0,"name":"Main queue"},{"id":1,"name":"Night queue"}],"defaultQueueId":0,
             "torrentSeedRatio":1.0,"torrentSeedHours":48
         },"status":{"hostVersion":"0.9.3","latestVersion":"0.9.4",
             "totalJobs":jobs.len(),"activeDownloads":active,"queuedDownloads":queued}}),
@@ -395,9 +408,11 @@ fn desktop(jobs: &[Value], selected: usize) -> Desktop {
 }
 
 fn workspace(ui: &mut Desktop, jobs: &[Value]) {
-    ui.broadcast("groups.changed",json!([{
-        "id":PACKAGE,"name":"NASA_Apollo_Imagery_Archive","jobIds":[jobs[3]["id"],jobs[14]["id"]]
-    }]));
+    if let Some(second) = jobs.get(14) {
+        ui.broadcast("groups.changed",json!([{
+            "id":PACKAGE,"name":"NASA_Apollo_Imagery_Archive","jobIds":[jobs[3]["id"],second["id"]]
+        }]));
+    }
     ui.broadcast("remote.listResult",json!({"ok":true,"jobs":[
         {"id":"10000000-0000-4000-8000-000000000001","provider":"torbox","providerName":"TorBox",
          "kind":"torrents","state":"waiting","stage":"metadataPending","itemId":"101",
@@ -453,8 +468,9 @@ fn workspace(ui: &mut Desktop, jobs: &[Value]) {
         if i == 5 {
             set["failureKind"] = json!("passwordRequired");
         }
-        if i == 3 {
-            let second = &jobs[14];
+        if i == 3
+            && let Some(second) = jobs.get(14)
+        {
             set["downloadingVolumes"] = json!([second["fileName"]]);
             set["packageId"] = json!(PACKAGE);
             set["jobIds"] = json!([j["id"], second["id"]]);
@@ -537,9 +553,29 @@ fn updates(jobs: &[Value]) -> Update {
     )
 }
 
+// The HTML counts the collapsed Apollo entry once. Use its summary for the
+// common scenes; package_workspace exercises real grouping with both volumes.
+fn common_workspace(jobs: &[Value]) -> Desktop {
+    let mut rows = jobs[..14].to_vec();
+    rows[3] = job(
+        4,
+        "NASA_Apollo_Imagery_Archive (2 files)",
+        9.6 * GB,
+        "downloading",
+        0.52,
+        34.2,
+        "Multi-part RAR · archive.org · auto-extract queued",
+    );
+    rows[3]["categoryId"] = jobs[3]["categoryId"].clone();
+    rows[3]["updatedAt"] = jobs[3]["updatedAt"].clone();
+    rows[3]["estimatedRemaining"] = jobs[14]["estimatedRemaining"].clone();
+    let mut ui = desktop(&rows, 1);
+    workspace(&mut ui, &rows);
+    ui
+}
+
 fn http_workspace(jobs: &[Value]) -> Desktop {
-    let mut ui = desktop(jobs, 1);
-    workspace(&mut ui, jobs);
+    let mut ui = common_workspace(jobs);
     history(&mut ui, &jobs[1]);
     http_details(&mut ui, &jobs[1]);
     ui
@@ -566,7 +602,8 @@ fn main_http_renders_live_progress() {
         ("list", 570..975, 110..610),
         ("inspector", 1190..1590, 50..265),
     ] {
-        let changed = ys
+        let xs = canvas.px(xs.start)..canvas.px(xs.end);
+        let changed = (canvas.px(ys.start)..canvas.px(ys.end))
             .map(|y| {
                 xs.clone()
                     .filter(|&x| {
@@ -581,10 +618,9 @@ fn main_http_renders_live_progress() {
 }
 
 fn torrent_workspace(jobs: &[Value]) -> Desktop {
-    let mut ui = desktop(jobs, 1);
+    let mut ui = common_workspace(jobs);
     ui.filter("tor");
     ui.select(jobs[0]["id"].as_str().unwrap());
-    workspace(&mut ui, jobs);
     history(&mut ui, &jobs[0]);
     let trackers: Vec<_> = ["working", "updating", "error"]
         .into_iter()
@@ -787,7 +823,8 @@ fn column_chooser_and_search_restore_the_list() {
     let jobs = main_jobs();
     let mut ui = http_workspace(&jobs);
     let mut canvas = Canvas::new(1.);
-    ui.filter("all");
+    // mainInit("j0", { insp: false }) keeps enwiki highlighted. Reapplying
+    // the All filter here would clear the selection.
     ui.command("inspector");
     canvas.draw(&mut ui);
     let default = canvas.bitmap.pixels.clone();

@@ -3,17 +3,17 @@
 ## Current objectives (2026-12-15)
 
 Seven web and extension fixes landed on the audit branch (`3b1239ee`).
-Finish Alternative B Rust desktop feasibility (live display, input and
-Explorer gates still open), then carry the port through full visual and
+Finish Alternative B Rust desktop feasibility (CPU comparison, tearing
+and DPI transitions remain open), then carry the port through full visual and
 functional parity, filling any gaps against WinUI. Both WinUI and Uno are retired. Android is
 unpaused, with no new task assigned; latest release 0.1.5.
 All 92 desktop reference states now have synthetic comparisons and the
 opt-in Rust preview stages alongside the C# Host. Continue
 closing visual differences and the flow matrix; acceptance is still open.
 Account isolation for Remote files now has synthetic rclone coverage.
-The isolated HWND editor and Windows Shell folder target passed synthetic
-input and copy/cancel checks. Verify physical IME, focused Mica at 150%,
-tearing, mouse drag and live Recycle behavior before closing acceptance.
+Windows 11 VM checks passed for focused Mica, Microsoft Korean IME in
+both Smart Add editors, Explorer drag-out and Recycle/restore at 150%.
+See PROGRESS for evidence and remaining checks.
 
 ## Earlier Android objective (historical)
 

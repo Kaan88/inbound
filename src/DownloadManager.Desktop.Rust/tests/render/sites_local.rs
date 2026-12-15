@@ -87,7 +87,7 @@ fn local_workspace() -> Desktop {
     ui
 }
 
-fn panes(truncated: bool) -> Desktop {
+pub(super) fn panes(truncated: bool) -> Desktop {
     let mut ui = local_workspace();
     ui.command("nav:remote:oracle");
     ui.broadcast("sites.listResult", local_remotes());

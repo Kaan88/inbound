@@ -5,7 +5,7 @@ fn queue_workspace() -> (Desktop, Value, Value) {
     // The list counts all members, including finished jobs. Leave the last
     // transfer outside both queues; the two waiting jobs belong to Night.
     for (i, j) in jobs.iter_mut().take(14).enumerate() {
-        let night = j["queueId"] == 2;
+        let night = matches!(i, 10 | 11);
         j["isQueued"] = json!(true);
         j["queueId"] = json!(if night { 2 } else { 1 });
         j["queueName"] = json!(if night { "Night queue" } else { "Main queue" });
@@ -31,6 +31,7 @@ fn queue_workspace() -> (Desktop, Value, Value) {
         .map(Value::from),
     );
     let settings = &mut snapshot["settings"];
+    settings["defaultQueueId"] = json!(1);
     settings["revision"] = json!(17);
     settings["allowSystemCompletionActions"] = json!(false);
     settings["queues"] = json!([
@@ -78,9 +79,9 @@ fn region(canvas: &Canvas, x: usize, y: usize, right: usize, bottom: usize) -> V
         .bitmap
         .pixels
         .chunks_exact(canvas.bitmap.width as usize * 4)
-        .take(bottom)
-        .skip(y)
-        .flat_map(|row| row[x * 4..right * 4].iter().copied())
+        .take(canvas.px(bottom))
+        .skip(canvas.px(y))
+        .flat_map(|row| row[canvas.px(x) * 4..canvas.px(right) * 4].iter().copied())
         .collect()
 }
 

@@ -509,6 +509,9 @@ impl Desktop {
             .as_ref()
             .is_some_and(|add| add.input_text() == expected)
     }
+    pub fn add_caret(&self) -> Option<Rect> {
+        self.add.as_ref()?.caret()
+    }
     pub fn set_sites_local_listing(&mut self, body: &Value) {
         assert!(self.client.is_none());
         self.screens.sites.prefill_local(body);
@@ -1801,6 +1804,14 @@ impl Desktop {
                 || id.starts_with("nav:tor:")
                 || id.strip_prefix("nav:").is_some_and(|k| keys.contains(&k))
         };
+        let remote_error = !self.online && !self.unreachable.is_empty();
+        let offline_status = if remote_error {
+            format!("Not connected: {} unreachable", self.unreachable)
+        } else if self.disconnected {
+            "Not connected: pipe closed — reconnecting".into()
+        } else {
+            "Connecting…".into()
+        };
         let shell = Shell {
             contrast: self.contrast,
             limit: &limit,
@@ -1827,9 +1838,15 @@ impl Desktop {
             connection: if self.online {
                 "Connected"
             } else {
-                "Reconnecting…"
+                &offline_status
             },
-            tone: if self.online { Tone::Ok } else { Tone::Warning },
+            tone: if self.online {
+                Tone::Ok
+            } else if remote_error {
+                Tone::Error
+            } else {
+                Tone::Warning
+            },
             hovered: &self.hover,
             remotes: &remotes,
             torrent_status: &torrent_status,
@@ -1954,7 +1971,11 @@ impl Desktop {
             };
             crate::workspace::draw(p, area, state, self.dark, &mut hit);
         } else {
+            self.list.stale_remote = remote_error;
             list::draw(p, area, &mut self.list, jobs, self.dark, &mut hit);
+            if remote_error && self.contrast.is_none() {
+                p.fill_a(area, if self.dark { [23; 3] } else { [255; 3] }, 0.5);
+            }
         }
         if self.notice.is_empty()
             && let Some(added) = &self.provider_added

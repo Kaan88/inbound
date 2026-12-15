@@ -222,7 +222,7 @@ impl Chrome<'_, '_> {
             self.p.frame(r, 6., fade(bg), fade(self.line));
         }
         let face = if id == "add" { Semibold } else { Ui };
-        let arrow = matches!(id, "server" | "limit" | "add") && !label.is_empty();
+        let arrow = matches!(id, "server" | "limit") && !label.is_empty();
         let mut x = r.x + 10.;
         if !icon.is_empty() {
             self.p.icon(
@@ -256,45 +256,53 @@ impl Chrome<'_, '_> {
         if r.w < 52. {
             return;
         }
-        self.button(Rect::new(r.x + 10., y, 32., 26.), "menu", MENU, "");
+        let menu = Rect::new(r.x + 10., y, 30.78125, 26.);
+        self.button(menu, "menu", MENU, "");
         if r.w < 94. {
             return;
         }
         let small = r.w < 500.;
-        let add = if small { 34. } else { 68. };
-        self.button(
-            Rect::new(r.x + 50., y, add, 26.),
-            "add",
-            glyph::PLUS,
-            if small { "" } else { "Add" },
-        );
-        let left = r.x + 58. + add;
+        // The mockup centers one text run. Separate icon and arrow gutters
+        // left only 20 px for the label, causing the painter to ellipsize it.
+        let label = "+ Add ▾";
+        let add_w = if small {
+            34.
+        } else {
+            (self.p.measure(Semibold, 12., label) + 16.).max(67.5625)
+        };
+        let add = Rect::new(menu.right() + 8., y, add_w, 26.);
+        if small {
+            self.button(add, "add", glyph::PLUS, "");
+        } else {
+            self.button(add, "add", "", label);
+        }
+        let left = add.right() + 8.;
         let mut right = r.right() - 10.;
         let s = self.s;
-        let server_w = (self.p.measure(Ui, 12., s.server) + 50.).clamp(80., 172.);
+        let server_w = (self.p.measure(Ui, 12., s.server) + 50.).clamp(91.46875, 172.);
         let limit = if s.limit.is_empty() {
             "Limit: —".to_owned()
         } else {
             format!("Limit: {}", s.limit)
         };
-        let limit_w = (self.p.measure(Ui, 12., &limit) + 36.).clamp(124., 164.);
+        let limit_w = (self.p.measure(Ui, 12., &limit) + 36.).clamp(126., 164.);
         let inspect = if s.inspector_open {
             "Hide Inspector"
         } else {
             "Inspector"
         };
-        let insp_w = self.p.measure(Ui, 12., inspect) + 22.;
+        let insp_w = if s.inspector_open { 97.375 } else { 69.359375 };
         let compact = right - left < server_w + limit_w + insp_w + 320.;
         for (id, icon, text, w) in [
             ("server", glyph::SYSTEM, s.server, server_w),
-            ("options", glyph::GEAR, "", 32.),
+            ("options", glyph::GEAR, "", 30.125),
             (
                 "inspector",
                 if compact { glyph::SPLIT } else { "" },
                 inspect,
                 insp_w,
             ),
-            ("torbox", CLOUD, "My TorBox", 94.),
+            ("torbox", CLOUD, "My TorBox", 90.21875),
             (
                 "limit",
                 if compact { glyph::SLIDERS } else { "" },
@@ -322,7 +330,7 @@ impl Chrome<'_, '_> {
         // The pill and the blank spacer both have flex:1, until the pill reaches 520.
         let w = (room * 0.5 + 7.).clamp(room.min(if compact { 220. } else { 296. }), 520.);
         let pill = Rect::new(left, r.y + 6.5, w, 32.);
-        let key_w = if w >= 138. { 57. } else { 0. };
+        let key_w = if w >= 138. { 43.53125 + 11. } else { 0. };
         let enabled = self.target(
             Rect {
                 w: w - key_w,
@@ -341,10 +349,10 @@ impl Chrome<'_, '_> {
             },
         );
         self.p
-            .icon(glyph::SEARCH, 15., left + 18., pill.cy(), self.muted);
-        let mut end = pill.right() - 10.;
+            .icon(glyph::SEARCH, 15., left + 20., pill.cy(), self.muted);
+        let mut end = pill.right() - 11.;
         if key_w > 0. {
-            let key = Rect::new(end - 47., pill.cy() - 9., 47., 18.);
+            let key = Rect::new(pill.right() - key_w, pill.cy() - 9., key_w - 11., 18.);
             let available = self.target(key, "palette");
             self.p.frame(
                 key,
@@ -369,7 +377,8 @@ impl Chrome<'_, '_> {
             );
             end = key.x - 8.;
         }
-        if end > left + 36. {
+        let text_x = left + 38.859375;
+        if end > text_x {
             let text = if s.query.is_empty() {
                 "Filter downloads, paste a URL or magnet link, or press Ctrl+K for commands…"
             } else {
@@ -380,15 +389,8 @@ impl Chrome<'_, '_> {
             } else {
                 self.text
             };
-            self.p.text(
-                Ui,
-                12.5,
-                left + 34.,
-                pill.cy(),
-                text,
-                color,
-                end - left - 34.,
-            );
+            self.p
+                .text(Ui, 12.5, text_x, pill.cy(), text, color, end - text_x);
         }
     }
 
@@ -757,6 +759,11 @@ impl Chrome<'_, '_> {
             ("unf:queued", "queued"),
         ] {
             if let Some(n) = s.count(key) {
+                let name = if key == "all" && n == 1 {
+                    "download"
+                } else {
+                    name
+                };
                 counts.push(format!("{n} {name}"));
             }
         }

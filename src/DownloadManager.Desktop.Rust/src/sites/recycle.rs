@@ -295,9 +295,13 @@ mod shell {
     }
 
     fn source(item: Ref<IShellItem>) -> ComResult<PathBuf> {
+        filesystem_path(item.ok()?)
+    }
+
+    fn filesystem_path(item: &IShellItem) -> ComResult<PathBuf> {
         // SAFETY: GetDisplayName supplies a task-allocated NUL-terminated string.
         unsafe {
-            let raw = item.ok()?.GetDisplayName(SIGDN_FILESYSPATH)?;
+            let raw = item.GetDisplayName(SIGDN_FILESYSPATH)?;
             if raw.is_null() {
                 return Err(abort());
             }
@@ -366,7 +370,9 @@ mod shell {
         ) -> ComResult<()> {
             if self.failed
                 || flags & RECYCLE == 0
-                || hr.0 != 0
+                // Windows 11 reports this success when it moved the item
+                // as a unit. Still require a recycle receipt and exact source.
+                || (hr.0 != 0 && hr != COPYENGINE_S_DONT_PROCESS_CHILDREN)
                 || !recycled
                 || self.active.take().is_none_or(|(active, _)| active != path)
             {
@@ -386,6 +392,14 @@ mod shell {
 
     type Item<'a> = Ref<'a, IShellItem>;
 
+    // Only the live test arms this slot, on its own STA. Never search the bin.
+    #[cfg(test)]
+    thread_local! {
+        static RECEIPT: std::cell::RefCell<Option<Vec<IShellItem>>> = const {
+            std::cell::RefCell::new(None)
+        };
+    }
+
     #[allow(non_snake_case)]
     impl IFileOperationProgressSink_Impl for Sink_Impl {
         fn PreDeleteItem(&self, flags: u32, item: Item) -> ComResult<()> {
@@ -393,11 +407,28 @@ mod shell {
             self.0.lock().map_err(|_| abort())?.before(flags, path)
         }
         fn PostDeleteItem(&self, flags: u32, item: Item, hr: HRESULT, bin: Item) -> ComResult<()> {
+            #[cfg(test)]
+            eprintln!(
+                "Shell post-delete: flags={flags:x}, hr={:x}, receipt={}",
+                hr.0,
+                !bin.is_null()
+            );
             let path = source(item)?;
-            self.0
+            let result = self
+                .0
                 .lock()
                 .map_err(|_| abort())?
-                .after(flags, path, hr, !bin.is_null())
+                .after(flags, path, hr, !bin.is_null());
+            #[cfg(test)]
+            if result.is_ok() {
+                RECEIPT.with_borrow_mut(|slot| {
+                    if let Some(items) = slot {
+                        items.push(bin.ok()?.clone());
+                    }
+                    Ok::<_, Error>(())
+                })?;
+            }
+            result
         }
         fn StartOperations(&self) -> ComResult<()> {
             Ok(())
@@ -525,6 +556,110 @@ mod shell {
             result
         }
     }
+
+    #[cfg(all(test, windows))]
+    #[test]
+    #[ignore = "real Windows Shell; requires INBOUND_LIVE_RECYCLE=1 on a disposable Windows profile"]
+    fn live_shell_recycles_and_restores_exact_file() {
+        use std::io::{Read, Write};
+
+        assert_eq!(std::env::var("INBOUND_LIVE_RECYCLE").as_deref(), Ok("1"));
+        let parent = std::env::temp_dir();
+        let _pins = pin_parent(&parent).unwrap();
+        let name = format!("inbound-recycle-{}.bin", uuid::Uuid::new_v4());
+        let path = parent.join(&name);
+        let bytes = uuid::Uuid::new_v4().into_bytes();
+        let mut created = File::create_new(&path).unwrap();
+        created.write_all(&bytes).unwrap();
+        created.sync_all().unwrap();
+        // Keep the original ID allocated across both renames, even on failure.
+        let original = open(
+            &path,
+            0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        )
+        .unwrap();
+        assert_eq!(inspect(&created).unwrap(), inspect(&original).unwrap());
+        drop(created);
+        let (id, directory) = inspect(&original).unwrap();
+        assert!(!directory);
+        let selection = Selection {
+            site: Value::Null,
+            parent: parent.clone(),
+            rows: vec![json!({"name":name,"path":path,"isFolder":false,"localId":id})],
+        };
+        let plan = Plan::prepare(selection, Mode::Recycle).unwrap();
+        assert_eq!(plan.tree.len(), 1);
+
+        // Balance run's nested initialization separately. Release the receipt
+        // before leaving the apartment, including when an assertion fails.
+        struct Sta;
+        impl Drop for Sta {
+            fn drop(&mut self) {
+                drop(RECEIPT.take());
+                // SAFETY: paired with successful initialization on this thread.
+                unsafe { CoUninitialize() };
+            }
+        }
+        // SAFETY: COM interfaces stay on this test thread within the STA.
+        unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap() };
+        let _sta = Sta;
+        RECEIPT.set(Some(Vec::new()));
+        plan.execute(run).unwrap();
+        let items = RECEIPT.take().unwrap();
+        let [item] = items.as_slice() else {
+            panic!("expected exactly one successful Shell recycle receipt");
+        };
+        let recycled = filesystem_path(item).unwrap();
+        let root = parent.ancestors().last().unwrap();
+        let relative = recycled.strip_prefix(root).unwrap();
+        assert_eq!(relative.components().count(), 3);
+        assert!(
+            relative
+                .components()
+                .next()
+                .unwrap()
+                .as_os_str()
+                .to_str()
+                .unwrap()
+                .eq_ignore_ascii_case("$Recycle.Bin")
+        );
+        let verify = |p: &Path| {
+            let mut file = open(p, FILE_READ_DATA, FILE_SHARE_READ | FILE_SHARE_DELETE).unwrap();
+            let (actual, directory) = inspect(&file).unwrap();
+            assert!(!directory);
+            assert_eq!((&actual[0], &actual[1]), (&id[0], &id[1]));
+            let mut contents = Vec::new();
+            file.read_to_end(&mut contents).unwrap();
+            assert_eq!(contents, bytes);
+        };
+        verify(&recycled);
+        assert!(!path.try_exists().unwrap());
+        // Move the returned namespace item itself, never a path-based substitute.
+        // A racing destination must cause a rename or failure, never overwrite.
+        // SAFETY: all interfaces and input strings live through the calls.
+        unsafe {
+            let dest: IShellItem =
+                SHCreateItemFromParsingName(&HSTRING::from(parent.to_str().unwrap()), None)
+                    .unwrap();
+            let op: IFileOperation =
+                CoCreateInstance(&FileOperation, None, CLSCTX_INPROC_SERVER).unwrap();
+            op.SetOperationFlags(
+                FOF_RENAMEONCOLLISION
+                    | FOF_NO_CONNECTED_ELEMENTS
+                    | FOF_NOERRORUI
+                    | FOFX_EARLYFAILURE,
+            )
+            .unwrap();
+            op.MoveItem(item, &dest, &HSTRING::from(name.as_str()), None)
+                .unwrap();
+            op.PerformOperations().unwrap();
+            assert!(!op.GetAnyOperationsAborted().unwrap().as_bool());
+        }
+        assert!(!recycled.try_exists().unwrap());
+        verify(&path);
+        // Leave the restored synthetic file in TEMP; no destructive cleanup.
+    }
 }
 
 #[cfg(not(test))]
@@ -571,7 +706,18 @@ mod tests {
         let fresh = || shell::Progress::new(&plan).unwrap();
         assert!(fresh().before(0, path.clone()).is_err());
         assert!(fresh().before(0x80, dir.0.join("unknown")).is_err());
-        for (flags, hr, bin) in [(0, 0, true), (0x80, -1, true), (0x80, 0, false)] {
+        let mut accepted = fresh();
+        accepted.before(0x80, path.clone()).unwrap();
+        accepted
+            .after(0x280, path.clone(), HRESULT(0x270008), true)
+            .unwrap();
+        for (flags, hr, bin) in [
+            (0, 0, true),
+            (0x80, -1, true),
+            (0x80, 0, false),
+            (0x280, 0x270008, false),
+            (0x280, 1, true),
+        ] {
             let mut sink = fresh();
             sink.before(0x80, path.clone()).unwrap();
             assert!(sink.after(flags, path.clone(), HRESULT(hr), bin).is_err());

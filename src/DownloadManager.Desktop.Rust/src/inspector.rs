@@ -489,6 +489,8 @@ impl Dock<'_, '_> {
                 );
                 if enabled {
                     self.target(b, id)
+                } else {
+                    self.p.fill_a(b, self.card, 0.55);
                 }
             }
             x += width + 8.;

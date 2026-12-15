@@ -10,7 +10,7 @@ use serde_json::json;
 use std::{fs, path::PathBuf};
 
 use std::time::{Duration, Instant};
-struct Probe(Desktop, bool);
+struct Probe(Desktop, bool, Option<Rect>);
 impl App for Probe {
     type Message = Update;
     fn start(&mut self, cx: &mut Cx<'_, Update>) {
@@ -85,11 +85,51 @@ impl App for Probe {
                 cx.exit();
                 return;
             }
-            VERIFIED.store(true, std::sync::atomic::Ordering::Release);
             eprintln!(
                 "Smart Add: native key messages, text insertion and Backspace verified at scale {}",
                 cx.scale()
             );
+            self.2 = self.0.add_caret();
+            let base = if self.0.add_text_matches("ab") {
+                "ab"
+            } else {
+                "AB"
+            };
+            // Exercise the editor at the toolkit's IME boundary, without
+            // installing a language pack or changing system keyboard state.
+            for (s, commit) in [("仮", false), ("日本語", true), ("é", true)] {
+                self.0.event(
+                    cx,
+                    Event::Preedit(mdshared_ui::textfield::Preedit::new(
+                        s.to_owned(),
+                        Some((s.len(), s.len())),
+                    )),
+                );
+                self.0.event(cx, Event::Preedit(None));
+                if commit {
+                    self.0.event(cx, Event::Text(s.to_owned()));
+                }
+            }
+            if !self.0.add_text_matches(&format!("{base}日本語é")) {
+                eprintln!("IME cancellation or commit did not preserve the expected text");
+                cx.exit();
+                return;
+            }
+            cx.request_redraw_all();
+            cx.timer_at("probe-caret", Instant::now() + Duration::from_millis(250));
+            return;
+        }
+        if name == "probe-caret" && self.1 {
+            if let (Some(before), Some(after)) = (self.2, self.0.add_caret()) {
+                eprintln!(
+                    "Toolkit IME cancel / CJK + accent commit: caret {} -> {} DIP, row {} -> {}",
+                    before.x, after.x, before.y, after.y
+                );
+                VERIFIED.store(
+                    after.x > before.x && after.y == before.y,
+                    std::sync::atomic::Ordering::Release,
+                );
+            }
             cx.exit();
             return;
         }
@@ -136,7 +176,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .size(1050., 700.)
             .min_size(700., 560.)
             .dark(true),
-        Probe(ui, automatic),
+        Probe(ui, automatic, None),
     )?;
     assert_eq!(fs::read(path)?, contents);
     assert!(!automatic || VERIFIED.load(std::sync::atomic::Ordering::Acquire));

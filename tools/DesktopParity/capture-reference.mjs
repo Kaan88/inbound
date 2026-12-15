@@ -10,7 +10,8 @@ const require = createRequire(new URL('webui/package.json', root));
 const { chromium } = require('playwright');
 const source = 'docs/plans/mdshared-port-antigravity/mockup-alt-b.html';
 const mockup = new URL(source, root);
-const out = new URL('artifacts/desktop-parity/reference/', root);
+const deviceScaleFactor = process.env.INBOUND_PARITY_150 === '1' ? 1.5 : 1;
+const out = new URL(`artifacts/desktop-parity${deviceScaleFactor === 1 ? '' : '-150'}/reference/`, root);
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 const sourceHash = hash(await readFile(mockup));
 const canvas = { width: 1600, height: 1000 };
@@ -74,7 +75,7 @@ function measure() {
 await mkdir(out, { recursive: true });
 const browser = await chromium.launch();
 try {
-  const page = await browser.newPage({ viewport: canvas, deviceScaleFactor: 1, colorScheme: 'dark' });
+  const page = await browser.newPage({ viewport: canvas, deviceScaleFactor, colorScheme: 'dark' });
   const errors = [];
   page.on('pageerror', e => errors.push(e.message));
   await page.goto(mockup.href);
@@ -126,8 +127,8 @@ try {
       const geometry = await page.evaluate(measure);
       assert(geometry.innerText.trim(), id);
       const png = await page.screenshot({ clip, animations: 'disabled', caret: 'hide' });
-      assert.equal(png.readUInt32BE(16), canvas.width);
-      assert.equal(png.readUInt32BE(20), canvas.height);
+      assert.equal(png.readUInt32BE(16), canvas.width * deviceScaleFactor);
+      assert.equal(png.readUInt32BE(20), canvas.height * deviceScaleFactor);
       const sha256 = hash(png);
       assert(!images.has(sha256), `${id} duplicates ${images.get(sha256)}`);
       images.set(sha256, id);
@@ -140,11 +141,11 @@ try {
   assert.equal(hash(await readFile(mockup)), sourceHash);
   const manifest = { source, sourceHash, chromium: browser.version(),
     playwright: require('playwright/package.json').version, platform: process.platform,
-    theme: 'dark', qolHighlights: false, deviceScaleFactor: 1, clip,
+    theme: 'dark', qolHighlights: false, deviceScaleFactor, clip,
     coordinates: 'Stage-relative CSS pixels [x,y,width,height]; parent indexes elements. DOM boxes before clipping.',
     scenes, states };
   await writeFile(new URL('manifest.json', out), JSON.stringify(manifest, null, 2) + '\n');
-  console.log(`${scenes.length} scenes, ${images.size} unique ${canvas.width}x${canvas.height} PNGs: ${fileURLToPath(out)}`);
+  console.log(`${scenes.length} scenes, ${images.size} unique ${canvas.width*deviceScaleFactor}x${canvas.height*deviceScaleFactor} PNGs: ${fileURLToPath(out)}`);
 } finally {
   await browser.close();
 }

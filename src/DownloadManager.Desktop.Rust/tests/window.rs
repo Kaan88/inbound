@@ -102,6 +102,10 @@ mod window {
             cx.high_contrast(),
         );
         foreground
+            && cx.focused()
+            && cx.window().has_focus()
+            && (!std::env::args_os().any(|a| a == "--require-150")
+                || (dpi == 144 && cx.scale() == 1.5))
             && composition_hr >= 0
             && composition != 0
             && backdrop_hr >= 0
@@ -308,7 +312,9 @@ mod window {
                 assert!(c.presents >= TICKS, "missed active presentations");
             }
             Sample {
-                mica_confirmed: foreground_mica && c.focused_frosted > 0,
+                mica_confirmed: foreground_mica
+                    && c.focused_frosted >= TICKS
+                    && c.focused_frosted == c.draws,
                 process,
                 thread,
                 process_cycles,
@@ -318,6 +324,7 @@ mod window {
     }
 
     struct Probe {
+        require_focus: bool,
         ui: Desktop,
         mica: bool,
         round: u32,
@@ -338,12 +345,33 @@ mod window {
             if self.mica {
                 cx.set_backdrop(Backdrop::Mica, &Scheme::Dark.palette());
             }
-            cx.timer_at("settled", Instant::now() + Duration::from_secs(2));
+            if self.require_focus {
+                eprintln!("Focus the synthetic window on the requested display within 20 seconds.");
+                cx.timer_at("ready", Instant::now() + Duration::from_millis(500));
+            } else {
+                cx.timer_at("settled", Instant::now() + Duration::from_secs(2));
+            }
         }
 
         fn timer_fired(&mut self, cx: &mut Cx<'_, ()>, name: &str) {
             match name {
+                "ready" => {
+                    if report_display(cx) {
+                        cx.timer_at("settled", Instant::now() + Duration::from_secs(2));
+                    } else if self.interval.start.elapsed() < Duration::from_secs(20) {
+                        cx.timer_at("ready", Instant::now() + Duration::from_secs(1));
+                    } else {
+                        eprintln!(
+                            "Foreground, Mica or requested DPI unavailable. No measurements taken."
+                        );
+                        cx.exit();
+                    }
+                }
                 "settled" | "active-end" => {
+                    if name == "settled" && self.require_focus && !report_display(cx) {
+                        cx.exit();
+                        return;
+                    }
                     if name == "active-end" {
                         self.active[self.round as usize - 1] =
                             self.interval.report(self.round, "active", cx);
@@ -375,6 +403,10 @@ mod window {
         fn event(&mut self, cx: &mut Cx<'_, ()>, event: Event) {
             match event {
                 Event::CloseRequested => cx.exit(),
+                Event::Focus(false) | Event::Scale(_) if self.require_focus && self.round != 0 => {
+                    eprintln!("Focus or scale changed during measurement. Discarding run.");
+                    cx.exit();
+                }
                 Event::Wake(_) => {
                     self.interval.counts.wakes += 1;
                     let n = self.interval.counts.wakes;
@@ -443,6 +475,10 @@ mod window {
     }
 
     pub fn run(mica: bool, foreground: bool) {
+        assert!(
+            !std::env::args_os().any(|a| a == "--require-150") || (mica && foreground),
+            "--require-150 requires --foreground --frost"
+        );
         // The dedicated test process must also terminate if the event loop stalls.
         std::thread::spawn(|| {
             std::thread::sleep(Duration::from_secs(60));
@@ -460,6 +496,7 @@ mod window {
         let complete = Rc::new(Cell::new(false));
         let mica_confirmed = Rc::new(Cell::new(false));
         let probe = Probe {
+            require_focus: foreground && mica,
             ui,
             mica,
             round: 0,

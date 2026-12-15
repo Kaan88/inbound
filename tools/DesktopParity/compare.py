@@ -29,7 +29,8 @@ def main_zones(layout, width, height):
         if pane is None:
             raise ValueError(f"missing main-pane in {layout}")
         x, y, w, h = pane["box"]
-        left, top, right, bottom = map(round, (x, y, x + w, y + h))
+        scale = width / 1600
+        left, top, right, bottom = (round(v * scale) for v in (x, y, x + w, y + h))
     if not (0 <= left < right <= width and 0 <= top < bottom <= height):
         raise ValueError(f"invalid workspace bounds for {width}x{height}")
     return {

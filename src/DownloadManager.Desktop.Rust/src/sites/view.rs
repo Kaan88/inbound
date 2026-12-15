@@ -304,7 +304,7 @@ impl Ui<'_, '_> {
             self.review_panel(b, w, h, &title)
         } else {
             let panel = r(b.x + (b.w - w) / 2., b.y + (b.h - h) / 2., w, h);
-            self.p.shadow(panel, 10., pal.dark);
+            crate::overlay::modal_shadow(self.p, panel, pal.dark);
             self.p.frame(panel, 10., pal.popup, pal.popup_line);
             self.title(r(panel.x + 19., panel.y + 19., panel.w - 38., 27.), &title);
             panel
@@ -656,7 +656,7 @@ impl Ui<'_, '_> {
     fn review_panel(&mut self, b: Rect, w: f32, h: f32, title: &str) -> Rect {
         let panel = r(b.x + (b.w - w) * 0.5, b.y + (b.h - h) * 0.5, w, h);
         let pal = self.pal;
-        self.p.shadow(panel, 10., pal.dark);
+        crate::overlay::modal_shadow(self.p, panel, pal.dark);
         self.p.frame(panel, 10., pal.popup, pal.popup_line);
         let footer = r(panel.x + 1., panel.bottom() - 56., w - 2., 55.);
         let clip = self.p.clip(footer);

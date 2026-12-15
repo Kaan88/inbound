@@ -1364,7 +1364,7 @@ impl Properties {
                     .count() as f32;
         let h = bounds.h.min(content + header + footer_height + extra);
         let panel = Rect::new(bounds.cx() - w / 2., bounds.cy() - h / 2., w, h);
-        p.shadow(panel, 10., dark);
+        crate::overlay::modal_shadow(p, panel, dark);
         p.frame(panel, 10., c.popup, c.popup_line);
         let x = panel.x + inset;
         let right = panel.right() - inset;

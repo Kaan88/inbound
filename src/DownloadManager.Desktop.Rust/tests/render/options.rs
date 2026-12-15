@@ -187,9 +187,9 @@ fn form(canvas: &Canvas) -> Vec<u8> {
         .bitmap
         .pixels
         .chunks_exact(stride)
-        .take(830)
-        .skip(190)
-        .flat_map(|row| row[550 * 4..1230 * 4].iter().copied())
+        .take(canvas.px(830))
+        .skip(canvas.px(190))
+        .flat_map(|row| row[canvas.px(550) * 4..canvas.px(1230) * 4].iter().copied())
         .collect()
 }
 
@@ -262,7 +262,7 @@ fn managed_pages() {
             dialog.reply(reply, &body);
         }
         canvas.draw(&mut ui);
-        let mut painter = Painter::new(&mut canvas.bitmap, &mut canvas.gfx, 1.);
+        let mut painter = Painter::new(&mut canvas.bitmap, &mut canvas.gfx, canvas.scale);
         let bounds = Rect::new(0., 46., 1600., 926.);
         painter.fill_a(bounds, [0; 3], 0.54);
         let mut active = false;

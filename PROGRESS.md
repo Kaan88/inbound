@@ -20,6 +20,41 @@ stuck remote preview: immutable raw state now preserves request identity
 and the test reads the returned text. Extension worker: 406 tests passed,
 typecheck and Chrome/Firefox builds passed; store links not opened live.
 
+### Alternative B live Windows 11 guest, 2026-12-15
+
+Used an offline disposable linked clone of `Inbound-Win11-Test` (`rig-base`),
+clipboard disabled, read-only share with synthetic test binaries. Guest
+2560×1600 at 150%; virtual mouse and keyboard input. Removed only the
+clone after the run. Local screenshots under `artifacts/desktop-parity/`:
+
+- `mica-counts.png`, `mica-end.png`: release `window` with `--ignored
+  --foreground --frost --require-150`. 144 DPI, DWM backdrop 2. All three
+  5 s active windows had 10/10 focused frosted draws and 10 presents;
+  UI CPU/update median/worst 15.625/31.250 ms. Idle UI CPU median/worst
+  0/0 ms. VM timings are not a like-for-like WinUI comparison or tearing proof.
+- `ko-popup-links.png`, `ko-popup.png`, `ko-commit.png`: Microsoft Korean
+  IME preedit and candidate windows at both the links area and filename
+  caret, committed 한글 and 韓. Japanese IME reported not ready offline.
+  The separate synthetic CJK commit test passed with an ICU4X Japanese
+  segmentation warning. No monitor move or 100% IME result in this run.
+- `dragready.png`, `dragdrop.png`, `dragend.png`: Explorer received the
+  28-byte file; source verification exited 0, destination SHA-256
+  `c971bef1c0beaa720a7311880346215a55d1558bbddaffecbe51549a7917e296`
+  matched independently hashed fixture bytes. `before-escape.png` and
+  `after-escape.png` show a second drag cancelled with Escape.
+- `trace.png`, `recycle-check.png`: real Shell returned success
+  `COPYENGINE_S_DONT_PROCESS_CHILDREN` with a recycle receipt. The old
+  S_OK-only check reported incomplete. Now allow that specific result
+  with the receipt and path checks. Live test passed after the fix:
+  exact file ID, volume and bytes in bin and after restoration.
+- Clean Windows lacked VCRUNTIME140.dll (`vm-recycle.png`). The Rust
+  preview now stages the signed Microsoft x64 redistributable app-local.
+  Its SHA-256 matched the DLL used for the guest probes.
+- After the toolbar, stale-list, modal and fixture adjustments: 455 Rust
+  tests passed; 47 render tests passed at 150% too. 92/92 comparisons
+  per scale, >30 median/worst 3.516/5.111% at 100% and 3.802/5.083% at
+  150%. Both worst cases were `sites-home`.
+
 ### Alternative B Windows checks and Remote files, 2026-12-15
 
 Rust `cargo test --locked --lib --tests`: 404 unit, 1 pipe, 3 contract

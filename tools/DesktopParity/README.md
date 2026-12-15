@@ -9,6 +9,21 @@ cargo test --locked --manifest-path src/DownloadManager.Desktop.Rust/Cargo.toml
 python tools/DesktopParity/compare.py --all
 ```
 
+For a second set of captures at 150%, use these commands in PowerShell:
+
+```powershell
+$env:INBOUND_PARITY_150='1'
+node tools/DesktopParity/capture-reference.mjs
+cargo test --locked --manifest-path src/DownloadManager.Desktop.Rust/Cargo.toml --test render
+python tools/DesktopParity/compare.py --root artifacts/desktop-parity-150 --all
+Remove-Item Env:INBOUND_PARITY_150
+```
+
+These rasterize at 2400×1500 on both sides. They do not change Windows
+display settings. The separate foreground probe accepts `--require-150`
+alongside `--foreground --frost` to require 144 DPI and toolkit scale 1.5.
+It waits up to 20 seconds for focus and rejects focus loss during sampling.
+
 `artifacts/desktop-parity/diff` contains heatmaps, pairs and metrics. MAE
 is mean absolute channel error; the thresholds count pixels by maximum
 channel error. The Rust render fixtures are synthetic. The five server

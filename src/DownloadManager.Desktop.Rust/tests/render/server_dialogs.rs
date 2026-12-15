@@ -22,7 +22,7 @@ fn capture(
     canvas.draw(ui);
     let mut hits = Vec::new();
     dialog.draw(
-        &mut Painter::new(&mut canvas.bitmap, &mut canvas.gfx, 1.),
+        &mut Painter::new(&mut canvas.bitmap, &mut canvas.gfx, canvas.scale),
         Rect::new(0., 46., 1600., 926.),
         true,
         &mut |_, id| hits.push(id.to_owned()),

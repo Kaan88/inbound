@@ -1109,6 +1109,14 @@ fn popup(
     p.frame(r, radius, c.popup, c.edge);
 }
 
+pub(crate) fn modal_shadow(p: &mut Painter<'_>, panel: Rect, dark: bool) {
+    if dark {
+        p.soft_shadow(panel, 10., &[Shade::new(0., 20., 54., 0.6)], 1.);
+    } else {
+        p.shadow(panel, 10., false);
+    }
+}
+
 struct Colors {
     dark: bool,
     popup: Rgb,

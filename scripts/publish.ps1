@@ -57,6 +57,23 @@ function Assert-NoReparsePointInPath([string]$path) {
     }
 }
 
+function Resolve-RustVcRuntime {
+    # Only the release x64 redistributable is eligible for app-local deployment.
+    $vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
+    $candidates = @(& $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 `
+        -find 'VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT\vcruntime140.dll')
+    if ($LASTEXITCODE -ne 0 -or !$candidates.Count) {
+        throw "Rust desktop requires Visual Studio's x64 VC Redist vcruntime140.dll."
+    }
+    $dll = Get-Item -LiteralPath $candidates | Sort-Object { [version]$_.Directory.Parent.Parent.Name } -Descending | Select-Object -First 1
+    Assert-NoReparsePointInPath $dll.FullName
+    $signature = Get-AuthenticodeSignature -LiteralPath $dll.FullName
+    if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch '(^|,\s*)O=Microsoft Corporation(,|$)') {
+        throw "Expected a valid Microsoft signature on $($dll.FullName)."
+    }
+    return Get-FileHash -LiteralPath $dll.FullName
+}
+
 function Test-PathOverlap([string]$left, [string]$right) {
     $left = [IO.Path]::GetFullPath($left).TrimEnd([IO.Path]::DirectorySeparatorChar, [IO.Path]::AltDirectorySeparatorChar)
     $right = [IO.Path]::GetFullPath($right).TrimEnd([IO.Path]::DirectorySeparatorChar, [IO.Path]::AltDirectorySeparatorChar)
@@ -81,6 +98,7 @@ Assert-NoReparsePointInPath $artifactsRoot
 Assert-NoReparsePointInPath $Output
 Assert-NoReparsePointInPath $extensionDestination
 Assert-NoReparsePointInPath $extension
+if ($RustDesktop) { $vcRuntime = Resolve-RustVcRuntime }
 
 $resolvedOutput = $Output + [IO.Path]::DirectorySeparatorChar
 $outputProcesses = Get-CimInstance Win32_Process -ErrorAction Stop | Where-Object {
@@ -172,6 +190,11 @@ if ($RustDesktop) {
         Copy-Item -LiteralPath $binary[0] -Destination $window
         if ((Get-FileHash -LiteralPath $binary[0]).Hash -ne (Get-FileHash -LiteralPath $window).Hash) {
             throw "Rust desktop staging hash mismatch."
+        }
+        $stagedRuntime = Join-Path $Output "vcruntime140.dll"
+        Copy-Item -LiteralPath $vcRuntime.Path -Destination $stagedRuntime -Force
+        if ($vcRuntime.Hash -ne (Get-FileHash -LiteralPath $stagedRuntime).Hash) {
+            throw "Rust desktop VC runtime staging hash mismatch."
         }
         Copy-Item -LiteralPath (Join-Path $root "assets\app.ico") -Destination (Join-Path $Output "app.ico") -Force
     }
@@ -280,7 +303,8 @@ $required = @(
     "tools\7-Zip\7z.dll",
     "tools\7-Zip\License.txt"
 )
-if (-not $RustDesktop) { $required += "DownloadManager.Desktop.WinUI.pri" }
+if ($RustDesktop) { $required += "vcruntime140.dll" }
+else { $required += "DownloadManager.Desktop.WinUI.pri" }
 foreach ($file in $required) {
     if (-not (Test-Path (Join-Path $Output $file))) {
         throw "Published output is missing $file"

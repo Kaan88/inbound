@@ -525,11 +525,17 @@ fn local_oauth_waits_for_the_browser_and_cancels_on_dismiss() {
         Some(("sites.signIn".into(), json!({"id":"drive"})))
     );
     let mut canvas = Canvas::new(1.);
-    let draw = |sites: &mut Sites, canvas: &mut Canvas| {
+    // Alternative B keeps the oracle two-pane shell behind the drive prompt.
+    // Paint only the drive modal on canvas: its separate browser pane is outside
+    // the viewport, while draw_workspace applies the scrim to the full shell.
+    let mut shell = local::panes(false);
+    let mut draw = |sites: &mut Sites, canvas: &mut Canvas| {
+        canvas.draw(&mut shell);
         let mut actions = Vec::new();
-        sites.draw(
+        sites.draw_workspace(
             &mut Painter::new(&mut canvas.bitmap, &mut canvas.gfx, canvas.scale),
-            BOUNDS,
+            Rect::new(BOUNDS.right(), BOUNDS.y, BOUNDS.w, BOUNDS.h),
+            Rect::new(BOUNDS.x, BOUNDS.y + 46., BOUNDS.w, BOUNDS.h - 74.),
             true,
             &mut |_, id| actions.push(id.to_owned()),
         );

@@ -1446,7 +1446,7 @@ impl Options {
         } else {
             "Options — Inbound Download Manager".into()
         };
-        p.shadow(panel, 10., dark);
+        crate::overlay::modal_shadow(p, panel, dark);
         p.frame(panel, 10., pal.popup, pal.popup_line);
         let outer = p.clip(panel);
         p.text(
