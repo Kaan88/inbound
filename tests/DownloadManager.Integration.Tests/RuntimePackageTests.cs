@@ -184,6 +184,75 @@ public sealed partial class RuntimeServiceTests
     }
 
     [Fact]
+    public async Task GroupMembershipGuardRejectsStaleOrDuplicateCancelWithoutChangingAnyJob()
+    {
+        await using var ctx = await ServiceContext.CreateAsync(_server, autoResume: false);
+        var first = await AddToPackage(ctx, "guard-1.bin", "guard");
+        var second = await AddToPackage(ctx, "guard-2.bin", "guard");
+        var seen = Package(ctx, "guard");
+        var third = await AddToPackage(ctx, "guard-3.bin", "guard");
+        var current = Package(ctx, "guard");
+        Assert.Equal(seen.Id, current.Id);
+        Assert.Equal(3, current.JobIds.Count);
+        var before = Children(ctx, current);
+
+        foreach (var expected in new List<Guid>[]
+        {
+            [.. seen.JobIds],
+            [first.Id, second.Id, Guid.NewGuid()],
+            [first.Id, second.Id, second.Id],
+            [first.Id, second.Id, third.Id, first.Id],
+            [],
+        })
+        {
+            var cancel = await ctx.Service.GroupActionAsync(new GroupActionRequest
+            {
+                Action = "cancel", GroupId = seen.Id, ExpectedJobIds = expected,
+            });
+            Assert.False(cancel.Ok);
+            Assert.Equal(0, cancel.Changed);
+            foreach (var job in before)
+            {
+                var actual = ctx.Service.GetJob(job.Id)!;
+                Assert.Equal(job.State, actual.State);
+                Assert.Null(actual.CancelledByPackageId);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task GroupMembershipGuardAcceptsReorderedIdsForPackageCancelAndResume()
+    {
+        await using var ctx = await ServiceContext.CreateAsync(_server, autoResume: false);
+        await AddToPackage(ctx, "guard-undo-1.bin", "guard-undo");
+        await AddToPackage(ctx, "guard-undo-2.bin", "guard-undo");
+        var group = Package(ctx, "guard-undo");
+        var reversed = group.JobIds.AsEnumerable().Reverse().ToList();
+
+        var cancel = await ctx.Service.GroupActionAsync(new GroupActionRequest
+        {
+            Action = "cancel", GroupId = group.Id, ExpectedJobIds = reversed,
+        });
+        Assert.True(cancel.Ok, cancel.Error);
+        Assert.Equal(2, cancel.Changed);
+        Assert.All(Children(ctx, group), child =>
+        {
+            Assert.Equal("cancelled", child.State);
+            Assert.Equal(group.Id, child.CancelledByPackageId);
+        });
+
+        var resume = await ctx.Service.GroupActionAsync(new GroupActionRequest
+        {
+            Action = "resume", GroupId = group.Id, ExpectedJobIds = reversed,
+        });
+        Assert.True(resume.Ok, resume.Error);
+        Assert.Equal(2, resume.Changed);
+        Assert.Equal(0, resume.LeftCancelled);
+        foreach (var id in group.JobIds)
+            await ctx.WaitFor(id, job => job.State == "completed" && job.CancelledByPackageId is null);
+    }
+
+    [Fact]
     public async Task ResumeUndoesAPackageCancelThatStoppedEveryFile()
     {
         await using var ctx = await ServiceContext.CreateAsync(_server, autoResume: false);

@@ -983,6 +983,8 @@ public sealed class DownloadGroupDto
 
 public sealed class GroupActionRequest
 {
+    /// <summary>When supplied, act only on exactly this reviewed package membership (groupMembershipGuard).</summary>
+    public List<Guid>? ExpectedJobIds { get; set; }
     public Guid GroupId { get; set; }
     public string Action { get; set; } = string.Empty;
     public string? Name { get; set; }

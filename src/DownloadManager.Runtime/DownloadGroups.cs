@@ -263,6 +263,10 @@ public sealed partial class DownloadManagerService
                 group = next.FirstOrDefault(candidate => candidate.Id == request.GroupId);
                 if (action != "create" && group is null) return Failure("Group not found.");
                 children = group is null ? new() : group.JobIds.Where(_jobs.ContainsKey).Select(id => Map(_jobs[id].Job)).ToList();
+                if (request.ExpectedJobIds is { } expected &&
+                    (group is null || expected.Count != group.JobIds.Count || children.Count != expected.Count ||
+                     !group.JobIds.ToHashSet().SetEquals(expected) || expected.Distinct().Count() != expected.Count))
+                    return Failure("Package membership changed. Review its files before trying again.");
                 if (action is "create" or "add" or "detach")
                 {
                     if (request.JobIds is null || request.JobIds.Count is < 1 or > 1000 ||

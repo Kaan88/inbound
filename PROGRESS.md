@@ -57,6 +57,17 @@ desktop pipe gets both, web sessions do not get `orphanScanGuard`.
 4 passed with recording sleep implementations, including the loopback
 transfer stop, resume and file comparison. No physical sleep test.
 
+### Reviewed package membership, 2026-12-15
+
+`GroupActionRequest.ExpectedJobIds` is optional. Hosts advertising
+`groupMembershipGuard` compare the complete reviewed membership under the
+same lock as the action snapshot. This lets a client use package cancellation
+and preserve the marker needed for Resume without including later additions.
+`RuntimePackageTests.GroupMembershipGuard*` rejects stale, substituted,
+duplicate and empty lists for a nonempty group and exercises reordered
+cancel/resume through completion. With the ordered hello and golden frame
+checks, 7 integration tests passed (`INBOUND_RCLONE` set).
+
 ### Rust desktop preview checkpoint, 2026-12-15
 
 `scripts/publish.ps1 -RustDesktop` staged the preview under
