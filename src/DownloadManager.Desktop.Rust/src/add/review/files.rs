@@ -211,6 +211,7 @@ impl Add {
         if let Some(i) = self.rows.iter().position(|r| {
             r.selected
                 && !r.accepted
+                && r.via != Route::LocalMagnet
                 && r.files
                     .as_ref()
                     .is_some_and(|f| !f.confirmed || (!f.later && f.count() == 0))

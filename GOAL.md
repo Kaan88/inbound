@@ -12,7 +12,9 @@ opt-in Rust preview stages alongside the C# Host in both Setup and zip.
 An isolated Windows 11 install reached the Rust shell and completed a
 loopback download. The Rust controls have also driven a real authenticated
 loopback Server through queue recovery and completion, and the provider
-catalog through selected-file completion against a mock API. Continue
+catalog through selected-file completion against a mock API. Both flows
+also passed through installed controls. Smart Add has explicit batch sizes
+and local per-link route choices. Continue
 closing visual differences and the flow matrix; acceptance is still open.
 Account isolation for Remote files now has synthetic rclone coverage.
 Windows 11 VM checks passed for focused Mica, Microsoft Korean IME in

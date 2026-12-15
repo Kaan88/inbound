@@ -8,6 +8,7 @@ using DownloadManager.Runtime;
 using DownloadManager.Runtime.Ipc;
 using DownloadManager.Runtime.Remote;
 using TestServer;
+using System.Diagnostics;
 using System.Security.Cryptography;
 
 // Only the pipe transport and Runtime run here. No Host entry point or desktop startup.
@@ -61,6 +62,16 @@ try
             server.Start();
             try
             {
+                if (args is ["--installed-qa", ..])
+                {
+                    try { await InstalledQaAsync(args, downloads, remote, mock, item, selected); }
+                    catch (Exception e)
+                    {
+                        Console.Error.WriteLine($"FAIL: {e.Message}");
+                        Environment.ExitCode = 1;
+                    }
+                    return;
+                }
                 var hash = Convert.ToHexString(SHA256.HashData(TestContent.Generate(12, 262144)));
                 var selectedHash = Convert.ToHexString(SHA256.HashData(selected.Content));
                 Console.WriteLine($"{PipeNames.HostPipe()} {http.BaseAddress} {hash} {selectedHash}");
@@ -93,6 +104,113 @@ try
 finally
 {
     root.Delete(recursive: true);
+}
+
+static async Task InstalledQaAsync(string[] args, DirectoryInfo downloads, RemoteJobCoordinator remote,
+    MockTorBox mock, MockTorBoxItem item, MockTorBoxFile selected)
+{
+    if (args is not ["--installed-qa", { Length: 64 } expected])
+        throw new ArgumentException("--installed-qa <expected Rust SHA256>");
+    var app = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "Programs", "Inbound Download Manager", "app");
+    var exe = Path.Combine(app, "DownloadManager.Desktop.WinUI.exe");
+    using var image = File.OpenRead(exe);
+    var sha = Convert.ToHexString(SHA256.HashData(image));
+    if (!sha.Equals(expected, StringComparison.OrdinalIgnoreCase) ||
+        !File.Exists(Path.Combine(app, "RUST-DESKTOP-NOTICES.md")))
+        throw new InvalidOperationException($"Unexpected installed Rust preview: {exe} SHA256={sha}");
+
+    // Rust ensure_host checks OpenMutex, not ownership. Keep the handle alive until UI exit.
+    using var guard = new Mutex(false, PipeNames.MutexName(), out var created);
+    if (!created) throw new InvalidOperationException("Fixture mutex already exists.");
+    var start = new ProcessStartInfo(exe) { UseShellExecute = false, WorkingDirectory = app };
+    // Rust hashes these environment values; PipeNames uses the Windows identity.
+    start.Environment["USERDOMAIN"] = Environment.UserDomainName;
+    start.Environment["USERNAME"] = Environment.UserName;
+    start.Environment["DOWNLOADMANAGER_INSTANCE"] = Environment.GetEnvironmentVariable("DOWNLOADMANAGER_INSTANCE");
+    start.Environment["DOWNLOADMANAGER_DATA"] = Environment.GetEnvironmentVariable("DOWNLOADMANAGER_DATA");
+    using var ui = Process.Start(start) ?? throw new InvalidOperationException("UI did not start.");
+    try
+    {
+        // Even if the console is killed, Rust must not start a Host on reconnect.
+        // Windows closes this second handle automatically when the UI exits.
+        if (!QaNative.DuplicateHandle(-1, guard.SafeWaitHandle, ui.SafeHandle, out _, 0x00100000, false, 0))
+            throw new System.ComponentModel.Win32Exception();
+        var actual = ui.MainModule?.FileName;
+        if (!exe.Equals(actual, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException($"Unexpected UI path: {actual}");
+        Console.WriteLine($"PID={ui.Id} EXE={actual} SHA256={sha}");
+        Console.WriteLine($"PIPE={PipeNames.HostPipe()} DOWNLOADS={downloads.FullName}");
+        Console.WriteLine("Select only Contract/second.bin in TorBox. Commands: tick, verify, finish (after remote deletion), quit.");
+        var path = Path.Combine(downloads.FullName, "Contract", "second.bin");
+        Guid? accepted = null;
+        var verified = false;
+        while (await Console.In.ReadLineAsync() is { } command && command != "quit")
+        {
+            if (ui.HasExited) throw new InvalidOperationException("Installed UI exited.");
+            var jobs = remote.List();
+            if (command == "tick")
+            {
+                if (jobs is not [{ State: RemoteJobState.Waiting, SelectionMode: RemoteSelectionMode.Chosen,
+                    SelectedFileIds: ["73"] } job] || job.ItemId != item.Id.ToString() ||
+                    (!string.IsNullOrEmpty(job.Destination) &&
+                     !Path.TrimEndingDirectorySeparator(job.Destination).Equals(downloads.FullName, StringComparison.OrdinalIgnoreCase)))
+                {
+                    Console.WriteLine("NOT READY: expected one Waiting selection (73), default destination.");
+                    continue;
+                }
+                accepted = job.Id;
+                await remote.RunDueAsync();
+                Console.WriteLine($"TICK job={accepted} Waiting selected=73");
+                continue;
+            }
+            if (command is not ("verify" or "finish"))
+            {
+                Console.WriteLine("Expected tick, verify, finish or quit.");
+                continue;
+            }
+            if (!File.Exists(path))
+            {
+                Console.WriteLine("NOT READY: missing Contract/second.bin");
+                continue;
+            }
+            var bytes = await File.ReadAllBytesAsync(path);
+            if (accepted is null || downloads.GetFiles("*", SearchOption.AllDirectories).Length != 1 ||
+                !bytes.AsSpan().SequenceEqual(selected.Content) || mock.IssuedLinks.Count == 0 ||
+                mock.IssuedLinks.Any(link => link.File != selected) || mock.CdnRequestsWithCredentials != 0)
+                throw new InvalidOperationException("Unexpected payload, link or CDN credentials.");
+            if (command == "verify")
+            {
+                if (jobs is not [{ State: RemoteJobState.LocalStarted } started] || started.Id != accepted ||
+                    mock.Deleted.Count != 0)
+                    throw new InvalidOperationException("Expected the accepted job at LocalStarted.");
+                verified = true;
+                Console.WriteLine($"PASS LocalStarted {path} bytes={bytes.Length} SHA256={Convert.ToHexString(SHA256.HashData(bytes))} CDN credentials=0");
+                continue;
+            }
+            if (!verified || jobs.Count != 0 || mock.Deleted.Count != 1 || mock.Deleted[0].Id != item.Id)
+                throw new InvalidOperationException("Expected verify then one confirmed mock deletion.");
+            Console.WriteLine("PASS mock deleted once; local payload retained and rechecked.");
+            return;
+        }
+        Environment.ExitCode = 1;
+    }
+    finally
+    {
+        if (!ui.HasExited)
+        {
+            ui.CloseMainWindow();
+            if (!ui.WaitForExit(3000)) ui.Kill();
+        }
+        await ui.WaitForExitAsync();
+    }
+}
+
+static class QaNative
+{
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true)]
+    internal static extern bool DuplicateHandle(nint source, Microsoft.Win32.SafeHandles.SafeWaitHandle mutex,
+        Microsoft.Win32.SafeHandles.SafeProcessHandle target, out nint copy, uint access, bool inherit, uint options);
 }
 
 sealed class MockApiOnly(Uri api) : DelegatingHandler(new SocketsHttpHandler { UseProxy = false, AllowAutoRedirect = false })

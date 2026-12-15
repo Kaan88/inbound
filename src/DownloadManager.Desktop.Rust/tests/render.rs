@@ -511,7 +511,21 @@ fn history(ui: &mut Desktop, selected: &Value) {
     let rate = selected["bytesPerSecond"].as_f64().unwrap();
     // The 2.5% HTTP checkpoint contains only ~573 MiB. A whole minute
     // near 113.6 MiB/s would account for several times that many bytes.
-    let minute = series(60, rate);
+    let minute = if selected["torrent"].is_object() {
+        // Interpolate the swarm's eight equal time spans at the Host's 1 Hz
+        // cadence. The last sample is the selected job's current rate.
+        let weights = [4., 8., 16., 20., 18., 26., 29., 27., 31.];
+        (0..60)
+            .map(|i| {
+                let position = i as f64 * 8. / 59.;
+                let k = (position as usize).min(7);
+                let weight = weights[k] + (weights[k + 1] - weights[k]) * (position - k as f64);
+                (rate * weight / 31.).round() as u64
+            })
+            .collect()
+    } else {
+        series(60, rate)
+    };
     let received = selected["receivedBytes"].as_u64().unwrap();
     let (start, samples) = if minute.iter().sum::<u64>() > received {
         let ramp = [4., 8., 14., 20., 18., 26., 28., 27., 36.]
@@ -636,9 +650,30 @@ fn main_http_renders_live_progress() {
 }
 
 fn torrent_workspace(jobs: &[Value]) -> Desktop {
-    let mut ui = common_workspace(jobs);
+    let rows = common_rows(jobs);
+    let mut update = ready(&rows);
+    if let Update::Ready { hello, snapshot } = &mut update {
+        hello["capabilities"].as_array_mut().unwrap().extend([
+            json!("torrentSourceGuard"),
+            json!("remoteOrdinaryWeb"),
+            json!("folderPicker"),
+        ]);
+        snapshot["settings"]["torrentsEnabled"] = json!(true);
+    }
+    let mut ui = Desktop::default();
+    ui.dark = true;
+    ui.apply(update);
+    workspace(&mut ui, &rows);
     ui.filter("tor");
     ui.select(jobs[0]["id"].as_str().unwrap());
+    let torrent = &jobs[0]["torrent"];
+    ui.broadcast(
+        "torrent.optionsResult",
+        json!({"ok":true,"running":true,"options":{
+            "jobId":jobs[0]["id"],"seedGoal":torrent["seedGoal"],
+            "seedGoalValue":torrent["seedGoalValue"],"sequential":false
+        }}),
+    );
     history(&mut ui, &jobs[0]);
     let trackers: Vec<_> = ["working", "updating", "error"]
         .into_iter()
@@ -961,6 +996,8 @@ fn smart_add_checked_routes() {
     let folder = r"C:\Users\me\Downloads";
     snapshot["settings"]["favoriteFolders"] = json!([{"name":"Downloads","path":folder}]);
     let mut add = Add::default();
+    add.set_route_capabilities(&json!({"capabilities":["torrents","remoteOrdinaryWeb"]}));
+    snapshot["settings"]["torrentsEnabled"] = json!(true);
     add.set_provider_configured(true);
     add.reply("jobs.snapshot", &snapshot);
     add.set_links(SMART_LINKS);
@@ -980,19 +1017,40 @@ fn smart_add_checked_routes() {
                     "relativePath":"tears-of-steel-4k.mkv","size":(18.4*GB) as u64,
                     "selectable":true,"infected":false}]})
         } else {
-            json!({"ok":true,"kind":"ordinaryLink","checkIncomplete":false})
+            json!({"ok":true,"kind":"ordinaryLink","checkIncomplete":false,"webAccountRevision":"reviewed"})
         };
         add.reply("remote.classifyResult", &reply);
     }
     add.action("add.review.done");
     assert_eq!(add.action("add.browse").unwrap().0, "host.pickFolder");
     add.reply("host.folderPicked", &json!({"ok":true,"path":folder}));
+    for (i, size) in [4.38 * GB, 421. * MB, 2. * MB, 3. * MB, 4. * MB]
+        .into_iter()
+        .enumerate()
+    {
+        let action = if i == 0 { "add.check" } else { "add.next" };
+        let (kind, request) = add.action(action).unwrap();
+        assert_eq!(kind, "file.metadata");
+        assert_eq!(request["headers"], json!({}));
+        assert!(request["url"].as_str().unwrap().starts_with("https://"));
+        add.reply(
+            "file.metadataResult",
+            &json!({"ok":true,"totalBytes":size as u64}),
+        );
+    }
     let controls = capture(&mut add, "smart-add");
-    for id in ["add.row.1", "add.expand.3", "add.start"] {
+    for id in [
+        "add.row.1",
+        "add.expand.3",
+        "add.start",
+        "add.check",
+        "add.route.0",
+        "add.route.1",
+        "add.route.2",
+    ] {
         assert!(controls.iter().any(|c| c == id), "missing {id}");
     }
 
-    // HTTP metadata is only available in the single-link form.
     for (line, size, scene) in [
         (0, 4.38 * GB, "smart-add-iso"),
         (2, 421. * MB, "smart-add-video"),

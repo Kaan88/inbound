@@ -5,6 +5,7 @@ const PAGE: usize = 6;
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Menu {
+    Route(usize),
     Recent,
     Folders,
 }
@@ -105,6 +106,7 @@ impl Choices {
     }
     fn len(&self, menu: Menu) -> usize {
         match menu {
+            Menu::Route(_) => 2,
             Menu::Recent => self.recent.len(),
             Menu::Folders => self.folders().count(),
         }
@@ -289,6 +291,11 @@ impl Add {
 
     fn close_choices(&mut self, menu: Menu) {
         self.choices.menu = None;
+        if let Menu::Route(i) = menu {
+            self.control = Some(format!("add.route.{i}"));
+            self.tab_order.clear();
+            return;
+        }
         self.control = Some(
             if menu == Menu::Recent {
                 "add.recent"
@@ -302,6 +309,13 @@ impl Add {
     pub(super) fn choice_action(&mut self, id: &str) -> Option<(String, Value)> {
         let Some(menu) = self.choices.menu else {
             let menu = match id {
+                _ if id.starts_with("add.route.") => {
+                    let i = id.strip_prefix("add.route.")?.parse().ok()?;
+                    if !self.can_route(i) {
+                        return None;
+                    }
+                    Menu::Route(i)
+                }
                 "add.recent" if !self.choices.recent.is_empty() => Menu::Recent,
                 "add.favorites" => Menu::Folders,
                 _ => return None,
@@ -312,7 +326,9 @@ impl Add {
             self.close_rect = Rect::default();
             self.tab_order.clear();
             self.control = Some(
-                if self.choices.len(menu) == 0 {
+                if matches!(menu, Menu::Route(i) if self.rows[i].via.remote()) {
+                    "add.choice.1"
+                } else if self.choices.len(menu) == 0 {
                     "add.choiceBack"
                 } else {
                     "add.choice.0"
@@ -343,6 +359,21 @@ impl Add {
                     return None;
                 }
                 match menu {
+                    Menu::Route(i) => {
+                        self.close_choices(menu);
+                        if !self.can_route(i) {
+                            return None;
+                        }
+                        let row = &mut self.rows[i];
+                        row.via = match (row.ordinary_link, index) {
+                            (true, 0) => Route::Direct,
+                            (true, _) => Route::TorBoxWeb,
+                            (false, 0) => Route::LocalMagnet,
+                            (false, _) => Route::Torrent,
+                        };
+                        row.label = format!("Link {} · {}", i + 1, row.via.name());
+                        self.notice.clear();
+                    }
                     Menu::Recent => {
                         let url = self.choices.recent[index].clone();
                         self.close_choices(menu);
@@ -406,7 +437,14 @@ impl Add {
         let w = panel.w - 40.;
         let y = panel.y;
         let recent = menu == Menu::Recent;
-        let title = if recent {
+        let route = if let Menu::Route(i) = menu {
+            self.rows.get(i)
+        } else {
+            None
+        };
+        let title = if route.is_some() {
+            "Download with"
+        } else if recent {
             "Recent URLs"
         } else {
             "Favorite and recent folders"
@@ -420,7 +458,10 @@ impl Add {
             ui.pal.text,
             w,
         );
-        ui.label(Rect::new(x,y+44.,w,22.),if recent {
+        ui.label(Rect::new(x,y+44.,w,22.),if let Some(row) = route {
+            if row.ordinary_link {"TorBox receives the full URL and query when you start or queue. It may reject the link."}
+            else {"On this PC, peers see your IP address. Choose files when the magnet is ready."}
+        } else if recent {
             if self.managed.is_some() {"Replace the current links. Only Check, Start or Queue sends the full URL."}
             else {"Replace the current links. Queries are hidden here; the full URL will be inserted."}
         }else{"Choose a destination and check free space on the selected Host."});
@@ -443,7 +484,14 @@ impl Add {
                 if active { ui.pal.on } else { ui.pal.field },
                 if active { ui.pal.accent } else { ui.pal.line },
             );
-            let label = if recent {
+            let label = if let Some(row) = route {
+                let name = if i == 0 { "This PC" } else { "TorBox" };
+                if row.via.remote() == (i == 1) {
+                    format!("{name}  ✓")
+                } else {
+                    name.to_owned()
+                }
+            } else if recent {
                 let url = &self.choices.recent[i];
                 let end = url.find(['?', '#']).unwrap_or(url.len());
                 format!(
@@ -468,7 +516,7 @@ impl Add {
             ui.register(r, &id);
         }
         let bottom = panel.bottom() - 51.;
-        if !recent {
+        if menu == Menu::Folders {
             ui.check(
                 Rect::new(x, bottom, 245., 30.),
                 "add.remember",

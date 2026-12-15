@@ -90,3 +90,15 @@ cargo test --locked --release --test interactive -- --manual
    Start another drag and cancel with Esc. Verify hover, click, scrolling
    and Ctrl+K still respond. Closing the window checks that the test
    source survived, then removes that source; the Explorer copy is yours.
+
+### Installed provider check (disposable offline Windows VM)
+
+Publish `dotnet publish tools/DesktopParity/HostFixture -r win-x64 --self-contained true -p:UseAppHost=true -c Release -o artifacts/provider-qa`.
+Copy that directory into the guest. After preview Setup, run `HostFixture.exe
+--installed-qa <SHA256>` with the hash of the **staged** `installer-app/DownloadManager.Desktop.WinUI.exe`.
+It checks the installed image and starts it against an isolated Runtime and
+loopback TorBox mock. In My TorBox select Contract, Select none, check only
+second.bin, Download selected. Enter `tick` in the fixture console, then
+`verify` after completion. Delete Contract on the mock using the app, confirm,
+then enter `finish`. Expect exit 0, one remote deletion and unchanged local
+bytes. `quit` aborts. This check uses no external account.

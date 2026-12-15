@@ -11,6 +11,150 @@ fn open(links: &str) -> Add {
     add
 }
 
+const MAGNET: &str = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=Sample";
+const WEB: &str = "https://files.test/download.zip?part=1";
+const ROUTES: &[&str] = &["torrents", "remoteOrdinaryWeb"];
+
+fn smart_add(input: &str, capabilities: &[&str], result: Value) -> Add {
+    let mut a = Add::default();
+    a.set_route_capabilities(&json!({"capabilities":capabilities}));
+    a.update_settings(&json!({"revision":1,"torrentsEnabled":true}));
+    a.set_provider_configured(true);
+    a.set_links(input);
+    a.action("add.review.open");
+    let (kind, request) = a.action("add.review.check").unwrap();
+    assert_eq!(kind, "remote.classify");
+    assert_eq!(request["text"], input);
+    let mut result = result;
+    if result["kind"] == "ordinaryLink" {
+        result["webAccountRevision"] = json!("reviewed");
+    }
+    a.reply("remote.classify", &result);
+    a
+}
+
+fn choose_route(a: &mut Add, choice: &str) {
+    assert!(a.action("add.route.0").is_none());
+    assert!(a.action(choice).is_none());
+}
+
+#[test]
+fn smart_add_local_magnet_asks_for_files_and_switching_back_restores_torbox_ids() {
+    for back_to_torbox in [false, true] {
+        let mut a = smart_add(
+            MAGNET,
+            ROUTES,
+            json!({"ok":true,"kind":"magnet","files":[
+                {"fileId":"17","relativePath":"root/a","size":8,"selectable":true},
+                {"fileId":"23","relativePath":"root/b","size":9,"selectable":true}
+            ]}),
+        );
+        a.action("add.review.files.open");
+        a.action("add.review.files.tick:2");
+        a.action("add.review.files.done");
+        a.action("add.review.done");
+        choose_route(&mut a, "add.choice.0");
+        if back_to_torbox {
+            choose_route(&mut a, "add.choice.1");
+        }
+        let (kind, body) = a.action("add.start").unwrap();
+        assert_eq!(body["input"], MAGNET);
+        if back_to_torbox {
+            assert_eq!(kind, "remote.add");
+            assert_eq!(body["selection"], "chosen");
+            assert_eq!(body["fileIds"], json!(["17"]));
+            assert!(body.get("tryTorBoxWeb").is_none());
+        } else {
+            assert_eq!(kind, "torrent.add");
+            assert_eq!(body["files"], "askWhenReady");
+            assert!(body.get("fileIds").is_none());
+            assert!(body.get("fileIndexes").is_none());
+            assert!(body.get("selection").is_none());
+        }
+    }
+}
+
+#[test]
+fn smart_add_ordinary_web_requires_explicit_torbox_choice() {
+    for choice in [None, Some("add.choice.1"), Some("add.choice.0")] {
+        let mut a = smart_add(WEB, ROUTES, json!({"ok":true,"kind":"ordinaryLink"}));
+        a.action("add.review.done");
+        if let Some(choice) = choice {
+            if choice == "add.choice.0" {
+                choose_route(&mut a, "add.choice.1");
+            }
+            choose_route(&mut a, choice);
+        }
+        let (kind, body) = a.action("add.start").unwrap();
+        if choice == Some("add.choice.1") {
+            assert_eq!(kind, "remote.add");
+            assert_eq!(body["input"], WEB);
+            assert_eq!(body["tryTorBoxWeb"], true);
+            assert_eq!(body["expectedWebAccount"], "reviewed");
+            assert_eq!(body["approveUncached"], true);
+        } else {
+            assert_eq!(kind, "job.add");
+            assert_eq!(body["url"], WEB);
+            assert!(body.get("tryTorBoxWeb").is_none());
+        }
+    }
+}
+
+#[test]
+fn smart_add_refuses_overrides_for_ineligible_links_and_missing_capabilities() {
+    for (input, class, capabilities, choice, expected) in [
+        (WEB, "providerDirectLink", ROUTES, "add.choice.1", "job.add"),
+        (WEB, "hosterLink", ROUTES, "add.choice.0", "remote.add"),
+        (WEB, "ordinaryLink", &[][..], "add.choice.1", "job.add"),
+        (MAGNET, "magnet", &[][..], "add.choice.0", "remote.add"),
+    ] {
+        let mut a = smart_add(input, capabilities, json!({"ok":true,"kind":class}));
+        a.action("add.review.done");
+        choose_route(&mut a, choice);
+        let (kind, body) = a.action("add.start").unwrap();
+        assert_eq!(kind, expected, "{class}");
+        assert_ne!(body["tryTorBoxWeb"], true);
+    }
+}
+
+#[test]
+fn smart_add_replacing_account_discards_web_approval_and_stale_menu_choice() {
+    let ordinary = json!({"ok":true,"kind":"ordinaryLink"});
+    let mut a = smart_add(WEB, ROUTES, ordinary.clone());
+    a.action("add.review.done");
+    choose_route(&mut a, "add.choice.1");
+    a.action("add.route.0");
+    a.provider_account_event(true);
+    assert!(a.action("add.choice.1").is_none());
+    assert!(a.action("add.start").is_none());
+    a.action("add.review.open");
+    assert_eq!(a.action("add.review.retry").unwrap().0, "remote.classify");
+    a.reply("remote.classify", &ordinary);
+    a.action("add.review.done");
+    assert!(a.action("add.start").is_none());
+    a.action("add.row.0");
+    assert_eq!(a.action("add.start").unwrap().0, "job.add");
+}
+
+#[test]
+fn smart_add_uncertain_writes_cannot_replay_even_after_an_empty_jobs_snapshot() {
+    for (input, class, choice, expected) in [
+        (MAGNET, "magnet", "add.choice.0", "torrent.add"),
+        (WEB, "ordinaryLink", "add.choice.1", "remote.add"),
+    ] {
+        let mut a = smart_add(input, ROUTES, json!({"ok":true,"kind":class}));
+        a.action("add.review.done");
+        choose_route(&mut a, choice);
+        assert_eq!(a.action("add.start").unwrap().0, expected);
+        a.failed(expected, "lost reply", true);
+        assert!(a.action("add.next").is_none());
+        a.reply("jobs.snapshot", &json!({"jobs":[]}));
+        choose_route(&mut a, choice);
+        assert!(a.action("add.start").is_none());
+        assert!(a.action("add.later").is_none());
+    }
+}
+
 #[test]
 fn managed_fragment_credentials_are_removed_before_review_or_handoff() {
     let mut a = Add::default();

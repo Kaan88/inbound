@@ -938,6 +938,7 @@ impl Desktop {
                 let may_have_provider = self.supports("remote");
                 if let Some(add) = &mut self.add {
                     add.set_provider_configured(may_have_provider);
+                    add.set_route_capabilities(&self.hello);
                 }
                 self.provider.clear();
                 self.provider_added = None;
@@ -1233,6 +1234,7 @@ impl Desktop {
                         let expected = match kind.as_str() {
                             "job.add" => "job.addResult",
                             "remote.add" => "remote.addResult",
+                            "torrent.add" => "torrent.addResult",
                             "remote.classify" => "remote.classifyResult",
                             "settings.get" | "settings.update" => "settings.result",
                             "archive.setPassword" => "archive.actionResult",
@@ -1244,7 +1246,8 @@ impl Desktop {
                         if expected.is_empty()
                             || msg["type"] != expected
                             || (kind == "job.add" && !body["accepted"].is_boolean())
-                            || (kind == "remote.add" && !body["ok"].is_boolean())
+                            || (matches!(kind.as_str(), "remote.add" | "torrent.add")
+                                && !body["ok"].is_boolean())
                         {
                             add.failed(
                                 &kind,
@@ -1427,6 +1430,7 @@ impl Desktop {
         }
         if id == "add" && self.online {
             let mut add = crate::add::Add::default();
+            add.set_route_capabilities(&self.hello);
             add.set_provider_configured(
                 self.supports("remote")
                     && self.provider_configured.unwrap_or(self.client.is_some()),

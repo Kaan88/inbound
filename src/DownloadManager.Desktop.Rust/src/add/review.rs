@@ -3,6 +3,8 @@ use super::*;
 
 mod files;
 #[cfg(test)]
+mod retry;
+#[cfg(test)]
 mod tests;
 pub(super) use files::TorrentFiles;
 
@@ -24,6 +26,8 @@ pub(super) enum Route {
     Unsupported,
     Unconfirmed,
     Hoster,
+    TorBoxWeb,
+    LocalMagnet,
     Folder(String, String, String),
     Torrent,
 }
@@ -33,7 +37,10 @@ impl Route {
         matches!(self, Self::Plain | Self::Direct)
     }
     pub(super) fn remote(&self) -> bool {
-        matches!(self, Self::Hoster | Self::Folder(..) | Self::Torrent)
+        matches!(
+            self,
+            Self::Hoster | Self::Folder(..) | Self::Torrent | Self::TorBoxWeb
+        )
     }
     pub(super) fn name(&self) -> &'static str {
         match self {
@@ -44,6 +51,8 @@ impl Route {
             Self::Unsupported => "Unsupported",
             Self::Unconfirmed => "Unconfirmed",
             Self::Hoster => "Hoster",
+            Self::TorBoxWeb => "TorBox",
+            Self::LocalMagnet => "This PC",
             Self::Folder(..) => "Folder",
             Self::Torrent => "Provider",
         }
@@ -53,11 +62,14 @@ impl Route {
 impl Row {
     pub(super) fn clear_hints(&mut self) {
         self.ordinary_link = false;
+        self.web_account = None;
         self.torrent_badge = None;
     }
 
     pub(super) fn eligible(&self) -> bool {
-        self.via.remote() || (self.problem.is_none() && self.via.direct())
+        self.via == Route::LocalMagnet
+            || self.via.remote()
+            || (self.problem.is_none() && self.via.direct())
     }
 
     fn candidate(&self, local: bool) -> bool {
@@ -139,6 +151,10 @@ fn password_target(url: &str) -> String {
 
 impl Add {
     pub(super) fn provider_changed(&mut self) {
+        if matches!(self.choices.menu, Some(choices::Menu::Route(_))) {
+            self.choices.menu = None;
+            self.tab_order.clear();
+        }
         for row in &mut self.rows {
             row.clear_hints();
         }
@@ -183,6 +199,20 @@ impl Add {
             // Unknown files after a fresh check must ask, never take all.
             if row.files.take().is_some() {
                 self.review_state.later = true;
+            }
+            // A local magnet is independent of account availability. Only
+            // retire provider metadata; changing keys must not change peers.
+            if row.via == Route::LocalMagnet {
+                continue;
+            }
+            if row.via == Route::TorBoxWeb {
+                // A new account cannot inherit approval, and reverting to
+                // direct must not start a download on the user's behalf.
+                row.excluded = true;
+                row.selected = false;
+                row.via = Route::Recheck;
+                row.label = format!("Link {} · Choose a route again", i + 1);
+                continue;
             }
             row.via = if self.provider_configured || row.problem.is_some() {
                 Route::Plain
@@ -374,7 +404,7 @@ impl Add {
             self.review_state.pending = Some(i);
             self.classified(&Value::Null);
         }
-        self.notice = "Check failed. Confirmed provider routes were kept. Retry the check.".into();
+        self.notice = "Check failed. Confirmed routes were kept. Retry the check.".into();
     }
 
     pub(super) fn classified(&mut self, p: &Value) {
@@ -385,7 +415,9 @@ impl Add {
             return;
         }
         let row = &mut self.rows[i];
-        row.clear_hints();
+        // Cache status is per check. Route choices belong to the last
+        // confirmed classification, even when a retry fails.
+        row.torrent_badge = None;
         let web = row.problem.is_none();
         let field = |key: &str| p[key].as_str().filter(|s| !s.trim().is_empty());
         let unavailable = p["hosterAvailable"] == false
@@ -419,11 +451,23 @@ impl Add {
             }
             _ => Route::Unsupported,
         };
-        if row.via.remote() && matches!(route, Route::Unknown | Route::Unsupported) {
-            self.notice = "Retry inconclusive. Keeping the confirmed provider route.".into();
+        let local_magnet = row.via == Route::LocalMagnet;
+        if (row.via.remote() || local_magnet || row.ordinary_link)
+            && matches!(route, Route::Unknown | Route::Unsupported)
+        {
+            self.notice = "Retry inconclusive. Keeping the confirmed route.".into();
             return;
         }
+        let ordinary = route == Route::Direct && field("kind") == Some("ordinaryLink");
+        let torbox_web = row.via == Route::TorBoxWeb;
+        let revision = field("webAccountRevision")
+            .filter(|r| !r.is_empty())
+            .map(str::to_owned);
+        let changed_web =
+            row.ordinary_link && (!ordinary || (torbox_web && row.web_account != revision));
+        row.web_account = revision;
         if route == Route::Torrent && row.files.is_some() && p["files"].is_null() {
+            row.torrent_badge = TorrentBadge::read(p);
             self.notice = "File list unavailable. Keeping the previous file selection.".into();
             return;
         }
@@ -451,9 +495,20 @@ impl Add {
         } else {
             row.files = None;
         }
-        row.ordinary_link = row.via == Route::Direct && field("kind") == Some("ordinaryLink");
+        row.ordinary_link = ordinary;
         if row.via == Route::Torrent {
             row.torrent_badge = TorrentBadge::read(p);
+            if local_magnet {
+                row.via = Route::LocalMagnet;
+            }
+        } else if ordinary && torbox_web && !changed_web {
+            row.via = Route::TorBoxWeb;
+        }
+        // Persist the exclusion through further retries, including recovery
+        // from a malformed file list that invalidated a local choice.
+        if changed_web || (local_magnet && row.via != Route::LocalMagnet) {
+            row.excluded = true;
+            self.notice = "Route changed. Review and select the link again.".into();
         }
         let limited = row.via == Route::Hoster && unavailable;
         row.label = format!(
@@ -477,7 +532,7 @@ impl Add {
                 .or_else(|| {
                     self.rows
                         .iter()
-                        .position(|r| r.selected && r.files.is_some())
+                        .position(|r| r.selected && r.files.is_some() && r.via == Route::Torrent)
                 })
                 .unwrap_or(i);
             self.show_link(first);
@@ -490,6 +545,11 @@ impl Add {
             "queueId":self.queues.get(self.queue).map_or(0,|q|q.id),
             "startMode":if later {"later"} else {"startNow"},"approveUncached":true});
         match &row.via {
+            Route::TorBoxWeb => {
+                body["input"] = json!(row.url);
+                body["tryTorBoxWeb"] = json!(true);
+                body["expectedWebAccount"] = json!(row.web_account);
+            }
             Route::Folder(provider, kind, id) => {
                 body["provider"] = json!(provider);
                 body["itemKind"] = json!(kind);

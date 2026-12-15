@@ -18,6 +18,7 @@ use uuid::Uuid;
 
 mod choices;
 mod inputs;
+mod metadata;
 mod review;
 use choices::Choices;
 use review::{Panel, Review, Route, Save};
@@ -61,6 +62,7 @@ impl Editor {
 struct Row {
     via: Route,
     ordinary_link: bool,
+    web_account: Option<String>,
     torrent_badge: Option<TorrentBadge>,
     files: Option<review::TorrentFiles>,
     url: String,
@@ -199,8 +201,13 @@ struct Submission {
 }
 
 pub struct Add {
+    advanced: bool,
+    local_torrents: bool,
+    torrents_disabled: bool,
+    ordinary_web: bool,
     provider_configured: bool,
     retired_probe: bool,
+    metadata: metadata::Metadata,
     pending_settings: Option<Value>,
     settings_revision: Option<u64>,
     review_state: Review,
@@ -240,6 +247,8 @@ pub struct Add {
     picking: bool,
     submission: Option<Submission>,
     uncertain: Option<String>,
+    accepted_keys: HashSet<[u8; 32]>,
+    unconfirmed_keys: HashSet<[u8; 32]>,
     complete: bool,
     notice: String,
 }
@@ -263,7 +272,12 @@ impl Default for Add {
     fn default() -> Self {
         Self {
             provider_configured: false,
+            advanced: false,
+            local_torrents: false,
+            torrents_disabled: false,
+            ordinary_web: false,
             retired_probe: false,
+            metadata: Default::default(),
             pending_settings: None,
             settings_revision: None,
             review_state: Review::default(),
@@ -306,6 +320,8 @@ impl Default for Add {
             picking: false,
             submission: None,
             uncertain: None,
+            accepted_keys: HashSet::new(),
+            unconfirmed_keys: HashSet::new(),
             complete: false,
             notice: String::new(),
         }
@@ -868,6 +884,60 @@ impl Add {
         self.provider_configured = configured;
         self.provider_changed();
     }
+    pub fn set_route_capabilities(&mut self, hello: &Value) {
+        let has = |name: &str| {
+            hello["capabilities"]
+                .as_array()
+                .is_some_and(|caps| caps.iter().any(|c| c == name))
+        };
+        self.local_torrents = has("torrents");
+        self.ordinary_web = has("remoteOrdinaryWeb");
+    }
+    fn can_route(&self, i: usize) -> bool {
+        if self.managed.is_some()
+            || self.auth
+            || self.busy()
+            || self.probe.is_some()
+            || self.uncertain.is_some()
+            || !self.provider_configured
+            || self.review_state.panel != Panel::Closed
+        {
+            return false;
+        }
+        let Some(row) = self.rows.get(i).filter(|row| !row.accepted) else {
+            return false;
+        };
+        match row.via {
+            Route::Torrent | Route::LocalMagnet => {
+                self.local_torrents
+                    && !self.torrents_disabled
+                    && row.input_route().is_some_and(|(kind, _)| kind == "Magnet")
+            }
+            Route::Direct | Route::TorBoxWeb => {
+                self.ordinary_web
+                    && row.ordinary_link
+                    && row.web_account.is_some()
+                    && clipboard_url(&row.url)
+                    && !row.url.contains('#')
+                    && address(&row.url).is_ok_and(|(host, leaf)| {
+                        let host = host
+                            .split(':')
+                            .next()
+                            .unwrap_or("")
+                            .trim_end_matches('.')
+                            .to_ascii_lowercase();
+                        !leaf.is_empty()
+                            && host.contains('.')
+                            && !host.ends_with(".local")
+                            && !host.ends_with(".lan")
+                            && !host.ends_with(".localhost")
+                            && !host.ends_with(".home.arpa")
+                            && !host.bytes().all(|c| c.is_ascii_digit() || c == b'.')
+                    })
+            }
+            _ => false,
+        }
+    }
     fn needs_classification(&self) -> bool {
         self.provider_configured
             && self
@@ -877,6 +947,7 @@ impl Add {
     }
     fn invalidate(&mut self) {
         self.retired_probe |= self.probe.take().is_some();
+        self.metadata = Default::default();
         self.choices.needed = None;
         if self.choices.metadata_name.take().is_some() {
             self.refresh_category_folder();
@@ -914,6 +985,19 @@ impl Add {
         self.refresh_category_folder();
     }
     fn rebuild_rows(&mut self) {
+        use sha2::{Digest, Sha256};
+
+        // Remember outcomes across empty and invalid edits without retaining
+        // removed signed URLs. Direct lost replies still require reconciliation
+        // through self.uncertain, which only the jobs feed can resolve.
+        for row in &self.rows {
+            if row.accepted {
+                self.accepted_keys.insert(Sha256::digest(&row.key).into());
+            } else if row.via == Route::Unconfirmed {
+                self.unconfirmed_keys
+                    .insert(Sha256::digest(&row.key).into());
+            }
+        }
         const BLOCKED: &str = "Credentials removed — enter a public URL";
         if self.managed.is_some() && self.links.text().lines().any(inputs::sensitive) {
             let safe = self
@@ -985,6 +1069,7 @@ impl Add {
                 self.rows.push(Row {
                     via: Route::Plain,
                     ordinary_link: false,
+                    web_account: None,
                     torrent_badge: None,
                     files: None,
                     url,
@@ -1010,9 +1095,22 @@ impl Add {
             row.excluded = false;
             row.selected = !(row.duplicate && self.skip);
         }
+        if !self.accepted_keys.is_empty() || !self.unconfirmed_keys.is_empty() {
+            for row in &mut self.rows {
+                let identity: [u8; 32] = Sha256::digest(&row.key).into();
+                if self.unconfirmed_keys.contains(&identity) {
+                    row.via = Route::Unconfirmed;
+                    row.selected = false;
+                } else if self.accepted_keys.contains(&identity) {
+                    row.accepted = true;
+                    row.selected = false;
+                }
+            }
+        }
         // A URL may contain a signed query even without recognizable credentials.
         // Only a local Host may see a draft before the user chooses an action.
         if self.managed.is_none()
+            && self.uncertain.is_none()
             && !self.provider_configured
             && self.single()
             && self.rows[0].selected
@@ -1192,6 +1290,11 @@ impl Add {
             | "archive.actionResult" => self.save_failed(),
             "folders.space" | "folders.spaceResult" => self.space_reply(&Value::Null),
             "file.metadata" | "file.metadataResult" => {
+                if self.rows.len() > 1 {
+                    self.stop_sizes();
+                    self.notice = "Size check failed. Check again to retry.".into();
+                    return;
+                }
                 if self.probe.take() == Some(self.revision) {
                     self.preview = "File check failed. Check again or try downloading.".into();
                 }
@@ -1200,7 +1303,8 @@ impl Add {
                 self.picking = false;
                 self.notice = "Folder picker unavailable. Enter the destination directly.".into();
             }
-            "remote.add" | "remote.addResult" | "job.add" | "job.addResult" => {
+            "torrent.add" | "torrent.addResult" | "remote.add" | "remote.addResult" | "job.add"
+            | "job.addResult" => {
                 let Some(batch) = self.submission.take() else {
                     return;
                 };
@@ -1208,11 +1312,11 @@ impl Add {
                 self.complete = false;
                 self.clear_passwords();
                 if uncertain && let Some(index) = batch.current {
-                    if self.rows[index].via.remote() {
+                    if self.rows[index].via.remote() || self.rows[index].via == Route::LocalMagnet {
                         self.rows[index].via = Route::Unconfirmed;
                         self.rows[index].clear_hints();
                         self.rows[index].selected = false;
-                        self.notice = "Check provider jobs before adding this link again.".into();
+                        self.notice = "Check downloads before adding this link again.".into();
                         return;
                     }
                     self.uncertain = Some(self.rows[index].key.clone());
@@ -1235,6 +1339,14 @@ impl Add {
         let index = batch.remaining.pop_front()?;
         batch.current = Some(index);
         let later = batch.later;
+        if self.rows[index].via == Route::LocalMagnet {
+            return Some((
+                "torrent.add".into(),
+                json!({"input":self.rows[index].url,
+                "destination":self.destination(),"queueId":self.queues.get(self.queue).map_or(0,|q|q.id),
+                "startMode":if later {"later"} else {"startNow"},"files":"askWhenReady"}),
+            ));
+        }
         if self.rows[index].via.remote() {
             return Some(self.remote_request(index, later));
         }
@@ -1272,6 +1384,9 @@ impl Add {
             if self.choices.menu.is_some() || self.picking {
                 return None;
             }
+            if self.rows.len() > 1 && self.probe.is_some() {
+                return self.next_size();
+            }
             // A queued local wake can arrive after switching to a managed Host.
             if self.managed.is_none()
                 && !self.provider_configured
@@ -1296,7 +1411,10 @@ impl Add {
         if self.busy() {
             return None;
         }
-        if self.choices.menu.is_some() || matches!(id, "add.recent" | "add.favorites") {
+        if self.choices.menu.is_some()
+            || id.starts_with("add.route.")
+            || matches!(id, "add.recent" | "add.favorites")
+        {
             return self.choice_action(id);
         }
         if let Some(action) = id.strip_prefix("add.review.") {
@@ -1305,6 +1423,10 @@ impl Add {
         match id {
             "add.space" => return self.measure_space(),
             "add.cancelCheck" => {
+                if self.rows.len() > 1 {
+                    self.stop_sizes();
+                    return None;
+                }
                 // The IPC contract has no cancel command. The shell forgets the
                 // corresponding request ID before permitting a replacement check.
                 if self.probe.take() == Some(self.revision) {
@@ -1313,6 +1435,7 @@ impl Add {
                 self.due = None;
                 self.control = Some("add.check".into());
             }
+            "add.check" if self.rows.len() > 1 => return self.check_sizes(),
             "add.check" => return self.check(),
             "add.browse" => {
                 self.picking = true;
@@ -1346,6 +1469,10 @@ impl Add {
                 }
             }
             "add.mode" => self.later = !self.later,
+            "add.advanced" => {
+                self.advanced = !self.advanced;
+                self.control = Some("add.advanced".into());
+            }
             "add.expand" => {
                 self.expanded = !self.expanded;
                 self.page = 0;
@@ -1396,6 +1523,21 @@ impl Add {
                     return self.check_before_submit();
                 }
                 if !self.valid_file_choices() {
+                    return None;
+                }
+                if self.rows.iter().any(|r| {
+                    r.selected
+                        && (r.via == Route::LocalMagnet
+                            && (!self.local_torrents
+                                || self.torrents_disabled
+                                || self.managed.is_some())
+                            || r.via == Route::TorBoxWeb
+                                && (!self.ordinary_web
+                                    || !self.provider_configured
+                                    || self.managed.is_some()))
+                }) {
+                    self.notice =
+                        "The selected route is unavailable. Check the links again.".into();
                     return None;
                 }
                 if (self.single_folder || POLICIES[self.policy] == "overwrite")
@@ -1539,6 +1681,7 @@ impl Add {
             || !(settings.get("revision").is_some()
                 || [
                     "queues",
+                    "torrentsEnabled",
                     "customCategories",
                     "categoryFolders",
                     "useCategoryFolders",
@@ -1557,6 +1700,18 @@ impl Add {
                 return;
             }
             self.settings_revision = Some(revision);
+        }
+        if let Some(enabled) = settings["torrentsEnabled"].as_bool() {
+            self.torrents_disabled = !enabled;
+            if !enabled && let Some(batch) = &mut self.submission {
+                for &index in &batch.remaining {
+                    if self.rows[index].via == Route::LocalMagnet {
+                        self.rows[index].selected = false;
+                        self.rows[index].excluded = true;
+                        batch.failed += 1;
+                    }
+                }
+            }
         }
         if let Some(batch) = &mut self.submission {
             // remote.add has no expectedQueueGeneration. A new queue can
@@ -1626,6 +1781,9 @@ impl Add {
         match kind {
             "folders.spaceResult" | "folders.space" => self.space_reply(payload),
             "file.metadataResult" | "file.metadata" => {
+                if self.rows.len() > 1 {
+                    return self.size_reply(payload);
+                }
                 if self.probe.take() != Some(self.revision) {
                     return;
                 }
@@ -1662,7 +1820,8 @@ impl Add {
                     "Preview unavailable. You can still try downloading.".into()
                 };
             }
-            "remote.add" | "remote.addResult" | "job.addResult" | "job.add" => {
+            "torrent.add" | "torrent.addResult" | "remote.add" | "remote.addResult"
+            | "job.addResult" | "job.add" => {
                 let Some(batch) = self.submission.as_mut() else {
                     return;
                 };
@@ -1670,10 +1829,17 @@ impl Add {
                     return;
                 };
                 let remote = self.rows[i].via.remote();
-                if remote != kind.starts_with("remote.") {
+                let local_magnet = self.rows[i].via == Route::LocalMagnet;
+                if remote != kind.starts_with("remote.")
+                    || local_magnet != kind.starts_with("torrent.")
+                {
                     return;
                 }
-                let success = &payload[if remote { "ok" } else { "accepted" }];
+                let success = &payload[if remote || local_magnet {
+                    "ok"
+                } else {
+                    "accepted"
+                }];
                 if !success.is_boolean() {
                     self.failed(kind, "", true);
                     return;
@@ -1683,7 +1849,7 @@ impl Add {
                     self.rows[i].clear_hints();
                     self.rows[i].accepted = true;
                     self.rows[i].selected = false;
-                    if remote {
+                    if remote || local_magnet {
                         if payload["existing"] == true {
                             batch.existing += 1;
                             self.rows[i].label = "Already listed".into();
@@ -1702,7 +1868,7 @@ impl Add {
             }
             "error" => {
                 self.failed("job.add", "", true);
-                self.probe = None;
+                self.stop_sizes();
                 self.picking = false;
                 self.notice = "Request failed. Check the download list before retrying.".into();
             }
@@ -1726,7 +1892,7 @@ impl Form<'_, '_> {
         }
     }
     fn select(&mut self, r: Rect, id: &str, label: &str, value: &str) {
-        self.label(Rect::new(r.x, r.y - 19., r.w, 15.), label);
+        self.label(Rect::new(r.x, r.y - 20., r.w, 16.), label);
         self.p.frame(r, 5., self.pal.field, self.pal.line);
         self.p.text(
             Face::Ui,
@@ -1783,7 +1949,7 @@ impl Form<'_, '_> {
         let clip = self.p.clip(r.inset(3.));
         self.p.text_center(
             if primary { Face::Semibold } else { Face::Ui },
-            13.,
+            12.5,
             r,
             text,
             ink,
@@ -1808,11 +1974,11 @@ impl Form<'_, '_> {
             } else {
                 Face::Ui
             },
-            13.,
+            if id == "add.skip" { 12.5 } else { 13. },
             r.x + if id.starts_with("add.row.") || id.starts_with("add.range.") {
                 28.
             } else {
-                26.
+                27.
             },
             r.cy(),
             text,
@@ -1946,7 +2112,7 @@ pub fn draw(
         ui.p.restore(clip);
         return;
     }
-    let header = y + 28. * s;
+    let header = y + 27. * s;
     ui.p.fill(
         Rect::new(panel.x + 1., y + 55. * s, panel.w - 2., 1.),
         pal.line,
@@ -2015,7 +2181,6 @@ pub fn draw(
         ui.p.text(Face::Semibold, 16., left, header, text, pal.text, len + 1.);
         if !id.is_empty() && route_row(id).is_none() {
             ui.register(Rect::new(left, header - 12., len, 24.), id);
-            ui.p.fill(Rect::new(left, header + 10., len, 1.), pal.faint);
         }
         left += len;
     }
@@ -2034,7 +2199,13 @@ pub fn draw(
     let multi = state.rows.len() > 1;
     let focused = state.control.is_none() && state.focus == 0 && !busy;
     let box_rect = Rect::new(x, y + 72. * s, w, paste);
-    let recent_width = if state.choices.recent.is_empty() || multi {
+    let size_button = state.size_button();
+    let bottom_sizes =
+        !state.expanded && state.review_state.panel == Panel::Closed && review.len() <= 4;
+    let paste_sizes = size_button.filter(|_| !bottom_sizes);
+    let recent_width = if paste_sizes.is_some() {
+        104.
+    } else if state.choices.recent.is_empty() || multi {
         0.
     } else {
         82.
@@ -2066,7 +2237,14 @@ pub fn draw(
         state.caret = anchor;
     }
     state.links.draw_bars(ui.p, &pal, state.area, true);
-    if recent_width > 0. {
+    if let Some((id, text)) = paste_sizes {
+        ui.button(
+            Rect::new(box_rect.right() - 99., box_rect.y + 7., 92., 26.),
+            id,
+            text,
+            false,
+        );
+    } else if recent_width > 0. {
         ui.button(
             Rect::new(box_rect.right() - 81., box_rect.y + 7., 74., 26.),
             "add.recent",
@@ -2085,16 +2263,18 @@ pub fn draw(
             let item = &state.rows[i];
             let rows = &state.rows[i..i + count];
             let selected = rows.iter().filter(|r| r.selected).count();
-            let cy = top + (25. + pos as f32 * 33.5) * s;
+            let cy = top + (25. + pos as f32 * 34. - if count > 1 { 2.5 } else { 0. }) * s;
             let end = x + w - 12.;
             let group = count > 1;
-            let ordinary = rows
-                .iter()
-                .all(|r| r.via == Route::Direct && !r.duplicate && !r.accepted && r.ordinary_link);
-            let badge = item
-                .torrent_badge
-                .as_ref()
-                .filter(|_| item.via == Route::Torrent && !item.accepted && !group);
+            let ordinary = rows.iter().all(|r| {
+                matches!(r.via, Route::Direct | Route::TorBoxWeb)
+                    && !r.duplicate
+                    && !r.accepted
+                    && r.ordinary_link
+            });
+            let badge = item.torrent_badge.as_ref().filter(|_| {
+                matches!(item.via, Route::Torrent | Route::LocalMagnet) && !item.accepted && !group
+            });
             let kind = if rows.iter().all(|r| r.accepted) {
                 "Added"
             } else if badge.is_some() {
@@ -2147,11 +2327,15 @@ pub fn draw(
             } else {
                 item.label.clone()
             };
-            let right = if group { end - 128. } else { end - 88. };
+            let label = match state.batch_size(i, count) {
+                Some(bytes) => format!("{label} ({})", display_size(bytes)),
+                None => label,
+            };
+            let right = if group { end - 128. } else { end - 89. };
             let cached = badge.filter(|b| b.cached);
             let width = if badge.is_some() { 56. } else { 80. };
             let gap = if cached.is_some() { 116. } else { 0. };
-            let chip = Rect::new(right - gap - width, cy - 10., width, 20.);
+            let chip = Rect::new(right - gap - width, cy - 10.5, width, 21.);
             let enabled = rows.iter().any(|r| !r.accepted && r.eligible());
             ui.check(
                 Rect::new(x + 12., cy - 13. * s, chip.x - x - 20., 26. * s),
@@ -2164,19 +2348,23 @@ pub fn draw(
                 let r = Rect::new(right - 108., cy - 10.5, 108., 21.);
                 ui.p.rbox(r, 10., pal.accent);
                 let text = format!("Cached on {}", badge.provider);
-                let fits = ui.p.measure(Face::Ui, 11., &text) <= 100.;
+                let fits = ui.p.measure(Face::Semibold, 11., &text) <= 100.;
                 ui.p.text_center(
-                    Face::Ui,
+                    Face::Semibold,
                     11.,
                     r,
                     if fits { &text } else { "Cached" },
-                    if dark { [0; 3] } else { [255; 3] },
+                    if dark { [11, 26, 36] } else { [255; 3] },
                 );
             }
             if group {
                 ui.chip(
                     Rect::new(end - 120., cy - 10., 120., 20.),
-                    "Review files ›",
+                    if state.package {
+                        "Keep as one package"
+                    } else {
+                        "Review files ›"
+                    },
                     &format!("add.expand.{i}"),
                 );
             } else if let Some((kind, action)) = item.route() {
@@ -2190,10 +2378,27 @@ pub fn draw(
                     },
                     false,
                 );
-            } else if item.via.remote() && !item.accepted {
+            } else if state.can_route(i) {
+                ui.select(
+                    Rect::new(end - 81., cy - 13. * s, 81., 26. * s),
+                    &format!("add.route.{i}"),
+                    "",
+                    if item.via.remote() {
+                        "TorBox"
+                    } else {
+                        "This PC"
+                    },
+                );
+            } else if (item.via.remote() || item.via == Route::LocalMagnet) && !item.accepted {
                 ui.chip(
                     Rect::new(end - 80., cy - 11., 80., 22.),
-                    badge.map_or("Provider", |b| b.provider.as_str()),
+                    if item.via == Route::LocalMagnet {
+                        "This PC"
+                    } else if item.via == Route::TorBoxWeb {
+                        "TorBox"
+                    } else {
+                        badge.map_or("Provider", |b| b.provider.as_str())
+                    },
                     "",
                 );
             } else if item.problem.is_none() && item.via.direct() {
@@ -2249,7 +2454,7 @@ pub fn draw(
             };
             if !item.via.direct() {
                 ui.check(
-                    Rect::new(x + 12., top + 8. * s, w - 24., 27. * s),
+                    Rect::new(x + 12., top + 8. * s, w - 121., 27. * s),
                     if item.eligible() && !item.accepted {
                         "add.row.0"
                     } else {
@@ -2264,6 +2469,18 @@ pub fn draw(
                     "Provider options…",
                     false,
                 );
+                if state.can_route(0) {
+                    ui.select(
+                        Rect::new(x + w - 94., top + 8. * s, 82., 26. * s),
+                        "add.route.0",
+                        "",
+                        if item.via.remote() {
+                            "TorBox"
+                        } else {
+                            "This PC"
+                        },
+                    );
+                }
             } else if let Some((kind, action)) = item.route() {
                 ui.button(
                     Rect::new(x + 12., top + 28. * s, 190., 30. * s),
@@ -2285,7 +2502,14 @@ pub fn draw(
                     &label,
                     item.selected,
                 );
-                if existing {
+                if state.can_route(0) && !existing {
+                    ui.select(
+                        Rect::new(x + w - 94., top + 5. * s, 82., 26. * s),
+                        "add.route.0",
+                        "",
+                        "This PC",
+                    );
+                } else if existing {
                     ui.button(
                         Rect::new(x + w - 126., top + 5. * s, 114., 24. * s),
                         "add.selectExisting",
@@ -2470,7 +2694,15 @@ pub fn draw(
             .get(state.queue)
             .map_or("Default queue", |q| q.name.as_str()),
     );
-    if multi {
+    // Keep the action strip free for pagination and never hide edited fields.
+    let simple = multi
+        && bottom_sizes
+        && state.category == 0
+        && state.value(DESCRIPTION).is_none()
+        && state.value(PACKAGE).is_none()
+        && state.package;
+    let details = !simple || state.advanced;
+    if multi && details {
         ui.check(
             Rect::new(x + 524., top + 241. * s, w - 524., 30. * s),
             "add.package",
@@ -2489,24 +2721,26 @@ pub fn draw(
             "Fail the new download",
         ][state.policy],
     );
-    ui.select(
-        Rect::new(x + 228., policy.y, 116., policy.h),
-        "add.category",
-        "Category",
-        &state.categories[state.category].1,
-    );
-    ui.button(
-        Rect::new(x + 348., policy.y, 30., policy.h),
-        "add.review.category",
-        "+",
-        false,
-    );
-    ui.editor(
-        state,
-        DESCRIPTION,
-        Rect::new(x + 386., policy.y, w - 386., policy.h),
-        "Description (optional)",
-    );
+    if details {
+        ui.select(
+            Rect::new(x + 228., policy.y, 116., policy.h),
+            "add.category",
+            "Category",
+            &state.categories[state.category].1,
+        );
+        ui.button(
+            Rect::new(x + 348., policy.y, 30., policy.h),
+            "add.review.category",
+            "+",
+            false,
+        );
+        ui.editor(
+            state,
+            DESCRIPTION,
+            Rect::new(x + 386., policy.y, w - 386., policy.h),
+            "Description (optional)",
+        );
+    }
     ui.check(
         Rect::new(x, top + 338. * s, 246., 24. * s),
         "add.skip",
@@ -2518,6 +2752,14 @@ pub fn draw(
         state.skip,
     );
     let selected = state.rows.iter().filter(|r| r.selected).count();
+    if simple {
+        ui.button(
+            Rect::new(x + w - 196., top + 338. * s, 90., 24. * s),
+            "add.advanced",
+            if state.advanced { "Less" } else { "More…" },
+            false,
+        );
+    }
     if !state.expanded
         && state.review_state.panel == Panel::Closed
         && (multi || state.rows.first().is_none_or(|r| r.via.direct()))
@@ -2526,11 +2768,23 @@ pub fn draw(
             Rect::new(
                 x + 248.,
                 top + 338. * s,
-                (w - 420.).clamp(100., 210.),
+                if simple {
+                    (w - 450.).clamp(95., 195.)
+                } else {
+                    (w - 420.).clamp(100., 210.)
+                },
                 24. * s,
             ),
             "add.review.open",
             "Provider / passwords…",
+            false,
+        );
+    }
+    if let Some((id, text)) = size_button.filter(|_| bottom_sizes) {
+        ui.button(
+            Rect::new(x + w - 100., top + 338. * s, 100., 24. * s),
+            id,
+            text,
             false,
         );
     }
@@ -2586,10 +2840,10 @@ pub fn draw(
     let cancel_width = if state.submission.is_some() {
         100.
     } else {
-        66.
+        65.
     };
-    let start_width = ui.p.measure(Face::Semibold, 13., &start).ceil().max(55.) + 28.;
-    let later_x = right - cancel_width - 116.;
+    let start_width = ui.p.measure(Face::Semibold, 12.5, &start).ceil().max(54.) + 28.;
+    let later_x = right - cancel_width - 117.;
     let start_x = if state.later {
         later_x
     } else {
@@ -2605,7 +2859,7 @@ pub fn draw(
         );
     }
     ui.button(
-        Rect::new(later_x, footer, 108., 30. * s),
+        Rect::new(later_x, footer, 109., 30. * s),
         if ok { "add.later" } else { "" },
         "Queue for later",
         state.later,
@@ -3221,5 +3475,51 @@ mod tests {
         assert_eq!(add.action("add.start").unwrap().1["url"], last["url"]);
         add.reply("job.addResult", &json!({"accepted":true}));
         assert!(add.complete());
+    }
+
+    #[test]
+    fn edited_batch_keeps_accepted_keys_and_waits_for_direct_reconciliation() {
+        let mut add = Add::default();
+        add.set_links("https://example.org/[1-2]?sig=A");
+        add.action("add.start").unwrap();
+        add.reply("job.addResult", &json!({"accepted":true}));
+        add.action("add.next").unwrap();
+        add.failed("job.add", "lost reply", true);
+        add.set_links("");
+        add.update_jobs(&[]);
+        add.set_links("https://example.org/2?sig=A");
+        assert!(add.action("add.next").is_none());
+        assert!(add.action("add.start").is_none());
+        add.set_links("https://EXAMPLE.org:443/1?sig=A\nhttps://example.org/1?sig=a");
+        assert!(add.action("add.later").is_none());
+        add.reply("jobs.snapshot", &json!({"jobs":[]}));
+        assert!(add.rows[0].accepted && !add.rows[0].selected);
+        assert_eq!(
+            add.action("add.start").unwrap().1["url"],
+            "https://example.org/1?sig=a"
+        );
+    }
+
+    #[test]
+    fn unconfirmed_route_survives_invalid_edit_and_repasting_multiple_copies() {
+        let mut add = Add::default();
+        add.set_provider_configured(true);
+        add.set_route_capabilities(&json!({"capabilities":["remoteOrdinaryWeb"]}));
+        add.set_links("https://example.org/file");
+        add.rows[0].via = Route::TorBoxWeb;
+        assert_eq!(add.action("add.start").unwrap().0, "remote.add");
+        add.failed("remote.add", "lost reply", true);
+        add.set_links("https://example.org/[1-9999]");
+        assert!(add.rows.is_empty());
+        add.reply("jobs.snapshot", &json!({"jobs":[]}));
+        add.set_links("https://EXAMPLE.org:443/file\nhttps://example.org/file");
+        assert_eq!(add.rows.len(), 2);
+        assert!(
+            add.rows
+                .iter()
+                .all(|r| r.via == Route::Unconfirmed && !r.selected)
+        );
+        assert!(add.action("add.start").is_none());
+        assert!(add.action("add.later").is_none());
     }
 }

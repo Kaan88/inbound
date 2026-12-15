@@ -20,6 +20,39 @@ stuck remote preview: immutable raw state now preserves request identity
 and the test reads the returned text. Extension worker: 406 tests passed,
 typecheck and Chrome/Firefox builds passed; store links not opened live.
 
+### Smart Add routes and installed acceptance, 2026-12-15
+
+`cf87b300` adds an explicit ordinary-file TorBox override. Direct remains
+the default. The Host reclassifies the URL and checks the reviewed key
+revision before accepting and submitting. The Rust chooser discloses the
+full URL transfer. Local magnets use `askWhenReady`. Manual Check sizes
+reads up to 32 eligible local links serially per click. Accepted or uncertain
+provider rows stay retired through draft edits. Changing accounts clears
+provider metadata and requires renewed web consent without rerouting local
+magnets. See `src/DownloadManager.Desktop.Rust/src/add/{metadata,review/retry}.rs`
+and `tests/DownloadManager.Integration.Tests/RuntimeRemoteTorBoxWebTests.cs`.
+
+Installed preview `EE574988…59EA2065` on a disposable offline Windows 11
+clone (removed). `artifacts/desktop-parity/` captures, not committed:
+`batch8sizes` showed 2 KB and 4 KB after Check sizes. Test, Pair, Show,
+Check on server, Start and completion showed 256 KB on Bench (`pair8check`,
+`pair8done`). PairFixture verified SHA-256 before revocation; Retry showed
+Pair Again (`pair8retry`). Against HostFixture's loopback mock the installed
+Rust UI selected only file 73. `p8verify`/`p8finish` recorded 2,048 matching
+bytes, no CDN credentials, one confirmed mock deletion and retained local
+bytes. `add8choice`, `add8mixed`, `add8waiting` show ordinary-web disclosure,
+different routes for two links and one provider intent accepted. The fixture
+held that intent; the separate Host tests verify actual mock submission.
+The VM build preceded the final account-change and compact-form fixes.
+
+Rust `cargo test --locked --lib --tests`: 643 passed across targets, three
+ignored, manual/window probes skipped. Subsequent focused Add run: 65/65.
+Host TorBoxWeb/HostGoldenFrames/RemoteAccountStore/HostCommandDispatcherWebRights
+filter: 64/64 passed. All 92 scenes compared at each scale (>30):
+100% median 2.716%, worst 4.228% main-package; 150% median 2.562%,
+worst 3.779% confirm-package. Smart Add 3.894% / 3.688%, still visibly
+different. No external service, real account or physical display acceptance.
+
 ### Alternative B paired and provider downloads, 2026-12-15
 
 `37dafca9`: `tests/paired_contract.rs` exercises Servers test/save/show,
