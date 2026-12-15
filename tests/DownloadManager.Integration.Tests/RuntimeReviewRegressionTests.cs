@@ -35,13 +35,14 @@ public sealed partial class RuntimeServiceTests
         public Guid BlockJob { get; set; }
         public DownloadState? BlockAnyJobIn { get; set; }
         public bool RejectRemovalMarker { get; set; }
+        public Guid? RejectRemovalFor { get; set; }
         public Task Entered => _entered.Task;
 
         public void Release() => _release.Set();
 
         public Task SaveAsync(DownloadJob job, CancellationToken cancellationToken = default)
         {
-            if (RejectRemovalMarker && job.RemovalPending)
+            if ((RejectRemovalMarker || job.Id == RejectRemovalFor) && job.RemovalPending)
                 throw new IOException("Injected removal marker failure.");
 
             if ((job.Id == BlockJob && job.State == DownloadState.Connecting) || job.State == BlockAnyJobIn)
@@ -248,6 +249,37 @@ public sealed partial class RuntimeServiceTests
             await Task.Delay(Timeout.Infinite, cancellationToken);
             throw new InvalidOperationException("Expected cancellation.");
         }
+    }
+
+    [Fact]
+    public async Task GuardedRemovalReportsFailedNameAndPreservesRemainingPayloads()
+    {
+        BlockingJobStore? store = null;
+        await using var ctx = await ServiceContext.CreateAsync(_server, hooks: new ContextHooks
+        {
+            WrapJobs = inner => store = new BlockingJobStore(inner),
+        });
+        var jobs = new List<JobDto>();
+        foreach (string name in new[] { "first.bin", "blocked.bin", "last.bin" })
+        {
+            var job = await AddToPackage(ctx, name, null, start: "later");
+            await File.WriteAllTextAsync(job.PartFilePath, name);
+            jobs.Add(job);
+        }
+        store!.RejectRemovalFor = jobs[1].Id;
+        var result = await ctx.Service.RemoveManyAsync(jobs.Select(j => j.Id).ToArray(), deleteFile: true,
+            expectedJobs: jobs.Select(j => new ReviewedRemoval(j.Id, j.FinalFilePath, j.FileName)).ToArray());
+        Assert.False(result.Ok);
+        Assert.Contains("1 of 3", result.Error);
+        Assert.Contains("Injected removal marker failure.", result.Error);
+        Assert.Null(ctx.Service.GetJob(jobs[0].Id));
+        Assert.False(File.Exists(jobs[0].PartFilePath));
+        foreach (var job in jobs.Skip(1))
+        {
+            Assert.NotNull(ctx.Service.GetJob(job.Id));
+            Assert.Equal(job.FileName, await File.ReadAllTextAsync(job.PartFilePath));
+        }
+        Assert.Contains("blocked.bin", result.Error);
     }
 
     [Fact]

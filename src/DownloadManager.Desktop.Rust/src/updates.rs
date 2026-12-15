@@ -656,7 +656,7 @@ struct Line {
     label: String,
 }
 
-fn wrap(p: &mut Painter<'_>, label: &str, size: f32, width: f32) -> Vec<String> {
+pub(crate) fn wrap(p: &mut Painter<'_>, label: &str, size: f32, width: f32) -> Vec<String> {
     let mut rows = Vec::new();
     let mut row = String::new();
     for word in label.split_whitespace() {

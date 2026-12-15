@@ -131,8 +131,9 @@ pub struct Desktop {
     provider: Vec<Value>,
     provider_configured: Option<bool>,
     provider_added: Option<crate::provider::Added>,
-    bulk: std::collections::VecDeque<(&'static str, Value)>,
-    bulk_pending: HashSet<String>,
+    bulk: std::collections::VecDeque<(&'static str, Value, String)>,
+    bulk_pending: HashMap<String, String>,
+    bulk_details: Vec<String>,
     refused: usize,
     press_origin: (f32, f32),
 }
@@ -260,13 +261,58 @@ mod tests {
         assert_eq!(draw(&mut ui), None);
     }
     #[test]
+    fn bulk_disconnect_keeps_confirmed_failures_and_never_replays() {
+        let mut ui = Desktop::default();
+        ui.online = true;
+        ui.bulk_failure("busy.bin", "Queue stopped.");
+        ui.pending
+            .insert("sent".into(), ("job.pause".into(), Some("2".into())));
+        ui.bulk_pending.insert("sent".into(), "sent.bin".into());
+        ui.bulk
+            .push_back(("job.pause", json!("3"), "waiting.bin".into()));
+        ui.apply(Update::Offline);
+        ui.apply(Update::Ready {
+            hello: json!({}),
+            snapshot: json!({"jobs":[],"settings":{}}),
+        });
+        assert!(ui.notice.contains("busy.bin: Queue stopped."));
+        assert!(ui.notice.contains("sent.bin: Outcome unconfirmed."));
+        assert!(ui.notice.contains("waiting.bin: Not sent."));
+        assert!(ui.notice.starts_with("3 actions"));
+        assert!(ui.bulk.is_empty() && ui.bulk_pending.is_empty() && ui.pending.is_empty());
+    }
+
+    #[test]
+    fn bulk_unconfirmed_unsent_and_refused_keep_the_correct_names() {
+        let mut ui = Desktop::default();
+        ui.online = true;
+        for id in ["unexpected", "busy"] {
+            ui.pending
+                .insert(id.into(), ("job.resume".into(), Some(id.into())));
+            ui.bulk_pending.insert(id.into(), format!("{id}.zip"));
+        }
+        ui.apply(Update::Reply(
+            json!({"type":"host.actionResult","replyTo":"unexpected","payload":{"ok":true}}),
+        ));
+        ui.apply(Update::Reply(json!({"type":"job.actionResult","replyTo":"busy","payload":{"ok":false,"error":"Queue stopped."}})));
+        assert!(ui.notice.contains("unexpected.zip: Outcome unconfirmed."));
+        assert!(ui.notice.contains("busy.zip: Queue stopped."));
+        ui.bulk
+            .push_back(("job.resume", json!("offline"), "offline.zip".into()));
+        ui.pump_bulk();
+        assert!(ui.notice.contains("offline.zip: Not sent."));
+        assert!(!ui.notice.contains("busy.zip"));
+        assert!(ui.bulk_pending.is_empty());
+    }
+
+    #[test]
     fn bulk_replies_count_refusals_once_even_out_of_order() {
         let mut ui = Desktop::default();
         ui.online = true;
         for id in ["one", "two", "three"] {
             ui.pending
                 .insert(id.into(), ("job.pause".into(), Some(id.into())));
-            ui.bulk_pending.insert(id.into());
+            ui.bulk_pending.insert(id.into(), format!("{id}.bin"));
         }
         let reply = |id: &str, ok: bool| {
             Update::Reply(json!({"type":"job.actionResult","replyTo":id,"payload":{"ok":ok}}))
@@ -283,6 +329,9 @@ mod tests {
             ui.notice
         );
         assert!(ui.bulk_pending.is_empty());
+        assert!(ui.notice.contains("two.bin"));
+        assert!(!ui.notice.contains("one.bin"));
+        assert!(ui.bulk_details.is_empty());
         assert_eq!(ui.refused, 0);
     }
 
@@ -668,7 +717,7 @@ impl Desktop {
     }
     fn pump_bulk(&mut self) {
         while self.bulk_pending.len() < 8
-            && let Some((kind, job)) = self.bulk.pop_front()
+            && let Some((kind, job, name)) = self.bulk.pop_front()
         {
             let payload = if kind == "job.cancel" {
                 json!({"jobId":job,"onlyIfUnfinished":true,"deleteFile":false})
@@ -676,12 +725,16 @@ impl Desktop {
                 json!({"jobId":job})
             };
             if let Some(id) = self.send(kind, payload, false) {
-                self.bulk_pending.insert(id);
+                self.bulk_pending.insert(id, name);
             } else {
-                self.refused += 1 + self.bulk.len();
+                self.bulk_failure(&name, "Not sent. Check the connection.");
+                self.refused += self.bulk.len();
                 self.bulk.clear();
             }
         }
+        self.finish_bulk();
+    }
+    fn finish_bulk(&mut self) {
         if self.bulk_pending.is_empty() && self.refused != 0 {
             let actions = if self.refused == 1 {
                 "action was"
@@ -689,10 +742,24 @@ impl Desktop {
                 "actions were"
             };
             self.notice = format!(
-                "{} {actions} refused or not sent. Check the affected downloads.",
-                self.refused
+                "{} {actions} refused, unconfirmed or not sent. Check the list before retrying.\n{}",
+                self.refused,
+                self.bulk_details.join("\n")
             );
+            self.bulk_details.clear();
             self.refused = 0;
+        }
+    }
+    fn bulk_failure(&mut self, name: &str, reason: &str) {
+        self.refused += 1;
+        if self.bulk_details.len() < 5 {
+            let line = format!("{name}: {reason}");
+            self.bulk_details.push(
+                line.chars()
+                    .take(320)
+                    .map(|c| if c.is_control() { ' ' } else { c })
+                    .collect(),
+            );
         }
     }
     fn refresh_provider(&mut self) {
@@ -1264,14 +1331,18 @@ impl Desktop {
                         );
                     }
                 }
-                self.bulk.clear();
                 self.add_pending.clear();
-                self.bulk_pending.clear();
-                self.refused = 0;
                 if !self.pending.is_empty() {
                     self.notice =
                         "Connection lost. Check the result before repeating an action.".into();
                 }
+                for name in std::mem::take(&mut self.bulk_pending).into_values() {
+                    self.bulk_failure(&name, "Outcome unconfirmed. Connection lost.");
+                }
+                while let Some((_, _, name)) = self.bulk.pop_front() {
+                    self.bulk_failure(&name, "Not sent. Connection lost.");
+                }
+                self.finish_bulk();
                 self.pending.clear();
                 self.file_reads.clear();
                 self.list.invalidate_torrent_reads(None);
@@ -1575,9 +1646,14 @@ impl Desktop {
                     }
                     return;
                 }
-                if self.bulk_pending.remove(msg["replyTo"].as_str().unwrap()) {
-                    if msg["payload"]["ok"] != true {
-                        self.refused += 1;
+                if let Some(name) = self.bulk_pending.remove(msg["replyTo"].as_str().unwrap()) {
+                    if msg["type"] != "job.actionResult" {
+                        self.bulk_failure(&name, "Outcome unconfirmed.");
+                    } else if msg["payload"]["ok"] != true {
+                        self.bulk_failure(
+                            &name,
+                            removal::reason(&msg["payload"]).unwrap_or("Action refused."),
+                        );
                     }
                     self.pump_bulk();
                     return;
@@ -2130,13 +2206,23 @@ impl Desktop {
                                     .as_str()
                                     .is_some_and(|key| self.list.selected.contains(key))
                         })
-                        .map(|j| j["id"].clone())
+                        .map(|j| {
+                            (
+                                kind,
+                                j["id"].clone(),
+                                j["fileName"]
+                                    .as_str()
+                                    .filter(|s| !s.is_empty())
+                                    .unwrap_or("Download")
+                                    .to_owned(),
+                            )
+                        })
                         .collect();
                     if !self.bulk_pending.is_empty() {
                         self.notice = "Wait for the current selection to finish.".into();
                         return;
                     }
-                    self.bulk.extend(targets.into_iter().map(|j| (kind, j)));
+                    self.bulk.extend(targets);
                     self.pump_bulk();
                 }
                 "dismiss" => self.notice.clear(),
@@ -2909,17 +2995,29 @@ impl Desktop {
                 hit(b, key);
             }
         } else if !self.notice.is_empty() {
-            let bar = Rect::new(area.x, area.bottom() - 36., area.w, 36.);
+            let width = (area.w - 44.).max(1.);
+            let max_lines = ((area.h - 16.) / 20.).clamp(1., 12.) as usize;
+            let lines: Vec<_> = self
+                .notice
+                .lines()
+                .take(max_lines)
+                .flat_map(|line| crate::updates::wrap(p, line, 13., width))
+                .take(max_lines)
+                .collect();
+            let height = 16. + 20. * lines.len().max(1) as f32;
+            let bar = Rect::new(area.x, area.bottom() - height, area.w, height);
             p.fill(bar, [92, 51, 20]);
-            p.text(
-                Face::Ui,
-                13.,
-                bar.x + 12.,
-                bar.cy(),
-                &self.notice,
-                [255; 3],
-                bar.w - 44.,
-            );
+            for (i, line) in lines.iter().enumerate() {
+                p.text(
+                    Face::Ui,
+                    13.,
+                    bar.x + 12.,
+                    bar.y + 18. + 20. * i as f32,
+                    line,
+                    [255; 3],
+                    width,
+                );
+            }
             p.text_right(Face::Ui, 15., bar.right() - 12., bar.cy(), "×", [255; 3]);
             hit(bar, "dismiss");
         }

@@ -4,6 +4,14 @@ use super::*;
 // a reviewed selection, even if the local package snapshot looks current.
 const LIMIT: usize = 4096;
 
+pub(super) fn reason(body: &Value) -> Option<&str> {
+    ["error", "message"]
+        .into_iter()
+        .filter_map(|key| body[key].as_str())
+        .map(str::trim)
+        .find(|s| !s.is_empty())
+}
+
 #[derive(Default)]
 pub(super) struct Plan {
     pending: Option<String>,
@@ -82,8 +90,7 @@ impl Desktop {
         }
         self.removing.pending = None;
         if msg["type"] != "job.actionResult" || msg["payload"]["ok"] != true {
-            self.notice = msg["payload"]["error"]
-                .as_str()
+            self.notice = reason(&msg["payload"])
                 .unwrap_or("Removal may be incomplete. Check the list before trying again.")
                 .into();
         }
@@ -117,6 +124,26 @@ mod tests {
     fn oversized_selection_is_not_split() {
         let rows: Vec<_> = (0..4097).map(|i| json!({"id":i.to_string()})).collect();
         assert!(request(&rows, &rows, false, true).is_err());
+    }
+
+    #[test]
+    fn guarded_partial_failure_keeps_the_host_stopping_point_once() {
+        let mut ui = Desktop::default();
+        ui.removing.pending = Some("selection".into());
+        ui.pending
+            .insert("selection".into(), ("job.remove".into(), None));
+        let text = "Removal stopped after 1 of 3. blocked.bin: File busy.";
+        ui.apply(Update::Reply(
+            json!({"replyTo":"selection","type":"job.actionResult",
+            "payload":{"ok":false,"error":"  ","message":text}}),
+        ));
+        assert_eq!(ui.notice, text);
+        assert!(ui.removing.pending.is_none() && ui.pending.is_empty());
+        ui.apply(Update::Reply(
+            json!({"replyTo":"selection","type":"job.actionResult",
+            "payload":{"ok":false,"error":"duplicate"}}),
+        ));
+        assert_eq!(ui.notice, text);
     }
 
     #[test]

@@ -1523,7 +1523,7 @@ public sealed partial class DownloadManagerService
                     ? await RemoveAsync(id, deleteFile, cancellationToken, caller).ConfigureAwait(false)
                     : await RemoveCoreAsync(id, deleteFile, cancellationToken, caller, review[id], completedOnly).ConfigureAwait(false);
                 if (!result.Ok && review is not null)
-                    return new() { Error = $"Removal stopped after {unique.IndexOf(id)} of {unique.Count}. {result.Error}" };
+                    return new() { Error = $"Removal stopped after {unique.IndexOf(id)} of {unique.Count}. {names[id]}: {result.Error}" };
                 if (!result.Ok && result.Error != "Job not found.")
                     failures.Add($"{names.GetValueOrDefault(id, id.ToString("D"))}: {result.Error}");
             }

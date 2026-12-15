@@ -58,7 +58,15 @@ pinned toolkit's overflow menu is now exercised by a constrained Cascade
 test (paging, off-track drag and release over a command). Installed tests
 covered the desktop's own main menu and palette, not every editor menu.
 G09 installed removal evidence: see PROGRESS, “Selection commands and
-removal checks”. Partial failures and active-transfer cases remain open.
+removal checks”. G09 fault injection verifies active and second-of-three
+marker failures and retained payloads; desktop tests cover the stopping
+point and refused, unconfirmed and unsent actions across disconnect.
+Installed partial-failure checks remain open.
+G05: tests/layout_acceptance.rs exercises JSON reopen, three rendered
+column layouts, provider settings and selection across live reordering.
+G13: tests/torrent_intake_acceptance.rs checks stale inspection via API,
+duplicate navigation, retry eligibility and mixed selection. These tests
+do not cover process restart or OS-level intake.
 G03: `desktop/queue_menu.rs` checks named toolbar commands against changed
 queue identity and eligibility. G15: `TorBoxLive` provider reads 45/45
 (PROGRESS, “Live TorBox provider reads”); desktop real-account workflows

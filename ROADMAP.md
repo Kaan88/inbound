@@ -1,5 +1,8 @@
 # Roadmap and executable work
 
+2026-12-16: G05/G13 rendered workflow coverage and G09 partial failure
+reporting extended; OS-level checks still open. See PROGRESS.
+
 2026-12-16: F0.2 production replay now covers both graph states. Closed
 UI cycles below WinUI, median UI milliseconds above; expanded chart cost
 remains the main performance gap. See PROGRESS for the measured values.

@@ -1,5 +1,23 @@
 # Progress - session handoff
 
+## 2026-12-16 - Partial failure reporting and intake checks
+
+G09: Host guarded deletion reports the failed name after the stopping
+count. Injected second marker failure in three jobs retained the second
+and third payloads exactly. Regression failed on missing blocked.bin
+before the change; GuardedRemoval 2/2 passed including active cancellation
+(artifacts/guard53.log, guard54.log). No change to deletion semantics.
+Bulk pause/resume preserves up to five examples, uses a wrapping notice
+and distinguishes wrong-type replies, refused requests and unsent items.
+Review caught disconnect dropping partial results; fixed and cleared.
+Three bulk tests and the guarded message fallback test passed. G05 layout
+2/2 and G13 torrent intake 4/4 on isolated rendered state, not OS-level
+acceptance. See parity-gaps.md for scope.
+
+Isolated graph rerun of 0D4F09DC (rust53solo): 12.500/12.500 UI ms and
+30.266/31.079 Mcycles, five history replies in each interval. Lower
+cycles than WinUI, median milliseconds still above.
+
 ## 2026-12-16 - Expanded graph and production history replay
 
 Device-distance pacing, anchored to scroll start, avoids 60Hz work for
