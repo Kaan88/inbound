@@ -1,5 +1,20 @@
 # Progress - session handoff
 
+## 2026-12-16 - Physical display observation and idle thread sampling
+
+Owner ran Inbound-Display-Check.cmd (58) and reported no issue. Log shows
+144 DPI, Mica, two foreground 10/10 present rounds, then focus/scale guard
+discarding the run in round three. Visual observation only; no timing pass.
+Preview 35D3662F installed (setup SHA-256 E928D993CA2D1FD6A58F722E612E51368BA3314966D9DD84A675AA3CB87451C4).
+Windows 11 guest isolated empty instance, Measure-IdleThreads.ps1, idle59:
+3 visible + 3 minimized intervals (10.33–11.03 s); all seven observed
+threads stable at the endpoints, zero raw context-switch deltas and zero
+reported process CPU ms throughout. Doesn't capture threads entirely
+between samples or establish physical processor wake counts.
+Separate rates59 run: rolling history, five global replies in each interval,
+15.625/15.625 ms and 59.630/61.189 Mcycles UI per submitted batch, still
+above WinUI. No claim of parity based on the default graph alone.
+
 ## 2026-12-16 - Changing-rate redraws and Inspector history
 
 Separate row/metrics and footer damage on changing HTTP rates. Pixel and

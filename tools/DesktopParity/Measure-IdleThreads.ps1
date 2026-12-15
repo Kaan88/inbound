@@ -26,13 +26,19 @@ if (!$window -or ![IdleWindow]::IsWindowVisible($window) -or [IdleWindow]::IsIco
 }
 $threadId = [IdleWindow]::GetWindowThreadProcessId($window,[IntPtr]::Zero)
 function Snapshot([bool]$minimized) {
-    $rows = @(Get-CimInstance Win32_PerfRawData_PerfProc_Thread -Filter "IDProcess=$($ui.Id) AND IDThread=$threadId")
+    $rows = @(Get-CimInstance Win32_PerfRawData_PerfProc_Thread -Filter "IDProcess=$($ui.Id)")
     $ui.Refresh()
     if ($ui.HasExited -or ![IdleWindow]::IsWindowVisible($window) -or
         [IdleWindow]::IsIconic($window) -ne $minimized) { throw 'Unexpected window state' }
+    $all = @{}
+    foreach ($r in $rows) {
+        if ($null -eq $r.ContextSwitchesPersec) { throw "Missing thread counter" }
+        $all[[string]$r.IDThread] = [long]$r.ContextSwitchesPersec
+    }
+    $rows = @($rows | Where-Object IDThread -eq $threadId)
     if ($rows.Count -ne 1 -or $null -eq $rows[0].ContextSwitchesPersec -or
         [IdleWindow]::GetWindowThreadProcessId($window,[IntPtr]::Zero) -ne $threadId) { throw 'Missing UI thread' }
-    return @{ Switches=[long]$rows[0].ContextSwitchesPersec; Cpu=$ui.TotalProcessorTime.TotalMilliseconds; Time=$rows[0].Timestamp_Sys100NS }
+    return @{ Threads=$all; Switches=[long]$rows[0].ContextSwitchesPersec; Cpu=$ui.TotalProcessorTime.TotalMilliseconds; Time=$rows[0].Timestamp_Sys100NS }
 }
 try {
     foreach ($minimized in $false,$true) {
@@ -45,8 +51,19 @@ try {
             $elapsed = ($next.Time - $prev.Time) / 1e7
             $delta = $next.Switches - $prev.Switches
             if ($elapsed -le 0 -or $delta -lt 0) { throw 'Counter reset' }
-            'min={0} trial={1} uiTid={2} sec={3:F2} switches={4} perSec={5:F3} processCpuMs={6:F2}' -f
-                $minimized,$i,$threadId,$elapsed,$delta,($delta/$elapsed),($next.Cpu-$prev.Cpu)
+            # Only threads present at both endpoints can contribute a delta.
+            $total = 0L
+            $stable = 0
+            foreach ($key in $prev.Threads.Keys) {
+                if (!$next.Threads.ContainsKey($key)) { continue }
+                $change = $next.Threads[$key] - $prev.Threads[$key]
+                if ($change -lt 0) { throw 'Thread counter reset' }
+                $total += $change
+                $stable++
+            }
+            'min={0} trial={1} uiTid={2} sec={3:F2} switches={4} perSec={5:F3} processCpuMs={6:F2} stable={7} new={8} gone={9} stableSwitches={10}' -f
+                $minimized,$i,$threadId,$elapsed,$delta,($delta/$elapsed),($next.Cpu-$prev.Cpu),`
+                $stable,($next.Threads.Count-$stable),($prev.Threads.Count-$stable),$total
             $prev = $next
         }
     }

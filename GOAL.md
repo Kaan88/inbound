@@ -10,7 +10,10 @@ container intake, torrent controls and update flow.
 Retain the default expanded graph's production replay improvement while
 reducing the remaining UI-thread cost on full histories and changing rates.
 The steady HTTP in-process paint result does not establish end-to-end
-CPU parity. Keep variable rates, physical wakes and display checks open.
+CPU parity. Keep variable rates and physical wakes open. Owner saw no
+tearing, flicker or stale values at 150% (display check 58).
+Keep colored navigation icons and row-start drag selection, with completed
+files draggable by icon or name and compact row density in Options.
 
 Implement the owner-approved [desktop redesign](docs/plans/mdshared-port-antigravity/usability-preview.html)
 in Rust with Windows file-type icons. Keep My TorBox distinct from the local download filter, preserve

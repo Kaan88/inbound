@@ -1,5 +1,9 @@
 # Roadmap and executable work
 
+2026-12-16: owner visual check at 150% clear. Automated timing discarded
+on focus/scale guard. Seven stable guest threads, zero switch deltas
+in six samples (preview 35D3662F); physical wake attribution remains open.
+
 2026-12-16: full rolling history + changing HTTP rates: 18.750/21.875
 UI ms per submitted batch after split redraws. Above WinUI; F0.2 open.
 
