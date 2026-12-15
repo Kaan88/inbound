@@ -3349,7 +3349,11 @@ impl host::App for Desktop {
         if self.animate_history(cx)
             && let Some(at) = self.chart.next_frame(now)
         {
-            cx.timer_at("history.frame", at);
+            // A progress-only draw may cross a pending graph deadline.
+            // Leave that timer in place until we actually paint the plot.
+            if !self.chart.skipped_plot {
+                cx.timer_at("history.frame", at);
+            }
         } else {
             cx.cancel_timer("history.frame");
             self.chart.cancel_scroll();

@@ -219,7 +219,7 @@ fn smooth_scroll_shifts_wave_preserves_gaps_and_settles_without_idle_frames() {
     let t_mid = t1 + Duration::from_millis(500);
     assert_eq!(
         graph.next_frame_at(t_mid, false),
-        Some(t_mid + Duration::from_millis(16))
+        Some(t_mid + Duration::from_millis(12))
     );
     let mid = render_at(&mut graph, false, t_mid, false);
     assert!(blue(
@@ -255,6 +255,20 @@ fn smooth_scroll_shifts_wave_preserves_gaps_and_settles_without_idle_frames() {
 
     // Final settling frame paints at offset = 0 and clears frame scheduling (no idle redraws).
     let t_end = t1 + Duration::from_secs(1);
+    // The Inspector's damage bleed touches the first two DIP of the header.
+    // It must not consume the final frame without painting the wave.
+    let area = Rect::new(0., 0., 846., 200.);
+    let mut image = Bitmap::new(846, 200);
+    let mut gfx = Gfx::new();
+    let mut p = Painter::new(&mut image, &mut gfx, 1.);
+    p.clip(Rect::new(
+        0.,
+        0.,
+        area.w,
+        area.h - Graph::panel_height(area, false) + 2.,
+    ));
+    graph.draw_at(&mut p, area, true, false, &mut |_, _| {}, t_end, false);
+    assert!(graph.skipped_plot);
     assert_eq!(graph.next_frame_at(t_end, false), Some(t_end));
     let settled = render_at(&mut graph, false, t_end, false);
     assert!(graph.next_frame_at(t_end, false).is_none());

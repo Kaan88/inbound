@@ -19,6 +19,12 @@ impl Desktop {
         if let Some(rect) = self.progress_damage(payload) {
             Frame::Region(rect)
         } else if let Some(rect) = self.spark_damage(payload) {
+            if let Some(panel) = self.history_bounds {
+                // The expanded plot spans the shell above its footer.
+                return Frame::Region(
+                    Rect::new(panel.x, panel.y, panel.w, rect.bottom() - panel.y).inset(-2.),
+                );
+            }
             // Keep only the displayed minute for comparison after ingesting
             // the complete timestamped series.
             Frame::Spark(rect, self.history.clone())
@@ -30,13 +36,13 @@ impl Desktop {
     }
 
     // A collapsed chart still samples for its status-bar sparkline. Paint
-    // that control, not the 500-row scene. Drawing also rearms history.
+    // that control plus the plot when expanded. Drawing also rearms history.
     pub(super) fn spark_damage(&self, update: &Update) -> Option<Rect> {
         let Update::Reply(msg) = update else {
             return None;
         };
-        if self.graph
-            || self.history_bounds.is_some()
+        if self.graph != self.history_bounds.is_some()
+            || self.graph && self.graph_summary
             || !self.online
             || !self.shell_input()
             || self.activation_waiting()
@@ -90,7 +96,8 @@ impl Desktop {
             || !self.shell_input()
             || self.active != "all"
             || !self.query.is_empty()
-            || self.graph
+            || self.graph != self.history_bounds.is_some()
+            || self.graph && self.graph_summary
             || self.list.sort.is_some()
             || !self.list.groups.is_empty()
             || !self.notice.is_empty()
@@ -169,6 +176,48 @@ impl Desktop {
             );
         }
         (r.w > 0.).then(|| r.inset(-2.))
+    }
+}
+
+#[test]
+fn expanded_history_updates_plot_and_footer_without_repainting_the_list() {
+    for scale in [1., 1.5] {
+        let mut ui = Desktop::default();
+        ui.apply(Update::Ready {
+            hello: json!({}),
+            snapshot: json!({"jobs":[],"settings":{}}),
+        });
+        ui.command("speed");
+        let mut gfx = mdshared_ui::gfx::Gfx::new();
+        let bounds = Rect::new(0., 0., 1300., 800.);
+        let mut image = mdshared_text::Bitmap::new((1300. * scale) as u32, (800. * scale) as u32);
+        ui.draw(&mut Painter::new(&mut image, &mut gfx, scale), bounds);
+        let panel = ui.history_bounds.unwrap();
+        let footer = ui.hits.iter().find(|(_, id)| id == "speed").unwrap().0;
+        ui.pending
+            .insert("series".into(), ("speed.history".into(), None));
+        let update = Update::Scoped(
+            ui.managed.epoch,
+            Box::new(Update::Reply(json!({
+                "type":"speed.historyResult","replyTo":"series",
+                "payload":{"start":"2026-12-15T12:00:00Z","intervalSeconds":10,"bytesPerSecond":[90,0,100,500,200,700]}
+            }))),
+        );
+        let Frame::Region(r) = ui.frame_plan(&update) else {
+            panic!("expected expanded damage")
+        };
+        assert!(r.y > bounds.cy() && r.y <= panel.y && r.bottom() >= footer.bottom());
+        ui.apply(update);
+        let before = image.pixels.clone();
+        let mut p = Painter::new(&mut image, &mut gfx, scale);
+        p.clip(r);
+        ui.draw(&mut p, bounds);
+        let hits = ui.hits.clone();
+        let mut full = mdshared_text::Bitmap::new(image.width, image.height);
+        ui.draw(&mut Painter::new(&mut full, &mut gfx, scale), bounds);
+        assert!(before != image.pixels);
+        assert!(full.pixels == image.pixels);
+        assert_eq!(hits, ui.hits);
     }
 }
 

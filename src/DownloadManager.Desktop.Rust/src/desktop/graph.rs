@@ -50,6 +50,8 @@ pub(super) struct Graph {
     epoch: Instant,
     pointer: Option<(f32, f32)>,
     plot: Rect,
+    plot_pixels: f64,
+    pub(super) skipped_plot: bool,
 }
 
 impl Default for Graph {
@@ -67,6 +69,8 @@ impl Default for Graph {
             epoch: Instant::now(),
             pointer: None,
             plot: Rect::default(),
+            plot_pixels: 0.,
+            skipped_plot: false,
         }
     }
 }
@@ -281,11 +285,32 @@ impl Graph {
         Some(if now >= end {
             now
         } else {
-            (now + FRAME_INTERVAL).min(end)
+            // A second of history on a wide time range often moves less
+            // than two device pixels. Sample at half-pixel steps, keeping
+            // the usual cadence for fast motion and the exact final frame.
+            let pixels = self.plot_pixels * scroll.from / self.slots() as f64;
+            let step = if pixels > 0. {
+                scroll
+                    .duration
+                    .div_f64((pixels * 2.).ceil().max(1.))
+                    .max(FRAME_INTERVAL)
+            } else {
+                FRAME_INTERVAL
+            };
+            // A list repaint between ticks must not push the next tick
+            // back by another step. Anchor deadlines to the scroll.
+            let elapsed = now.saturating_duration_since(scroll.start);
+            let ticks = elapsed.as_nanos() / step.as_nanos() + 1;
+            let next = (scroll.start + step * ticks as u32).min(end);
+            if end - next < FRAME_INTERVAL {
+                end
+            } else {
+                next
+            }
         })
     }
 
-    /// Next monotonic deadline for a smooth-scroll repaint (~60 Hz), or `None`
+    /// Next monotonic deadline for a smooth-scroll repaint (up to ~60 Hz), or `None`
     /// when settled, idle, empty, or reduced motion is enabled. Remains `Some`
     /// until the final settled (`offset == 0`) frame has been drawn.
     pub(super) fn next_frame(&self, now: Instant) -> Option<Instant> {
@@ -514,8 +539,9 @@ impl Graph {
         now: Instant,
         reduced_motion: bool,
     ) -> Rect {
-        self.plot = Rect::default();
+        self.skipped_plot = false;
         let Some((narrow, rows, header)) = Self::header_layout(area) else {
+            self.plot = Rect::default();
             self.pointer = None;
             self.cancel_scroll();
             return area;
@@ -549,6 +575,7 @@ impl Graph {
             hit(r, &format!("graph:{seconds}"));
         }
 
+        let remaining = Rect::new(area.x, area.y, area.w, area.h - height);
         let [current, average, peak, up] = summary(self.visible());
         let upload = self.upload_figure(up);
         let figures = if upload.is_some() { 4 } else { 3 };
@@ -574,8 +601,8 @@ impl Graph {
                 color,
             );
         }
-        let remaining = Rect::new(area.x, area.y, area.w, area.h - height);
         if collapsed {
+            self.plot = Rect::default();
             self.pointer = None;
             self.cancel_scroll();
             p.restore(clip);
@@ -587,6 +614,13 @@ impl Graph {
             panel.w - 20.,
             height - header - 5.,
         );
+        // Inspector damage can overlap the header without reaching the
+        // wave. Keep its final frame pending until we paint the chart.
+        if clip.3 <= (chart.y * p.scale).round() as i32 + p.origin().1 {
+            self.skipped_plot = true;
+            p.restore(clip);
+            return remaining;
+        }
         let offset = self.scroll_offset_at(now, reduced_motion);
         if offset == 0. {
             self.cancel_scroll();
@@ -614,6 +648,7 @@ impl Graph {
             self.pointer(x, y);
         }
         let plot = self.plot;
+        self.plot_pixels = f64::from(plot.w * p.scale);
         if has_axes {
             for (y, caption) in [(plot.y, top_label.as_str()), (plot.bottom(), "0")] {
                 p.text_center(
@@ -923,6 +958,44 @@ mod tests {
     }
 
     #[test]
+    fn scroll_cadence_tracks_device_distance_and_always_lands_on_the_deadline() {
+        let start = Instant::now();
+        let mut graph = Graph::default();
+        graph.samples.push((1., 0.));
+        graph.scroll = Some(Scroll {
+            from: 1.,
+            start,
+            duration: SCROLL_DURATION,
+        });
+        graph.plot_pixels = 1800.;
+        assert_eq!(
+            graph.next_frame_at(start, false),
+            Some(start + Duration::from_millis(500))
+        );
+        graph.plot_pixels = 2700.;
+        assert_eq!(
+            graph.next_frame_at(start, false),
+            Some(start + SCROLL_DURATION / 3)
+        );
+        assert_eq!(
+            graph.next_frame_at(start + Duration::from_millis(890), false),
+            Some(start + SCROLL_DURATION)
+        );
+        graph.seconds = 60;
+        for ms in 1..16 {
+            assert_eq!(
+                graph.next_frame_at(start + Duration::from_millis(ms), false),
+                Some(start + FRAME_INTERVAL)
+            );
+        }
+        assert_eq!(
+            graph.next_frame_at(start, false),
+            Some(start + FRAME_INTERVAL)
+        );
+        assert!(graph.next_frame_at(start, true).is_none());
+    }
+
+    #[test]
     fn smooth_scroll_tracks_monotonic_time_handles_early_and_large_jumps_and_reduced_motion() {
         let mut graph = Graph::default();
         assert!(graph.action("graph:60"));
@@ -953,7 +1026,7 @@ mod tests {
         );
         assert_eq!(
             graph.next_frame_at(t1 + Duration::from_millis(500), false),
-            Some(t1 + Duration::from_millis(516))
+            Some(t1 + Duration::from_millis(512))
         );
         // Near completion clamps deadline to exact end; reduced motion suppresses all motion.
         assert_eq!(

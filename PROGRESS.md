@@ -1,5 +1,20 @@
 # Progress - session handoff
 
+## 2026-12-16 - Expanded graph and production history replay
+
+Device-distance pacing, anchored to scroll start, avoids 60Hz work for
+a one-pixel movement. Progress above the chart preserves pending frames.
+Review found a fast-tick starvation case and a 2 DIP inspector/header
+overlap that consumed the final wave frame. Both fixed; overlap regression
+failed before correction and passes after, reviewer clear. Expanded scoped
+history pixel and hit comparisons at 100/150%, 19 focused checks, 871
+suite passes plus 55 at 150% (final53.log and separate scale run).
+Windows 11 at 150%, same production replay as below: rust53 (0D4F09DC)
+18.750/20.312 UI ms, 54.847/60.579 Mcycles median/worst per batch.
+Concurrent test workload; missed WinUI, down from 79.688/85.938 ms.
+Earlier tuning builds rust51 and rust52 varied substantially (7.812/10.938
+and 9.375/35.938 ms); don't use the fastest as acceptance evidence.
+
 ## 2026-12-16 - Production redraw dispatch and graph cost
 
 The installed client wraps events and replies in Update::Scoped. A temporary
