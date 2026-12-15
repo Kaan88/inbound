@@ -1124,7 +1124,7 @@ usual. That `remote.add` is answered with the same job and `existing` true, and 
 clipboard's defaults: `destination`, `queueId`, `startMode`, `selection`, `fileIds` and `linkPassword`. With no usable key the
 monitor adds every link directly, as it always has.
 
-**`remote.add`** takes either `input` (a folder link, magnet, hoster link or a full path to a local
+**`remote.add`** takes either `input` (an ordinary public file URL as described below, a folder link, magnet, hoster link or a full path to a local
 `.torrent` file) or `provider`, `itemKind` and `itemId` (an item from `remote.item.get`). Other fields:
 `destination` (full path), `queueId`, `startMode` (`startNow`, `queue`, `later`), `selection` (`ask`,
 `all`, `chosen`), `fileIds`, `filePaths`, `approveUncached`, `linkPassword`, `archivePassword`. The input is stored encrypted and is
@@ -1141,8 +1141,18 @@ isn't in the provider's list, nothing is started and the job waits in `awaitingS
 `selectedFileIds`. A job that already has local downloads goes on with what was found instead.
 The reply has `job`, `inputKind`, `note` when options given were not used, and
 `existing` when an active job already covers
-this input. An ordinary link gets `ok: false`: those go through `job.add`. Adding only saves the
+this input. By default an ordinary link gets `ok: false`: those go through `job.add`. Adding only saves the
 intent, and the Host does the work afterwards, so watch `remote.changed`.
+
+When the Host advertises `remoteOrdinaryWeb`, a client may set the optional
+`tryTorBoxWeb=true` on `remote.add` only after the user explicitly reviews the
+ordinary public file URL in `input` and chooses to send it to TorBox. This requires
+`approveUncached=true` and `expectedWebAccount` copied from the ordinary link's
+`remote.classify` reply (`webAccountRevision`). Without a revision the override
+is unavailable. The Host checks the account again when it submits the saved
+intent; changing keys requires a fresh review. Both `linkPassword` and
+`archivePassword` are forbidden.
+If TorBox fails, there is no fallback to a direct download.
 
 **Jobs** (`remote.addResult`, `remote.listResult`, `remote.actionResult`, `remote.changed`) have `id`,
 `provider`, `providerName`, `kind`, `state`, `status` (words to show), `stage`, `rawState`, `progress`,

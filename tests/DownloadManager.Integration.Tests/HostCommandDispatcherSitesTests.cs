@@ -180,7 +180,7 @@ public sealed class HostCommandDispatcherSitesTests : IAsyncLifetime
 
         List<string> Offered(MemorySession session) => session.Frames.First(f => f.Type == MessageTypes.ServerHello).GetPayload<HostHelloDto>().Capabilities;
         Assert.Contains("sites", Offered(pipe));
-        Assert.Equal(["sites", "browserRefresh", "queueSpeedLimit", "settingsCompareAndSwap", "queueDeleteSchedules", "queueConditionalMove", "queueIdentity", JobQueueRequest.UnqueuedPreconditionCapability, JobActionRequest.StopUnfinishedCapability, "moveSourceGuard", "removeSelectionGuard", "remoteRemovalGuard", "torrentSourceGuard", "sitesReviewGuard", "groupMembershipGuard", "orphanScanGuard", HostCommandDispatcher.FileDragCapability], Offered(pipe).TakeLast(17));
+        Assert.Equal(["sites", "browserRefresh", "queueSpeedLimit", "settingsCompareAndSwap", "queueDeleteSchedules", "queueConditionalMove", "queueIdentity", JobQueueRequest.UnqueuedPreconditionCapability, JobActionRequest.StopUnfinishedCapability, "moveSourceGuard", "removeSelectionGuard", "remoteRemovalGuard", "torrentSourceGuard", "sitesReviewGuard", "groupMembershipGuard", "orphanScanGuard", HostCommandDispatcher.FileDragCapability, "remoteOrdinaryWeb"], Offered(pipe).TakeLast(18));
         Assert.DoesNotContain("orphanScanGuard", Offered(web));
         Assert.Contains("sites", Offered(web));
         Assert.DoesNotContain("sites", Offered(plain));

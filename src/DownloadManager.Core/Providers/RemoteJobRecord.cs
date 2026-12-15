@@ -81,6 +81,7 @@ public sealed record RemoteJobRecord
     public required RemoteItemKind Kind { get; set; }
 
     public string? ProtectedInput { get; set; }
+    public string? ReviewedWebAccount { get; set; }
     public string? ProtectedTorrent { get; set; }
     public string? ProtectedLinkPassword { get; set; }
     /// <summary>

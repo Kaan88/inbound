@@ -366,6 +366,11 @@ public sealed partial class RemoteJobCoordinator
     private async Task SubmissionStepAsync(AccountWork work, RemoteJobRecord record, PassScope pass, CancellationToken cancellationToken)
     {
         var entry = work.Entry;
+        if (record.ReviewedWebAccount is { } revision && entry.Account?.Revision != revision)
+        {
+            await FailAsync(record.Id, RemoteFailureKind.Rejected, "TorBox account changed. Review the link again.").ConfigureAwait(false);
+            return;
+        }
         if (entry.AccountProblem() is { } accountProblem)
         {
             // As for a job already on the provider: nothing about the job is wrong, and nothing can
@@ -553,7 +558,9 @@ public sealed partial class RemoteJobCoordinator
         RemoteProviderException? failure = null;
         try
         {
-            result = await submitter.SubmitAsync(submission, cancellationToken).ConfigureAwait(false);
+            result = record.ReviewedWebAccount is { } revision
+                ? await work.Entry.Account!.SubmitReviewedAsync(revision, submitter, submission, cancellationToken).ConfigureAwait(false)
+                : await submitter.SubmitAsync(submission, cancellationToken).ConfigureAwait(false);
         }
         catch (RemoteProviderException ex)
         {

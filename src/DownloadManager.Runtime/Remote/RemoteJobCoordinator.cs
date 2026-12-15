@@ -52,6 +52,8 @@ public sealed record RemoteCoordinatorOptions
 /// <summary>What a user or a frontend asked to add. Holds secrets, so it prints as nothing.</summary>
 public sealed record RemoteAddRequest
 {
+    public bool TryTorBoxWeb { get; init; }
+    public string? ExpectedWebAccount { get; init; }
     /// <summary>A folder link, magnet, hoster link or the path of a local .torrent file.</summary>
     public string? Input { get; init; }
     /// <summary>A .torrent file already read, instead of <see cref="Input"/>.</summary>
@@ -610,8 +612,8 @@ public sealed partial class RemoteJobCoordinator : IAsyncDisposable
 
     /// <summary>
     /// Saves the intent and hands the rest to the account's loop, so nothing has been sent when this
-    /// returns. An input an active job already covers returns that job. Ordinary links aren't this
-    /// class's business and come back with an error: they belong to <c>job.add</c>.
+    /// returns. An input an active job already covers returns that job. Ordinary links belong to
+    /// <c>job.add</c> unless the user explicitly chose TorBox for this URL.
     /// </summary>
     public async Task<RemoteAddResult> AddAsync(RemoteAddRequest request, CancellationToken cancellationToken = default)
     {
@@ -794,8 +796,19 @@ public sealed partial class RemoteJobCoordinator : IAsyncDisposable
         return (candidates.Except(spent).FirstOrDefault(), spent);
     }
 
+    internal static bool PublicWebFile(string? input) =>
+        Uri.TryCreate(input?.Trim(), UriKind.Absolute, out var url) && url.Scheme is "http" or "https"
+        && url.IsWellFormedOriginalString() && url.UserInfo.Length == 0 && url.Fragment.Length == 0
+        && !NetworkAddresses.IsLocalWebAddress(url) && !url.AbsolutePath.EndsWith('/');
+
     private async Task<(RemoteJobRecord? Record, string? Error, RemoteInputKind? Kind)> BuildRecordAsync(RemoteAddRequest request, CancellationToken cancellationToken)
     {
+        if (request.TryTorBoxWeb && (!request.ApprovedUncached || request.ExistingItem is not null
+            || request.TorrentFile is not null || request.LinkPassword is not null || request.ArchivePassword is not null
+            || request.Selection is not (null or RemoteSelectionMode.All) || request.FileIds is not null || request.FilePaths is not null
+            || !PublicWebFile(request.Input) || string.IsNullOrEmpty(request.ExpectedWebAccount)
+            || !_accounts.TryGetValue("torbox", out var box) || box.Entry.Account?.Revision != request.ExpectedWebAccount))
+            return (null, "Choose a public HTTP or HTTPS file link and approve sending it to TorBox.", null);
         if (UploadGone(request.Input) is { } gone) return (null, gone, null);
         var upload = ResolveUpload(request.Input);
         // An upload's reference names the coordinator's own file, so no roots apply to it, neither the caller's nor Roots.
@@ -820,6 +833,21 @@ public sealed partial class RemoteJobCoordinator : IAsyncDisposable
         }
 
         var classification = await ClassifyAsync(request.Input, cancellationToken).ConfigureAwait(false);
+        if (request.TryTorBoxWeb)
+        {
+            if (classification.Kind != RemoteInputKind.OrdinaryLink || classification.CheckIncomplete)
+                return (null, "The link's route changed. Check it again before sending.", classification.Kind);
+            var providers = await ClassifierProvidersAsync(false, cancellationToken).ConfigureAwait(false);
+            var torBox = providers.FirstOrDefault(p => p.Id == "torbox" && p.CanTake(RemoteCapabilities.WebDownloads));
+            if (torBox?.Submitter is null)
+                return (null, "TorBox web downloads are unavailable.", classification.Kind);
+            classification = classification with
+            {
+                Kind = RemoteInputKind.HosterLink, Provider = torBox.Id, ProviderName = torBox.DisplayName,
+                ItemKind = RemoteItemKind.WebDownload,
+                Hash = torBox.Submitter.PredictHash(RemoteItemKind.WebDownload, request.Input!.Trim()),
+            };
+        }
         switch (classification.Kind)
         {
             case RemoteInputKind.FolderLink:
@@ -842,6 +870,7 @@ public sealed partial class RemoteJobCoordinator : IAsyncDisposable
                 {
                     SelectionMode = request.Selection ?? (classification.Kind == RemoteInputKind.HosterLink ? RemoteSelectionMode.All : RemoteSelectionMode.AskIfCached),
                     ProtectedInput = SecretProtector.ProtectRemoteInput(request.Input!.Trim()),
+                    ReviewedWebAccount = request.TryTorBoxWeb ? request.ExpectedWebAccount : null,
                     ProtectedLinkPassword = string.IsNullOrEmpty(request.LinkPassword) ? null : SecretProtector.ProtectRemoteLinkPassword(request.LinkPassword),
                     PredictedHash = classification.Hash,
                     Name = classification.Name ?? request.NameHint,

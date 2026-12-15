@@ -122,6 +122,7 @@ public sealed partial class HostCommandDispatcher
         if (rights.Scope is null && rights.Capabilities.SupportsFolderPicker) capabilities.Add("orphanScanGuard");
         // Issue #68: job.drag, only for the person at this machine.
         if (rights.Capabilities.SupportsFileDrag && rights.Scope is null) capabilities.Add(FileDragCapability);
+        capabilities.Add("remoteOrdinaryWeb");
         return capabilities;
     }
 

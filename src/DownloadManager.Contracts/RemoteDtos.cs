@@ -67,6 +67,7 @@ public sealed class RemoteClassifyRequest
 
 public sealed class RemoteClassifyResult
 {
+    public string? WebAccountRevision { get; set; }
     public string? SourceToken { get; set; }
     public bool Ok { get; set; }
     public string? Error { get; set; }
@@ -108,6 +109,9 @@ public sealed class RemoteClassifyResult
 
 public sealed class RemoteAddRequestDto
 {
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool TryTorBoxWeb { get; set; }
+    public string? ExpectedWebAccount { get; set; }
     public Guid? FromJobId { get; set; }
     public string? SourceToken { get; set; }
     /// <summary>A folder link, magnet, hoster link or the full path of a local .torrent file.</summary>

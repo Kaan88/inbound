@@ -25,7 +25,23 @@ public sealed class RemoteAccountStore : IRemoteSecretMatcher
     private readonly SemaphoreSlim _gate = new(1, 1);
     private volatile Loaded _loaded = new(RemoteKeyState.None, null, new RemoteKeyPattern(null));
 
-    private sealed record Loaded(RemoteKeyState State, string? Key, RemoteKeyPattern Pattern);
+    private sealed record Loaded(RemoteKeyState State, string? Key, RemoteKeyPattern Pattern, string? Revision = null);
+    public string? Revision => _loaded.Revision;
+
+    // A replacement must not change the provider client's key between review
+    // validation and sending the approved URL. No job gate is held here.
+    internal async Task<RemoteSubmissionResult> SubmitReviewedAsync(string revision, IRemoteSubmitter submitter,
+        RemoteSubmission submission, CancellationToken ct)
+    {
+        await _gate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            if (Revision != revision)
+                throw new RemoteProviderException(RemoteFailureKind.Rejected, null, "TorBox account changed. Review the link again.");
+            return await submitter.SubmitAsync(submission, ct).ConfigureAwait(false);
+        }
+        finally { _gate.Release(); }
+    }
 
     private RemoteAccountStore(string providerId, RemoteAccountFile file, Action<string>? log)
     {
@@ -74,7 +90,8 @@ public sealed class RemoteAccountStore : IRemoteSecretMatcher
                 return;
             }
 
-            _loaded = new Loaded(RemoteKeyState.Present, key, new RemoteKeyPattern(key));
+            _loaded = new Loaded(RemoteKeyState.Present, key, new RemoteKeyPattern(key),
+                stored.Revision ?? $"saved-{stored.UpdatedAt.UtcTicks:x}");
         }
         catch (Exception ex) when (ex is InvalidDataException or IOException or UnauthorizedAccessException)
         {
@@ -97,13 +114,15 @@ public sealed class RemoteAccountStore : IRemoteSecretMatcher
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
+            var revision = Guid.NewGuid().ToString("N");
             await _file.SaveAsync(new StoredRemoteAccount
             {
+                Revision = revision,
                 Provider = ProviderId,
                 ProtectedKey = SecretProtector.ProtectProviderKey(trimmed),
                 UpdatedAt = DateTimeOffset.UtcNow,
             }, cancellationToken).ConfigureAwait(false);
-            _loaded = new Loaded(RemoteKeyState.Present, trimmed, new RemoteKeyPattern(trimmed));
+            _loaded = new Loaded(RemoteKeyState.Present, trimmed, new RemoteKeyPattern(trimmed), revision);
         }
         finally { _gate.Release(); }
 

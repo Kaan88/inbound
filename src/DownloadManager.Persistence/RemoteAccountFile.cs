@@ -12,6 +12,7 @@ public sealed record StoredRemoteAccount
     public int SchemaVersion { get; set; } = CurrentSchemaVersion;
     public string Provider { get; set; } = string.Empty;
     public string? ProtectedKey { get; set; }
+    public string? Revision { get; set; }
     public DateTimeOffset UpdatedAt { get; set; }
 }
 
