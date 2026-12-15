@@ -9,6 +9,9 @@ and near-pixel matching of the approved mockups.
 The owner's subsequent interaction refinements supersede the mockup's
 Add chevron and selection-dependent typography. Track motion and system
 material acceptance separately from static raster comparisons.
+The usability preview now incorporates the original Alternative B scenes,
+including Sites, with My TorBox in the workspace. Screen navigation checked;
+design approval and native adoption remain open.
 
 **Checkpoint:** seven fixes in `3b1239ee`. Rust Phase 0 partial:
 real Host transport/Runtime fixture and synthetic restart tests pass.

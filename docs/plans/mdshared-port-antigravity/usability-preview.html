@@ -319,6 +319,13 @@ body:has(#graphPanel:not([hidden])) #toast { bottom:177px }
 }
 @media (prefers-reduced-motion:reduce) { *,*::before,*::after { transition:none!important; animation:none!important } }
 body.still *,body.still *::before,body.still *::after { transition:none!important; animation:none!important }
+#screens { background:var(--panel); color:var(--quiet); border:1px solid var(--line); border-radius:5px; font:inherit; max-width:min(35vw,340px); padding:2px 6px; min-width:0 }
+#stageB { flex:1; min-width:0; border:none; height:100%; background:var(--page) }
+.subview :is(#strip,main,#inspector) { display:none }
+.subview #workspace { min-height:0 }
+nav { scrollbar-width:thin }
+@media(max-height:800px){nav button{height:26px}nav h3{padding-top:7px}}
+@media(max-width:720px){header .preview,#tips{display:none}#screens{max-width:30vw}}
 </style>
 </head>
 <body>
@@ -332,6 +339,7 @@ body.still *,body.still *::before,body.still *::after { transition:none!importan
     </svg>
     Inbound Download Manager <span class="preview">Offline preview</span>
     <span class="grow"></span>
+    <select id="screens" aria-label="All mockup screens" title="Explore all original Alternative B screens"><option value="">Live downloads · Browse all screens</option></select>
     <button id="tips" data-act="tips"><span data-icon="help"></span>Quick tour</button>
     <button title="Minimize to the simulated desktop" data-act="min"><span data-icon="minus"></span></button>
     <button title="Toggle window size" data-act="max"><span data-icon="window"></span></button>
@@ -354,11 +362,12 @@ body.still *,body.still *::before,body.still *::after { transition:none!importan
     <span class="sep"></span>
     <button id="inspectorButton" data-act="inspector" title="Toggle Inspector (I)"></button>
     <button class="square" data-act="options" title="Options (Ctrl+,)" aria-label="Options"><span data-icon="settings"></span></button>
-    <div class="host" title="Connected to this PC · simulated host"><span data-icon="pc"></span><span class="label">This PC</span><i class="dot green"></i></div>
+    <button class="host" data-act="screen" data-value="servers-list" title="Servers"><span data-icon="pc"></span><span class="label">This PC</span><i class="dot green"></i></button>
   </div>
   <div id="strip" class="inline"></div>
   <div id="workspace">
     <nav aria-label="Workspace"></nav>
+    <iframe hidden id="stageB" title="Alternative B workspace"></iframe>
     <main>
       <table aria-label="Downloads"><thead></thead><tbody></tbody></table>
       <div id="empty" class="blank" hidden></div>
@@ -502,18 +511,27 @@ function controls() {
   html("#queue",icon(q.running?"stop":"play",q.running?"blue":"green")+label+" "+currentQueue);
   $("#queue").title=label+" the "+currentQueue+" queue · "+running(currentQueue).length+" active, "+waiting(currentQueue).length+" waiting";
   html("#inspectorButton",icon("split")+"<span>Inspector</span>");
-  $("#inspectorButton").classList.toggle("on",inspected);
-  $("#inspectorButton").setAttribute("aria-pressed",inspected);
+  const showing=workspace==="torbox-full"?!$("#ibTbx").classList.contains("hide-detail"):inspected;
+  $("#inspectorButton").classList.toggle("on",showing);
+  $("#inspectorButton").setAttribute("aria-pressed",showing);
   const chips=["All","Active","Queued","Needs attention"].map(v=>`<button class="chip ${v==="Needs attention"?"attn":""} ${v==="Queued"?"extra":""}" data-act="view" data-value="${v}" aria-pressed="${v===view}">${v==="Needs attention"?icon("warn","sm"):""}${v}<span class="count">${jobs.filter(j=>matches(j,v)).length}</span></button>`).join("");
   html("#strip",chips+`<span class="grow"></span>`+(j?`<span id="selection">1 selected</span><i class="sep"></i>`+
     act("job",icon(actionIcon(j))+actionName(j),"",j.id)+act("pop",icon("pop")+"Pop out","",j.id)+
     (j.state==="done"?ib("remove","remove","Remove from list",j.id):""):""));
+  const entry=(scene,k,label,badge="")=>`<button data-act="screen" data-value="${scene}" aria-pressed="${workspace===scene}" title="${label}">${icon(k)}<span class="clip">${label}</span><span class="count">${badge}</span></button>`;
   html("#workspace nav",`<h3>Workspace</h3>`+navButton("All","download","All downloads")+navButton("Unfinished","clock")+navButton("Completed","tick")+
     navButton("Torrents","transfer")+navButton("Extractions","archive")+
-    `<button data-act="myTorbox" title="My TorBox">${icon("cloud")}<span class="clip">My TorBox</span>${icon("right","sm")}</button>`+
+    entry("main-package","archive","Packages")+entry("main-torrent","transfer","Torrent details")+entry("main-http","split","HTTP details")+entry("queues","queue","Queues")+
+    `<h3>TorBox</h3><button data-act="myTorbox" aria-pressed="${workspace==="torbox-full"}" title="My TorBox">${icon("cloud")}<span class="clip">My TorBox</span></button>`+
+    entry("main-waiting","clock","Waiting for TorBox")+
     navButton("TorBox","download","From TorBox")+
+    `<h3>Remote files</h3>`+entry("sites-home","folder","All remotes","4")+
+    [["oracle","SFTP"],["minipc","SFTP"],["notes","WebDAV"],["drive","Drive"]].map(([name,type])=>`<button data-act="remote" data-value="${name}" aria-pressed="${workspace.startsWith("sites-")&&workspace!=="sites-home"&&remoteName===name}" title="${name} · ${type}"><i class="dot ${name==="drive"?"amber":"green"}"></i><span class="clip">${name}</span><span class="count">${type}</span></button>`).join("")+
+    entry("sites-transfers","transfer","Transfers")+
     `<h3>Queues</h3>`+Object.keys(queues).map(q=>navButton(q)).join("")+
-    `<h3>Categories</h3>`+[["Compressed","archive"],["Documents","file"],["Music","music"],["Programs","window"],["Video","movie"]].map(([v,k])=>navButton(v,k)).join(""));
+    `<button data-act="queueLive">${icon("queue")}<span class="clip">Manage live queues</span></button>`+
+    `<h3>Categories</h3>`+[["Compressed","archive"],["Documents","file"],["Music","music"],["Programs","window"],["Video","movie"],["Other","folder"],["Datasets","folder"]].map(([v,k])=>navButton(v,k)).join(""));
+  if(workspace) $$("nav [data-act=view]").forEach(b=>b.setAttribute("aria-pressed","false"));
   showLimit();
 }
 function showLimit() {
@@ -615,6 +633,7 @@ function select(id,focus=false) {
   if(focus) $("tr.selected")?.focus({preventScroll:true});
 }
 function go(v,id) {
+  if(workspace) setWorkspace("");
   view=v; $("#search").value=""; selected=id;
   if(queues[v]) currentQueue=v;
   render(); $("main").scrollTop=0;
@@ -892,6 +911,7 @@ function menuGroups(){
       ["Downloads",["add","plus","Add URL, links or torrent…","Ctrl+N"],["container","archive","Import link container…"],
        ["palette","search","Find a command…","Ctrl+K"],["view","warn","Needs attention","","Needs attention"],
        ["stopAll","stop","Stop all"],["clearDone","remove","Delete completed…"]],
+      ["Remote files",["screen","folder","All remotes","","sites-home"],["screen","plus","Add a remote…","","sites-add"],["screen","transfer","Transfers","","sites-transfers"]],
       ["TorBox",["myTorbox","cloud","My TorBox","Ctrl+T"],["hosters","link","TorBox hosters…"]],
       ["Scheduling",["queueList","queue","Queues…"],["toggleQueue",q.running?"stop":"play",(q.running?"Stop ":"Start ")+currentQueue+" queue","",currentQueue],
        ["schedule","clock","Scheduler…"],["stats","chart","Statistics…"]],
@@ -936,7 +956,9 @@ function utility(action,j){
   const archive=x=>x&&kind(x.name)==="zip";
   switch(action){
     case "myTorbox": return window.openTorboxPreview();
-    case "options": return preferences();
+    case "workspacePrefs": return preferences();
+    case "queueLive":return utility("queueList");
+    case "liveSchedule":return utility("schedule");
     case "columns": return preferences(true);
     case "applyCols":
       hiddenCols.clear(); $$("[data-col]").forEach(c=>{if(!c.checked)hiddenCols.add(c.dataset.col)});
@@ -952,7 +974,7 @@ function utility(action,j){
       dialog.close();return;
     case "queueList":
       return sheet("Queues",Object.entries(queues).map(([name,q])=>`<div class="pref"><span><strong>${name}</strong><div class="hint">${q.running?"Running":"Stopped"} · ${running(name).length} active · ${waiting(name).length} waiting</div></span>`+
-        act("queueGo","Show","frame",name)+act("queueChange",q.running?"Stop":"Start","frame",name)+"</div>").join(""),null,"Close");
+        act("queueGo","Show","frame",name)+act("queueChange",q.running?"Stop":"Start","frame",name)+"</div>").join(""),act("liveSchedule","Daily start times","frame"),"Close");
     case "schedule":
       return sheet("Scheduler",Object.entries(queues).map(([name,q])=>`<label class="pref"><span>${name}</span><input type="time" data-schedule="${name}" class="input" style="width:135px" value="${q.startAt||""}"></label>`).join("")+
         `<p>Daily start time, in local time. Clear a time to disable it. Schedules run only while this demo is open.</p>`,act("saveSchedule","Save","primary"));
@@ -1012,8 +1034,10 @@ function palette() {
 }
 function guide() {
   sheet("Quick tour",`<div class="guide">
+    <strong>All screens</strong><span>The title bar lists all 52 Alternative B screens. They use example data. All downloads returns to the live simulation.</span>
+    <strong>Remote files</strong><span>Open a saved remote, compare two panes or review transfers. ${act("screen","All remotes","link","sites-home")}</span>
     <strong>My TorBox</strong><span>Open the cloud button to browse your library. From TorBox filters the downloads already on this PC. ${act("tryDemo","Open library","link","myTorbox")}</span>
-    <strong>Options</strong><span>Change theme, motion and row spacing together in Options (Ctrl+,).</span>
+    <strong>Options</strong><span>Open General → Workspace appearance for theme, motion and row spacing.</span>
     <strong>Queues</strong><span>Stop Main beside search. Use its arrow to choose Overnight, then start it. The list stays put.</span>
     <strong>Waiting</strong><span>Click Queued · #2, then Download next. Undo in the message at the bottom.</span>
     <strong>Recovery</strong><span>Choose Needs attention. Click Password needed → Use sample → Extract, or refresh an expired link.</span>
@@ -1055,7 +1079,8 @@ function smartAdd(prefill="") {
       </div>
       <label>Category<select id="addCategory">${options(["Automatic","Compressed","Documents","Music","Programs","Video"],"Automatic")}</select></label>
     </div>
-    <div id="budget" aria-live="polite"></div>`, `<button id="submit" class="primary" data-act="submit" disabled>Add</button><button id="paused" class="frame" data-act="submitPaused" disabled>Add paused</button>`,"Cancel",true);
+    <div id="budget" aria-live="polite"></div>
+    <div class="inline">${act("screen","Batch example","link","smart-add")}${act("screen","Torrent files","link","torrent-add")}${act("screen","Import container","link","container-import")}</div>`, `<button id="submit" class="primary" data-act="submit" disabled>Add</button><button id="paused" class="frame" data-act="submitPaused" disabled>Add paused</button>`,"Cancel",true);
   const input=$("#links"); input.value=prefill;
   input.oninput=parseLinks;
   $("#addDirect").onclick=()=>chooseRoute("This PC");
@@ -1210,6 +1235,13 @@ function submit(paused=false) {
 const demoHash="urn:btih:"+"1234abcd".repeat(5);
 function command(action,value,b) {
   const j=row(value||selected);
+  const pages={options:"options-local",schedule:"scheduler",queueList:"queues",stats:"statistics",extension:"browser-ext",news:"whats-new",about:"about",updates:"update-checking",container:"container-import"};
+  if(action==="inspector"&&workspace==="torbox-full") {
+    $("#ibTbx").classList.toggle("hide-detail");controls();return;
+  }
+  if(action==="inspector"&&workspace) return stageB.contentWindow.toggleInspectorB();
+  if(action==="screen"||pages[action]) return openScene(pages[action]||value);
+  if(action==="remote") { remoteName=value;return openScene("sites-twopane") }
   switch(action) {
     case "mainMenu": case "queues": case "limits": return menuFor(action,b);
     case "queueGo": dialog.close(); go(value); break;
@@ -1243,7 +1275,7 @@ function command(action,value,b) {
     case "max": $("#app").classList.toggle("windowed"); paint(); break;
     case "graph": graph=!graph; $("#graphPanel").hidden=!graph; $("#speed").title=graph?"Collapse transfer history (G)":"Expand transfer history (G)"; stats(); paint(); break;
     case "period": period=Number(value); $$("[data-act=period]").forEach(el=>el.classList.toggle("on",el===b)); paint(); break;
-    case "theme": document.documentElement.classList.toggle("light"); graphs.clear(); paint(); break;
+    case "theme": stageB.contentWindow.setThemeB(document.documentElement.classList.toggle("light")); graphs.clear(); paint(); break;
     case "motion": quiet=!quiet; document.body.classList.toggle("still",quiet); paint(); break;
     case "meeting": oldCap=cap; cap=2; until=Date.now()+15*60000; refresh(); toast("2 MB/s for 15 minutes · previous limit restores automatically.",()=>command("endCap"),"End now"); break;
     case "endCap": if(until) { cap=oldCap; until=0; refresh(); toast("Previous limit restored.") } break;
@@ -1296,7 +1328,7 @@ document.addEventListener("click",e=>{
 document.addEventListener("dblclick",e=>{
   if(!e.target.closest("button")&&e.target.closest("tr[data-id]")) pop(row(selected));
 });
-$("#search").oninput=()=>{render(); $("main").scrollTop=0};
+$("#search").oninput=()=>{if(workspace) setWorkspace("");render(); $("main").scrollTop=0};
 $("#search").onpaste=e=>{
   const text=e.clipboardData.getData("text/plain");
   if(/^(https?:\/\/|magnet:\?)/i.test(text.trim())) {e.preventDefault(); smartAdd(text.trim())}
@@ -1339,6 +1371,8 @@ document.addEventListener("keydown",e=>{
     return;
   }
   if(control||e.altKey) return;
+  if(workspace&&key==="escape") {go("All");return}
+  if(workspace&&!["g","i","?"].includes(key))return;
   if(key==="escape"&&floating) closeMini();
   if(["g","i","p","?"].includes(key)) { e.preventDefault(); command(({g:"graph",i:"inspector",p:"pop","?":"tips"})[key]); return }
   if(e.target.closest("button")) return;
@@ -1354,6 +1388,40 @@ window.addEventListener("resize",()=>{
 });
 document.addEventListener("visibilitychange",()=>{ if(!document.hidden) paint() });
 media.addEventListener("change",paint);
+let workspace="", remoteName="oracle";
+const stageB=$("#stageB");
+function setWorkspace(id) {
+  workspace=id;
+  $("#screens").value=id;
+  $("#app").classList.toggle("subview",!!id);
+  stageB.hidden=!id||id==="torbox-full";
+  $("#ibTbx").hidden=id!=="torbox-full";
+  $("#myBox").classList.toggle("on",id==="torbox-full");
+  controls();
+  if(id!=="torbox-full") $("#ibTbx").dispatchEvent(new Event("leave"));
+}
+function openScene(id) {
+  if(dialog.open) dialog.close();
+  if(!id) return go("All");
+  if(id==="torbox-full") return window.openTorboxPreview();
+  if(id==="torbox-hosters") return command("hosters");
+  stageB.contentWindow.openSceneB(id,remoteName,document.documentElement.classList.contains("light"));
+}
+$("#screens").onchange=e=>openScene(e.target.value);
+window.sceneChanged=(id,name)=>{
+  remoteName=name;
+  setWorkspace(id);
+};
+window.sceneTheme=light=>document.documentElement.classList.toggle("light",light);
+window.sceneReady=items=>{
+  const groups=new Map();
+  for(const {id,group,label} of items){
+    if(!groups.has(group)){
+      const g=document.createElement("optgroup");g.label=group;groups.set(group,g);$("#screens").append(g);
+    }
+    groups.get(group).append(new Option(label,id));
+  }
+};
 for(let i=-301;i<=0;i++) series.push(sample(i));
 render();
 setInterval(tick,1000);
@@ -1371,7 +1439,7 @@ const localTransfers={
       j={id,name,folder,size:volume,route:"TorBox",pct:0,state:"queued",q:currentQueue,base:8.4,category:category(name),order:id};
       jobs.unshift(j);
     }
-    refresh(); go("All",j.id); return j;
+    refresh(); return j;
   },
   pause(j,paused) {
     if(!j||done(j)) return;
@@ -1396,7 +1464,18 @@ const localTransfers={
   box-shadow:none; backdrop-filter:none; animation:none;
 }
 :root.light #ibTbx { color-scheme:light }
-#ibTbx[open] { display:grid; grid-template-rows:auto auto auto minmax(0,1fr) auto }
+#workspace #ibTbx { display:grid; position:relative; flex:1; min-width:0; width:auto; height:100%; grid-template-rows:auto auto minmax(0,1fr) auto; container-type:inline-size }
+#workspace #ibTbx .tb-chrome {display:none}
+#workspace #ibTbx[hidden]{display:none}
+#workspace #ibTbx.hide-detail #tb-side{display:none}
+#workspace #ibTbx.hide-detail .tb-work{grid-template-columns:1fr;grid-template-rows:1fr}
+@container (max-width:880px) {
+  #ibTbx .tb-title {flex-wrap:wrap;height:auto}
+  #ibTbx .tb-work { grid-template-columns:minmax(0,1fr) 295px }
+}
+@container (max-width:720px) {
+  #ibTbx .tb-work { grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(135px,42%) minmax(0,1fr) }
+}
 #ibTbx,#ibTbx * { box-sizing:border-box; scrollbar-width:thin; scrollbar-color:var(--tb-edge) transparent }
 #ibTbx [hidden] { display:none!important }
 #ibTbx :is(button,input,select) { min-width:0; font:inherit; font-size:12.5px; color:inherit; margin:0; outline:none; accent-color:var(--tb-blue) }
@@ -1559,7 +1638,7 @@ const localTransfers={
 }
 @media(prefers-reduced-motion:reduce) { #ibTbx *,#ibTbx *::before,#ibTbx *::after { animation:none!important; transition:none!important } }
 </style>
-<dialog id="ibTbx" aria-labelledby="tb-heading">
+<section id="ibTbx" hidden aria-labelledby="tb-heading">
   <div class="tb-flex tb-chrome">
     <button class="tb-flat" data-tb="back" title="Back to downloads (Esc)"><span data-svg="back"></span>Downloads</button>
     <i class="tb-vline"></i><span class="tb-trunc">Inbound Download Manager</span><span class="tb-rest"></span>
@@ -1574,6 +1653,7 @@ const localTransfers={
     <button data-tb="refresh" title="Refresh catalog (F5)"><span data-svg="refresh"></span>Refresh</button>
     <button data-tb="check" title="Check transfers waiting for TorBox">Check now</button>
     <button data-tb="hosts" id="tb-hosts"></button>
+    <button data-tb="account" title="TorBox account" aria-label="TorBox account"><span data-svg="user"></span></button>
   </div>
   <div class="tb-flex tb-switch">
     <div id="tb-tabs" class="tb-flex" role="tablist" aria-label="TorBox categories"></div>
@@ -1596,11 +1676,13 @@ const localTransfers={
   <dialog id="tb-sheet" aria-labelledby="tb-sheetTitle">
     <div class="tb-sheetTitle" id="tb-sheetTitle"></div><div id="tb-body"></div><div class="tb-flex tb-sheetFoot" id="tb-foot"></div>
   </dialog>
-</dialog>
+</section>
 <script>
 (() => {
   "use strict";
   const root=document.getElementById("ibTbx");
+  document.getElementById("workspace").append(root);
+  root.querySelector(".tb-chrome").remove();
   const $=s=>root.querySelector(s), all=s=>[...root.querySelectorAll(s)];
   const sheet=$("#tb-sheet"), catalog=$("#tb-catalog"), side=$("#tb-side");
   const h=(s,v)=>{$(s).innerHTML=v};
@@ -2050,7 +2132,7 @@ const localTransfers={
     notify(`Catalog refreshed at ${time} · ${listed().length} items`); render();
   }
   function tick() {
-    if(!root.open||document.hidden) return;
+    if(root.hidden||document.hidden) return;
     let updated=false;
     for(const t of transfers) {
       if(onDisk(t)) continue;
@@ -2090,7 +2172,7 @@ const localTransfers={
   function action(a,v) {
     const i=current();
     switch(a) {
-      case "back": root.close(); break;
+      case "back": go("All"); break;
       case "close": sheet.close(); break;
       case "option":
         sheet.close();
@@ -2203,6 +2285,12 @@ const localTransfers={
     const k=e.key;
     if(k==="Tab"||k.startsWith("Arrow")) root.classList.add("tb-keys");
     if(e.isComposing||sheet.open) return;
+    if((e.ctrlKey||e.metaKey)&&["k","n",",","t"].includes(k.toLowerCase())){
+      e.preventDefault();
+      if(k.toLowerCase()==="t") go("All");else command(({k:"palette",n:"add",",":"options"})[k.toLowerCase()]);
+      return;
+    }
+    if(k==="Escape"&&!(e.target.type==="search"&&e.target.value)){go("All");return}
     if((e.ctrlKey||e.metaKey)&&k.toLowerCase()==="f") { e.preventDefault(); $("#tb-query").focus(); $("#tb-query").select(); return }
     if(k==="F5"&&connected) {e.preventDefault(); refresh(); return}
     if(e.target.matches("input")) {
@@ -2230,22 +2318,1608 @@ const localTransfers={
     }
     if(k==="Delete"&&current()) side.querySelector('[data-tb="delete"],[data-tb="dequeue"]')?.click();
   });
-  new ResizeObserver(()=>{if(root.open) layout()}).observe(catalog);
-  root.addEventListener("close",()=>{
-    if(!root.open) {clearInterval(timer); timer=null}
+  new ResizeObserver(()=>{if(!root.hidden) layout()}).observe(catalog);
+  root.addEventListener("leave",()=>{
+    clearInterval(timer); timer=null;
+    if(sheet.open) sheet.close();
   });
   window.openTorboxPreview=function(catalogName) {
     transfers.forEach(syncLocal);
     if(sheet.open) sheet.close();
-    if(!root.open) root.showModal();
+    setWorkspace("torbox-full");
     const target=typeof catalogName==="string"?listed().find(i=>i.name.toLowerCase()===catalogName.toLowerCase()):null;
     if(target) drill(target); else render();
     if(!timer) timer=setInterval(tick,1000);
   };
-  // A file opened directly has no Inbound shell or launch button.
-  if(!document.getElementById("app")&&document.body.children.length<=2) window.openTorboxPreview();
 })();
 </script>
 
+<script id="sceneBridge" type="text/plain">
+const remotes=["oracle","minipc","notes","drive"];
+let remote="oracle",returnTo="";
+STATE.showQol=false;
+const drawB=render,goB=go,closeB=closeDlg;
+function changeRemote(name){
+  remote=name;
+  go("sites-twopane");
+}
+go=function(id) {
+  if(id==="torbox-full")return parent.openTorboxPreview();
+  goB(id);
+};
+closeDlg=function() {
+  if((!BACK[STATE.scene]||BACK[STATE.scene].startsWith("main-"))&&returnTo!==null){
+    const id=returnTo;returnTo=null;
+    parent.openScene(id);return;
+  }
+  closeB();
+};
+render=function(){
+  drawB();
+  const scene=STATE.scene;
+  if(scene==="servers-switch"){
+    const pop=document.querySelector(".topbar .menu-pop");
+    if(pop){pop.style.top="6px";document.querySelector(".app-win").append(pop)}
+  }
+  parent.sceneChanged(scene,remote);
+  const $=s=>document.querySelector(s);
+  if(scene==="sites-home"){
+    document.querySelectorAll(".main-pane tbody tr").forEach((tr,i)=>tr.onclick=()=>changeRemote(remotes[i]));
+  }
+  if(scene==="sites-twopane"||scene==="sites-transfers"){
+    for(const b of document.querySelectorAll(".xfer-slim button"))b.onclick=()=>go(scene==="sites-transfers"?"sites-twopane":"sites-transfers");
+    for(const tr of document.querySelectorAll(".pane-card tbody tr")){
+      const diff=tr.cells[2]?.textContent.trim();
+      tr.hidden=STATE.diffFilter==="newer"?!["Newer","Older"].includes(diff):STATE.diffFilter==="diff"&&["Same","-","—"].includes(diff);
+    }
+    const pane=$(".pane-card:last-child");
+    if(pane){
+      const type={oracle:"SFTP",minipc:"SFTP",notes:"WebDAV",drive:"Drive"}[remote];
+      pane.querySelector("strong").textContent=remote;
+      pane.querySelector(".chip").textContent=type;
+      pane.querySelector(".crumbs").textContent=remote+(remote==="oracle"?" › home › ubuntu":" › /");
+    }
+    for(const b of document.querySelectorAll(".gutter button,.action-strip button")){
+      if(/Download|Upload|Pull/.test(b.title||b.textContent))b.onclick=()=>go("sites-conflict");
+    }
+  }
+  if(scene==="options-local"||scene==="options-server"){
+    for(const button of document.querySelectorAll(".modal-ftr button")){
+      if(["OK","Cancel"].includes(button.textContent.trim()))button.onclick=()=>closeDlg();
+    }
+    for(const s of document.querySelectorAll(".modal select")){
+      if(s.options[0]?.text!=="Same as Windows")continue;
+      const prefs=document.createElement("button");
+      prefs.className="btn sm";prefs.textContent="Workspace appearance…";
+      prefs.style.alignSelf="flex-start";
+      prefs.onclick=()=>parent.command("workspacePrefs");
+      s.closest("label").after(prefs);
+      s.onchange=()=>{
+        const light=s.value==="Light"||(s.selectedIndex===0&&matchMedia("(prefers-color-scheme:light)").matches);
+        STATE.theme=light?"light":"dark";renderHarness();parent.sceneTheme(light);
+      };
+    }
+  }
+};
+window.toggleInspectorB=()=>{STATE.inspectorOpen=!STATE.inspectorOpen;render()};
+window.setThemeB=light=>{STATE.theme=light?"light":"dark";renderHarness()};
+window.openSceneB=(id,name,light)=>{
+  remote=name;STATE.theme=light?"light":"dark";
+  returnTo=parent.currentPane()===id?"":parent.currentPane();
+  go(id);
+};
+window.addEventListener("keydown",e=>{
+  if(e.ctrlKey&&["n","k","t",","].includes(e.key.toLowerCase())){
+    e.preventDefault();e.stopImmediatePropagation();
+    parent.command(({n:"add",k:"palette",t:"myTorbox",",":"options"})[e.key.toLowerCase()]);
+  }
+},true);
+document.addEventListener("pointerdown",()=>parent.closeMenu());
+parent.sceneReady(SCENES);
+</script>
+<script id="baseB" type="text/plain"><!-- BEGIN ALTERNATIVE B -->
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Inbound Rust Port — Alternative B (QOL Redesign Mockup)</title>
+<style>
+:root, [data-theme="dark"] {
+  --win: #202020; --page: #181818; --bar: #262626; --card: #292929;
+  --field: #1d1d1d; --popup: #2c2c2c; --line: #383838; --popup-line: #444444;
+  --text: #e6e6e6; --muted: #a3a3a3; --faint: #767676;
+  --hover: #353535; --on: #333a48; --accent: #4aa3f0; --accent-hi: #60cdff;
+  --on-accent: #0b1a24; --danger: #c42b1c; --warn: #e0a93e; --warn-bg: #3a3020;
+  --ok: #5dc879; --err-ink: #f58b8b; --st-active: #6db3f2; --st-upload: #f0a35e;
+  --tor: #b180d7;
+  --info-bg: #1b2a33; --ok-bg: #1d2b1d; --err-bg: #34201e;
+  --modal-bg: rgba(0, 0, 0, 0.54); --drawer-bg: rgba(34, 34, 34, 0.92);
+}
+[data-theme="light"] {
+  --win: #f3f3f3; --page: #ffffff; --bar: #f5f5f5; --card: #ffffff;
+  --field: #ffffff; --popup: #fcfcfc; --line: #dcdcdc; --popup-line: #d5d5d5;
+  --text: #1b1b1b; --muted: #5c5c5c; --faint: #858585;
+  --hover: #e6e6e6; --on: #dce7f6; --accent: #1f6fc5; --accent-hi: #005fb8;
+  --on-accent: #ffffff; --danger: #c42b1c; --warn: #8a5a00; --warn-bg: #fff4ce;
+  --ok: #1b7130; --err-ink: #b3261e; --st-active: #1b65b4; --st-upload: #b35c00;
+  --tor: #7c4dbd;
+  --info-bg: #eef5fc; --ok-bg: #effaef; --err-bg: #fdf1f0;
+  --modal-bg: rgba(0, 0, 0, 0.28); --drawer-bg: rgba(252, 252, 252, 0.94);
+}
+* { box-sizing: border-box; }
+html, body {
+  margin: 0; padding: 0; height: 100%; overflow: hidden;
+  font-family: "Segoe UI Variable Text", "Segoe UI", Inter, sans-serif;
+  font-size: 13px; color: var(--text); background: var(--win); user-select: none;
+}
+.mono { font-family: "Cascadia Mono", Consolas, monospace; }
+.tnum { font-variant-numeric: tabular-nums; }
+.small { font-size: 12px; }
+.muted { color: var(--muted); }
+svg.ico { width: 15px; height: 15px; stroke: currentColor; fill: none; stroke-width: 1.55; stroke-linecap: round; stroke-linejoin: round; flex-shrink: 0; }
+
+#harness {
+  display: flex; align-items: center; gap: 8px; height: 38px; padding: 0 12px;
+  background: #101318; color: #e6e6e6; border-bottom: 1px solid #2d333b; font-size: 12px;
+}
+#harness .brand { font-weight: 600; color: #5dc879; white-space: nowrap; }
+#harness select, #harness button {
+  background: #1f242c; color: #e6e6e6; border: 1px solid #373e47; border-radius: 5px;
+  padding: 4px 9px; font-size: 12px; cursor: pointer;
+}
+#harness select { max-width: 360px; }
+#harness button:hover { background: #2d333b; }
+#harness button.active { background: #1b7130; border-color: #5dc879; color: #fff; }
+#harness .spacer { flex: 1; }
+#harness .cite { color: #8b949e; font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+#stage { position: relative; width: 100%; height: calc(100vh - 38px); display: flex; flex-direction: column; overflow: hidden; }
+.app-win { display: flex; flex-direction: column; width: 100%; height: 100%; overflow: hidden; background: var(--win); }
+
+/* Unified Command Bar */
+.topbar {
+  height: 46px; display: flex; align-items: center; gap: 8px; padding: 0 10px;
+  background: var(--win); border-bottom: 1px solid var(--line); flex-shrink: 0; position: relative;
+}
+.cmd-pill {
+  flex: 1; max-width: 520px; height: 32px; display: flex; align-items: center; gap: 8px;
+  padding: 0 10px; background: var(--field); border: 1px solid var(--line); border-radius: 16px;
+}
+.cmd-pill:focus-within { border-color: var(--accent); }
+.cmd-pill input { flex: 1; background: transparent; border: none; color: var(--text); font-size: 12.5px; outline: none; font-family: inherit; }
+.kbd { font-size: 10.5px; padding: 1px 6px; border-radius: 4px; background: var(--card); border: 1px solid var(--line); color: var(--muted); white-space: nowrap; }
+
+/* Filter & Context Strip */
+.action-strip {
+  min-height: 36px; padding: 4px 10px; display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+  background: var(--bar); border-bottom: 1px solid var(--line); flex-shrink: 0;
+}
+.fchip {
+  height: 25px; padding: 0 10px; border-radius: 13px; border: 1px solid var(--line);
+  background: transparent; color: var(--muted); font-size: 12px; cursor: pointer;
+  display: inline-flex; align-items: center; gap: 5px;
+}
+.fchip:hover { background: var(--hover); color: var(--text); }
+.fchip.on { background: var(--on); color: var(--text); border-color: var(--accent); font-weight: 600; }
+.fchip.warn { border-color: var(--warn); color: var(--warn); }
+.fchip.err { border-color: var(--err-ink); color: var(--err-ink); }
+.fchip.tor { border-color: var(--tor); color: var(--tor); }
+.sel-actions { margin-left: auto; display: flex; align-items: center; gap: 5px; padding-left: 10px; border-left: 1px solid var(--line); }
+
+/* Workspace & Rail */
+.workspace { display: flex; flex: 1; min-height: 0; overflow: hidden; position: relative; }
+.rail {
+  width: 196px; flex-shrink: 0; background: var(--win); border-right: 1px solid var(--line);
+  overflow-y: auto; padding: 8px 6px; display: flex; flex-direction: column; gap: 2px;
+}
+.rail.collapsed { width: 54px; align-items: center; }
+.rail.collapsed .rl-lbl, .rail.collapsed .rl-cnt, .rail.collapsed .sb-head { display: none; }
+.sb-head { font-size: 11px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; padding: 8px 8px 3px; }
+.rl-row {
+  min-height: 29px; padding: 4px 9px; border-radius: 6px; display: flex; align-items: center;
+  gap: 8px; cursor: pointer; font-size: 12.5px; color: var(--text); position: relative;
+}
+.rl-row.indent { padding-left: 22px; font-size: 12px; }
+.rl-row:hover { background: var(--hover); }
+.rl-row.active { background: var(--on); font-weight: 600; }
+.rl-row.active::before { content:""; position:absolute; left:2px; top:6px; bottom:6px; width:3px; border-radius:2px; background:var(--accent); }
+.rl-cnt { margin-left: auto; font-size: 11px; color: var(--muted); }
+.sb-dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; }
+
+/* Main Pane & Table */
+.main-pane { flex: 1; min-width: 0; display: flex; flex-direction: column; overflow: hidden; background: var(--page); }
+.table-wrap { flex: 1; overflow: auto; }
+table.grid { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 12px; }
+table.grid thead th {
+  position: sticky; top: 0; z-index: 5; height: 28px; background: var(--win);
+  border-bottom: 1px solid var(--line); padding: 0 8px; text-align: left; font-weight: 600; color: var(--muted);
+}
+table.grid thead th.r, table.grid tbody td.r { text-align: right; }
+table.grid tbody tr { height: 31px; border-bottom: 1px solid rgba(128,128,128,.07); cursor: default; }
+table.grid tbody tr:hover { background: rgba(255,255,255,.04); }
+[data-theme="light"] table.grid tbody tr:hover { background: rgba(0,0,0,.04); }
+table.grid tbody tr.sel { background: var(--on); }
+table.grid tbody td { padding: 0 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pbar { height: 5px; background: var(--line); border-radius: 3px; overflow: hidden; margin-top: 2px; }
+.pbar > i { display: block; height: 100%; background: var(--accent); }
+.pbar.ok > i { background: var(--ok); }
+.pbar.tor > i { background: var(--tor); }
+.chev { display: inline-grid; place-items: center; width: 16px; height: 16px; border-radius: 3px; cursor: pointer; color: var(--muted); margin-right: 3px; font-size: 10px; }
+.chev:hover { background: var(--hover); color: var(--text); }
+.inline-act {
+  height: 20px; padding: 0 7px; border-radius: 4px; font-size: 11px; cursor: pointer;
+  border: 1px solid var(--line); background: var(--card); color: var(--text); margin-left: 6px;
+}
+.inline-act:hover { border-color: var(--accent); color: var(--accent); }
+
+/* Docked Live Inspector (HTTP vs Torrent) */
+.inspector {
+  width: 420px; flex-shrink: 0; background: var(--win); border-left: 1px solid var(--line);
+  display: flex; flex-direction: column; overflow: hidden;
+}
+.insp-hdr { padding: 12px 14px 8px; border-bottom: 1px solid var(--line); display: flex; align-items: flex-start; gap: 10px; }
+.insp-body { flex: 1; overflow-y: auto; padding: 12px 14px; display: flex; flex-direction: column; gap: 11px; }
+.tiles-2x2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; flex: 1; }
+.tile { background: var(--card); border: 1px solid var(--line); border-radius: 7px; padding: 8px 10px; }
+.tile .tl { font-size: 11px; color: var(--muted); }
+.tile .tv { font-size: 15px; font-weight: 600; margin-top: 2px; }
+.tile .tv span { font-size: 11.5px; font-weight: 400; color: var(--muted); }
+
+/* Controls */
+.btn {
+  height: 30px; padding: 0 12px; border-radius: 6px; font-size: 12.5px; cursor: pointer;
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  border: 1px solid var(--line); background: var(--card); color: var(--text); white-space: nowrap;
+}
+.btn:hover { background: var(--hover); }
+.btn:disabled { opacity: 0.42; cursor: default; }
+.btn.sm { height: 26px; padding: 0 9px; font-size: 12px; }
+.btn.primary { background: var(--accent); color: var(--on-accent); border-color: transparent; font-weight: 600; }
+.btn.danger { background: var(--danger); color: #fff; border-color: transparent; font-weight: 600; }
+.btn.subtle { background: transparent; border-color: transparent; }
+.btn.subtle:hover { background: var(--hover); }
+.btn.focused { outline: 2px solid var(--accent-hi); outline-offset: 2px; }
+.field, .sel, .ta {
+  background: var(--field); color: var(--text); border: 1px solid var(--line);
+  border-radius: 6px; font-family: inherit; font-size: 12.5px; padding: 0 10px;
+}
+.field, .sel { height: 30px; }
+.field.sm, .sel.sm { height: 26px; font-size: 12px; }
+.ta { padding: 8px 10px; resize: vertical; line-height: 1.45; }
+.chip { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 10px; font-size: 11px; border: 1px solid var(--line); color: var(--muted); }
+.chip.accent { background: var(--accent); color: var(--on-accent); border-color: transparent; font-weight: 600; }
+.chip.ok { border-color: var(--ok); color: var(--ok); }
+.chip.active { border-color: var(--st-active); color: var(--st-active); }
+.chip.tor { border-color: var(--tor); color: var(--tor); }
+.chip.err { border-color: var(--err-ink); color: var(--err-ink); }
+.chip.warn { border-color: var(--warn); color: var(--warn); }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 11px; }
+.utabs { display: flex; gap: 14px; border-bottom: 1px solid var(--line); overflow-x: auto; }
+.utab { padding: 6px 0 8px; font-size: 12px; cursor: pointer; background: transparent; border: none; color: var(--muted); position: relative; white-space: nowrap; }
+.utab:hover { color: var(--text); }
+.utab.active { color: var(--text); font-weight: 600; }
+.utab.active::after { content:""; position:absolute; left:0; right:0; bottom:-1px; height:2px; background:var(--accent); }
+.inline { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.chk { display: inline-flex; align-items: center; gap: 7px; cursor: pointer; font-size: 12.5px; }
+.propgrid { display: grid; grid-template-columns: 104px 1fr; gap: 5px 10px; font-size: 12px; }
+.propgrid .pk { color: var(--muted); }
+.propgrid .pv { user-select: text; word-break: break-all; }
+
+/* Status bar with live mini-sparkline */
+.statusbar {
+  height: 28px; padding: 0 10px; background: var(--win); border-top: 1px solid var(--line);
+  display: flex; align-items: center; gap: 10px; font-size: 11.5px; color: var(--muted); flex-shrink: 0;
+}
+.spark-btn {
+  display: inline-flex; align-items: center; gap: 8px; padding: 2px 8px; border-radius: 5px;
+  background: var(--card); border: 1px solid var(--line); cursor: pointer; color: var(--text); font-size: 11.5px;
+}
+.spark-btn:hover { border-color: var(--accent); }
+
+/* Command Palette */
+.pal-scrim { position: absolute; inset: 0; background: rgba(0,0,0,.35); z-index: 400; display: flex; justify-content: center; align-items: flex-start; padding-top: 52px; }
+.pal-card { width: 600px; max-width: 92%; background: var(--popup); border: 1px solid var(--popup-line); border-radius: 10px; box-shadow: 0 18px 48px rgba(0,0,0,.6); overflow: hidden; }
+.pal-input { width: 100%; height: 46px; padding: 0 16px; background: transparent; border: none; border-bottom: 1px solid var(--line); color: var(--text); font-size: 14px; outline: none; }
+.pal-row { height: 34px; padding: 0 14px; display: flex; align-items: center; justify-content: space-between; cursor: pointer; font-size: 13px; }
+.pal-row:hover, .pal-row.sel { background: var(--on); }
+
+/* Modals & Drawer */
+.scrim { position: absolute; inset: 0; background: var(--modal-bg); z-index: 350; display: flex; align-items: center; justify-content: center; padding: 18px; }
+.modal { background: var(--popup); border: 1px solid var(--popup-line); border-radius: 10px; box-shadow: 0 20px 54px rgba(0,0,0,.6); max-width: 94%; max-height: 92%; display: flex; flex-direction: column; overflow: hidden; }
+.modal-hdr { padding: 14px 18px; border-bottom: 1px solid var(--line); font-size: 16px; font-weight: 600; display: flex; align-items: center; justify-content: space-between; }
+.modal-body { padding: 16px 18px; overflow-y: auto; flex: 1; display: flex; flex-direction: column; gap: 12px; }
+.modal-ftr { padding: 12px 18px; border-top: 1px solid var(--line); background: var(--bar); display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
+.drawer-overlay {
+  position: absolute; top: 0; right: 0; bottom: 0; width: 460px; z-index: 260;
+  background: var(--drawer-bg); backdrop-filter: blur(18px);
+  border-left: 1px solid var(--popup-line); box-shadow: -12px 0 36px rgba(0,0,0,.5);
+  display: flex; flex-direction: column; overflow: hidden;
+}
+
+/* Two-Pane Remote QOL */
+.two-pane { display: flex; flex: 1; min-height: 0; gap: 8px; padding: 10px; overflow: hidden; }
+.pane-card { flex: 1; min-width: 0; display: flex; flex-direction: column; background: var(--page); border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.crumbs { flex: 1; display: flex; align-items: center; gap: 4px; background: var(--field); border: 1px solid var(--line); border-radius: 5px; height: 28px; padding: 0 8px; font-size: 12px; }
+.gutter { width: 52px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; }
+
+/* QOL Callout Highlight */
+.qol-tag {
+  display: none; position: absolute; top: -8px; right: 6px; z-index: 50;
+  background: #1b7130; color: #fff; font-size: 10px; font-weight: 700; padding: 1px 6px; border-radius: 4px; pointer-events: none;
+}
+body.show-qol .qol { outline: 2px dashed var(--ok); outline-offset: -2px; position: relative; }
+body.show-qol .qol > .qol-tag { display: inline-block; }
+
+.menu-pop { position: absolute; top: 44px; left: 10px; width: 250px; background: var(--popup); border: 1px solid var(--popup-line); border-radius: 8px; padding: 5px; box-shadow: 0 12px 32px rgba(0,0,0,.5); z-index: 500; }
+.menu-item { height: 30px; padding: 0 10px; border-radius: 5px; display: flex; align-items: center; justify-content: space-between; cursor: pointer; font-size: 12.5px; }
+.menu-item:hover { background: var(--hover); }
+.infobar { display: flex; align-items: center; gap: 10px; padding: 8px 12px; border-bottom: 1px solid var(--line); font-size: 12.5px; }
+.infobar.err { background: var(--err-bg); }
+.infobar.warn { background: var(--warn-bg); }
+.infobar.ok { background: var(--ok-bg); }
+.infobar.info { background: var(--info-bg); }
+
+/* ---- additions: rail groups, forms, spinner, transfers bar ---- */
+.rail { gap: 1px; }
+.rl-row { min-height: 26px; padding: 3px 9px; }
+.rl-row.indent { padding-left: 34px; }
+.rl-row .rl-lbl { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rl-ico { width: 14px; text-align: center; flex-shrink: 0; font-size: 12px; }
+.rl-ico:empty { display: none; }
+.rl-chev { width: 14px; text-align: center; color: var(--muted); font-size: 11px; flex-shrink: 0; margin-left: -4px; margin-right: -4px; cursor: pointer; }
+.rl-kind { font-size: 10px; color: var(--muted); border: 1px solid var(--line); border-radius: 8px; padding: 0 5px; }
+.rl-bar { position: absolute; left: 8px; bottom: 1px; height: 2px; background: var(--accent); border-radius: 1px; }
+.rail.collapsed .rl-kind { display: none; }
+.rail.collapsed .rl-row { justify-content: center; padding: 3px 0; width: 40px; }
+.rail.collapsed .rl-chev { display: none; }
+table.grid tbody tr.divider-row { height: 4px; border: none; }
+tr.divider-row td { height: 4px; padding: 0; background: var(--line); opacity: .6; }
+.fld { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
+.fld .field, .fld .sel, .fld .ta { color: var(--text); }
+.spinner { width: 28px; height: 28px; border-radius: 50%; border: 3px solid var(--line); border-top-color: var(--accent); animation: spin 1s linear infinite; flex-shrink: 0; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.xfer-slim { height: 28px; display: flex; align-items: center; gap: 12px; padding: 0 10px; background: var(--win); border-top: 1px solid var(--line); font-size: 12px; flex-shrink: 0; }
+.xfer-body { position: relative; height: 300px; display: flex; flex-direction: column; background: var(--page); flex-shrink: 0; }
+.xfer-body .xfer-slim { border-top: none; border-bottom: 1px solid var(--line); }
+.main-pane { position: relative; }
+.btn.focused { outline: 2px solid var(--accent-hi); outline-offset: 2px; }
+.modal-body .tiles-2x2 { flex: none; }
+.pal-card { position: relative; }
+.modal { position: relative; }
+.modal > .qol-tag { right: 40px; top: -9px; }
+</style>
+</head>
+<body class="show-qol">
+<div id="harness">
+  <span class="brand">Inbound · Alternative B (QOL Redesign)</span>
+  <button onclick="stepScene(-1)">◀ Prev</button>
+  <select id="scene-select" onchange="go(this.value)" aria-label="Select scene"></select>
+  <button onclick="stepScene(1)">Next ▶</button>
+  <button id="btn-theme" onclick="toggleTheme()">Theme: Dark</button>
+  <button id="btn-qol" class="active" onclick="toggleQol()">Highlight QOL Changes: ON</button>
+  <span class="spacer"></span>
+  <span class="cite">Built on mdshared-ui@0588e518 (palette, table, infobar, frost) + B1–B10</span>
+</div>
+<div id="stage"></div>
+<script>
+const qTag = l => `<span class="qol-tag">QOL: ${l}</span>`;
+
+
+const SCENES = [];  // filled by sceneList() at the end of the script, once every renderer is registered
+
+const CATS = ["Compressed", "Documents", "Music", "Programs", "Video", "Other", "Datasets"];
+const JOBS = [
+  { id: "t1", kind: "torrent", name: "tears-of-steel-4k-blender-foundation", size: "18.4 GB", status: "Downloading · 7 peers", pct: 30, tone: "active", state: "active", tstate: "downloading", cat: "Video", eta: "2h 34m", rate: "12.4 MB/s", up: "0 B/s", seeds: 4, peers: 7, ratio: "0.00", uploaded: "0 B", seedTime: "—", seedGoal: "Ratio 1.00 or 48 h", piecesHave: 1410, piecesTotal: 4700, files: 9, desc: "Torrent · 9 files · Ratio 0.00", q: "", ext: "", lastTry: "Today 14:52", infoHash: "847ade80641d57b5cd77da6640b90f14408aa7d8" },
+  { id: "j0", kind: "http", name: "enwiki-20261201-pages-articles-multistream.xml.bz2", size: "22.4 GB", status: "Downloading 2.5%", pct: 2.5, tone: "active", state: "active", cat: "Compressed", eta: "3m 14s", rate: "113.6 MB/s", desc: "dumps.wikimedia.org · 8 of 8 connections", q: "", ext: "", lastTry: "Today 14:58", url: "https://dumps.wikimedia.org/enwiki/20261201/enwiki-20261201-pages-articles-multistream.xml.bz2" },
+  { id: "t2", kind: "torrent", name: "ubuntu-25.10-desktop-amd64.iso", size: "6.12 GB", status: "Seeding · 1.42x", pct: 100, tone: "done", state: "seeding", tstate: "seeding", cat: "Other", eta: "", rate: "0 B/s", up: "4.6 MB/s", seeds: 148, peers: 42, ratio: "1.42", uploaded: "8.69 GB", seedTime: "1h 14m", seedGoal: "Ratio 2.00", piecesHave: 1530, piecesTotal: 1530, files: 1, desc: "Seeding to 2.00 · 1h 14m", q: "", ext: "", lastTry: "Today 11:20", infoHash: "c9e15763f722f23e98a29decdfae341b98d53056" },
+  { id: "pkg1", kind: "package", expanded: false, name: "NASA_Apollo_Imagery_Archive (2 files)", size: "9.6 GB", status: "Downloading 52.0%", pct: 52, tone: "active", state: "active", cat: "Compressed", eta: "2m 14s", rate: "34.2 MB/s", desc: "Multi-part RAR · archive.org · auto-extract queued", q: "", ext: "Queued", lastTry: "Today 14:49",
+    children: [
+      { id: "p1a", kind: "http", name: "apollo-imagery.part01.rar", size: "4.8 GB", status: "Completed", pct: 100, tone: "done", state: "done", eta: "", rate: "", desc: "Not extracted yet", ext: "Waiting for part 2", lastTry: "Today 14:49" },
+      { id: "p1b", kind: "http", name: "apollo-imagery.part02.rar", size: "4.8 GB", status: "Downloading 4.0%", pct: 4, tone: "active", state: "active", eta: "2m 14s", rate: "34.2 MB/s", desc: "8 connections", ext: "", lastTry: "Today 14:51" }
+    ]
+  },
+  { id: "j3", kind: "http", name: "cuda_13.1.0_windows.exe", size: "3.92 GB", status: "Failed (HTTP 403)", pct: 54, tone: "failed", state: "failed", cat: "Programs", eta: "", rate: "", desc: "Signed URL expired after 2h", quickAct: "Refresh URL", q: "", ext: "", lastTry: "Today 13:07" },
+  { id: "j4", kind: "http", name: "census-microdata-2025-protected.zip", size: "15.7 MB", status: "Completed", pct: 100, tone: "done", state: "done", cat: "Compressed", eta: "", rate: "", desc: "Encrypted archive", pwd: true, quickAct: "Enter password", q: "", ext: "Password needed", lastTry: "Yesterday 21:40" },
+  { id: "j1", kind: "http", name: "servo-nightly-windows-x64.zip", size: "83.4 MB", status: "Completed", pct: 100, tone: "done", state: "done", cat: "Compressed", eta: "", rate: "", desc: "Not extracted yet", quickAct: "Extract", q: "", ext: "Not extracted", lastTry: "Yesterday 19:12" },
+  { id: "j5", kind: "http", name: "Python-3.13-Reference-Manual.pdf", size: "4.1 MB", status: "Completed", pct: 100, tone: "done", state: "done", cat: "Documents", eta: "", rate: "", desc: "docs.python.org", q: "", ext: "", lastTry: "Dec 12 09:30" },
+  { id: "j6", kind: "http", name: "Musopen_Chopin_Nocturnes_FLAC.zip", size: "312 MB", status: "Completed", pct: 100, tone: "done", state: "done", cat: "Music", eta: "", rate: "", desc: "archive.org · public domain", q: "", ext: "Extracted", lastTry: "Dec 10 22:05" },
+  { id: "j7", kind: "http", name: "big_buck_bunny_1080p_h264.mov", size: "263 MB", status: "Completed", pct: 100, tone: "done", state: "done", cat: "Video", eta: "", rate: "", desc: "Blender Foundation open movie", q: "", ext: "", lastTry: "Dec 10 21:48" },
+  { id: "j8", kind: "http", name: "Sintel_2010_4K.mp4", size: "1.42 GB", status: "Queued", pct: 0, tone: "muted", state: "queued", cat: "Video", eta: "", rate: "", desc: "Night queue · starts at 01:00", q: "1", ext: "", lastTry: "—" },
+  { id: "j9", kind: "http", name: "open-images-v7-validation.tar.gz", size: "12.6 GB", status: "Queued", pct: 0, tone: "muted", state: "queued", cat: "Datasets", eta: "", rate: "", desc: "Night queue · starts at 01:00", q: "2", ext: "", lastTry: "—" },
+  { id: "t3", kind: "torrent", name: "debian-13.2.0-amd64-netinst.iso", size: "784 MB", status: "Stopped · 62%", pct: 62, tone: "muted", state: "stopped", tstate: "stopped", cat: "Other", eta: "", rate: "", up: "0 B/s", seeds: 0, peers: 0, ratio: "0.00", uploaded: "0 B", seedTime: "—", seedGoal: "Global goal", piecesHave: 120, piecesTotal: 196, files: 1, desc: "Torrent · stopped by you", q: "", ext: "", lastTry: "Dec 13 18:20", infoHash: "6a2b8b4f09e1c3f1d56dd1f4c57e1b2b9a0d71ce" },
+  { id: "t4", kind: "torrent", name: "archlinux-2026.12.01-x86_64.iso", size: "1.43 GB", status: "Checking · 38%", pct: 38, tone: "active", state: "active", tstate: "checking", cat: "Other", eta: "1m 05s", rate: "", up: "0 B/s", seeds: 0, peers: 0, ratio: "0.00", uploaded: "0 B", seedTime: "—", seedGoal: "Global goal", piecesHave: 140, piecesTotal: 366, files: 1, desc: "Checking existing data on disk", q: "", ext: "", lastTry: "Today 14:55", infoHash: "0b1f6c7d4a9e38b25c01d4f7e86a3c92b5d7e1f0" }
+];
+// Remote provider (TorBox) side rows: pinned at the top, italic name + cloud glyph
+const SIDE = [
+  { id: "s1", name: "Fedora-KDE-Live-x86_64-42.iso (magnet)", size: "2.6 GB", status: "Waiting for TorBox", tone: "warn", desc: "Checking if TorBox has it cached" },
+  { id: "s2", name: "debian-live-13.2.0-amd64-gnome.iso", size: "3.1 GB", status: "Waiting for TorBox", tone: "warn", desc: "Queued on TorBox · 2nd in line" }
+];
+const allJobs = () => JOBS.concat(JOBS.filter(j => j.children).flatMap(j => j.children));
+
+// All 17 WinUI download-list columns (ListColumnSets.Downloads). `def` = visible in the compact default set.
+const COLS = [
+  { k: "icon", h: "", w: 30, def: true, lbl: "File type icon (no header)" },
+  { k: "name", h: "File Name", w: 0, def: true, lbl: "File Name" },
+  { k: "q", h: "Q", w: 30, lbl: "Queue" },
+  { k: "size", h: "Size", w: 78, r: true, def: true, lbl: "Size" },
+  { k: "status", h: "Status", w: 230, def: true, lbl: "Status" },
+  { k: "ext", h: "Extraction", w: 140, lbl: "Extraction" },
+  { k: "seeds", h: "Seeds", w: 56, r: true, lbl: "Seeds" },
+  { k: "peers", h: "Peers", w: 56, r: true, lbl: "Peers" },
+  { k: "up", h: "Up", w: 78, r: true, lbl: "Upload rate" },
+  { k: "ratio", h: "Ratio", w: 56, r: true, lbl: "Ratio" },
+  { k: "uploaded", h: "Uploaded", w: 80, r: true, lbl: "Uploaded" },
+  { k: "seedTime", h: "Seeding time", w: 96, r: true, lbl: "Seeding time" },
+  { k: "seedGoal", h: "Seeding goal", w: 120, lbl: "Seeding goal" },
+  { k: "eta", h: "Time left", w: 78, r: true, def: true, lbl: "Time left" },
+  { k: "rate", h: "Transfer rate", w: 90, r: true, def: true, lbl: "Transfer rate" },
+  { k: "lastTry", h: "Last Try Date", w: 116, lbl: "Last Try Date" },
+  { k: "desc", h: "Description", w: 210, def: true, lbl: "Description" }
+];
+
+const STATE = {
+  scene: "main-torrent", theme: "dark", showQol: true, railCollapsed: false,
+  rail: { all: true, unf: true, tor: true },
+  cols: COLS.filter(c => c.def).map(c => c.k),
+  inspectorOpen: true, httpTab: "Overview", torTab: "Overview", pkgTab: "Files",
+  filter: "all", query: "", speedLimit: "Unlimited", speedOpen: false, menuOpen: false, serverMenu: false,
+  selectedId: "t1", server: "This PC", diffFilter: "all",
+  optServer: false, optPage: "General", palQuery: "", inlinePwdOpen: false,
+  schedTab: "Schedule", srvOptPage: "home-nas.lan", xferTab: "Running and waiting", xferOpen: true,
+  recheckRunning: false, recheckPct: 42,
+  tbTab: "Torrents", tbFilter: "all", tbQuery: "", tbSel: "tb3"
+};
+const TB_ITEMS = [
+  { id: "tb1", name: "tears-of-steel-4k-blender-foundation", onList: true, type: "Torrent", status: "Downloading locally", tone: "active", size: "18.4 GB", files: 9, added: "Dec 07 2026", expires: "14 d",
+    tree: [["tears_of_steel_4k.mkv", "17.9 GB", true], ["tears_of_steel_4k.srt", "112 KB", true], ["README.txt", "3 KB", true], ["posters/poster_1.png", "6.1 MB", false]] },
+  { id: "tb2", name: "Big.Buck.Bunny.2008.2160p.Blender.Foundation", onList: false, type: "Torrent", status: "Cached on TorBox", tone: "muted", size: "9.6 GB", files: 3, added: "Dec 07 2026", expires: "28 d",
+    tree: [["big_buck_bunny_2160p.mkv", "9.5 GB", true], ["big_buck_bunny.srt", "98 KB", true], ["LICENSE.txt", "2 KB", true]] },
+  { id: "tb3", name: "prelinger-archives-sample-collection (Internet Archive)", onList: false, type: "Torrent", status: "Cached on TorBox", tone: "muted", size: "38.2 GB", files: 26, added: "Nov 21 2026", expires: "19 d",
+    tree: [["prelinger_0001.mp4", "1.9 GB", true], ["prelinger_0002.mp4", "1.4 GB", true], ["prelinger_0003.mp4", "2.2 GB", true], ["prelinger_metadata.xml", "4.0 MB", true], ["prelinger_thumbs.zip", "310 MB", false]] },
+  { id: "tb4", name: "archlinux-2026.12.01-x86_64.iso", onList: true, type: "Torrent", status: "Cached on TorBox", tone: "muted", size: "1.43 GB", files: 1, added: "Dec 01 2026", expires: "21 d",
+    tree: [["archlinux-2026.12.01-x86_64.iso", "1.43 GB", true]] },
+  { id: "tb5", name: "fedora-workstation-live-42 (mirror set)", onList: false, type: "Torrent", status: "Cached on TorBox", tone: "muted", size: "2.6 GB", files: 2, added: "Nov 28 2026", expires: "16 d",
+    tree: [["Fedora-Workstation-Live-x86_64-42.iso", "2.6 GB", true], ["Fedora-Workstation-42-CHECKSUM", "1 KB", true]] },
+  { id: "tb6", name: "LibreOffice_25.8.3_Win_x86-64 (installer + help pack)", onList: true, type: "Web", status: "Downloads no longer on list", tone: "warn", size: "0.5 GB", files: 2, added: "Nov 19 2026", expires: "6 d",
+    tree: [["LibreOffice_25.8.3_Win_x86-64.msi", "0.35 GB", true], ["LibreOffice_25.8.3_Win_x86-64_helppack_en-US.msi", "0.15 GB", true]] },
+  { id: "tb7", name: "blender-4.5.3-linux-x64.tar.xz", onList: false, type: "Web", status: "Cached on TorBox", tone: "muted", size: "0.34 GB", files: 1, added: "Nov 15 2026", expires: "9 d",
+    tree: [["blender-4.5.3-linux-x64.tar.xz", "0.34 GB", true]] },
+  { id: "tb8", name: "debian-13.2.0-amd64-netinst.nzb", onList: false, type: "Usenet", status: "Completed on TorBox", tone: "muted", size: "784 MB", files: 1, added: "Nov 10 2026", expires: "4 d",
+    tree: [["debian-13.2.0-amd64-netinst.iso", "784 MB", true]] }
+];
+
+
+const tone = t => t==="active"?"var(--st-active)":t==="done"?"var(--ok)":t==="failed"?"var(--err-ink)":t==="warn"?"var(--warn)":"var(--muted)";
+const SCENE_RENDER = {};   // id -> () => html   (registered by the scene modules)
+const SCENE_INIT = {};     // id -> () => void    (optional state set-up when entering a scene)
+function go(id) {
+  STATE.scene = id; STATE.menuOpen = false; STATE.serverMenu = false;
+  if (id !== "main-columns") { STATE.colMenu = false; if (STATE.colsDemo) { STATE.cols = DEF_COLS.slice(); STATE.torCols = TOR_COLS.slice(); STATE.colsDemo = false; } }
+  if (SCENE_INIT[id]) SCENE_INIT[id]();
+  render();
+}
+function stepScene(d) { const i = SCENES.findIndex(s => s.id === STATE.scene); go(SCENES[(i + d + SCENES.length) % SCENES.length].id); }
+function toggleTheme() { STATE.theme = STATE.theme==="dark"?"light":"dark"; render(); }
+function toggleQol() { STATE.showQol = !STATE.showQol; renderHarness(); }
+
+function renderHarness() {
+  const sel = document.getElementById("scene-select");
+  if (!sel.options.length) {
+    let g = null, og = null;
+    for (const s of SCENES) {
+      if (s.group !== g) { g = s.group; og = document.createElement("optgroup"); og.label = g; sel.appendChild(og); }
+      const o = document.createElement("option"); o.value = s.id; o.textContent = s.label; og.appendChild(o);
+    }
+  }
+  sel.value = STATE.scene;
+  document.getElementById("btn-theme").textContent = STATE.theme==="dark"?"Theme: Dark":"Theme: Light";
+  const qBtn = document.getElementById("btn-qol");
+  qBtn.classList.toggle("active", STATE.showQol);
+  qBtn.textContent = STATE.showQol ? "Highlight QOL Changes: ON" : "Highlight QOL Changes: OFF";
+  document.documentElement.setAttribute("data-theme", STATE.theme);
+  document.body.classList.toggle("show-qol", STATE.showQol);
+}
+
+
+
+
+
+
+
+
+function renderTorBoxFull(overlay = "") {
+  const items = TB_ITEMS.filter(x =>
+    x.type === ({Torrents:"Torrent",Web:"Web",Usenet:"Usenet"}[STATE.tbTab]||"Torrent") &&
+    (STATE.tbFilter==="all" || (STATE.tbFilter==="cached" && x.status.includes("Cached")) || (STATE.tbFilter==="onlist" && x.onList)) &&
+    (!STATE.tbQuery || x.name.toLowerCase().includes(STATE.tbQuery.toLowerCase()))
+  );
+  const sel = items.find(x => x.id === STATE.tbSel) || items[0] || TB_ITEMS[0];
+  return `<div class="app-win" onclick="STATE.menuOpen=false">
+    ${renderTopBar()}
+    <div class="workspace">${renderRail("torbox")}
+      <div class="main-pane" style="background:var(--win)">
+        <div style="padding:12px 14px 6px;display:flex;align-items:center;gap:10px">
+          <div><strong style="font-size:16px">☁ My TorBox</strong><div class="small muted">${TB_ITEMS.length} items so far · Pro plan · 12 active slots</div></div>
+          <span style="flex:1"></span>
+          <input class="field sm" style="width:200px" placeholder="Filter My TorBox…" value="${STATE.tbQuery}" oninput="STATE.tbQuery=this.value;render()">
+          <button class="btn sm">↻ Refresh</button><button class="btn sm">Check now</button>
+          <button class="btn sm" onclick="go('torbox-hosters')">Hosters (155/171)</button>
+        </div>
+        <div style="padding:0 14px;display:flex;align-items:center;gap:12px;border-bottom:1px solid var(--line)">
+          <div class="utabs" style="border:none">${[`Torrents (${TB_ITEMS.filter(x=>x.type==="Torrent").length})`,`Web Downloads (${TB_ITEMS.filter(x=>x.type==="Web").length})`,`Usenet (${TB_ITEMS.filter(x=>x.type==="Usenet").length})`].map(t=>`<button class="utab ${STATE.tbTab===t.split(" ")[0]?"active":""}" onclick="STATE.tbTab='${t.split(" ")[0]}';render()">${t}</button>`).join("")}</div>
+          <span style="flex:1"></span>
+          ${[["all","All"],["cached","Cached"],["onlist","On list"]].map(([k,l])=>`<button class="fchip ${STATE.tbFilter===k?"on":""}" style="margin-bottom:4px" onclick="STATE.tbFilter='${k}';render()">${l}</button>`).join("")}
+        </div>
+        <div style="display:flex;flex:1;min-height:0;padding:10px 14px;gap:12px">
+          <div class="card" style="flex:1;padding:0;overflow:hidden;display:flex;flex-direction:column;background:var(--page)">
+            <div class="table-wrap"><table class="grid"><thead><tr><th>Name</th><th style="width:66px">Type</th><th style="width:150px">Status</th><th class="r" style="width:74px">Size</th><th class="r" style="width:44px">Files</th><th style="width:86px">Added</th><th style="width:58px">Exp</th></tr></thead><tbody>
+              ${items.map(it=>`<tr class="${sel.id===it.id?"sel":""}" onclick="STATE.tbSel='${it.id}';render()">
+                <td><span style="overflow:hidden;text-overflow:ellipsis">${it.name}</span> ${it.onList?'<span class="chip active" style="padding:0 5px">On list</span>':""}</td>
+                <td class="muted">${it.type}</td><td style="color:${tone(it.tone)}">${it.status}</td>
+                <td class="r tnum">${it.size}</td><td class="r tnum muted">${it.files}</td><td class="muted">${it.added}</td><td class="muted tnum">${it.expires}</td>
+              </tr>`).join("")}
+            </tbody></table></div>
+            <div style="padding:7px;text-align:center;border-top:1px solid var(--line)"><button class="btn sm">Load more (${items.length} shown)</button></div>
+          </div>
+          <div style="width:360px;display:flex;flex-direction:column;gap:9px">
+            <div class="inline"><strong style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${sel.name}</strong><span class="chip ${sel.tone==="active"?"active":"accent"}">${sel.status}</span></div>
+            <div class="inline"><button class="btn sm">Select all</button><button class="btn sm">Select none</button><span class="small muted">${sel.files} files · ${sel.size}</span></div>
+            <div class="card" style="flex:1;background:var(--page);display:flex;flex-direction:column;gap:6px;overflow-y:auto">
+              ${sel.tree.map(([fn,fs,ck])=>`<label class="chk small"><input type="checkbox" ${ck?"checked":""}> <span style="flex:1;overflow:hidden;text-overflow:ellipsis">${fn}</span><span class="tnum muted">${fs}</span></label>`).join("")}
+            </div>
+            <div class="inline"><input class="field sm" style="flex:1" value="C:\\Users\\me\\Downloads\\Torrents"><button class="btn sm">Browse…</button><button class="btn sm">★</button></div>
+            <div class="small muted">117.1 GB free of 929.1 GB</div>
+            <div class="inline"><button class="btn sm primary" onclick="go('main-http')">↓ Download selected</button><button class="btn sm" onclick="go('main-http')">Download all</button><button class="btn sm danger" style="margin-left:auto" onclick="go('confirmations')">Delete from TorBox…</button></div>
+          </div>
+        </div>
+      </div>
+      ${overlay}
+    </div>
+    ${renderStatusBar()}
+  </div>`;
+}
+
+
+
+/* ---------- shared helpers (filters, counts, columns) ---------- */
+const DEF_COLS = COLS.filter(c => c.def).map(c => c.k);
+const TOR_COLS = ["icon", "name", "size", "status", "seeds", "peers", "up", "ratio", "eta", "rate"];
+const isTorView = () => STATE.filter.startsWith("tor");
+const activeCols = () => { const c = isTorView() ? (STATE.torCols || TOR_COLS) : STATE.cols; return STATE.filter === "extractions" && !c.includes("ext") ? [...c, "ext"] : c; };
+
+function jobMatch(j, f) {
+  if (f === "all") return true;
+  if (f.startsWith("cat:")) return j.cat === f.slice(4);
+  if (f.startsWith("tor:")) return j.kind === "torrent" && j.tstate === f.slice(4);
+  switch (f) {
+    case "unf": return ["active", "queued", "failed"].includes(j.state);
+    case "unf:active": return j.state === "active";
+    case "unf:queued": return j.state === "queued";
+    case "unf:failed": return j.state === "failed";
+    case "completed": return j.state === "done" || j.state === "seeding";
+    case "tor": return j.kind === "torrent";
+    case "extractions": return !!j.ext;
+    case "pwd": return !!j.pwd;
+    case "waitTB": return false;
+    default: return true;
+  }
+}
+const cnt = f => JOBS.filter(j => jobMatch(j, f)).length;
+const FILTER_TITLE = f => f === "all" ? "All Downloads" : f.startsWith("cat:") ? f.slice(4) : f === "unf" ? "Unfinished" : f === "unf:active" ? "Active" : f === "unf:queued" ? "Queued" : f === "unf:failed" ? "Failed" : f === "completed" ? "Completed" : f === "tor" ? "Torrents" : f.startsWith("tor:") ? "Torrents — " + f.slice(4)[0].toUpperCase() + f.slice(5) : f === "extractions" ? "Extractions" : f === "waitTB" ? "Waiting for TorBox" : f === "pwd" ? "Needs password" : f;
+
+function railGo(f) {
+  STATE.filter = f; STATE.query = "";
+  if (f === "queues") { go("queues"); return; }
+  if (!STATE.scene.startsWith("main-")) { STATE.scene = f.startsWith("tor") ? "main-torrent" : "main-http"; STATE.menuOpen = false; STATE.serverMenu = false; STATE.inspectorOpen = true; }
+  render();
+}
+function railToggle(k) { event.stopPropagation(); STATE.rail[k] = !STATE.rail[k]; render(); }
+
+function renderRail(active) {
+  if (active === undefined) active = STATE.filter;
+  const row = (id, ico, lbl, c, act, o = {}) =>
+    `<div class="rl-row ${o.indent ? "indent" : ""} ${active === id ? "active" : ""}" onclick="${act}" ${o.title ? `title="${o.title}"` : ""}>${o.chev !== undefined ? `<span class="rl-chev" onclick="${o.chev}">${o.open ? "⌄" : "›"}</span>` : ""}<span class="rl-ico" style="${o.icoStyle || ""}">${ico}</span><span class="rl-lbl">${lbl}</span>${c !== "" && c !== undefined ? `<span class="rl-cnt tnum">${c}</span>` : ""}</div>`;
+  const R = STATE.rail;
+  const tors = ["downloading", "seeding", "stopped", "checking", "stalled"];
+  const torRows = tors.filter(s => ["downloading", "seeding", "stopped"].includes(s) || cnt("tor:" + s) > 0)
+    .map(s => row("tor:" + s, "", s[0].toUpperCase() + s.slice(1), cnt("tor:" + s), `railGo('tor:${s}')`, { indent: true }));
+  const remote = (id, name, kind, color, extra, bar) =>
+    `<div class="rl-row ${active === id ? "active" : ""}" onclick="go('sites-twopane')" style="flex-wrap:wrap"><span class="sb-dot" style="background:${color}"></span><span class="rl-lbl">${name}</span><span class="rl-cnt">${extra ? `<span style="color:var(--st-active)">${extra}</span> ` : ""}<span class="rl-kind">${kind}</span></span>${bar ? `<i class="rl-bar" style="width:${bar}%"></i>` : ""}</div>`;
+  return `<div class="rail ${STATE.railCollapsed ? "collapsed" : ""}">
+    <div class="inline" style="justify-content:space-between;padding:0 4px 2px"><span class="sb-head" style="padding:0">Workspace</span><button class="btn subtle sm" style="height:22px;padding:0 5px" onclick="STATE.railCollapsed=!STATE.railCollapsed;render()" title="Collapse rail (View › Hide Categories)">${STATE.railCollapsed ? "»" : "«"}</button></div>
+    ${row("all", "⬇", "All Downloads", cnt("all"), "railGo('all')", { chev: "railToggle('all')", open: R.all })}
+    ${R.all ? CATS.map(c => row("cat:" + c, "", c, cnt("cat:" + c), `railGo('cat:${c}')`, { indent: true })).join("") : ""}
+    ${row("unf", "◔", "Unfinished", cnt("unf"), "railGo('unf')", { chev: "railToggle('unf')", open: R.unf })}
+    ${R.unf ? [["unf:active", "Active"], ["unf:queued", "Queued"], ["unf:failed", "Failed"]].map(([k, l]) => row(k, "", l, cnt(k), `railGo('${k}')`, { indent: true })).join("") : ""}
+    ${row("completed", "✓", "Completed", cnt("completed"), "railGo('completed')")}
+    ${row("tor", "⇄", "Torrents", cnt("tor"), "railGo('tor')", { chev: "railToggle('tor')", open: R.tor, icoStyle: "color:var(--tor)" })}
+    ${R.tor ? torRows.join("") : ""}
+    ${row("extractions", "📦", "Extractions", cnt("extractions"), "railGo('extractions')")}
+    ${row("queues", "☰", "Queues", 2, "railGo('queues')")}
+    ${row("waitTB", "⏳", `Waiting for TorBox (${SIDE.length})`, "", "railGo('waitTB')")}
+    ${row("torbox", "☁", "My TorBox", TB_ITEMS.length, "go('torbox-full')")}
+    <div class="sb-head">Remote files</div>
+    ${row("sites-home", "🌐", "All remotes", 4, "go('sites-home')")}
+    ${remote("oracle", "oracle", "SFTP", "var(--ok)", "↓2", 46)}
+    ${remote("minipc", "minipc", "SFTP", "var(--ok)", "", 0)}
+    ${remote("notes", "notes", "WebDAV", "var(--ok)", "", 0)}
+    ${remote("drive", "drive", "Drive", "var(--warn)", "", 0)}
+  </div>`;
+}
+
+function statusCounts() {
+  const all = JOBS.length;
+  return { all, active: cnt("unf:active"), queued: cnt("unf:queued"), failed: cnt("unf:failed"), seeding: cnt("tor:seeding") };
+}
+
+function renderStatusBar(mode) {
+  const c = statusCounts();
+  const sites = STATE.scene.startsWith("sites-") && STATE.scene !== "sites-home";
+  return `${STATE.speedOpen ? `<div style="height:82px;background:var(--win);border-top:1px solid var(--line);padding:8px 14px"><svg width="100%" height="64" viewBox="0 0 1000 64" preserveAspectRatio="none"><path d="M0,58 L120,56 L240,54 L360,48 L480,42 L600,30 L720,24 L840,18 L1000,14" fill="none" stroke="var(--accent)" stroke-width="2"/><path d="M0,60 L200,58 L400,55 L600,52 L800,48 L1000,46" fill="none" stroke="var(--st-upload)" stroke-width="1.6"/></svg></div>` : ""}
+  <div class="statusbar">
+    <button class="spark-btn qol" onclick="STATE.speedOpen=!STATE.speedOpen;render()">
+      ${qTag("Mini Sparkline")}
+      <svg width="48" height="14" viewBox="0 0 48 14"><path d="M0,12 L10,11 L20,9 L30,5 L40,6 L48,2" fill="none" stroke="var(--accent)" stroke-width="1.6"/></svg>
+      <span class="tnum">↓ 160.2 MB/s</span><span style="color:var(--st-upload)" class="tnum">↑ 4.6 MB/s</span><span>${STATE.speedOpen ? "⌄" : "⌃"}</span>
+    </button>
+    <span>${c.all} downloads · ${c.active} active · ${c.queued} queued · ${STATE.inspectorOpen && STATE.selectedId ? 1 : 0} selected</span>
+    <span class="chip" title="Torrent activity">⇄ 49 peers · DHT 412 nodes</span>
+    ${sites ? `<span class="chip active" title="Remote transfers">Remote files · 2 running · 2 waiting · 1 paused · 1 failed · 15.5 MB/s</span>` : ""}
+    <span style="flex:1"></span>
+    <span style="color:${mode === "error" ? "var(--err-ink)" : mode === "disconnected" ? "var(--warn)" : mode === "loading" ? "var(--muted)" : "var(--ok)"}">${mode === "error" ? "● Not connected: home-nas.lan unreachable" : mode === "disconnected" ? "● Not connected: pipe closed — reconnecting" : mode === "loading" ? "● Connecting…" : STATE.server === "This PC" ? "● Connected" : "● Connected to " + STATE.server}</span>
+    <a style="color:var(--accent);cursor:pointer" onclick="go('update')">0.9.3 → 0.9.4</a>
+  </div>`;
+}
+
+function srvMenuHtml() {
+  return `<div class="menu-pop" style="left:auto;right:10px;width:300px" onclick="event.stopPropagation()">
+    <div class="menu-item" onclick="STATE.server='This PC';STATE.serverMenu=false;go('main-http')"><span>${STATE.server === "This PC" ? "● " : "○ "}This PC</span><span class="kbd">Ctrl+0</span></div>
+    <div class="menu-item" onclick="STATE.server='home-nas.lan';STATE.serverMenu=false;go('main-http')"><span>${STATE.server === "home-nas.lan" ? "● " : "○ "}home-nas.lan <span class="muted small">· v0.9.4</span></span><span class="kbd">Ctrl+1</span></div>
+    <div class="menu-item" onclick="STATE.serverMenu=false;go('main-error')"><span>○ garage-pi <span class="muted small">· v0.9.2 · update available</span></span><span class="kbd">Ctrl+2</span></div>
+    <div style="height:1px;background:var(--line);margin:4px 0"></div>
+    <div class="menu-item" onclick="go('servers-list')"><span>Servers…</span><span class="kbd">Ctrl+Shift+O</span></div>
+    <div class="menu-item" onclick="go('server-add')"><span>Add server…</span></div>
+  </div>`;
+}
+
+function iconFor(r) { return r.kind === "torrent" ? `<span style="color:var(--tor)">⇄</span>` : r.kind === "package" ? "📦" : r.kind === "side" ? `<span style="color:var(--accent)">☁</span>` : "📄"; }
+
+function cellHtml(k, r, indent, hasKids) {
+  const tor = r.kind === "torrent";
+  switch (k) {
+    case "icon": return `<td style="text-align:center">${iconFor(r)}</td>`;
+    case "name": return `<td style="padding-left:${indent ? 24 : 8}px" title="${r.name}">${hasKids ? `<span class="chev" onclick="event.stopPropagation();const p=JOBS.find(x=>x.id==='${r.id}');p.expanded=!p.expanded;render()">${r.expanded ? "⌄" : "›"}</span>` : ""}${r.kind === "side" ? `<i>${r.name}</i>` : r.name}</td>`;
+    case "q": return `<td class="tnum muted" style="text-align:center">${r.q || ""}</td>`;
+    case "size": return `<td class="r tnum">${r.size}</td>`;
+    case "status": return `<td><span style="color:${tone(r.tone)}">${r.status}</span>${r.quickAct ? `<button class="inline-act" onclick="event.stopPropagation();${r.quickAct === "Enter password" ? "STATE.inlinePwdOpen=!STATE.inlinePwdOpen;render()" : r.quickAct === "Extract" ? "go('extract-pwd-sheet')" : "go('properties')"}">${r.quickAct}</button>` : ""}${r.pct > 0 && r.pct < 100 ? `<div class="pbar ${tor ? "tor" : ""}"><i style="width:${r.pct}%"></i></div>` : ""}${r.tstate === "seeding" ? `<div class="pbar ok"><i style="width:71%"></i></div>` : ""}</td>`;
+    case "ext": return `<td class="${r.ext === "Password needed" ? "" : "muted"}" style="${r.ext === "Password needed" ? "color:var(--warn)" : ""}">${r.ext || ""}${r.pwd ? `<button class="inline-act" title="Archive password" onclick="event.stopPropagation();go('extract-pwd-sheet')">🔑</button>` : ""}</td>`;
+    case "seeds": return `<td class="r tnum muted">${tor ? r.seeds : ""}</td>`;
+    case "peers": return `<td class="r tnum muted">${tor ? r.peers : ""}</td>`;
+    case "up": return `<td class="r tnum">${tor && r.up !== "0 B/s" ? r.up : ""}</td>`;
+    case "ratio": return `<td class="r tnum muted">${tor ? r.ratio : ""}</td>`;
+    case "uploaded": return `<td class="r tnum muted">${tor ? r.uploaded : ""}</td>`;
+    case "seedTime": return `<td class="r tnum muted">${tor && r.seedTime !== "—" ? r.seedTime : ""}</td>`;
+    case "seedGoal": return `<td class="muted">${tor ? r.seedGoal : ""}</td>`;
+    case "eta": return `<td class="r tnum muted">${r.eta || ""}</td>`;
+    case "rate": return `<td class="r tnum">${r.rate && r.rate !== "0 B/s" ? r.rate : ""}</td>`;
+    case "lastTry": return `<td class="muted tnum">${r.lastTry || ""}</td>`;
+    case "desc": return `<td class="muted">${r.desc}</td>`;
+  }
+  return "<td></td>";
+}
+
+function colMenuHtml() {
+  const cur = activeCols();
+  return `<div class="menu-pop" style="top:30px;left:auto;right:18px;width:236px;max-height:calc(100% - 40px);overflow-y:auto" onclick="event.stopPropagation()">
+    <div class="small muted" style="padding:4px 10px 6px">Columns${isTorView() ? " · torrent view" : ""}</div>
+    ${COLS.map(c => { const lock = c.k === "name" || c.k === "icon"; return `<div class="menu-item" style="height:25px;${lock ? "opacity:.55" : ""}" ${lock ? `title="This column always shows."` : ""} onclick="toggleCol('${c.k}')"><span><span style="display:inline-block;width:18px;color:var(--accent)">${cur.includes(c.k) ? "✓" : ""}</span>${c.lbl}</span></div>`; }).join("")}
+    <div style="height:1px;background:var(--line);margin:4px 0"></div>
+    <div class="menu-item" onclick="resetCols()"><span>Reset columns</span></div>
+  </div>`;
+}
+function toggleCol(k) {
+  if (k === "name" || k === "icon") return;
+  const key = isTorView() ? "torCols" : "cols";
+  const cur = (isTorView() ? (STATE.torCols || TOR_COLS) : STATE.cols).slice();
+  const i = cur.indexOf(k); if (i >= 0) cur.splice(i, 1); else cur.push(k);
+  STATE[key] = COLS.map(c => c.k).filter(x => cur.includes(x)); render();
+}
+function resetCols() { STATE.cols = DEF_COLS.slice(); STATE.torCols = TOR_COLS.slice(); render(); }
+
+function renderMainShell(mode = "normal", overlay = "") {
+  const f = STATE.filter;
+  const filtered = JOBS.filter(j => jobMatch(j, f) && (!STATE.query || j.name.toLowerCase().includes(STATE.query.toLowerCase())));
+  const side = (f === "all" || f === "waitTB") ? SIDE.filter(s => !STATE.query || s.name.toLowerCase().includes(STATE.query.toLowerCase())) : [];
+  const dim = mode === "error" ? "opacity:.5" : "";
+  const banner = mode === "error" ? `<div class="infobar err"><span style="flex:1"><strong>home-nas.lan</strong> is unreachable. Showing the last known list; speeds and times are hidden.</span><button class="btn sm" onclick="go('servers-list')">Edit server…</button><button class="btn sm primary" onclick="STATE.server='This PC';go('main-http')">Back to This PC</button></div>`
+    : mode === "disconnected" ? `<div class="infobar warn"><span style="flex:1"><strong>Not connected: the Host pipe closed.</strong> Reconnecting automatically…</span><button class="btn sm primary" onclick="go('main-http')">Retry</button></div>` : "";
+  const cols = COLS.filter(c => activeCols().includes(c.k));
+  const fixed = cols.reduce((a, c) => a + c.w, 0);
+  let rowsHtml = "";
+  const emit = (r, indent = false) => {
+    const hasKids = r.children && r.children.length;
+    rowsHtml += `<tr class="${STATE.selectedId === r.id ? "sel" : ""}" onclick="STATE.selectedId='${r.id}';STATE.colMenu=false;render()">${cols.map(c => cellHtml(c.k, mode === "error" && (c.k === "eta" || c.k === "rate") ? { ...r, eta: "", rate: "" } : r, indent, hasKids)).join("")}</tr>`;
+    if (hasKids && r.expanded) r.children.forEach(c => emit(c, true));
+  };
+  side.forEach(s => emit({ ...s, kind: "side" }));
+  if (side.length && filtered.length) rowsHtml += `<tr class="divider-row"><td colspan="${cols.length}"></td></tr>`;
+  filtered.forEach(j => emit(j, false));
+  const chips = [["all", "All", "", "all"], ["unf:active", "Active", "", "unf:active"], ["tor", "Torrents", "tor", "tor"], ["unf:failed", "Failed", "err", "unf:failed"], ["pwd", "Needs Password", "warn", "pwd"]];
+  const title = FILTER_TITLE(f);
+  const emptyList = !filtered.length && !side.length;
+  const body = mode === "empty" ? `<div style="flex:1;display:grid;place-items:center;padding:30px"><div class="card" style="text-align:center;max-width:440px;display:flex;flex-direction:column;gap:10px;align-items:center"><div style="font-size:30px;opacity:.55">⬇</div><strong>No downloads yet</strong><div class="small muted">Drop a .torrent file here, paste a URL or magnet link with Ctrl+V, or add one below.</div><button class="btn primary" onclick="go('smart-add')">+ Add URL, Links or Torrent</button></div></div>`
+    : mode === "loading" ? `<div style="flex:1;display:grid;place-items:center"><div style="text-align:center;display:flex;flex-direction:column;gap:12px;align-items:center"><div class="spinner"></div><div class="muted">Connecting…</div></div></div>`
+    : emptyList ? `<div style="flex:1;display:grid;place-items:center"><div class="muted">${f === "waitTB" ? "Nothing is waiting for TorBox." : "No downloads here."}</div></div>`
+    : `<div class="table-wrap" style="${dim}"><table class="grid" style="min-width:${fixed + 230}px"><colgroup>${cols.map(c => `<col ${c.w ? `style="width:${c.w}px"` : ""}>`).join("")}</colgroup><thead><tr>${cols.map(c => `<th class="${c.r ? "r" : ""}" oncontextmenu="event.preventDefault();STATE.colMenu=!STATE.colMenu;render()">${c.h}</th>`).join("")}</tr></thead><tbody>${rowsHtml}</tbody></table></div>`;
+  return `<div class="app-win" onclick="STATE.menuOpen=false;STATE.serverMenu=false">
+    ${renderTopBar()}
+    ${banner}
+    ${STATE.filter === "extractions" ? `<div class="infobar warn"><span style="flex:1">"census-microdata-2025-protected.zip" needs a password to extract. The download is fine.</span><button class="btn sm primary" onclick="STATE.inlinePwdOpen=true;render()">Enter Password…</button><button class="btn sm subtle">Dismiss</button></div>` : ""}
+    ${STATE.inlinePwdOpen ? `<div class="infobar info qol">${qTag("Inline Archive Password")}<span style="flex:1">🔑 Password for <strong>census-microdata-2025-protected.zip</strong>:</span><input class="field sm" type="password" placeholder="Archive password" style="width:180px"><button class="btn sm primary" onclick="STATE.inlinePwdOpen=false;render()">Extract with this password</button><button class="btn sm" onclick="go('extract-pwd-sheet')">More…</button><button class="btn sm subtle" onclick="STATE.inlinePwdOpen=false;render()">✕</button></div>` : ""}
+    <div class="workspace">
+      ${renderRail()}
+      <div class="main-pane" style="position:relative">
+        <div class="action-strip qol">
+          ${qTag("Filter Chips + Context Actions")}
+          <strong style="margin-right:6px">${title}</strong>
+          ${chips.map(([k, l, c, fk]) => `<button class="fchip ${c} ${f === fk ? "on" : ""}" onclick="railGo('${fk}')">${l} (${k === "pwd" ? cnt("pwd") : cnt(fk)})</button>`).join("")}
+          <div class="sel-actions">
+            <button class="btn sm">▶ Resume</button><button class="btn sm">⏸ Stop</button>
+            <button class="btn sm danger" onclick="go('confirmations')">🗑 Delete</button>
+            <button class="btn sm subtle" title="Choose columns" onclick="event.stopPropagation();STATE.colMenu=!STATE.colMenu;render()">▥</button>
+          </div>
+        </div>
+        ${body}
+        ${STATE.colMenu ? colMenuHtml() : ""}
+      </div>
+      ${renderInspector()}
+      ${overlay}
+    </div>
+    ${renderStatusBar(mode)}
+  </div>`;
+}
+/* ---------- top command bar ---------- */
+function renderTopBar() {
+  return `<div class="topbar qol">
+    ${qTag("Single Unified Command Bar")}
+    <button class="btn subtle sm" onclick="event.stopPropagation();STATE.serverMenu=false;STATE.menuOpen=!STATE.menuOpen;render()" title="App Menu (Alt)">☰</button>
+    <button class="btn primary sm" onclick="go('smart-add')">+ Add ▾</button>
+    <div class="cmd-pill">
+      <span class="muted">🔍</span>
+      <input value="${STATE.query}" placeholder="Filter downloads, paste a URL or magnet link, or press Ctrl+K for commands…" oninput="STATE.query=this.value;render();const i=document.querySelector('.cmd-pill input');i.focus();i.setSelectionRange(i.value.length,i.value.length)">
+      <span class="kbd" style="cursor:pointer" onclick="go('palette')">Ctrl+K</span>
+    </div>
+    <span style="flex:1"></span>
+    <select class="sel sm" onchange="STATE.speedLimit=this.value;render()" title="Global speed limit">
+      ${["Unlimited", "5 MB/s", "10 MB/s", "25 MB/s", "50 MB/s"].map(v => `<option ${STATE.speedLimit === v ? "selected" : ""}>Limit: ${v}</option>`).join("")}
+    </select>
+    <button class="btn sm" onclick="go('torbox-full')" title="My TorBox (Ctrl+T)">☁ My TorBox</button>
+    <button class="btn sm" onclick="STATE.inspectorOpen=!STATE.inspectorOpen;render()">${STATE.inspectorOpen ? "Hide Inspector" : "Inspector"}</button>
+    <button class="btn sm" onclick="go('options-local')" title="Options (Ctrl+,)">⚙</button>
+    <button class="btn sm" onclick="event.stopPropagation();STATE.menuOpen=false;STATE.serverMenu=!STATE.serverMenu;render()" title="Showing the downloads of ${STATE.server}">🖥 ${STATE.server} ▾</button>
+    ${STATE.menuOpen ? `<div class="menu-pop" onclick="event.stopPropagation()">
+      <div class="menu-item" onclick="go('smart-add')"><span>Add URL / Links / Torrent…</span><span class="kbd">Ctrl+N</span></div>
+      <div class="menu-item" onclick="go('container-import')"><span>Import Link Container…</span></div>
+      <div class="menu-item" onclick="go('palette')"><span>Command Palette…</span><span class="kbd">Ctrl+K</span></div>
+      <div class="menu-item" onclick="go('torbox-full')"><span>My TorBox…</span><span class="kbd">Ctrl+T</span></div>
+      <div class="menu-item" onclick="go('torbox-hosters')"><span>TorBox Hosters…</span></div>
+      <div style="height:1px;background:var(--line);margin:3px 0"></div>
+      <div class="menu-item" onclick="go('scheduler')"><span>Scheduler…</span></div>
+      <div class="menu-item" onclick="go('queues')"><span>Queues…</span></div>
+      <div class="menu-item" onclick="go('statistics')"><span>Statistics…</span></div>
+      <div class="menu-item" onclick="go('main-columns')"><span>Choose columns…</span></div>
+      <div class="menu-item" onclick="go('options-local')"><span>Options…</span><span class="kbd">Ctrl+,</span></div>
+      <div style="height:1px;background:var(--line);margin:3px 0"></div>
+      <div class="menu-item" onclick="go('whats-new')"><span>What's New…</span></div>
+      <div class="menu-item" onclick="go('update-checking')"><span>Check for Updates…</span></div>
+      <div class="menu-item" onclick="go('browser-ext')"><span>Get the Browser Extension…</span></div>
+      <div class="menu-item" onclick="go('about')"><span>About</span></div>
+      <div class="menu-item" onclick="toggleTheme()"><span>Toggle Dark / Light Mode</span></div>
+    </div>` : ""}
+    ${STATE.serverMenu ? srvMenuHtml() : ""}
+  </div>`;
+}
+
+/* ---------- inspectors ---------- */
+const P = sub => "C:\\Users\\me\\Downloads" + (sub ? "\\" + sub : "");
+const savePath = j => P(j.cat && j.cat !== "Other" ? j.cat : "");
+const TOR_FILES = {
+  t1: [["tears_of_steel_4k.mkv", "17.9 GB", "High", true], ["tears_of_steel_4k.en.srt", "112 KB", "Normal", true], ["tears_of_steel_4k.de.srt", "108 KB", "Normal", true], ["README.txt", "3 KB", "Normal", true], ["LICENSE.txt", "2 KB", "Normal", true], ["posters/poster_1.png", "6.1 MB", "Low", true], ["posters/poster_2.png", "5.8 MB", "Low", true], ["making-of/making_of_720p.mp4", "410 MB", "Skip", false], ["making-of/commentary.txt", "18 KB", "Skip", false]],
+  t2: [["ubuntu-25.10-desktop-amd64.iso", "6.12 GB", "Normal", true]],
+  t3: [["debian-13.2.0-amd64-netinst.iso", "784 MB", "Normal", true]],
+  t4: [["archlinux-2026.12.01-x86_64.iso", "1.43 GB", "Normal", true]]
+};
+const TOR_TRACKERS = {
+  t1: [["udp://tracker.opentrackr.org:1337/announce", "Working", "565"], ["udp://open.stealth.si:80/announce", "Updating", "—"], ["udp://tracker.torrent.eu.org:451/announce", "Error", "—"]],
+  default: [["https://torrent.ubuntu.com/announce", "Working", "148"], ["udp://tracker.opentrackr.org:1337/announce", "Working", "92"], ["udp://open.stealth.si:80/announce", "Error", "—"]]
+};
+const progressRing = (pct, color, cap) => `<svg width="88" height="88" viewBox="0 0 92 92"><circle cx="46" cy="46" r="38" fill="none" stroke="var(--line)" stroke-width="7"/><circle cx="46" cy="46" r="38" fill="none" stroke="${color}" stroke-width="7" stroke-dasharray="239" stroke-dashoffset="${Math.round(239 * (1 - pct / 100))}" transform="rotate(-90 46 46)"/><text x="46" y="45" text-anchor="middle" fill="var(--text)" font-size="14" font-weight="600">${pct >= 100 ? "100%" : (pct % 1 ? pct.toFixed(1) : pct) + "%"}</text><text x="46" y="59" text-anchor="middle" fill="var(--muted)" font-size="9.5">${cap}</text></svg>`;
+
+function renderTorrentInspector(j) {
+  const files = TOR_FILES[j.id] || TOR_FILES.t2;
+  const tabs = ["Overview", `Files (${files.length})`, `Peers (${j.peers})`, "Trackers (3)", "Pieces", "Options"];
+  const cur = STATE.torTab;
+  const done = j.pct >= 100;
+  let body = "";
+  if (cur === "Overview") {
+    body = `
+      <div class="inline" style="gap:12px">
+        ${progressRing(j.pct, done ? "var(--ok)" : "var(--tor)", done ? "seeding" : "torrent")}
+        <div class="tiles-2x2">
+          <div class="tile"><div class="tl">Down / Up</div><div class="tv tnum">${j.rate} <span>/ ${j.up}</span></div></div>
+          <div class="tile"><div class="tl">Peers</div><div class="tv tnum">${j.peers} <span>(${j.seeds} seeds)</span></div></div>
+          <div class="tile"><div class="tl">Ratio</div><div class="tv tnum">${j.ratio} <span>/ 1.00</span></div></div>
+          <div class="tile"><div class="tl">Time left</div><div class="tv tnum">${j.eta || "—"}</div></div>
+        </div>
+      </div>
+      <div class="card" style="padding:8px">
+        <div class="inline small muted" style="margin-bottom:4px"><span>60s Swarm Speed</span><span style="margin-left:auto;color:var(--st-active)">● Down</span><span style="color:var(--st-upload)">● Up</span></div>
+        <svg width="100%" height="44" viewBox="0 0 320 44" preserveAspectRatio="none">
+          <path d="M0,40 L40,36 L80,28 L120,24 L160,26 L200,18 L240,15 L280,17 L320,13" fill="none" stroke="var(--st-active)" stroke-width="2"/>
+          <path d="M0,42 L40,41 L80,39 L120,38 L160,36 L200,35 L240,34 L280,33 L320,31" fill="none" stroke="var(--st-upload)" stroke-width="1.6"/>
+        </svg>
+      </div>
+      <div class="propgrid">
+        <div class="pk">Info hash</div><div class="pv mono">${j.infoHash.slice(0, 12)}…${j.infoHash.slice(-5)} <button class="inline-act" style="margin-left:4px">Copy</button></div>
+        <div class="pk">Pieces</div><div class="pv tnum">${j.piecesHave.toLocaleString()} / ${j.piecesTotal.toLocaleString()} · 4.0 MB</div>
+        <div class="pk">Seeding goal</div><div class="pv">${j.seedGoal}</div>
+        <div class="pk">Save to</div><div class="pv mono small">${P("Torrents\\" + j.cat)}</div>
+      </div>
+      <div class="inline">
+        <button class="btn sm" onclick="STATE.torTab='Pieces';STATE.recheckRunning=true;render()">Force recheck</button>
+        <button class="btn sm">Copy magnet link</button>
+        <button class="btn sm">${done ? "Stop seeding" : j.tstate === "stopped" ? "Resume" : "Stop"}</button>
+        <button class="btn sm danger" onclick="go('confirmations')">🗑</button>
+      </div>`;
+  } else if (cur.startsWith("Files")) {
+    body = `
+      <div class="inline"><input class="field sm" style="flex:1" placeholder="Filter ${files.length} torrent files…"><button class="btn sm">Select all</button><button class="btn sm">Select none</button></div>
+      <div class="card" style="padding:0;overflow:hidden"><table class="grid"><thead><tr><th style="width:26px"></th><th>Name</th><th class="r" style="width:64px">Size</th><th style="width:76px">Priority</th></tr></thead><tbody>
+        ${files.map(([n, s, pr, ck]) => `<tr><td><input type="checkbox" ${ck ? "checked" : ""}></td><td title="${n}">${n}</td><td class="r tnum muted">${s}</td><td><select class="sel sm" style="height:22px;padding:0 4px;border:none;background:transparent">${["High", "Normal", "Low", "Skip"].map(o => `<option ${pr === o ? "selected" : ""}>${o}</option>`).join("")}</select></td></tr>`).join("")}
+      </tbody></table></div>
+      <div class="small muted">Skipped files may still receive boundary bytes from shared pieces.</div>`;
+  } else if (cur.startsWith("Peers")) {
+    body = `<div class="card" style="padding:0;overflow:hidden"><table class="grid"><thead><tr><th>Peer</th><th>Client</th><th>Flags</th><th class="r">Has</th><th class="r">Down</th></tr></thead><tbody>
+      <tr><td>peer 2 · IPv4</td><td class="muted">qBittorrent 5.3</td><td class="muted">TCP seed</td><td class="r tnum">100%</td><td class="r tnum">19.9 MB/s</td></tr>
+      <tr><td>peer 7 · IPv4</td><td class="muted">qBittorrent 5.1</td><td class="muted">uTP seed</td><td class="r tnum">100%</td><td class="r tnum">875 KB/s</td></tr>
+      <tr><td>peer 1 · IPv4</td><td class="muted">libtorrent 2.0</td><td class="muted">uTP</td><td class="r tnum">99%</td><td class="r tnum">70 KB/s</td></tr>
+    </tbody></table></div><div class="small muted">This PC's public address is visible to the other peers in the swarm.</div>`;
+  } else if (cur.startsWith("Trackers")) {
+    const tr = TOR_TRACKERS[j.id] || TOR_TRACKERS.default;
+    body = `<div class="inline"><span class="small muted">1 working · 1 updating · 1 error</span><span style="flex:1"></span><button class="btn sm primary">Announce now</button></div>
+      <div class="card" style="padding:0;overflow:hidden"><table class="grid"><thead><tr><th>Tracker</th><th style="width:70px">Status</th><th class="r" style="width:50px">Seeds</th></tr></thead><tbody>
+        ${tr.map(([u, s, n]) => `<tr><td title="${u}">${u}</td><td style="color:${s === "Working" ? "var(--ok)" : s === "Updating" ? "var(--warn)" : "var(--err-ink)"}">${s}</td><td class="r tnum muted">${n}</td></tr>`).join("")}
+      </tbody></table></div>`;
+  } else if (cur === "Pieces") {
+    body = `
+      <div class="inline"><strong>Piece map</strong><span style="flex:1"></span><span class="small tnum muted">${j.piecesHave.toLocaleString()} / ${j.piecesTotal.toLocaleString()}</span></div>
+      <div style="display:flex;height:22px;border-radius:4px;overflow:hidden;background:var(--line)">${Array.from({ length: 60 }, (_, i) => `<div style="flex:1;background:${j.pct >= 100 || (i * 100 / 60) < j.pct ? "var(--accent)" : "transparent"};opacity:${i % 2 ? 0.6 : 0.95}"></div>`).join("")}</div>
+      <div class="inline small"><span style="color:var(--accent)">● Have</span><span class="muted">● Missing</span></div>
+      ${STATE.recheckRunning ? `<div class="infobar info" style="border-radius:6px"><span style="flex:1">Rechecking pieces on disk (${STATE.recheckPct}%)…</span><button class="btn sm" onclick="STATE.recheckPct=Math.min(100,STATE.recheckPct+20);render()">+20%</button></div><div class="pbar tor"><i style="width:${STATE.recheckPct}%"></i></div>` : ""}
+      <div class="inline"><button class="btn sm primary" onclick="STATE.recheckRunning=true;render()">Force recheck</button><button class="btn sm">Announce now</button></div>`;
+  } else {
+    body = `<div class="card" style="display:flex;flex-direction:column;gap:8px">
+      <strong>Speed limits for this torrent</strong>
+      <div class="inline small"><span style="width:90px">Download (KB/s):</span><input class="field sm tnum" placeholder="Unlimited" style="flex:1"></div>
+      <div class="inline small"><span style="width:90px">Upload (KB/s):</span><input class="field sm tnum" placeholder="Unlimited" style="flex:1"></div>
+      <strong>Seeding goal</strong>
+      <label class="chk small"><input type="radio" name="tsg" checked> Use the global goal (ratio 1.00 or 48 hours)</label>
+      <label class="chk small"><input type="radio" name="tsg"> Ratio · <input class="field sm tnum" value="2.0" style="width:60px"></label>
+      <label class="chk small"><input type="radio" name="tsg"> Don't seed</label>
+      <label class="chk small"><input type="checkbox"> Download in order (first and last pieces first)</label>
+      <button class="btn sm primary" style="align-self:flex-start">Apply</button>
+    </div>`;
+  }
+  return `<div class="inspector qol">
+    ${qTag("Torrent-Aware 6-Tab Inspector")}
+    <div class="insp-hdr">
+      <div style="flex:1;min-width:0">
+        <div class="inline" style="gap:6px"><span style="color:var(--tor);font-weight:700">⇄</span><strong style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${j.name}">${j.name}</strong></div>
+        <div class="small muted" style="margin-top:2px">Torrent · ${j.size} · <span style="color:${tone(j.tone)}">${j.status}</span></div>
+      </div>
+      <button class="btn sm" title="Open in its own window">⤢</button>
+    </div>
+    <div style="padding:0 14px"><div class="utabs">${tabs.map(t => `<button class="utab ${cur === t ? "active" : ""}" onclick="STATE.torTab='${t}';render()">${t}</button>`).join("")}</div></div>
+    <div class="insp-body">${body}</div>
+  </div>`;
+}
+
+function renderHttpInspector(j) {
+  const tabs = ["Overview", "Connections (8)", "Limits & Done"];
+  const cur = STATE.httpTab;
+  let body = "";
+  if (cur === "Overview") {
+    const failed = j.state === "failed";
+    body = `
+      ${failed ? `<div class="infobar err" style="border-radius:6px;border:none"><span style="flex:1">The server refused the request (HTTP 403). The signed address expired after 2 hours.</span><button class="btn sm primary">Refresh URL</button></div>` : ""}
+      <div class="inline" style="gap:12px">
+        ${progressRing(j.pct || 0, tone(j.tone), "http")}
+        <div class="tiles-2x2">
+          <div class="tile"><div class="tl">Speed</div><div class="tv tnum">${j.rate || "—"}</div></div>
+          <div class="tile"><div class="tl">Time left</div><div class="tv tnum">${j.eta || "—"}</div></div>
+          <div class="tile"><div class="tl">Size</div><div class="tv tnum">${j.size}</div></div>
+          <div class="tile"><div class="tl">Connections</div><div class="tv tnum">${j.state === "active" ? "8" : "—"} <span>${j.state === "active" ? "busy" : ""}</span></div></div>
+        </div>
+      </div>
+      <div class="card" style="padding:8px"><div class="small muted" style="margin-bottom:4px">60s download speed</div><svg width="100%" height="44" viewBox="0 0 320 44" preserveAspectRatio="none"><path d="M0,38 L40,34 L80,28 L120,22 L160,24 L200,16 L240,14 L280,15 L320,10" fill="none" stroke="var(--accent)" stroke-width="2"/></svg></div>
+      <div class="small muted">Segments</div>
+      <div style="display:flex;height:10px;border-radius:3px;overflow:hidden;background:var(--line)">${Array.from({ length: 8 }, (_, i) => `<div style="flex:1;background:var(--accent);opacity:${0.35 + (i % 4) * 0.2};border-right:1px solid var(--win)"></div>`).join("")}</div>
+      <div class="propgrid"><div class="pk">Origin</div><div class="pv">${j.desc}</div><div class="pk">Saved to</div><div class="pv mono small">${savePath(j)}</div><div class="pk">Resume</div><div class="pv">Supported</div></div>
+      <div class="inline"><button class="btn sm primary">▶ ${failed ? "Retry" : "Resume"}</button><button class="btn sm">⏸ Stop</button><button class="btn sm">📁 Open Folder</button><button class="btn sm" onclick="go('properties')">Properties…</button><button class="btn sm danger" onclick="go('confirmations')">🗑</button></div>`;
+  } else if (cur.startsWith("Conn")) {
+    body = `<div class="card" style="padding:0;overflow:hidden"><table class="grid"><thead><tr><th style="width:28px">N</th><th>Range</th><th>Progress</th><th class="r">Speed</th></tr></thead><tbody>
+      ${Array.from({ length: 8 }, (_, i) => `<tr><td class="tnum">${i + 1}</td><td class="mono small">${(i * 2.8).toFixed(1)}–${((i + 1) * 2.8).toFixed(1)} GB</td><td><div class="pbar"><i style="width:${18 + i * 7}%"></i></div></td><td class="r tnum">14.2 MB/s</td></tr>`).join("")}
+    </tbody></table></div>`;
+  } else {
+    body = `<div class="card" style="display:flex;flex-direction:column;gap:8px">
+      <strong>Speed limit for this download (KB/s)</strong>
+      <input class="field sm tnum" placeholder="Unlimited"><div class="inline"><button class="btn sm primary">Apply</button></div>
+      <label class="chk small"><input type="checkbox" checked> Show the download-complete window for this download</label>
+    </div>`;
+  }
+  return `<div class="inspector qol">
+    ${qTag("HTTP Inspector")}
+    <div class="insp-hdr">
+      <div style="flex:1;min-width:0">
+        <strong style="display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${j.name}">${j.name}</strong>
+        <div class="small muted" style="margin-top:2px">HTTP · ${j.size} · <span style="color:${tone(j.tone)}">${j.status}</span></div>
+      </div>
+      <button class="btn sm" title="Open in its own window">⤢</button>
+    </div>
+    <div style="padding:0 14px"><div class="utabs">${tabs.map(t => `<button class="utab ${cur === t ? "active" : ""}" onclick="STATE.httpTab='${t}';render()">${t}</button>`).join("")}</div></div>
+    <div class="insp-body">${body}</div>
+  </div>`;
+}
+
+/* Package Details (WinUI PackageWindow) as an inspector mode */
+function renderPackageInspector(j) {
+  const kids = j.children;
+  const doneN = kids.filter(k => k.state === "done").length;
+  const cur = STATE.pkgTab;
+  const sel = kids.find(k => k.id === STATE.pkgFile) || kids[1];
+  let body = "";
+  if (cur === "Files") {
+    body = `
+      <div class="inline"><strong>Files (${kids.length})</strong></div>
+      <div class="card" style="padding:0;overflow:hidden"><table class="grid"><thead><tr><th>File</th><th style="width:84px">Status</th><th class="r" style="width:110px">Size</th></tr></thead><tbody>
+        ${kids.map(k => `<tr class="${sel.id === k.id ? "sel" : ""}" title="Double-click for this file's own window" onclick="STATE.pkgFile='${k.id}';render()"><td>📄 ${k.name}${k.pct > 0 && k.pct < 100 ? `<div class="pbar"><i style="width:${k.pct}%"></i></div>` : ""}</td><td style="color:${tone(k.tone)}">${k.pct > 0 && k.pct < 100 ? k.pct + "%" : k.status}</td><td class="r tnum muted">${k.pct > 0 && k.pct < 100 ? (4.8 * k.pct / 100).toFixed(2) + " / " + k.size : k.size}</td></tr>`).join("")}
+      </tbody></table></div>
+      <div class="card" style="display:flex;flex-direction:column;gap:6px">
+        <div class="small muted">Selected file</div><strong class="small">${sel.name}</strong>
+        <div class="propgrid"><div class="pk">Status</div><div class="pv">${sel.status}</div><div class="pk">Speed</div><div class="pv tnum">${sel.rate || "—"}</div><div class="pk">Connections</div><div class="pv">${sel.state === "active" ? "8 of 8" : "—"}</div></div>
+        ${sel.state === "active" ? `<div style="display:flex;height:10px;border-radius:3px;overflow:hidden;background:var(--line)">${Array.from({ length: 8 }, (_, i) => `<div style="flex:1;background:${i < 1 ? "var(--accent)" : "transparent"};border-right:1px solid var(--win)"></div>`).join("")}</div>` : ""}
+      </div>`;
+  } else {
+    body = `
+      <label class="small" style="display:flex;flex-direction:column;gap:4px">Archive password<input class="field" type="password" placeholder=""></label>
+      <div class="inline"><button class="btn sm primary" disabled>Save password</button><button class="btn sm">Clear password</button></div>
+      <div class="small muted">For extracting this package's archives. It isn't for the download or the site it came from. You can set it now, before the files have downloaded.</div>
+      <div class="card small" style="display:flex;flex-direction:column;gap:4px"><span>apollo-imagery: Waiting for extraction</span><span class="muted">Extraction starts after the last part has downloaded.</span></div>`;
+  }
+  return `<div class="inspector qol">
+    ${qTag("Package Details in the Inspector")}
+    <div class="insp-hdr">
+      <div style="flex:1;min-width:0">
+        <div class="inline" style="gap:6px"><span>📦</span><strong style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${j.name}">${j.name}</strong><span class="chip active">Downloading</span></div>
+        <div class="small muted" style="margin-top:2px">${doneN} of ${kids.length} files complete</div>
+      </div>
+      <button class="btn sm" title="Open in its own window">⤢</button>
+    </div>
+    <div class="insp-body" style="flex:1">
+      <div class="inline" style="gap:12px">
+        ${progressRing(j.pct, "var(--accent)", doneN + " of " + kids.length + " files")}
+        <div class="tiles-2x2">
+          <div class="tile"><div class="tl">Downloaded</div><div class="tv tnum">5.0 <span>GB</span></div></div>
+          <div class="tile"><div class="tl">Speed</div><div class="tv tnum">34.2 <span>MB/s</span></div></div>
+          <div class="tile"><div class="tl">Time left</div><div class="tv tnum">${j.eta}</div></div>
+          <div class="tile"><div class="tl">Files</div><div class="tv tnum">${doneN} <span>of ${kids.length} done</span></div></div>
+        </div>
+      </div>
+      <div class="card" style="padding:8px"><div class="small muted" style="margin-bottom:4px">Speed</div><svg width="100%" height="40" viewBox="0 0 320 44" preserveAspectRatio="none"><path d="M0,34 L40,30 L80,24 L120,18 L160,20 L200,14 L240,12 L280,13 L320,9" fill="none" stroke="var(--accent)" stroke-width="2"/></svg></div>
+      <div class="utabs">${["Files", "Extraction"].map(t => `<button class="utab ${cur === t ? "active" : ""}" onclick="STATE.pkgTab='${t}';render()">${t}</button>`).join("")}</div>
+      ${body}
+      <div class="inline" style="margin-top:auto;padding-top:4px">
+        <button class="btn sm danger" onclick="go('confirm-package')" title="Delete this package's downloads and their files">🗑 Delete</button>
+        <button class="btn sm">📁 Open folder</button><button class="btn sm">⏸ Stop all</button><button class="btn sm">▶ Resume all</button>
+        <button class="btn sm" onclick="go('confirm-package')">Cancel package</button>
+      </div>
+    </div>
+  </div>`;
+}
+
+function renderInspector() {
+  if (!STATE.inspectorOpen) return "";
+  const j = allJobs().find(x => x.id === STATE.selectedId) || JOBS[0];
+  if (j.kind === "package") return renderPackageInspector(j);
+  const sd = SIDE.find(s => s.id === STATE.selectedId); if (sd) return renderSideInspector(sd);
+  return j.kind === "torrent" ? renderTorrentInspector(j) : renderHttpInspector(j);
+}
+
+function renderSideInspector(s) {
+  return `<div class="inspector qol">${qTag("Waiting for TorBox")}
+    <div class="insp-hdr"><div style="flex:1;min-width:0"><strong style="display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">☁ ${s.name}</strong><div class="small muted" style="margin-top:2px">${s.size} · <span style="color:var(--warn)">${s.status}</span></div></div></div>
+    <div class="insp-body"><div class="card small" style="line-height:1.6">${s.desc}. Items show here until their files start downloading.</div>
+      <div class="inline"><button class="btn sm primary">Select Files…</button><button class="btn sm">Check Now</button><button class="btn sm">Start Now on TorBox</button><button class="btn sm danger">Delete from TorBox…</button></div></div></div>`;
+}
+/* ================= UI helpers shared by the scene modules ================= */
+const SCENE_LIST = [];
+function reg(group, id, label, fn, init) { SCENE_LIST.push({ id, group, label }); SCENE_RENDER[id] = fn; if (init) SCENE_INIT[id] = init; }
+const BACK = {};      // dialog scene -> scene to return to
+function closeDlg() { go(BACK[STATE.scene] || "main-http"); }
+function mainInit(sel, o = {}) { return () => { STATE.filter = o.filter || "all"; STATE.selectedId = sel; STATE.inspectorOpen = o.insp !== false; STATE.query = ""; STATE.inlinePwdOpen = !!o.pwd; if (o.httpTab) STATE.httpTab = o.httpTab; if (o.torTab) STATE.torTab = o.torTab; if (o.tab) STATE.pkgTab = o.tab; if (o.server) STATE.server = o.server; else if (!o.keepServer) STATE.server = "This PC"; if (o.fn) o.fn(); }; }
+
+const btn = (label, cls = "", act = "closeDlg()", extra = "") => `<button class="btn ${cls}" onclick="${act}" ${extra}>${label}</button>`;
+const hint = t => `<div class="small muted" style="line-height:1.45">${t}</div>`;
+const sect = t => `<div style="font-weight:600;font-size:14px;margin-top:4px">${t}</div>`;
+const ptitle = t => `<div style="font-weight:600;font-size:20px;margin-bottom:2px">${t}</div>`;
+const chk = (label, on = false, o = {}) => `<label class="chk" style="${o.indent ? "margin-left:28px;" : ""}${o.dim ? "opacity:.5" : ""}"><input type="checkbox" ${on ? "checked" : ""} ${o.dim ? "disabled" : ""}> ${label}</label>`;
+const fld = (label, value = "", o = {}) => `<label class="fld" style="${o.w ? `width:${o.w}px;` : ""}${o.indent ? "margin-left:28px;" : ""}${o.grow ? "flex:1;" : ""}"><span>${label}</span><input class="field ${o.cls || ""}" ${o.type ? `type="${o.type}"` : ""} value="${value}" placeholder="${o.ph || ""}" ${o.dis ? "disabled" : ""}></label>`;
+const sel = (label, opts, idx = 0, o = {}) => `<label class="fld" style="${o.w ? `width:${o.w}px;` : ""}${o.grow ? "flex:1;" : ""}${o.indent ? "margin-left:28px;" : ""}"><span>${label}</span><select class="sel" ${o.dis ? "disabled" : ""}>${opts.map((x, i) => `<option ${i === idx ? "selected" : ""}>${x}</option>`).join("")}</select></label>`;
+const radios = (name, label, opts, idx = 0, o = {}) => `<div class="fld" style="${o.indent ? "margin-left:28px;" : ""}">${label ? `<span>${label}</span>` : ""}${opts.map((x, i) => `<label class="chk" style="margin-top:3px"><input type="radio" name="${name}" ${i === idx ? "checked" : ""} ${o.dis ? "disabled" : ""}> ${x}</label>`).join("")}</div>`;
+const folderRow = (label, value, ph = "") => `<div class="inline" style="align-items:flex-end"><label class="fld" style="flex:1"><span>${label}</span><input class="field" value="${value}" placeholder="${ph}"></label><button class="btn sm">Browse…</button><button class="btn sm" title="Favorite folders">★</button></div>`;
+const tile = (l, v, u = "") => `<div class="tile"><div class="tl">${l}</div><div class="tv tnum">${v}${u ? ` <span>${u}</span>` : ""}</div></div>`;
+const kv = rows => `<div class="propgrid" style="grid-template-columns:110px 1fr">${rows.map(([k, v, m]) => `<div class="pk">${k}</div><div class="pv ${m ? "mono small" : ""}">${v}</div>`).join("")}</div>`;
+const ibar = (cls, html) => `<div class="infobar ${cls}" style="border-radius:6px;border:1px solid var(--line)">${html}</div>`;
+
+function dialog(w, title, body, ftr, o = {}) {
+  return `<div class="scrim" onclick="${o.dismiss || "closeDlg()"}"><div class="modal ${o.qol ? "qol" : ""}" style="width:${w}px;${o.h ? `height:${o.h}px;` : ""}" onclick="event.stopPropagation()">
+    ${o.qol ? qTag(o.qol) : ""}
+    <div class="modal-hdr"><span>${title}</span><button class="btn subtle sm" onclick="${o.dismiss || "closeDlg()"}">✕</button></div>
+    <div class="modal-body" ${o.bodyStyle ? `style="${o.bodyStyle}"` : ""}>${body}</div>
+    ${ftr ? `<div class="modal-ftr" ${o.ftrStyle ? `style="${o.ftrStyle}"` : ""}>${ftr}</div>` : ""}
+  </div></div>`;
+}
+/* dialog over the main window: registers BACK and renders the main shell behind */
+function dlgScene(group, id, label, back, mk, init) {
+  BACK[id] = back;
+  reg(group, id, label, () => renderMainShell("normal", mk()), init || mainInit("j0"));
+}
+/* ================= Group: Main window ================= */
+const G_MAIN = "Main window + Live Inspector";
+reg(G_MAIN, "main-http", "Main window — HTTP download Inspector", () => renderMainShell("normal"), mainInit("j0", { httpTab: "Overview" }));
+reg(G_MAIN, "main-torrent", "Main window — Torrent Inspector (Overview · Files · Peers · Trackers · Pieces · Options)", () => renderMainShell("normal"), mainInit("t1", { torTab: "Overview", filter: "tor" }));
+reg(G_MAIN, "main-package", "Main window — Package Details in the Inspector", () => renderMainShell("normal"), () => { mainInit("pkg1", { tab: "Files" })(); JOBS.find(j => j.id === "pkg1").expanded = true; STATE.pkgFile = "p1b"; });
+reg(G_MAIN, "main-columns", "Main window — Column chooser (all 17 columns, several switched on)", () => renderMainShell("normal"), () => { mainInit("j0", { insp: false })(); STATE.colsDemo = true; STATE.cols = ["icon", "name", "q", "size", "status", "ext", "ratio", "uploaded", "eta", "rate", "lastTry", "desc"]; STATE.colMenu = true; });
+reg(G_MAIN, "main-waiting", "Main window — Waiting for TorBox view", () => renderMainShell("normal"), mainInit("j0", { filter: "waitTB", insp: false }));
+reg(G_MAIN, "main-extractions", "Main window — Extractions view (Extraction column auto-shown)", () => renderMainShell("normal"), mainInit("j4", { filter: "extractions", insp: false }));
+
+/* ================= Group: Add & shell ================= */
+const G_SHELL = "Command bar, Smart Add & import";
+reg(G_SHELL, "palette", "Ctrl+K Command Palette", () => {
+  const cmds = [
+    ["Add URL, Links, Magnet or Torrent…", "Ctrl+N", "go('smart-add')"],
+    ["Import Link Container…", "Menu", "go('container-import')"],
+    ["Switch to Remote Files — oracle (SFTP)", "Two panes", "go('sites-twopane')"],
+    ["Open My TorBox", "Ctrl+T", "go('torbox-full')"],
+    ["Open Scheduler…", "Menu", "go('scheduler')"],
+    ["Open Queues…", "Menu", "go('queues')"],
+    ["Show Statistics…", "Menu", "go('statistics')"],
+    ["Choose list columns…", "Shift+F10", "go('main-columns')"],
+    ["Set Global Speed Limit → 10 MB/s", "Throttle", "STATE.speedLimit='10 MB/s';go('main-http')"],
+    ["Show downloads of home-nas.lan", "Ctrl+1", "STATE.server='home-nas.lan';go('main-http')"],
+    ["Open Options", "Ctrl+,", "go('options-local')"],
+    ["What's New…", "Help", "go('whats-new')"]
+  ].filter(c => !STATE.palQuery || c[0].toLowerCase().includes(STATE.palQuery.toLowerCase()));
+  return renderMainShell("normal", `<div class="pal-scrim" onclick="go('main-torrent')"><div class="pal-card qol" onclick="event.stopPropagation()">
+    ${qTag("Built-in command palette")}
+    <input class="pal-input" autofocus placeholder="Type a command, server or remote, or paste a URL…" value="${STATE.palQuery}" oninput="STATE.palQuery=this.value;render()">
+    ${cmds.map((c, i) => `<div class="pal-row ${i === 0 ? "sel" : ""}" onclick="${c[2]}"><span>${c[0]}</span><span class="kbd">${c[1]}</span></div>`).join("")}
+  </div></div>`);
+}, () => { mainInit("t1", { torTab: "Overview", filter: "tor" })(); STATE.palQuery = ""; });
+
+BACK["smart-add"] = "main-torrent"; BACK["torrent-add"] = "main-torrent"; BACK["container-import"] = "main-http";
+reg(G_SHELL, "smart-add", "Unified Smart Add (URL + Links + Magnet + Torrent + Container)", () => renderMainShell("normal", dialog(700, "Add anything — URLs, numbered ranges, magnet links, .torrent files or containers", `
+    <textarea class="ta mono small" rows="4">https://cdimage.debian.org/debian-cd/current/amd64/iso-dvd/debian-13.2.0-amd64-DVD-1.iso
+magnet:?xt=urn:btih:847ade80641d57b5cd77da6640b90f14408aa7d8&amp;dn=tears-of-steel-4k-blender-foundation
+https://archive.org/download/BigBuckBunny_124/Content/big_buck_bunny_720p_surround.mp4
+https://data.example.org/open-data/survey-[01-03].csv.gz</textarea>
+    <div class="card" style="display:flex;flex-direction:column;gap:8px">
+      <div class="inline"><input type="checkbox" checked><strong style="flex:1">debian-13.2.0-amd64-DVD-1.iso (4.38 GB)</strong><span class="chip">Ordinary link</span><select class="sel sm"><option>This PC</option><option>TorBox</option></select></div>
+      <div class="inline"><input type="checkbox" checked><strong style="flex:1">tears-of-steel-4k-blender-foundation (18.4 GB)</strong><span class="chip">Magnet</span><span class="chip accent">Cached on TorBox</span><select class="sel sm"><option>TorBox</option><option>This PC</option></select></div>
+      <div class="inline"><input type="checkbox" checked><strong style="flex:1">big_buck_bunny_720p_surround.mp4 (421 MB)</strong><span class="chip">Ordinary link</span><select class="sel sm"><option>This PC</option><option>TorBox</option></select></div>
+      <div class="inline"><input type="checkbox" checked><strong style="flex:1">survey-[01-03].csv.gz — 3 files from a numbered range</strong><span class="chip">Ordinary link</span><span class="chip">Keep as one package</span></div>
+    </div>
+    ${folderRow("Destination folder", P(""))}
+    <div class="inline">${sel("Folders", ["Auto category folders", "Single folder"], 0, { w: 200 })}${sel("Start", ["Start now", "Download later"], 0, { w: 150 })}${sel("Queue", ["Main queue", "Night queue"], 0, { w: 150 })}${sel("If a file exists", ["Rename the new file", "Overwrite the existing file", "Fail the new download"], 0, { w: 220 })}</div>
+    ${chk("Skip URLs that are already in the list", true)}
+  `, `${btn("Start all 6", "primary", "go('main-torrent')")}${btn("Queue for later", "", "go('main-torrent')")}${btn("Cancel", "focused", "closeDlg()")}`, { qol: "Unified Smart Add (replaces 4 dialogs)" })), mainInit("t1", { filter: "tor" }));
+
+reg(G_SHELL, "torrent-add", "Smart Add — torrents with file tree, route and cache badge", () => renderMainShell("normal", dialog(720, "Add torrents", `
+    <label class="fld"><span>Paste magnet links or .torrent file paths</span><textarea class="ta mono small" rows="2" placeholder="Magnet links, and .torrent file paths one per line">magnet:?xt=urn:btih:847ade80641d57b5cd77da6640b90f14408aa7d8&amp;dn=tears-of-steel-4k-blender-foundation
+C:\\Users\\me\\Downloads\\ubuntu-25.10-desktop-amd64.iso.torrent</textarea></label>
+    <div class="inline"><label class="chk"><input type="checkbox" checked> Select all</label><span class="small muted" style="margin-left:auto">Selected 24.5 GB in 2 torrents</span></div>
+    <div class="card" style="display:flex;flex-direction:column;gap:8px">
+      <div class="inline"><input type="checkbox" checked><strong style="flex:1">tears-of-steel-4k-blender-foundation</strong><span class="chip accent">Cached on TorBox</span><select class="sel sm"><option>TorBox</option><option>This PC</option></select></div>
+      <div class="small muted">Magnet · 18.4 GB · 9 files — <a style="color:var(--accent);cursor:pointer">Hide files</a></div>
+      <div class="card" style="background:var(--page);padding:6px 8px;display:flex;flex-direction:column;gap:3px">
+        <div class="inline small"><span>⌄</span><input type="checkbox" checked> 📁 tears-of-steel-4k <span class="muted" style="margin-left:auto">18.4 GB</span></div>
+        ${[["tears_of_steel_4k.mkv", "17.9 GB", 1, "High"], ["tears_of_steel_4k.en.srt", "112 KB", 1, "Normal"], ["README.txt", "3 KB", 1, "Normal"], ["posters/poster_1.png", "6.1 MB", 1, "Low"], ["making-of/making_of_720p.mp4", "410 MB", 0, "Skip"]].map(([n, s, c, pr]) => `<div class="inline small" style="padding-left:22px"><input type="checkbox" ${c ? "checked" : ""}> 📄 ${n}<span class="muted" style="margin-left:auto">${s}</span><span class="chip" title="Priority (right-click)" style="width:56px;justify-content:center">${pr}</span></div>`).join("")}
+      </div>
+      <div class="small muted">TorBox takes the ticked files. Priorities apply on This PC only.</div>
+      <div class="inline"><input type="checkbox" checked><strong style="flex:1">ubuntu-25.10-desktop-amd64.iso</strong><span class="chip">Not cached on TorBox</span><select class="sel sm"><option>This PC</option><option>TorBox</option></select></div>
+      <div class="small muted">.torrent file · 6.12 GB · 1 file — <a style="color:var(--accent);cursor:pointer">Choose files…</a></div>
+    </div>
+    ${hint("This PC: other peers see this PC's address. TorBox: TorBox downloads it, then the files come over HTTPS.")}
+    ${folderRow("Save to", "", "Same folders as other downloads")}
+    <div class="small muted">Torrents go to C:\\Users\\me\\Downloads\\Torrents, in a folder for its kind: Video, Music, Programs, Documents or Compressed. <span class="chip" style="margin-left:6px">117.1 GB free</span></div>
+    <div class="inline">${sel("Start", ["Start now", "Download later"], 0, { w: 180 })}${sel("Queue", ["Main queue", "Night queue"], 0, { w: 180 })}</div>
+  `, `${btn("Add 2", "primary", "go('main-torrent')")}${btn("Cancel", "focused", "closeDlg()")}`, { qol: "Smart Add — torrent lines" })), mainInit("t1", { filter: "tor" }));
+
+reg(G_SHELL, "container-import", "Download All — Import Link Container (.dlc / .ccf / .rsdf)", () => renderMainShell("normal", dialog(760, "Import Link Container", `
+    <div class="small muted">Read documentation-mirrors.dlc (DLC): 6 links. These stay ready until 15:09. After that, the file has to be read again.</div>
+    <div class="small muted">About this file: made with JDownloader 2; 2 packages.</div>
+    <div class="inline"><button class="btn sm">Select all</button><button class="btn sm">Select none</button><span class="small muted" style="margin-left:auto">5 of 6 selected. 1 can't be added.</span></div>
+    <div class="card" style="padding:0;overflow:hidden;height:236px;overflow-y:auto"><table class="grid"><tbody>
+      <tr style="background:var(--bar)"><td style="width:34px"><input type="checkbox" checked></td><td><strong>Linux install media</strong></td><td class="r muted">3 links</td></tr>
+      <tr><td style="padding-left:24px"><input type="checkbox" checked></td><td>debian-13.2.0-amd64-netinst.iso <span class="muted">· The container says 784 MB.</span></td><td class="r"><span class="chip">Ordinary link</span></td></tr>
+      <tr><td style="padding-left:24px"><input type="checkbox" checked></td><td>fedora-workstation-live-42 <span class="muted">· magnet</span></td><td class="r"><span class="chip accent">Hoster through TorBox</span></td></tr>
+      <tr><td style="padding-left:24px"><input type="checkbox" checked></td><td>archive.org/download/ubuntu-iso-mirror <span class="muted">· folder</span></td><td class="r"><span class="chip">Folder link</span></td></tr>
+      <tr style="background:var(--bar)"><td><input type="checkbox" checked></td><td><strong>Open data</strong></td><td class="r muted">2 links</td></tr>
+      <tr><td style="padding-left:24px"><input type="checkbox" checked></td><td>open-images-v7-validation.tar.gz <span class="muted">· The container says 12.6 GB.</span></td><td class="r"><span class="chip">Ordinary link</span></td></tr>
+      <tr><td style="padding-left:24px"><input type="checkbox" checked></td><td>census-microdata-2025-protected.zip <span class="muted">· This container states an archive password.</span></td><td class="r"><span class="chip">Ordinary link</span></td></tr>
+      <tr style="background:var(--bar)"><td><input type="checkbox"></td><td><strong>Not in a package</strong></td><td class="r muted">1 link</td></tr>
+      <tr style="opacity:.6"><td style="padding-left:24px"><input type="checkbox" disabled></td><td>ftp-legacy-share-entry <span class="muted">· This app can't use this.</span></td><td class="r"><span class="chip err">Unsupported</span></td></tr>
+    </tbody></table></div>
+    ${folderRow("Destination folder", P(""))}
+    <div class="inline">${sel("Start", ["Start now", "Download later"], 0, { w: 160 })}${sel("Queue", ["Main queue", "Night queue"], 0, { w: 160 })}${chk("Keep as one package", true)}</div>
+    <div class="card" style="display:flex;flex-direction:column;gap:6px">${hint("This is a separate choice. JDownloader has to be running on this computer, and it asks you to confirm there. The links stay in JDownloader: they don't come back here.")}<div class="inline"><button class="btn sm">Open in JDownloader and wait for an answer there, for up to five minutes</button><button class="btn sm" disabled>Stop waiting</button></div></div>
+  `, `${btn("Add", "primary", "go('main-http')")}${btn("Cancel", "focused", "closeDlg()")}`, { qol: "Download All / container import in Smart Add's family" })), mainInit("j0"));
+
+/* ================= Group: Download dialogs ================= */
+const G_DLG = "Download dialogs";
+dlgScene(G_DLG, "properties", "Properties / Edit download", "main-http", () => dialog(620, "Download properties", `
+    ${kv([["File", "enwiki-20261201-pages-articles-multistream.xml.bz2"], ["Status", "Downloading 2.5%"], ["Note", "8 of 8 connections"], ["Size", "22.4 GB"], ["Queue", "None"], ["Address", "https://dumps.wikimedia.org/enwiki/20261201/enwiki-20261201-pages-articles-multistream.xml.bz2", 1], ["Saved to", P("Compressed"), 1], ["Last try", "Today 14:58"]])}
+    <label class="fld"><span>Description</span><textarea class="ta" rows="3">Wikipedia English dump, December 2026. For the offline search index.</textarea></label>
+    ${sel("Category", ["Automatic (file extension)", "Compressed", "Documents", "Music", "Programs", "Video", "Other", "Datasets"], 1)}
+    <div class="card" style="display:flex;flex-direction:column;gap:9px">
+      ${sel("When this download completes", ["Use global program", "No completion program", "Run a program"], 2)}
+      <div class="inline"><input class="field" style="flex:1" value="C:\\Tools\\index-builder\\build.exe" placeholder="Select an executable"><button class="btn sm">Browse…</button></div>
+      ${chk("Open the downloaded file when complete")}
+      ${sel("Computer action", ["No computer action", "Exit application", "Shut down", "Restart", "Log off"], 0)}
+      ${hint("A computer action runs only when no other downloads are unfinished.")}
+      ${chk("Force the computer action", false, { dim: true })}
+    </div>
+  `, `${btn("Save", "primary", "closeDlg()")}${btn("Cancel", "focused", "closeDlg()")}`));
+
+BACK["completion"] = "main-http";
+reg(G_DLG, "completion", "Completion dialog (download complete)", () => renderMainShell("normal", dialog(560, "Download complete — big_buck_bunny_1080p_h264.mov", `
+    <div class="inline" style="gap:10px"><span style="font-size:26px">🎞</span><div style="flex:1;min-width:0"><strong style="font-size:15px">big_buck_bunny_1080p_h264.mov</strong><div class="small muted mono">${P("Video")}</div></div><span class="chip ok">Completed</span></div>
+    <div class="inline" style="gap:16px">
+      <svg width="104" height="104" viewBox="0 0 92 92"><circle cx="46" cy="46" r="38" fill="none" stroke="var(--ok)" stroke-width="7"/><path d="M31 47 L42 58 L62 35" fill="none" stroke="var(--ok)" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      <div class="tiles-2x2">${tile("Size", "263", "MB")}${tile("Took", "37s")}${tile("Average speed", "7.1", "MB/s")}${tile("Connections", "8")}</div>
+    </div>
+    ${kv([["Address", "https://download.blender.org/peach/bigbuckbunny_movies/big_buck_bunny_1080p_h264.mov", 1], ["Saved as", P("Video\\big_buck_bunny_1080p_h264.mov"), 1]])}
+    <div class="inline"><button class="btn primary focused" style="min-width:110px">▶ Open</button><button class="btn">📁 Open Folder</button><button class="btn">Open With…</button></div>
+    ${hint("The file has been saved. Open it, or show it in its folder.")}
+  `, `<label class="chk" style="margin-right:auto"><input type="checkbox"> Don't show this window again</label>${btn("🗑 Delete", "", "go('confirmations')", 'title="Delete this download and its file"')}${btn("Close", "", "closeDlg()")}`, { qol: "Completion layout" })), mainInit("j7", { httpTab: "Overview" }));
+
+dlgScene(G_DLG, "confirmations", "Confirmation — Delete download (destructive first, Cancel focused)", "main-http", () => dialog(500, "Delete selected download?", `<div>Remove <strong>${JOBS.find(j => j.id === "t1").name}</strong> from the list?</div><label class="chk"><input type="checkbox"> Also delete the downloaded files from disk (5.5 GB so far)</label>`,
+  `${btn("Delete", "danger", "go('main-torrent')")}${btn("Cancel", "focused", "closeDlg()")}`), mainInit("t1", { filter: "tor" }));
+
+dlgScene(G_DLG, "confirm-package", "Confirmation — Cancel package (Keep downloading focused)", "main-package", () => dialog(520, "Cancel package?", `<div>Cancel the unfinished files in this package? Completed files and partial data are kept. Resume can undo this only if the cancel stopped every file in the package.</div>`,
+  `${btn("Cancel package", "danger", "go('main-package')")}${btn("Keep downloading", "focused", "closeDlg()")}`), () => { mainInit("pkg1", { tab: "Files" })(); STATE.pkgFile = "p1b"; });
+
+dlgScene(G_DLG, "statistics", "Statistics", "main-http", () => dialog(650, "Statistics — Inbound Download Manager", `
+    ${ptitle("Download statistics")}
+    ${sect("Transfer totals")}
+    <div class="tiles-2x2" style="grid-template-columns:repeat(4,1fr)">${tile("Recorded progress", "1.84", "TB")}${tile("Completed download data", "1.71", "TB")}${tile("Completed today", "38.4", "GB")}${tile("Current transfer rate", "160.2", "MB/s")}</div>
+    ${sect("Download counts")}
+    <div class="card" style="padding:4px 10px">${[["Completed", "1,284"], ["Completed today", "7"], ["Failed", "23"], ["Cancelled", "41"], ["Retained in list", "14"], ["Archived history entries", "1,317"]].map(([k, v]) => `<div class="inline" style="justify-content:space-between;padding:5px 0;border-bottom:1px solid var(--line)"><span>${k}</span><span class="tnum">${v}</span></div>`).join("")}</div>
+    ${sect("Current activity")}
+    <div class="card" style="padding:4px 10px">${[["Active", "4"], ["Queued", "2"], ["Stopped", "1"]].map(([k, v]) => `<div class="inline" style="justify-content:space-between;padding:5px 0;border-bottom:1px solid var(--line)"><span>${k}</span><span class="tnum">${v}</span></div>`).join("")}</div>
+    ${hint("Recorded data measures saved download progress, not network-interface traffic. Removed entries stay in the statistics.")}
+    ${hint("Updated 15:03:12 · Tracking since 3 Mar 2026")}
+  `, `${btn("Close", "", "closeDlg()", 'style="min-width:92px"')}`, { qol: "Statistics (refreshes every 2 s)" }));
+
+const QROW = (n, st, sub, btns, last) => `<div style="padding:8px 0;${last ? "" : "border-bottom:1px solid var(--line);"}display:flex;flex-direction:column;gap:6px"><div style="font-weight:600">${n} — ${st}</div><div class="small muted tnum">${sub}</div><div class="inline">${btns}</div></div>`;
+dlgScene(G_DLG, "queues", "Queues — list", "main-http", () => dialog(600, "Queues", `
+    ${QROW("Main queue", "running", "12 downloads; max 3 concurrent", `${btn("Edit", "sm", "go('queue-editor')")}${btn("Files", "sm", "go('queue-files')")}<button class="btn sm" disabled>Start</button>${btn("Stop", "sm", "")}<span style="width:12px"></span>${btn("Move up", "sm", "")}${btn("Move down", "sm", "")}<button class="btn sm danger" onclick="go('confirm-queue')" disabled>Delete</button>`)}
+    ${QROW("Night queue", "stopped", "2 downloads; max 1 concurrent; quota 53,687,091,200 bytes", `${btn("Edit", "sm", "go('queue-editor')")}${btn("Files", "sm", "go('queue-files')")}${btn("Start", "sm", "")}<button class="btn sm" disabled>Stop</button><span style="width:12px"></span>${btn("Move up", "sm", "")}${btn("Move down", "sm", "")}${btn("Delete", "sm danger", "go('confirm-queue')")}`, true)}
+  `, `${btn("New queue", "primary", "go('queue-editor')")}${btn("Close", "", "closeDlg()")}`, { qol: "Queues management" }));
+
+dlgScene(G_DLG, "queue-editor", "Queues — queue editor", "queues", () => dialog(520, "Edit queue", `
+    ${fld("Queue name", "Night queue")}${fld("Download files at the same time (1–16)", "1", { cls: "tnum" })}
+    ${chk("Enable download limit", true)}
+    <div class="inline" style="margin-left:28px">${fld("Download no more than (MB)", "51200", { w: 220, cls: "tnum" })}${fld("Every (hours)", "24", { w: 140, cls: "tnum" })}</div>
+    ${hint("The quota must be a positive number of MB, up to 10,485,760.")}
+  `, `${btn("Save", "primary", "go('queues')")}${btn("Cancel", "focused", "go('queues')")}`));
+
+dlgScene(G_DLG, "queue-files", "Queues — queue files (order, remove, move)", "queues", () => dialog(640, "Files in Night queue", `
+    ${hint("Choose the order of waiting downloads within the same priority. Transfers already running continue. Status is shown as of opening this window.")}
+    <div class="card" style="padding:0;overflow:hidden"><table class="grid"><thead><tr><th>File name</th><th class="r" style="width:80px">Size</th><th style="width:90px">Status</th><th class="r" style="width:80px">Time left</th></tr></thead><tbody>
+      <tr class="sel"><td>📄 Sintel_2010_4K.mp4</td><td class="r tnum">1.42 GB</td><td class="muted">Queued</td><td class="r muted">—</td></tr>
+      <tr><td>📄 open-images-v7-validation.tar.gz</td><td class="r tnum">12.6 GB</td><td class="muted">Queued</td><td class="r muted">—</td></tr>
+    </tbody></table></div>
+    <div class="inline"><button class="btn sm">Move up</button><button class="btn sm">Move down</button><span style="width:14px"></span><button class="btn sm">Remove from queue</button><select class="sel sm"><option>Move to queue</option><option>Main queue</option></select><button class="btn sm">Move to queue</button></div>
+  `, `${btn("Save", "primary", "go('queues')")}${btn("Cancel", "focused", "go('queues')")}`));
+
+dlgScene(G_DLG, "confirm-queue", "Confirmation — Delete queue (Cancel focused)", "queues", () => dialog(520, "Delete Night queue?", `<div>Downloads and schedules will move to the selected queue. A stopped destination stops active downloads. Downloaded files stay in their current folders. The default queue cannot be deleted.</div>${sel("Move downloads and schedules to", ["Main queue"], 0)}`,
+  `${btn("Delete queue", "danger", "go('queues')")}${btn("Cancel", "focused", "go('queues')")}`));
+
+reg(G_DLG, "extract-pwd-bar", "Archive password — inline bar (no modal)", () => renderMainShell("normal", ""), () => {
+  mainInit("j4", { filter: "extractions", insp: false, pwd: true })();
+});
+dlgScene(G_DLG, "extract-pwd-sheet", "Archive password — sheet", "main-extractions", () => dialog(520, "Archive password", `
+    ${hint('"census-microdata-2025-protected.zip" needs its password before it can be extracted. This is for the archive itself, not for the download or the site it came from.')}
+    ${fld("Archive password", "••••••••••", { type: "text" })}
+  `, `${btn("Extract with this password", "primary", "go('main-extractions')")}${btn("Forget saved password", "", "go('main-extractions')", "disabled")}${btn("Cancel", "focused", "go('main-extractions')")}`), mainInit("j4", { filter: "extractions", insp: false }));
+
+/* ================= Group: States ================= */
+const G_STATES = "States";
+reg(G_STATES, "main-empty", "Main window — Empty state", () => renderMainShell("empty"), () => { mainInit("j0", { insp: false })(); });
+reg(G_STATES, "main-loading", "Main window — Connecting… (loading)", () => renderMainShell("loading"), () => { mainInit("j0", { insp: false })(); });
+reg(G_STATES, "main-error", "Main window — Managed server unreachable", () => renderMainShell("error"), () => { mainInit("j0", { server: "home-nas.lan" })(); });
+reg(G_STATES, "main-disconnected", "Main window — Host disconnected", () => renderMainShell("disconnected"), mainInit("j0"));
+/* ================= Group: My TorBox ================= */
+const G_TB = "My TorBox";
+reg(G_TB, "torbox-full", "My TorBox — Full View (3 tabs, filters, catalog, file tree & destination)", () => renderTorBoxFull(), () => { STATE.tbTab = "Torrents"; STATE.tbFilter = "all"; STATE.tbSel = "tb3"; STATE.tbQuery = ""; STATE.server = "This PC"; });
+dlgScene(G_TB, "torbox-hosters", "TorBox Hosters window", "torbox-full", () => dialog(700, "TorBox Hosters (155 of 171 up)", `
+    <div class="inline"><input class="field" style="flex:1" placeholder="Search hosts…"><label class="chk"><input type="checkbox"> Down only</label><button class="btn sm">Reload</button></div>
+    ${[["123Pan", "0/5 links · 500 GB/day", "err", "Down"], ["1Fichier", "0/50 links · 9.8 TB/day · up to 200 GB/file", "ok", "Up"], ["Dropbox", "0/100 links · 9.8 TB/day", "ok", "Up"], ["MediaFire", "0/100 links · 9.8 TB/day · up to 20 GB/file", "ok", "Up"], ["Mega", "0/20 links · 2 TB/day", "ok", "Up"]].map(([n, d, c, s]) => `<div class="card inline"><div style="flex:1"><strong>${n}</strong><div class="small muted">${d}</div></div><span class="chip ${c}">${s}</span></div>`).join("")}
+  `, `${btn("Close", "", "closeDlg()")}`), () => { STATE.tbTab = "Torrents"; STATE.server = "This PC"; });
+SCENE_RENDER["torbox-hosters"] = () => renderTorBoxFull(SCENE_OVERLAY_HOSTERS());
+function SCENE_OVERLAY_HOSTERS() { return dialog(700, "TorBox Hosters (155 of 171 up)", `
+    <div class="inline"><input class="field" style="flex:1" placeholder="Search hosts…"><label class="chk"><input type="checkbox"> Down only</label><button class="btn sm">Reload</button></div>
+    ${[["123Pan", "0/5 links · 500 GB/day", "err", "Down"], ["1Fichier", "0/50 links · 9.8 TB/day · up to 200 GB/file", "ok", "Up"], ["Dropbox", "0/100 links · 9.8 TB/day", "ok", "Up"], ["MediaFire", "0/100 links · 9.8 TB/day · up to 20 GB/file", "ok", "Up"], ["Mega", "0/20 links · 2 TB/day", "ok", "Up"]].map(([n, d, c, s]) => `<div class="card inline"><div style="flex:1"><strong>${n}</strong><div class="small muted">${d}</div></div><span class="chip ${c}">${s}</span></div>`).join("")}
+  `, `${btn("Close", "", "closeDlg()")}`); }
+
+/* ================= Group: Remote files ================= */
+const G_SITES = "Remote files";
+function renderTransfersBar(expanded) {
+  const tabs = [["Running and waiting", 4], ["Failed", 1], ["Done", 6]];
+  const rows = {
+    "Running and waiting": [
+      ["Download backup-2026.tar.zst", "18.4 GB", ["Downloading 42.5%", "var(--st-active)"], "11m 02s", "12.4 MB/s", "oracle to C:\\Users\\me\\Downloads", 42.5, 1],
+      ["Upload 2 files", "431 KB", ["Uploading 80%", "var(--st-upload)"], "1s", "3.1 MB/s", "C:\\Users\\me\\Documents to oracle /home/ubuntu · only new files", 80],
+      ["Download photos (1,204 files)", "3.2 GB", ["Waiting", "var(--muted)"], "", "", "minipc to C:\\Users\\me\\Pictures"],
+      ["Copy from oracle to minipc", "640 MB", ["Paused", "var(--warn)"], "", "", "oracle to minipc"]],
+    "Failed": [["Upload release-notes.zip", "1.1 MB", ["Failed", "var(--err-ink)"], "", "", "The server's key is not the one you trusted.", 0, 0, "Check the key"]],
+    "Done": [["Download wireguard.conf", "1.2 KB", ["Completed", "var(--ok)"], "", "", "oracle to C:\\Users\\me\\Downloads"], ["Download 3 items", "212 MB", ["Completed", "var(--ok)"], "", "", "notes to C:\\Users\\me\\Documents · 1 skipped (already there)"]]
+  };
+  const cur = STATE.xferTab;
+  const summary = "2 running · 2 waiting · 1 paused · 1 failed";
+  const slim = `<div class="xfer-slim"><button class="btn subtle sm" style="font-weight:600" onclick="STATE.xferOpen=!STATE.xferOpen;render()">Transfers</button><span class="tnum" style="color:var(--st-active)">↓ 12.4 MB/s</span><span class="tnum" style="color:var(--st-upload)">↑ 3.1 MB/s</span><span class="small muted">${summary}</span><span style="flex:1"></span><span>${expanded ? "⌄" : "⌃"}</span></div>`;
+  if (!expanded) return slim;
+  return `<div class="xfer-body qol">${qTag("Transfers bar (replaces the speed graph in Remote files)")}
+    <div style="height:5px;cursor:ns-resize;background:var(--line);opacity:.5" title="Drag to change the height of the list"></div>${slim}
+    <div class="inline" style="padding:4px 10px;border-bottom:1px solid var(--line)">
+      ${tabs.map(([t, n]) => `<button class="fchip ${cur === t ? "on" : ""}" onclick="STATE.xferTab='${t}';render()">${t} (${n})</button>`).join("")}
+      <span style="flex:1"></span><button class="btn sm" title="Try the failed files of every transfer again">Retry all</button><button class="btn sm" title="Remove every finished transfer from this list; the files stay where they are">Clear done</button>
+    </div>
+    <div style="flex:1;overflow:auto"><table class="grid"><thead><tr><th>File Name</th><th class="r" style="width:80px">Size</th><th style="width:150px">Status</th><th class="r" style="width:80px">Time left</th><th class="r" style="width:96px">Transfer rate</th><th style="width:330px">Description</th></tr></thead><tbody>
+      ${rows[cur].map(([n, s, [st, c], eta, rate, desc, pct, open, fix]) => `<tr><td>${open !== undefined ? '<span class="chev">⌄</span>' : ""}${n}</td><td class="r tnum">${s}</td><td><span style="color:${c}">${st}</span>${fix ? `<button class="inline-act" title="Sign in again or trust the server, then try this transfer again" onclick="go('sites-ssh-key')">${fix}</button>` : ""}${pct ? `<div class="pbar"><i style="width:${pct}%"></i></div>` : ""}</td><td class="r tnum muted">${eta}</td><td class="r tnum">${rate}</td><td class="muted">${desc}</td></tr>${open ? `<tr><td style="padding-left:34px" class="muted">backup-2026.tar.zst</td><td class="r tnum muted">18.4 GB</td><td style="color:var(--st-active)">Downloading 42.5%</td><td></td><td class="r tnum">12.4 MB/s</td><td class="muted">Saved as backup-2026.tar.zst</td></tr>` : ""}`).join("")}
+    </tbody></table></div></div>`;
+}
+
+function renderSitesShell(overlay = "", o = {}) {
+  const exp = o.xfer !== undefined ? o.xfer : false;
+  return `<div class="app-win" onclick="STATE.menuOpen=false;STATE.serverMenu=false">
+    ${renderTopBar()}
+    <div class="workspace">${renderRail("oracle")}
+      <div class="main-pane" style="background:var(--win)">
+        <div class="action-strip qol">
+          ${qTag("Diff filter + one-click sync")}
+          <button class="btn sm primary">↓ Download</button><button class="btn sm">↑ Upload ▾</button>
+          <button class="btn sm">New folder</button><button class="btn sm">Rename</button><button class="btn sm danger" onclick="go('confirm-remote-delete')">Delete on server</button>
+          <button class="btn sm">↻ Refresh</button><button class="btn sm">Pause transfers</button>
+          <span style="flex:1"></span>
+          ${[["all", "All items"], ["diff", "Diff only (2)"], ["newer", "Newer on server (1)"]].map(([k, l]) => `<button class="fchip ${STATE.diffFilter === k ? "on" : ""}" onclick="STATE.diffFilter='${k}';render()">${l}</button>`).join("")}
+          <span class="inline" style="border:1px solid var(--line);border-radius:6px;overflow:hidden;gap:0"><span class="small" style="padding:3px 9px;background:var(--on)">Two panes</span><span class="small muted" style="padding:3px 9px">Remote only</span></span>
+        </div>
+        <div class="two-pane">
+          <div class="pane-card">
+            <div class="inline" style="padding:8px 10px;background:var(--card);border-bottom:1px solid var(--line)">
+              <select class="sel sm"><option>This PC</option><option>minipc (SFTP)</option></select>
+              <span style="flex:1"></span><span class="small muted tnum">117.1 GB free</span><div class="pbar" style="width:64px;margin:0"><i style="width:87%"></i></div>
+            </div>
+            <div class="inline" style="padding:6px 10px;background:var(--card);border-bottom:1px solid var(--line)"><button class="btn sm subtle" title="Up one level">↑</button><div class="crumbs">C: › Users › me › <strong>Downloads</strong></div><button class="btn sm subtle">★</button></div>
+            <div class="table-wrap"><table class="grid"><thead><tr><th>Name</th><th class="r" style="width:80px">Size</th><th style="width:110px">Diff</th></tr></thead><tbody>
+              <tr><td>📁 Torrents</td><td></td><td class="muted">Folder</td></tr>
+              <tr><td>📄 logo-pack.zip</td><td class="r tnum">431 KB</td><td><span class="chip warn">Local only</span></td></tr>
+              <tr><td>📄 backup-2026.tar.zst</td><td class="r tnum">16.1 GB</td><td><span class="chip warn">Older here</span></td></tr>
+              <tr><td>📄 wireguard.conf</td><td class="r tnum">1.2 KB</td><td class="muted">Same</td></tr>
+            </tbody></table></div>
+          </div>
+          <div class="gutter">
+            <button class="btn sm" title="Upload →">→</button><button class="btn sm" title="Download ←">←</button>
+            <button class="btn sm primary" title="Pull 1 newer file">←1</button><button class="btn sm" title="Linked folders">🔗</button>
+          </div>
+          <div class="pane-card">
+            <div class="inline" style="padding:8px 10px;background:var(--card);border-bottom:1px solid var(--line)"><strong>oracle</strong><span class="chip">SFTP</span><span style="flex:1"></span><button class="btn sm" onclick="go('sites-add-form')">Edit remote</button></div>
+            <div class="inline" style="padding:6px 10px;background:var(--card);border-bottom:1px solid var(--line)"><button class="btn sm subtle" title="Up one level">↑</button><div class="crumbs">oracle › home › <strong>ubuntu</strong></div><button class="btn sm subtle">★</button><input class="field sm" style="width:90px" placeholder="Filter"></div>
+            <div class="table-wrap"><table class="grid"><thead><tr><th>Name</th><th class="r" style="width:80px">Size</th><th style="width:110px">Already on this PC</th></tr></thead><tbody>
+              <tr><td>📁 ..</td><td></td><td></td></tr>
+              <tr><td>📁 AdGuardHome</td><td></td><td class="muted">—</td></tr>
+              <tr><td>📄 backup-2026.tar.zst</td><td class="r tnum">18.4 GB</td><td><span class="chip accent">Newer</span></td></tr>
+              <tr><td>📄 wireguard.conf</td><td class="r tnum">1.2 KB</td><td class="muted">Same</td></tr>
+              <tr><td>📄 notes.txt</td><td class="r tnum">4 KB</td><td><span class="chip">Not on PC</span></td></tr>
+            </tbody></table></div>
+          </div>
+        </div>
+        ${renderTransfersBar(exp)}
+      </div>
+      ${overlay}
+    </div>
+    ${renderStatusBar()}
+  </div>`;
+}
+const sitesInit = o => () => { STATE.server = "This PC"; STATE.xferOpen = !!o.xfer; if (o.tab) STATE.xferTab = o.tab; };
+reg(G_SITES, "sites-home", "Remote files — All remotes & open an address once", () => `<div class="app-win">${renderTopBar()}<div class="workspace">${renderRail("sites-home")}<div class="main-pane" style="padding:14px;gap:12px">
+    <div class="inline"><input class="field" style="flex:1" placeholder="Open an address once…  sftp://user@host/path or https://…"><button class="btn">Open</button><button class="btn primary" onclick="go('sites-add')">Add a remote</button></div>
+    <div class="card" style="padding:0;overflow:hidden"><table class="grid"><thead><tr><th>Remote</th><th style="width:100px">Kind</th><th style="width:230px">Folder on this PC</th><th style="width:110px">Last used</th><th style="width:150px">Activity</th></tr></thead><tbody>
+      ${[["oracle", "SFTP", "C:\\Users\\me\\Downloads", "Today 14:23", "2 transfers running", "var(--ok)"], ["minipc", "SFTP", "C:\\Users\\me\\Pictures", "Dec 2", "1 waiting", "var(--ok)"], ["notes", "WebDAV", "C:\\Users\\me\\Documents", "Dec 2", "", "var(--ok)"], ["drive", "Drive", "", "Dec 7", "", "var(--warn)"]].map(([n, k, f, u, a, c], i) => `<tr class="${i === 0 ? "sel" : ""}" style="height:34px" onclick="go('sites-twopane')"><td><span class="sb-dot" style="background:${c};display:inline-block;margin-right:8px"></span><strong>${n}</strong></td><td><span class="chip">${k}</span></td><td class="muted mono small">${f}</td><td class="muted">${u}</td><td class="muted">${a}</td></tr>`).join("")}
+    </tbody></table><div class="small muted" style="padding:7px 10px;border-top:1px solid var(--line)">4 remotes · drive is not signed in yet</div></div>
+
+  </div></div>${renderStatusBar()}</div>`, sitesInit({}));
+reg(G_SITES, "sites-twopane", "Remote files — Two panes + Diff Sync & disk meter", () => renderSitesShell("", { xfer: false }), sitesInit({}));
+reg(G_SITES, "sites-transfers", "Remote files — Transfers bar (expanded)", () => renderSitesShell("", { xfer: true }), sitesInit({ xfer: true, tab: "Running and waiting" }));
+
+const kindTiles = [["SFTP", "A server you sign in to with SSH"], ["FTP", "Older servers, with or without TLS"], ["WebDAV", "Nextcloud, ownCloud, Synology"], ["Google Drive", "Signs in through your browser"], ["OneDrive", "Signs in through your browser"], ["Dropbox", "Signs in through your browser"], ["S3 or B2", "Access key and bucket"]];
+function sitesDlg(group, id, label, back, mk, init) { BACK[id] = back; reg(group, id, label, () => renderSitesShell(mk(), { xfer: false }), init || sitesInit({})); }
+sitesDlg(G_SITES, "sites-add", "Add a remote — choose the kind", "sites-home", () => dialog(660, "Add a remote", `<strong>What kind of place is it?</strong><div style="display:grid;grid-template-columns:repeat(4,1fr);gap:8px">${kindTiles.map(([k, d], i) => `<div class="card" style="cursor:pointer;display:flex;flex-direction:column;gap:4px;min-height:84px;${i === 0 ? "border:2px solid var(--accent)" : ""}"><span style="font-size:18px">${i < 3 || i === 6 ? "🖥" : "☁"}</span><strong>${k}</strong><span class="small muted">${d}</span></div>`).join("")}</div>`,
+  `${btn("Next", "primary", "go('sites-add-form')")}${btn("Cancel", "", "closeDlg()")}`));
+sitesDlg(G_SITES, "sites-add-form", "Add a remote — filled-in SFTP form with Test", "sites-add", () => dialog(640, "Add an SFTP remote", `
+    <div class="inline" style="align-items:flex-end">${fld("Server", "oracle.example.net", { grow: 1 })}${fld("User", "ubuntu", { w: 180 })}</div>
+    <div class="fld"><span>Sign in with</span><div class="inline" style="gap:0;border:1px solid var(--line);border-radius:6px;overflow:hidden;width:max-content"><span class="small" style="padding:5px 14px">Password</span><span class="small" style="padding:5px 14px;background:var(--on);font-weight:600">Key file</span></div></div>
+    <div class="inline" style="align-items:flex-end"><label class="fld" style="flex:1"><span>Key file (OpenSSH or PuTTY .ppk)</span><input class="field" value="C:\\Users\\me\\.ssh\\id_ed25519"></label><button class="btn sm">Browse…</button></div>
+    ${fld("Key passphrase (if it has one)", "••••••••••", { type: "text" })}
+    ${hint("Passwords and keys are stored sealed on this PC and never shown again.")}
+    ${folderRow("Folder on this PC that goes with it (optional)", "C:\\Users\\me\\Downloads")}
+    <div class="card" style="display:flex;flex-direction:column;gap:9px"><strong class="small">⌄ Advanced: name, port, starting folder</strong>
+      <div class="inline" style="align-items:flex-end">${fld("Name", "oracle", { grow: 1 })}${fld("Port", "22", { w: 96, cls: "tnum" })}</div>
+      ${fld("Starting folder on the server (optional)", "/home/ubuntu")}
+      <div class="inline">${fld("Download limit (KB/s, 0 = none)", "0", { grow: 1, cls: "tnum" })}${fld("Upload limit (KB/s, 0 = none)", "0", { grow: 1, cls: "tnum" })}</div></div>
+    ${ibar("ok", `<span style="flex:1;color:var(--ok)">✓ It works. Signed in and listed the start folder (6 items) in 0.4 s.</span>`)}
+  `, `<button class="btn" style="margin-right:auto">Test</button>${btn("Save", "primary", "go('sites-twopane')")}${btn("Back", "", "go('sites-add')")}${btn("Cancel", "", "go('sites-home')")}`, { qol: "Add a remote, step 2 (filled)" }));
+
+sitesDlg(G_SITES, "sites-ssh-key", "SSH host key trust", "sites-twopane", () => dialog(580, "Trust this key?", `
+    <div>oracle.example.net identified itself with the key below. Inbound will connect to this remote only if the server shows this key again.</div>
+    <div class="card mono small" style="line-height:1.7">ssh-ed25519 256<br>SHA256:k3Jp0vQm2lT9yNf5Xb7RwHc1dEoUaZs8GiVtYhM4nLQ</div>
+    <div class="card mono small" style="line-height:1.7">ecdsa-sha2-nistp256 256<br>SHA256:Zx8w1VnC6uQe0pRb4HsT3yLkA9mJdF2oGiXtNcE7WqY</div>
+    ${hint("Compare it with the fingerprint your server's administrator gave you, or with the output of ssh-keygen -lf on the server's host key file.")}
+  `, `${btn("Trust", "primary", "go('sites-twopane')")}${btn("Cancel", "focused", "closeDlg()")}`));
+sitesDlg(G_SITES, "sites-tls", "TLS certificate trust", "sites-twopane", () => dialog(600, "Trust this certificate?", `
+    <div>notes.example.org showed the certificate below, which isn't signed by an authority this PC trusts. That is usual for a server you run yourself. Trust it only if it is your server's: once trusted, Inbound connects only while the server shows a certificate it trusts.</div>
+    ${kv([["Issued to", "notes.example.org"], ["Issued by", "itself (a self-signed certificate)"], ["Valid", "2 Mar 2026 to 2 Mar 2027"], ["SHA-256 fingerprint", "9F:3A:C1:7B:52:E8:04:D6:AA:1C:90:3E:BB:67:F2:15:48:0D:E3:A9:76:21:5C:8F:D0:B4:39:EE:12:6A:C7:5B", 1]])}
+    ${hint("Compare the fingerprint with the one on the server (for example openssl x509 -noout -fingerprint -sha256 -in the certificate file).")}
+    ${hint("Whoever holds this certificate's key is trusted by all your Inbound remotes, not only this one. Trust only a certificate of your own server.")}
+  `, `${btn("Trust", "primary", "go('sites-twopane')")}${btn("Cancel", "focused", "closeDlg()")}`));
+sitesDlg(G_SITES, "sites-oauth", "Cloud sign-in — waiting for the browser (OAuth)", "sites-twopane", () => dialog(580, "Signing in to drive", `
+    <div class="inline" style="gap:12px;flex-wrap:nowrap"><div class="spinner"></div><div>Sign in to drive in the browser window that opened, and allow access. This closes by itself when it is done.</div></div>
+    <label class="fld"><span>Sign-in address</span><input class="field mono small" readonly value="http://127.0.0.1:53682/auth?state=Qf3k9LxB2mZ7vTnYpR4sWg"></label>
+    ${hint('The browser must be on this PC: it hands the answer to 127.0.0.1. Signing in from another computer? Choose "Paste a token".')}
+  `, `${btn("Paste a token…", "primary", "go('sites-twopane')")}${btn("Cancel", "focused", "closeDlg()")}`));
+sitesDlg(G_SITES, "sites-conflict", "Remote file conflict (Skip / Replace / Keep both)", "sites-twopane", () => dialog(600, "backup-2026.tar.zst is newer on the server", `
+    ${hint("Only part of this PC is listed, so others may be there too.")}
+    <div class="propgrid" style="grid-template-columns:120px 1fr;row-gap:8px"><div class="pk">On the server</div><div class="pv">18.4 GB · 12 Dec 2026 02:14 <span class="chip accent">newer</span></div><div class="pk">On this PC</div><div class="pv">16.1 GB · 5 Dec 2026 02:11</div></div>
+    ${radios("cf", "", ["Skip, keep the copy on this PC", "Replace the copy on this PC with the newer file <span class='muted'>(recommended)</span>", "Keep both, download as backup-2026 (2).tar.zst"], 1)}
+    <label class="chk"><input type="checkbox"> Do this for the other 3 files</label>
+  `, `${btn("Continue", "primary", "go('sites-transfers')")}${btn("Cancel", "focused", "closeDlg()")}`));
+sitesDlg(G_SITES, "confirm-remote-delete", "Confirmation — Delete on server (Cancel focused)", "sites-twopane", () => dialog(520, "Delete backup-2026.tar.zst on oracle?", `<div>This deletes <strong>1 file (18.4 GB)</strong> from oracle. It can't be undone from here.</div><label class="chk"><input type="checkbox"> Also delete folders inside the selection</label>`,
+  `${btn("Delete on server", "danger", "go('sites-twopane')")}${btn("Cancel", "focused", "closeDlg()")}`));
+
+/* ================= Group: Options ================= */
+const G_OPT = "Options";
+const OPT_PAGES = ["General", "Save to", "Downloads", "Connection", "Proxy", "Site logins", "Updates", "Sounds", "TorBox account", "Torrents", "Extraction", "Web UI", "Remote files"];
+const num = (label, v, ph = "", o = {}) => fld(label, v, { w: 220, cls: "tnum", ph, ...o });
+const SOUND = (l, mode, wav) => `<div class="fld" style="gap:5px"><strong style="color:var(--text)">${l}</strong><div class="inline"><select class="sel" style="width:150px">${["System sound", "Disabled", "WAV file"].map(o => `<option ${o === mode ? "selected" : ""}>${o}</option>`).join("")}</select><input class="field" style="flex:1" placeholder="Select a WAV file" value="${wav || ""}" ${wav ? "" : "disabled"}><button class="btn sm" ${wav ? "" : "disabled"}>Browse…</button></div></div>`;
+const OPT = {
+  "General": () => `${ptitle("General")}${sect("Startup")}${chk("Start Inbound when I sign in to Windows", true)}${chk("Resume unfinished downloads when Inbound starts", true)}
+    ${sect("Window")}${sel("Theme", ["Same as Windows", "Light", "Dark"], STATE.theme === "dark" ? 2 : 1, { w: 240 })}${chk("Close the window completely (it opens a moment slower next time)")}
+    ${sect("Browser downloads")}${chk("Accept downloads sent from your browser", true)}${chk("Add links I copy to the download list, without asking")}
+    ${sect("Browser extension")}${hint("The extension sends downloads you start in your browser to Inbound. Get it for each browser you use.")}
+    ${[["Chrome", "Chrome Web Store", "Connected · last 12 Nov 2026"], ["Edge", "Microsoft Edge Add-ons", ""], ["Firefox", "Firefox Add-ons", "Not connected yet"]].map(([n, s, c]) => `<div class="inline card" style="padding:7px 10px"><div style="flex:1"><strong>${n}</strong><div class="small muted">${s}</div></div>${c ? `<span class="chip ${c.startsWith("Conn") ? "ok" : ""}">${c}</span>` : ""}<a style="color:var(--accent);cursor:pointer">Get it</a></div>`).join("")}`,
+  "Save to": () => `${ptitle("Save to")}${folderRow("Default download folder", P(""))}
+    ${sect("Folders by category")}${chk("Save downloads to a folder for their category", true)}${hint("Downloads of these types go to their own folder. Leave a field empty to use the default folder. Turned off, every download goes to the default folder, and so do torrents when the torrent folder is empty.")}
+    ${["Compressed", "Documents", "Music", "Programs", "Video", "Other"].map((c, i) => `<div class="inline"><span style="width:110px" class="small">${c}</span><input class="field sm" style="flex:1" placeholder="Use the default folder" value="${i === 4 ? P("Video") : i === 0 ? P("Compressed") : ""}"><button class="btn sm">Browse…</button></div>`).join("")}
+    ${sect("Torrent folders")}${chk("Sort torrents into folders by kind (Video, Music, …)", true)}${folderRow("Torrent folder", "", "Same folders as other downloads")}${hint("Torrents go to C:\\Users\\me\\Downloads, in a folder for its kind: Video, Music, Programs, Documents or Compressed.")}
+    ${sect("Custom categories")}<div class="card" style="display:flex;flex-direction:column;gap:8px"><strong class="small">⌄ Datasets</strong>${fld("Name", "Datasets")}${fld("File extensions (space separated)", "csv parquet tar.gz jsonl")}${folderRow("Destination folder (optional)", P("Datasets"))}<button class="btn sm danger" style="align-self:flex-start">Remove category</button></div>
+    ${sect("Favorite folders")}${hint("Named folders offered first by the star button beside every folder box. A name left empty becomes the folder's own name.")}
+    <div class="inline"><input class="field sm" style="width:160px" value="Videos" placeholder="Name"><input class="field sm" style="flex:1" value="${P("Video")}"><button class="btn sm">Browse…</button><button class="btn sm" title="Move up">↑</button><button class="btn sm" title="Move down">↓</button><button class="btn sm" title="Remove">🗑</button></div><button class="btn sm" style="align-self:flex-start">Add favorite</button>`,
+  "Downloads": () => `${ptitle("Downloads")}${sect("When a download finishes")}${chk("Show the download-complete window", true)}${chk("Show a notification", true)}${chk("Play a sound", true)}
+    ${fld("Run this program after each download (optional)", "", { ph: "Path to a program" })}${hint("It gets the finished file's full path as its only argument.")}`,
+  "Connection": () => `${ptitle("Connection")}${num("Maximum simultaneous downloads", "3")}${num("Connections per download", "8")}${hint("Each new download asks for this many. It never gets more than the per-server limit below, and downloads from one server share that limit.")}${num("Connections per server, all downloads", "16")}${hint("Up to 32 for one download.")}
+    ${num("Total speed limit, all downloads (KB/s)", "", "Unlimited")}${hint("Leave the speed limit empty for unlimited.")}
+    ${sect("Per-site limits")}${hint("Caps each download from that site, below the per-server limit. *.example.com covers its subdomains.")}
+    <div class="inline" style="align-items:flex-end">${fld("Site", "dumps.wikimedia.org", { grow: 1, ph: "example.com or *.example.com" })}${num("Connections per download", "4", "", { w: 140 })}<button class="btn sm">Remove</button></div><button class="btn sm" style="align-self:flex-start">Add per-site limit</button>`,
+  "Proxy": () => `${ptitle("Proxy")}${radios("px", "Connection", ["No proxy", "Use the Windows proxy settings", "Use this proxy server:"], 0)}
+    <div class="inline" style="margin-left:28px;opacity:.55;align-items:flex-end">${sel("Type", ["HTTP", "HTTPS", "SOCKS4", "SOCKS4a", "SOCKS5"], 0, { w: 110, dis: true })}${fld("Address (host:port)", "", { grow: 1, ph: "proxy.example.com:8080", dis: true })}</div>
+    ${fld("User name (optional; SOCKS4/4a send it as the user ID)", "", { indent: 1, dis: true })}${fld("Password (optional)", "", { indent: 1, dis: true })}`,
+  "Site logins": () => `${ptitle("Site logins")}${hint("Credentials are saved securely by Windows and used for matching downloads. Re-enter the password when changing a saved site's address or user name. A login without http:// is sent over https only. Write *.example.com to include its subdomains.")}
+    <div class="card" style="display:flex;flex-direction:column;gap:8px">${fld("Site or URL prefix", "https://data.example.org/private/", { ph: "https://example.com/private/ or example.com" })}<div class="inline">${fld("User name", "analyst", { grow: 1 })}${fld("Password (saved; leave empty to keep)", "", { grow: 1, type: "password" })}</div><button class="btn sm" style="align-self:flex-end">Remove</button></div><button class="btn sm" style="align-self:flex-start">Add site login</button>`,
+  "Updates": () => `${ptitle("Updates")}${chk("Check for and install updates automatically while no downloads are running", true)}${num("Check every (hours)", "24")}`,
+  "Sounds": () => `${ptitle("Sounds")}${hint("Choose a system sound, disable a sound, or select a local WAV file for each event.")}${SOUND("Download completed", "System sound")}${SOUND("Download failed", "WAV file", "C:\\Users\\me\\Music\\alert.wav")}${SOUND("Queue finished", "Disabled")}`,
+  "TorBox account": () => `${ptitle("TorBox account")}${sect("API key")}${ibar("ok", `<span style="flex:1">An API key is saved. It can't be shown again. Enter a new one to replace it.</span>`)}
+    ${fld("Replace the API key", "", { type: "password" })}<div class="inline"><button class="btn" disabled style="min-width:92px">Save key</button><button class="btn" style="min-width:92px">Validate</button><button class="btn" style="min-width:92px">Clear key…</button></div><div class="small" style="color:var(--ok)">TorBox accepted this key.</div>${hint("These buttons take effect straight away, whichever way this window is closed. The key is kept encrypted for your Windows account.")}
+    ${sect("Account")}<div class="card small" style="line-height:1.7">Plan: Pro<br>Premium until 3 Mar 2027<br>Checked just now</div>`,
+  "Torrents": () => `${ptitle("Torrents")}${chk("<strong>Download torrents on this PC</strong>", true)}${hint("Torrents go to C:\\Users\\me\\Downloads, in a folder for its kind. Change the folder in Save to.")}${hint("Adds Add Magnet and Import Torrent File, and a Torrents view. The torrent engine runs only while a torrent is downloading; with nothing to do it is closed and nothing listens on the network.")}
+    ${radios("tr", "Magnets and .torrent files go to", ["This PC", "TorBox"], 0, { indent: 1 })}${chk("Ask which files to download before starting", true, { indent: 1 })}${hint("For a torrent with several files. A magnet asks once its file list arrives.")}${chk("Open magnet links and .torrent files with Inbound", true)}${hint("If another app still opens them, choose Inbound in Windows Settings › Apps › Default apps.")}
+    ${sect("Network")}${num("Listening port", "", "Automatic")}${hint("Other peers connect to this port while a torrent runs. Nothing listens while no torrent runs.")}${chk("Ask my router to forward the port (UPnP and NAT-PMP)", true)}
+    <div class="small">Windows Firewall has a rule for Inbound.</div><div class="inline"><button class="btn sm">Allow incoming connections (Windows Firewall)</button><button class="btn sm">Remove the firewall rule</button></div>
+    ${sect("Seeding")}${chk("Keep seeding after a download finishes", true)}${num("Stop seeding at ratio", "1.0", "No ratio limit", { indent: 1 })}${num("Stop seeding after (hours)", "48", "No time limit", { indent: 1 })}${num("Torrent upload limit (KB/s)", "", "Total speed limit")}
+    ${sect("Finding peers and privacy")}${chk("DHT (find peers without a tracker)", true)}${chk("Peer exchange (PEX)", true)}${chk("Local peers on this network (LSD)", true)}${hint("All three are always off for private torrents.")}${sel("Encryption", ["Prefer encrypted", "Require encrypted", "Don't encrypt"], 0, { w: 240 })}${chk("Use the proxy from Options › Proxy for peers and trackers")}
+    ${sect("Limits")}${num("Torrents seeding at once", "", "All of them")}${num("Connections per torrent", "", "No limit of their own")}${num("Torrent connections in all", "", "The torrent program's default")}`,
+  "Extraction": () => `${ptitle("Extraction")}${sect("When a download finishes")}${chk("Extract archives automatically after they finish downloading", true)}${hint("Applies to archives that finish after this is turned on. A multi-part archive waits for all its parts. Any finished archive can also be extracted by hand.")}
+    ${sect("Extractor")}${hint("Inbound extracts with 7-Zip, which comes with it: RAR, 7z, zip and the other formats 7-Zip reads, with passwords and multi-part sets. 7-Zip is free software under the GNU LGPL, from www.7-zip.org.")}<div class="small" style="color:var(--ok)">7-Zip 24.08 is ready.</div>
+    ${sect("Where files go")}${radios("ex", "Extract to", ["The download folder, next to the archive", "A subfolder named after the archive", "This folder:"], 1)}${folderRow("Extraction folder", "", "")}${chk("Keep the folders stored in the archive", true)}${hint("Turned off, every file goes straight into the destination.")}
+    ${radios("ex2", "If a file with the same name is already there", ["Keep both: give the new file another name", "Overwrite the existing file", "Keep the existing file and skip the new one"], 0)}
+    ${sect("Archive files")}${radios("ex3", "After a successful extraction", ["Keep the archive files", "Delete the archive files"], 0)}${hint("Archives are deleted only after the extraction has succeeded and its files have passed verification. If it fails or is cancelled, they are kept.")}`,
+  "Web UI": () => `${ptitle("Web UI")}${hint("A browser on another device opens an address below and signs in with the password. From there it can add, stop and delete downloads and change speed limits and queues, within the folders Inbound already uses. It can't run programs on this PC. Nothing runs while the box is off.")}
+    ${sect("1. Password")}<div class="small">A password is set.</div>${fld("New password", "", { type: "password", w: 320 })}${fld("Type it again", "", { type: "password", w: 320 })}<div class="inline"><button class="btn sm">Set password</button></div>${hint("At least 8 characters. It is set only here.")}
+    ${sect("2. Turn it on")}${chk("Let other devices on my network control this PC's downloads", true)}<div class="small" style="color:var(--warn)">On, at port 8080, but only this PC can reach it until Windows Firewall allows it.</div>${num("Port", "8080")}
+    ${sect("Addresses")}${fld("Also reachable as", "nas", { ph: "nas, nas.example.com" })}${hint("Names that other devices use for this PC, such as nas or nas.local. Separate them with commas.")}<div class="mono small card">http://192.168.1.20:8080<br>http://nas:8080</div><div class="inline"><button class="btn sm">Open in browser</button></div>
+    ${sect("Windows Firewall")}<div class="small">Windows Firewall isn't set to allow this yet, so other devices can't reach it.</div>${chk("Also allow on Public networks (every Public network, including ones you join later)")}<div class="inline"><button class="btn sm">Allow through Windows Firewall</button><button class="btn sm">Check again</button></div>`,
+  "Remote files": () => `${ptitle("Remote files")}${sect("Remote files")}${chk("Use Remote files", true)}${hint("Browse and move files on your own remotes (SFTP, FTP, WebDAV, S3 and cloud storage) through rclone. Off, nothing runs and rclone never starts.")}
+    ${sect("rclone")}<div class="small">rclone v1.69.1 is in use (downloaded by Inbound). rclone v1.69.3 is available.</div><div class="inline"><button class="btn sm" style="min-width:92px">Check for updates</button><button class="btn sm primary" style="min-width:92px">Update to v1.69.3</button></div>${chk("Update rclone automatically", true)}${hint("rclone is free software under the MIT licence (rclone.org). Inbound downloads it from downloads.rclone.org, about 32 MB, and checks it before using it. A new release is installed a week after it comes out.")}
+    <div class="inline" style="align-items:flex-end">${fld("Use my own rclone", "", { grow: 1, ph: "Automatic: the rclone Inbound downloads" })}<button class="btn sm">Browse…</button><button class="btn sm">Use this path</button></div>${hint("Empty uses the rclone Inbound downloads. Inbound never updates your own.")}
+    ${sect("Remotes")}<a style="color:var(--accent);cursor:pointer" onclick="go('sites-home')">Manage remotes in All remotes</a>${hint("Everything on this page acts at once, so OK and Apply have nothing to save for it.")}`
+};
+function optShell(title, pages, page, body, extraHdr, status) {
+  const shown = pages;
+  return dialog(900, title, `<div style="display:flex;gap:0;height:100%;margin:-16px -18px">
+      <div style="width:190px;border-right:1px solid var(--line);padding:8px 6px;display:flex;flex-direction:column;gap:2px;overflow-y:auto;flex-shrink:0">
+        ${shown.map(p => `<div class="rl-row ${p === page ? "active" : ""}" onclick="${extraHdr ? "STATE.srvOptPage" : "STATE.optPage"}='${p}';render()">${p}</div>`).join("")}
+      </div>
+      <div style="flex:1;overflow-y:auto;padding:16px 22px"><div style="max-width:640px;display:flex;flex-direction:column;gap:11px">${body}</div></div>
+    </div>`, `<span class="small muted" style="margin-right:auto">${status || ""}</span>${btn("OK", "primary", "go('main-http')")}${btn("Cancel", "", "go('main-http')")}${btn("Apply", "", "", "")}`, { qol: "Options · local ↔ managed server", h: 800, bodyStyle: "padding:16px 18px;overflow:hidden" });
+}
+BACK["options-local"] = "main-http"; BACK["options-server"] = "main-http";
+reg(G_OPT, "options-local", "Options — This PC (13 navigable pages: General … Remote files)", () => renderMainShell("normal", optShell(`Options — Inbound Download Manager`, OPT_PAGES, STATE.optPage, OPT[STATE.optPage](), false)), () => { mainInit("j0")(); if (!OPT[STATE.optPage]) STATE.optPage = "General"; });
+const SRV_PAGES = ["This PC", "Sounds on this PC", "home-nas.lan", "TorBox account (home-nas.lan)", "Extraction (home-nas.lan)", "Web UI on this PC", "Remote files on this PC"];
+const SRV = {
+  "This PC": () => `${ptitle("This PC")}${hint("This PC's own choices. They are saved on this PC, whichever server the window shows, and never change home-nas.lan.")}<button class="btn" style="align-self:flex-start">All of This PC's options…</button>${hint("Shows this PC's downloads in the window and opens this PC's Options, with its folders, connection and the rest.")}
+    ${sect("Startup")}${chk("Start Inbound when I sign in to Windows", true)}${sect("Window")}${sel("Theme", ["Same as Windows", "Light", "Dark"], 0, { w: 240 })}${chk("Close the window completely (it opens a moment slower next time)")}
+    ${sect("Browser downloads")}${chk("Accept downloads sent from your browser", true)}${chk("Add links I copy to the download list, without asking")}
+    ${sect("When a download on home-nas.lan finishes, while this window is open")}${chk("Show the download-complete window", true)}${chk("Show a notification", true)}${hint("For home-nas.lan, the notification is a line in this window's status bar, and no sound plays.")}
+    ${sect("Updates")}${chk("Check for and install updates automatically while no downloads are running", true)}${num("Check every (hours)", "24")}`,
+  "Sounds on this PC": () => `${ptitle("Sounds on this PC")}${chk("Play a sound when a download on this PC finishes", true)}${SOUND("Download completed", "System sound")}${SOUND("Download failed", "System sound")}${SOUND("Queue finished", "Disabled")}`,
+  "home-nas.lan": () => `${ptitle("home-nas.lan")}${hint("home-nas.lan's own options, saved on home-nas.lan. Its other options (proxy, site logins, categories and more) are changed in its web UI.")}<a style="color:var(--accent);cursor:pointer">Open home-nas.lan's web UI</a>
+    ${sect("Save to")}<div class="inline" style="align-items:flex-end"><label class="fld" style="flex:1"><span>Default download folder</span><input class="field" value="/srv/downloads"></label><button class="btn sm" onclick="go('server-folder')">Browse…</button></div>${chk("Save downloads to a folder for their category", true)}${chk("Sort torrents into folders by kind (Video, Music, …)", true)}${hint("Torrents go to /srv/downloads, in a folder for its kind.")}
+    ${sect("Connection")}${num("Maximum simultaneous downloads", "4")}${num("Connections per download", "8")}${num("Connections per server, all downloads", "16")}${num("Total speed limit, all downloads (KB/s)", "", "Unlimited")}${hint("Leave the speed limit empty for unlimited.")}
+    ${chk("Resume unfinished downloads when home-nas.lan starts", true)}
+    ${sect("When a download finishes")}${fld("Run this program on home-nas.lan after each download (optional)", "", { ph: "Path to a program" })}${hint("It gets the finished file's full path as its only argument.")}`,
+  "TorBox account (home-nas.lan)": () => `${ptitle("TorBox account")}${hint("TorBox account of home-nas.lan. What is changed here changes it on home-nas.lan, not on this PC.")}${ibar("info", `<span style="flex:1">No API key is saved. Enter your TorBox API key to use your account here. You'll find it in your account settings on the TorBox site.</span>`)}${fld("API key", "", { type: "password" })}<div class="inline"><button class="btn" disabled style="min-width:92px">Save key</button><button class="btn" disabled style="min-width:92px">Validate</button><button class="btn" disabled style="min-width:92px">Clear key…</button></div>${hint("This is the account home-nas.lan uses, and the key is saved on home-nas.lan, encrypted in its data folder. These buttons take effect straight away, whichever way this window is closed.")}`,
+  "Extraction (home-nas.lan)": () => OPT["Extraction"]().replace("Extraction</div>", "Extraction</div>" + hint("Applied to home-nas.lan.")),
+  "Web UI on this PC": () => `${ptitle("Web UI on this PC")}${hint("This PC's own web UI: a browser on another device can control this PC's downloads through it. It doesn't change home-nas.lan; home-nas.lan's web UI is set on home-nas.lan.")}` + OPT["Web UI"]().replace(/^.*?<div class="small muted"[^>]*>/s, `<div class="small muted">`),
+  "Remote files on this PC": () => `${ptitle("Remote files on this PC")}${hint("Remote files is for this PC and is set up here, whichever server the window shows. It never changes home-nas.lan.")}` + OPT["Remote files"]().replace(/^<div[^>]*>Remote files<\/div>/, "")
+};
+reg(G_OPT, "options-server", "Options — managed server (home-nas.lan)", () => renderMainShell("normal", optShell("Options — home-nas.lan — Inbound Download Manager", SRV_PAGES, STATE.srvOptPage, SRV[STATE.srvOptPage](), true)), () => { mainInit("j0", { server: "home-nas.lan" })(); if (!SRV[STATE.srvOptPage]) STATE.srvOptPage = "home-nas.lan"; });
+/* ================= Group: Scheduler ================= */
+const G_SCHED = "Scheduler";
+STATE.schedQueue = "Night queue";
+const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+const SCHED_FILES = [["Sintel_2010_4K.mp4", "1.42 GB · Queued", 1], ["open-images-v7-validation.tar.gz", "12.6 GB · Queued", 0]];
+function schedTabBody() {
+  const t = STATE.schedTab, night = STATE.schedQueue === "Night queue";
+  if (t === "Schedule") {
+    if (!night) return `${sect("Schedules")}<div style="display:grid;place-items:center;padding:60px 0;gap:12px;color:var(--muted)"><div style="font-size:30px">🗓</div><div>No schedules yet for this queue.</div><button class="btn primary">＋ New schedule</button></div>`;
+    return `${sect("Schedules")}
+      <div class="card" style="display:flex;flex-direction:column;gap:6px"><div class="small muted">Main queue · Night queue active 01:00–07:00 every day</div>
+        <div style="display:flex;height:20px;border-radius:4px;overflow:hidden;background:var(--line)">${Array.from({ length: 24 }, (_, h) => `<div style="flex:1;background:${h >= 1 && h < 7 ? "var(--accent)" : "transparent"};border-right:1px solid var(--win)" title="${h}:00"></div>`).join("")}</div>
+        <div class="inline small muted tnum" style="justify-content:space-between"><span>00</span><span>06</span><span>12</span><span>18</span><span>24</span></div></div>
+      <div class="inline"><select class="sel" style="flex:1"><option>Night downloads — Night queue</option></select><button class="btn sm">New schedule</button><button class="btn sm">Remove schedule</button></div>
+      ${hint("Edits are preserved when you switch schedules. Apply saves them; Close discards unsaved changes.")}
+      <div class="inline">${sel("Queue", ["Night queue", "Main queue"], 0, { w: 240 })}${fld("Schedule name", "Night downloads", { grow: 1 })}</div>
+      ${chk("Enable schedule", true)}
+      <div class="inline" style="align-items:flex-end">${fld("Start time", "01:00", { w: 140, cls: "tnum" })}${fld("Stop time (optional)", "07:00", { w: 140, cls: "tnum" })}<button class="btn sm" title="No stop time">✕</button></div>
+      <div class="fld"><span>Days</span><div class="inline">${DAYS.map(d => `<span class="fchip on" style="min-width:46px;justify-content:center">${d}</span>`).join("")}<a style="color:var(--accent);cursor:pointer;margin-left:6px">Every day</a></div></div>
+      ${fld("One-time date (optional)", "", { w: 220, ph: "Repeat on the days above" })}
+      ${chk("Also pause remote transfers at the stop time, and resume them at the start time", true)}
+      <div class="card" style="display:flex;flex-direction:column;gap:8px"><strong class="small">⌄ When the queue finishes</strong>
+        ${chk("Open a file when the queue finishes")}${chk("Exit Inbound when the queue finishes")}${chk("Turn off the computer when the queue finishes")}
+        <div class="inline">${sel("Computer action", ["Shut down", "Restart", "Log off"], 0, { w: 200, dis: true })}${chk("Force the selected computer action", false, { dim: true })}</div>
+        ${chk("Allow computer actions (shut down, restart, log off) when downloads finish")}</div>
+      <div style="font-weight:600">Queue run options</div>
+      ${chk("Start this queue when Inbound starts")}${chk("Start this queue at the scheduled time", true)}
+      <div class="inline">${chk("Periodically check completed files for changes")}${fld("", "60", { w: 80, cls: "tnum" })}<span class="small muted">minutes</span></div>
+      ${hint("Checks whether finished files have changed on the server and downloads them again if so. It checks between the schedule’s start and stop times.")}
+      <div class="inline">${chk("Limit retries after a file fails", true)}${fld("", "3", { w: 80, cls: "tnum" })}</div>
+      ${hint("Uncheck the retry limit for unlimited retries. A limit of 0 disables retries; 1–100 sets the number of retries after a file failure.")}`;
+  }
+  if (t === "Files") return `${sect("Downloads in this queue")}${hint("All downloads in this queue, also finished and failed ones. Set the order of waiting downloads with the same priority, or move a download to another queue. Running downloads go on. Apply saves the changes.")}
+      <div class="card" style="padding:0;overflow:hidden"><table class="grid"><tbody>${SCHED_FILES.map(([n, s, a]) => `<tr class="${a ? "sel" : ""}" style="height:44px"><td style="width:30px;text-align:center">📄</td><td>${n}<div class="small muted">${s}</div></td></tr>`).join("")}</tbody></table></div>
+      <div class="inline"><button class="btn sm">Move up</button><button class="btn sm">Move down</button></div>
+      <div class="inline"><button class="btn sm">Remove from queue</button><select class="sel sm"><option>Main queue</option></select><button class="btn sm">Move</button></div>
+      ${hint("2 downloads in this queue. The order counts among downloads with the same priority.")}
+      ${hint("Apply saves moves and removals first, then the order. If downloads joined or left the queue in the meantime, the order is not saved; set it again.")}`;
+  return `${sect("Queue limits")}${num("Files at the same time", "1")}${chk("Enable download limit", true)}${num("Download limit (MB)", "51200", "", { indent: 1 })}${num("Per (hours)", "24", "", { indent: 1 })}${hint("Apply changes the limits only. How much of the quota is used, and when it starts again, stay as they are.")}`;
+}
+function schedDlg() {
+  const qs = ["Main queue", "Night queue"];
+  return dialog(980, "Scheduler — Inbound Download Manager", `<div style="display:flex;gap:0;height:100%;margin:-16px -18px">
+    <div style="width:240px;border-right:1px solid var(--line);padding:14px 12px;display:flex;flex-direction:column;gap:10px;flex-shrink:0">
+      ${ptitle("Queues")}
+      <div class="card" style="padding:4px;display:flex;flex-direction:column;gap:2px">${qs.map(q => `<div class="rl-row ${STATE.schedQueue === q ? "active" : ""}" onclick="STATE.schedQueue='${q}';render()">${q}</div>`).join("")}</div>
+      <div class="inline"><button class="btn sm" title="New queue">New…</button><button class="btn sm" title="Rename the selected queue">Rename…</button><button class="btn sm danger" title="Delete the selected queue" onclick="go('confirm-queue')">Delete</button></div>
+      <div class="inline"><button class="btn sm">Start now</button><button class="btn sm" disabled>Stop</button></div>
+    </div>
+    <div style="flex:1;display:flex;flex-direction:column;min-width:0">
+      <div style="padding:10px 22px 0"><div class="utabs">${["Schedule", "Files", "Limits"].map(t => `<button class="utab ${STATE.schedTab === t ? "active" : ""}" onclick="STATE.schedTab='${t}';render()">${t}</button>`).join("")}</div></div>
+      <div style="flex:1;overflow-y:auto;padding:14px 22px"><div style="max-width:680px;display:flex;flex-direction:column;gap:11px">${schedTabBody()}</div></div>
+    </div></div>`, `<span class="small muted" style="margin-right:auto">Ready</span>${btn("Apply", "primary", "")}${btn("Close", "", "closeDlg()")}`, { qol: "Full Scheduler window + 24h strip", h: 800, bodyStyle: "padding:16px 18px;overflow:hidden" });
+}
+dlgScene(G_SCHED, "scheduler", "Scheduler — queues, schedule, files & limits tabs", "main-http", () => schedDlg(), () => { mainInit("j0")(); STATE.schedTab = STATE.schedTab || "Schedule"; });
+
+/* ================= Group: Servers ================= */
+const G_SRV = "Servers";
+reg(G_SRV, "servers-switch", "Server switcher menu (toolbar / status bar / Ctrl+0…9)", () => renderMainShell("normal"), () => { mainInit("j0")(); STATE.serverMenu = true; });
+dlgScene(G_SRV, "servers-list", "Servers — list (Add / Edit / Remove / Show)", "main-http", () => dialog(620, "Servers", `
+    ${hint("Another computer running Inbound (the Windows app with its web UI turned on, or the server) can be shown in this window. Choose which one with the switcher at the right of the toolbar or the left of the status bar, Tasks › Show Downloads Of, or Ctrl+0 to Ctrl+9.")}
+    <div class="card" style="padding:0;overflow:hidden"><table class="grid"><tbody>
+      <tr class="sel" style="height:36px"><td>home-nas.lan  ·  http://home-nas.lan:8080</td></tr>
+      <tr style="height:36px"><td>garage-pi  ·  http://192.168.1.23:8080</td></tr>
+    </tbody></table></div>
+    <div class="inline"><button class="btn" onclick="go('server-add')">Add…</button><button class="btn" onclick="go('server-add')">Edit…</button><button class="btn danger" onclick="go('confirm-server')">Remove…</button><button class="btn" onclick="STATE.server='home-nas.lan';go('main-http')">Show</button></div>
+  `, `${btn("Close", "", "closeDlg()")}`), () => { mainInit("j0")(); });
+dlgScene(G_SRV, "confirm-server", "Confirmation — Remove server (Cancel focused)", "servers-list", () => dialog(520, "Remove garage-pi?", `<div>This PC forgets the server and asks the server to forget this PC's pairing. Its downloads stay on the server.</div>`, `${btn("Remove", "danger", "go('servers-list')")}${btn("Cancel", "focused", "go('servers-list')")}`));
+dlgScene(G_SRV, "server-add", "Add a server (pairing)", "servers-list", () => dialog(560, "Add a server", `
+    ${fld("Name", "home-nas.lan", { ph: "Home server" })}${fld("Address", "http://home-nas.lan:8080", { ph: "homeserver:8080 or http://192.168.1.5:8080" })}
+    ${fld("The server's password", "••••••••••", { type: "text" })}
+    ${hint("The password is used once, to pair this PC with the server, and isn't kept. The server lists this PC under Options, Sign-in and browsers, where the pairing can be removed.")}
+    ${chk("Allow this server's sign-in to cross the network unencrypted (http://)", true)}
+    ${hint("Anyone on the same network could read what this app and the server send each other, including the sign-in that lets this PC control it. Use this only on a network you trust, or use an https:// address.")}
+  `, `${btn("Pair", "primary", "go('servers-list')")}${btn("Cancel", "focused", "go('servers-list')")}`));
+BACK["server-folder"] = "options-server";
+reg(G_SRV, "server-folder", "Server folder chooser", () => renderMainShell("normal", dialog(560, "Choose a folder on home-nas.lan", `
+    ${hint("These are the folders on home-nas.lan that this app may save to.")}
+    ${fld("Folder", "/srv/downloads/Video", { ph: "Choose one of the server's folders below" })}
+    <div class="inline"><button class="btn sm">↑ Up one level</button><button class="btn sm">New folder…</button></div>
+    <div class="card" style="padding:0;overflow:hidden;height:210px;overflow-y:auto"><table class="grid"><tbody>
+      ${["Compressed", "Documents", "Music", "Programs", "Torrents", "Video"].map((n, i) => `<tr class="${i === 5 ? "sel" : ""}" style="height:32px"><td>📁 ${n}</td></tr>`).join("")}
+    </tbody></table></div>
+    <div class="small muted tnum">1.82 TB free of 3.64 TB</div>
+  `, `${btn("Choose this folder", "primary", "go('options-server')")}${btn("Cancel", "", "go('options-server')")}`)), () => { mainInit("j0", { server: "home-nas.lan" })(); });
+
+/* ================= Group: Update & Help ================= */
+const G_UPD = "Update & Help";
+const UPD_NOTES = `<div class="card" style="padding:9px 12px;display:flex;flex-direction:column;gap:5px"><strong>What Inbound 0.9.4 changes in this app</strong>
+  <div class="small">• Resuming a download after the server changed its address now works.</div><div class="small">• The download list remembers its columns for torrent views separately.</div><div class="small">• Fixed a crash when a .torrent file was dropped on a minimised window.</div>
+  <div class="small muted">Also 3 changes in the browser extension and the web UI.</div></div><a style="color:var(--accent);cursor:pointer" class="small">Full release notes</a>`;
+const updScene = (id, label, title, body, ftr) => dlgScene(G_UPD, id, label, "main-http", () => dialog(540, title, body, ftr), () => mainInit("j0")());
+updScene("update-checking", "Update — Checking", "Check for updates", `<div class="inline" style="gap:12px;flex-wrap:nowrap"><div class="spinner"></div><div>Checking for a newer version…</div></div>`, `${btn("Cancel", "focused", "closeDlg()")}`);
+updScene("update", "Update — Available (with notes)", "Update available", `<div>Inbound 0.9.4 is available (11.2 MB). You have 0.9.3.</div>${UPD_NOTES}`, `${btn("Download", "primary", "go('update-downloading')")}${btn("Later", "", "closeDlg()")}`);
+updScene("update-downloading", "Update — Downloading", "Downloading the update", `<div>Downloading Inbound 0.9.4…</div><div class="pbar" style="height:8px"><i style="width:46%"></i></div><div class="small muted tnum">5.2 MB of 11.2 MB</div>${hint("If you cancel, the download still finishes in the background, so the next try is quick, and the update stays on offer.")}${UPD_NOTES}`, `${btn("Cancel", "focused", "closeDlg()")}`);
+updScene("update-ready", "Update — Ready (active-download warning)", "Ready to install", `<div>Inbound 0.9.4 is downloaded and checked.</div>${hint("Inbound closes for a moment, installs it and starts again.")}${ibar("warn", `<span style="flex:1"><strong>4 downloads are running.</strong> Installing stops them, and they go on when Inbound starts again.</span>`)}${UPD_NOTES}`, `${btn("Install anyway", "", "closeDlg()")}${btn("Later", "primary focused", "closeDlg()")}`);
+updScene("whats-new", "What's New", "What's new in Inbound 0.9.3", `<div class="small muted">Released 12 Nov 2026</div>
+  <div style="font-weight:600">New</div><div class="small">• Smart Add takes URLs, numbered ranges, magnet links, .torrent files and link containers in one box.</div><div class="small">• The Inspector shows a torrent's files, peers, trackers and pieces beside the list.</div><div class="small">• Choose which columns the download list shows.</div>
+  <div style="font-weight:600">Fixed</div><div class="small">• Extraction passwords are remembered per package.</div><div class="small">• Remote files shows free space for This PC.</div>
+  <div class="card small" style="padding:7px 10px">› Also 2 changes in the browser extension</div><a style="color:var(--accent);cursor:pointer" class="small">Full release notes</a>`, `${btn("OK", "primary", "closeDlg()")}`);
+updScene("about", "About", "About", `<div class="inline" style="align-items:flex-start;gap:16px"><div style="width:64px;height:64px;border-radius:14px;background:var(--accent);color:var(--on-accent);display:grid;place-items:center;font-size:30px;flex-shrink:0">⬇</div><div style="display:flex;flex-direction:column;gap:8px"><strong>Inbound Download Manager</strong><div class="small">Version 0.9.3</div>
+  <div class="small muted" style="line-height:1.5">Downloads files for you, in parts at once where the server allows, and picks up where it left off after a lost connection or a restart. Downloads keep going in the background while this window is closed, and the browser extension hands the browser's downloads to it.</div>
+  <div class="small muted">If something goes wrong, Help › Open Diagnostics Folder has the logs.</div><a style="color:var(--accent);cursor:pointer" class="small">Third-party notices</a></div></div>`, `${btn("OK", "primary", "closeDlg()")}`);
+updScene("browser-ext", "Get the Browser Extension", "Get the browser extension", `${hint("The extension sends downloads you start in your browser to Inbound. Get it for each browser you use.")}
+  ${[["Chrome", "Chrome Web Store", "Connected · last 12 Nov 2026", "ok"], ["Edge", "Microsoft Edge Add-ons", "Connected · last 12 Nov 2026", "ok"], ["Firefox", "Firefox Add-ons", "Not connected yet", ""]].map(([n, s, c, k]) => `<div class="inline card" style="padding:8px 12px"><div style="flex:1"><strong>${n}</strong><div class="small muted">${s}</div></div><span class="chip ${k}">${c}</span><a style="color:var(--accent);cursor:pointer">Get it</a></div>`).join("")}
+  ${hint("The Chrome Web Store copy works in Edge too; Edge then shows here as connected.")}`, `${btn("Close", "primary", "closeDlg()")}`);
+
+function renderScene() { const f = SCENE_RENDER[STATE.scene]; return f ? f() : renderMainShell("normal"); }
+SCENES.push(...SCENE_LIST);
+function render() { renderHarness(); document.getElementById("stage").innerHTML = renderScene(); }
+window.addEventListener("keydown", e => {
+  if (e.ctrlKey && e.key.toLowerCase() === "k") { e.preventDefault(); go(STATE.scene === "palette" ? "main-torrent" : "palette"); }
+  else if (e.ctrlKey && e.key.toLowerCase() === "t") { e.preventDefault(); go(STATE.scene === "torbox-full" ? "main-torrent" : "torbox-full"); }
+  else if (e.key === "Escape") { STATE.menuOpen = false; STATE.serverMenu = false; STATE.colMenu = false; STATE.inlinePwdOpen = false; if (!STATE.scene.startsWith("main-")) closeDlg(); else render(); }
+});
+SCENE_INIT["main-torrent"]();
+render();
+<\/script>
+</body>
+</html>
+<!-- END ALTERNATIVE B --></script>
+<script>
+window.currentPane=()=>workspace;
+const base=document.getElementById("baseB").textContent.split("<!-- BEGIN ALTERNATIVE B -->")[1].split("<!-- END ALTERNATIVE B -->")[0].trim().replaceAll("<\\/script>","</"+"script>");
+const skin=`<style>
+  #harness,.app-win>.topbar,.workspace>.rail,.app-win>.statusbar{display:none}
+  #stage{height:100vh}
+  :root[data-theme=dark]{--win:#202227;--page:#181a1e;--card:#24272d;--line:#34373d;--accent:#80c6ff;--on:#2b3d51;--ok:#75d9ac;--text:#ededf0;--muted:#aeb5bf}
+  .main-pane>.action-strip{flex-wrap:wrap;height:auto;min-height:42px;padding-block:6px}
+  .modal{max-height:calc(100vh - 18px);max-width:calc(100vw - 18px)}
+  .modal-body{overflow:auto}
+  .grid tr.sel td{font-size:12px}
+  .pane-card{min-width:0}
+  .modal .chip.accent{color:var(--ok);border-color:var(--ok)}
+</style>`;
+stageB.srcdoc=base.replace("</head>",skin+"</head>").replace("</body>",()=>"<script>"+$("#sceneBridge").textContent+"<"+"/script></body>");
+</script>
 </body>
 </html>

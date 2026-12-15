@@ -1,5 +1,22 @@
 # Progress - session handoff
 
+## 2026-12-15 — Restore Alternative B coverage in the design preview
+
+The separate layout study missed Sites and covered the app with My TorBox.
+The revised `usability-preview.html` embeds the scene registry and renderers
+from `mockup-alt-b.html` (`node tools/DesktopParity/sync-preview.mjs` to
+refresh). The title-bar selector exposes the original scenes. Remote files
+and My TorBox use the center workspace; the live list and original scenes
+use different example data. The baseline for native comparisons is unchanged.
+
+`node tools/DesktopParity/check-preview.mjs` with the reference manifest:
+52 screens, 92 states opened, no external requests or page errors. At
+1024×640: Web Downloads → All remotes → notes → Options → Cancel →
+Transfers → Web Downloads → All downloads → cached-only Smart Add.
+Also checked the in-app browser: at 1434 px wide, the TorBox pane starts
+at x=200.75 below the toolbar and to the right of the visible rail.
+This verifies navigation, not all underlying actions or visual parity.
+
 ## 2026-12-15 — Interactive redesign, second review
 
 `docs/plans/mdshared-port-antigravity/usability-preview.html` is a standalone
