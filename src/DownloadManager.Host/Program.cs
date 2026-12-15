@@ -36,6 +36,8 @@ internal static class Program
     private static int Main(string[] args)
     {
         LeaveProgramFolder();
+        if (args is ["--desktop-server-bridge"])
+            return DesktopServerBridge.RunAsync(Console.OpenStandardInput(), Console.OpenStandardOutput()).GetAwaiter().GetResult();
         var configureStartup = args.FirstOrDefault(arg =>
             arg.StartsWith("--configure-sign-in-launch=", StringComparison.OrdinalIgnoreCase));
         // Setup's "Open magnet links and .torrent files with Inbound" task (owner, 2026-11-12): turns torrents and the

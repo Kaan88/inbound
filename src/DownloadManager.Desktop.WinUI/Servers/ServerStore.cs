@@ -116,11 +116,12 @@ internal sealed class ServerStore
     }
 
     /// <summary>A new pairing for a saved server (its old token stopped working, or the address changed).</summary>
-    public void Repair(string id, Uri address, string token, string? tokenId, bool plainHttpConfirmed, string? hostKind)
+    public void Repair(string id, Uri address, string token, string? tokenId, bool plainHttpConfirmed, string? hostKind, string? name = null)
     {
         var file = ReadForChange();
         var server = file.Servers.FirstOrDefault(entry => entry.Id == id) ?? throw new InvalidOperationException("That server isn't saved.");
         server.Address = address.ToString();
+        if (name is not null) server.Name = CleanName(name, address);
         server.SealedToken = Seal(id, token);
         server.TokenId = tokenId;
         server.PlainHttpConfirmed = plainHttpConfirmed;

@@ -452,7 +452,7 @@ public static class RemoteServerHttp
             {
                 Content = JsonContent(new PairForm { Password = password, Name = name, Role = RemoteClientRole }),
             };
-            using var response = await ServerCertificates.Client(certificatePin).SendAsync(request, deadline.Token).ConfigureAwait(false);
+            using var response = await ServerCertificates.Client(certificatePin).SendAsync(request, HttpCompletionOption.ResponseHeadersRead, deadline.Token).ConfigureAwait(false);
             var body = await ReadJsonAsync(response, deadline.Token).ConfigureAwait(false);
             if (response.StatusCode == HttpStatusCode.OK && body is { } ok)
             {
@@ -490,7 +490,7 @@ public static class RemoteServerHttp
                     : $"The server at {address} showed a certificate that isn't trusted on this device. Check the address and the server's certificate.",
             };
         }
-        catch (HttpRequestException)
+        catch (Exception ex) when (ex is HttpRequestException or IOException)
         {
             return new RemotePairResult { Error = $"Couldn't reach a server at {address}. Check the address and that the server is running." };
         }
@@ -530,16 +530,17 @@ public static class RemoteServerHttp
     }
 
     /// <summary>The <c>hostKind</c> in the server's public sign-in status, or null, within five seconds.</summary>
-    private static async Task<string?> HostKindAsync(Uri address, string? certificatePin, CancellationToken cancellationToken)
+    public static async Task<string?> HostKindAsync(Uri address, string? certificatePin, CancellationToken cancellationToken)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         deadline.CancelAfter(TimeSpan.FromSeconds(5));
         try
         {
-            using var response = await ServerCertificates.Client(certificatePin).GetAsync(ServerAddress.Endpoint(address, "/api/auth/status"), deadline.Token).ConfigureAwait(false);
+            using var response = await ServerCertificates.Client(certificatePin).GetAsync(ServerAddress.Endpoint(address, "/api/auth/status"), HttpCompletionOption.ResponseHeadersRead, deadline.Token).ConfigureAwait(false);
+            if (!response.IsSuccessStatusCode) return null;
             return await ReadJsonAsync(response, deadline.Token).ConfigureAwait(false) is { } body ? Text(body, "hostKind") : null;
         }
-        catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException && !cancellationToken.IsCancellationRequested)
+        catch (Exception ex) when (ex is HttpRequestException or IOException or OperationCanceledException && !cancellationToken.IsCancellationRequested)
         {
             return null;
         }
@@ -558,7 +559,7 @@ public static class RemoteServerHttp
             deadline.CancelAfter(TimeSpan.FromSeconds(15));
             using var request = new HttpRequestMessage(HttpMethod.Delete, ServerAddress.Endpoint(target.Address!, "/api/pair/self"));
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", target.Token);
-            using var response = await ServerCertificates.Client(target.CertificatePin).SendAsync(request, deadline.Token).ConfigureAwait(false);
+            using var response = await ServerCertificates.Client(target.CertificatePin).SendAsync(request, HttpCompletionOption.ResponseHeadersRead, deadline.Token).ConfigureAwait(false);
             return response.StatusCode is HttpStatusCode.NoContent or HttpStatusCode.OK or HttpStatusCode.Unauthorized;
         }
         catch (Exception ex) when (ex is HttpRequestException or RemoteServerException or OperationCanceledException && !cancellationToken.IsCancellationRequested)
@@ -642,7 +643,7 @@ public static class RemoteServerHttp
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", target.Token);
             // Percent-encoded, as the web UI sends it (encodeURIComponent), so any name fits in a header.
             if (fileName is not null) request.Headers.Add("X-File-Name", Uri.EscapeDataString(fileName));
-            using var response = await ServerCertificates.Client(target.CertificatePin).SendAsync(request, deadline.Token).ConfigureAwait(false);
+            using var response = await ServerCertificates.Client(target.CertificatePin).SendAsync(request, HttpCompletionOption.ResponseHeadersRead, deadline.Token).ConfigureAwait(false);
             var body = await ReadJsonAsync(response, deadline.Token).ConfigureAwait(false);
             if (response.StatusCode == HttpStatusCode.OK && body is { } ok && Text(ok, "upload") is { } reference) return (reference, null);
             // A server from before the uploads took a paired app's token answers with its sign-in gate ("Sign in
@@ -661,7 +662,7 @@ public static class RemoteServerHttp
         {
             return (null, ex.Message);
         }
-        catch (HttpRequestException)
+        catch (Exception ex) when (ex is HttpRequestException or IOException)
         {
             return (null, $"Couldn't reach {target.Name}.");
         }

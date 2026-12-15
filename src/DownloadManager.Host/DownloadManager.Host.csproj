@@ -1,6 +1,8 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
 
   <ItemGroup>
+    <Compile Include="..\DownloadManager.Desktop.WinUI\Servers\ServerStore.cs" Link="Desktop\ServerStore.cs" />
+    <Compile Include="..\DownloadManager.Desktop.WinUI\Servers\ServerSecrets.cs" Link="Desktop\ServerSecrets.cs" />
     <Content Include="..\..\assets\app.ico" Link="app.ico" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
