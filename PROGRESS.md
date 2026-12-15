@@ -39,10 +39,15 @@ Notes.txt and minimizing, Stop at 22.9% → Resume to 25.9%, Locate,
 the Ctrl+K meeting action and full joined title. `checked26`, `cached26`,
 `send26` show one confirmed cached and one uncached synthetic magnet
 going from two TorBox routes to one provider check and one local torrent.
-No live provider submission. `why25` showed an earlier upgrade refused
-because a Host remained after CLI shutdown; rebooted the disposable
-guest. `stop26` showed PID 6456 gone after shutdown with both instance
-and data overrides set. Cause of the earlier refusal not established.
+No live provider submission. `why25` showed Setup refusing an upgrade
+with a Host still running. The earlier QA shutdown command set only
+`DOWNLOADMANAGER_INSTANCE` in the parent shell; the data override was
+local to the child PowerShell script. `PipeNames.CurrentUserKey()` requires
+both, so the CLI targeted the default pipe, as does Setup. This was not
+evidence of a Host shutdown hang. The guest was rebooted before the PID
+could be matched to the original launch. In `stop26` both overrides were
+set and PID 6456 was gone after shutdown. For isolated QA use the same
+two overrides as launch, `host shutdown --no-start`, and verify PID exit.
 
 ## 2026-12-15 - Native redesign, shell pass 1 (partial)
 
