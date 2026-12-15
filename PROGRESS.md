@@ -1,5 +1,22 @@
 # Progress - session handoff
 
+## 2026-12-16 - Changing-rate redraws and Inspector history
+
+Separate row/metrics and footer damage on changing HTTP rates. Pixel and
+hit equivalence across 100/150%, chart open and closed, three rate changes.
+Review clear for split damage. Header then footer clips preserve final
+graph deadline in the render test. Changing selected-job history repaints
+the pane; changes older than its displayed minute need no repaint. Skip
+collinear strokes while preserving gaps and turns. 881 tests passed and
+55 render passes at 150% (final58.log, separate scale run), fmt clean.
+
+Same full-history varying-rate scenario below, 3 rounds each: rates57
+(split damage) 23.438/25.000 UI ms and 84.355/85.585 Mcycles; rates58
+(35D3662F, including Inspector and line changes) 18.750/21.875 UI ms and
+50.868/60.910 Mcycles. 5/5/5/5/4/5 global history replies. Suite started
+while the last benchmark task was outstanding, so possible contention.
+Still above WinUI UI thread, below its process CPU; not in preview 0E6EBEAB.
+
 ## 2026-12-16 - Full history replay baseline
 
 WinUiBenchmark --full-history --vary-rate serves a rolling synthetic

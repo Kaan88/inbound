@@ -270,6 +270,13 @@ fn smooth_scroll_shifts_wave_preserves_gaps_and_settles_without_idle_frames() {
     graph.draw_at(&mut p, area, true, false, &mut |_, _| {}, t_end, false);
     assert!(graph.skipped_plot);
     assert_eq!(graph.next_frame_at(t_end, false), Some(t_end));
+    // A separate footer repaint in the same update must not consume
+    // the outstanding final frame either.
+    let mut p = Painter::new(&mut image, &mut gfx, 1.);
+    p.clip(Rect::new(0., area.bottom() - 2., area.w, 2.));
+    graph.draw_at(&mut p, area, true, false, &mut |_, _| {}, t_end, false);
+    assert!(graph.skipped_plot);
+    assert_eq!(graph.next_frame_at(t_end, false), Some(t_end));
     let settled = render_at(&mut graph, false, t_end, false);
     assert!(graph.next_frame_at(t_end, false).is_none());
     assert!(blue(

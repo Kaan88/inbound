@@ -8,7 +8,7 @@ Continue live and visual acceptance for Options, Scheduler, Remote files,
 container intake, torrent controls and update flow.
 
 Retain the default expanded graph's production replay improvement while
-checking full histories and variable-rate traffic.
+reducing the remaining UI-thread cost on full histories and changing rates.
 The steady HTTP in-process paint result does not establish end-to-end
 CPU parity. Keep variable rates, physical wakes and display checks open.
 

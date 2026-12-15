@@ -616,7 +616,9 @@ impl Graph {
         );
         // Inspector damage can overlap the header without reaching the
         // wave. Keep its final frame pending until we paint the chart.
-        if clip.3 <= (chart.y * p.scale).round() as i32 + p.origin().1 {
+        if clip.3 <= (chart.y * p.scale).round() as i32 + p.origin().1
+            || clip.1 >= (chart.bottom() * p.scale).round() as i32 + p.origin().1
+        {
             self.skipped_plot = true;
             p.restore(clip);
             return remaining;
@@ -719,6 +721,19 @@ impl Graph {
                 if !value.is_finite() {
                     previous = None;
                     continue;
+                }
+                // Consecutive samples have equal horizontal spacing. Keep
+                // endpoints, turns and gaps; omit only straight-line joins.
+                if i > 0 && i + 1 < series.len() {
+                    let sample = |(down, up): (f64, f64)| if upload { up } else { down };
+                    let a = sample(series[i - 1]);
+                    let b = sample(series[i + 1]);
+                    if a.is_finite()
+                        && b.is_finite()
+                        && positive(value) - positive(a) == positive(b) - positive(value)
+                    {
+                        continue;
+                    }
                 }
                 let x = x_at(i);
                 let next_finite = series

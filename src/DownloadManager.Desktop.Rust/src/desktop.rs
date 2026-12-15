@@ -87,6 +87,7 @@ pub struct Desktop {
     stats_suspended: bool,
     chart: graph::Graph,
     history_bounds: Option<Rect>,
+    status_bounds: Option<Rect>,
     graph_refresh: bool,
     graph_timer: bool,
     history: Vec<(f32, f32)>,
@@ -2619,6 +2620,8 @@ impl Desktop {
         let search_layout = std::cell::Cell::new(None);
         let search_focused = self.searching && self.shell_input();
         self.history_bounds = None;
+        self.status_bounds =
+            (bounds.h >= 74.).then(|| Rect::new(bounds.x, bounds.bottom() - 28., bounds.w, 28.));
         let shell = Shell {
             queue: toolbar_queue.as_ref().map(|bar| {
                 (
@@ -3109,6 +3112,9 @@ impl Desktop {
 }
 
 impl host::App for Desktop {
+    fn damage_regions(&self) -> bool {
+        true
+    }
     type Message = Update;
     fn accessibility(
         &mut self,
@@ -3203,6 +3209,10 @@ impl host::App for Desktop {
         self.dispatch_activation();
         self.finishes.schedule(cx);
         match plan {
+            damage::Frame::Rates(rows, footer) if self.shell_input() && self.notice.is_empty() => {
+                cx.request_redraw(rows);
+                cx.request_redraw(footer);
+            }
             damage::Frame::Spark(_, old)
                 if old == self.history && self.shell_input() && self.notice.is_empty() =>
             {

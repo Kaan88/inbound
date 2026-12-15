@@ -4,6 +4,7 @@ use super::*;
 pub(super) enum Frame {
     Full,
     Region(Rect),
+    Rates(Rect, Rect),
     Spark(Rect, Vec<(f32, f32)>),
     Unchanged,
 }
@@ -16,8 +17,8 @@ impl Desktop {
             Update::Scoped(epoch, inner) if *epoch == self.managed.epoch => inner.as_ref(),
             _ => update,
         };
-        if let Some(rect) = self.progress_damage(payload) {
-            Frame::Region(rect)
+        if let Some(frame) = self.progress_frame(payload) {
+            frame
         } else if let Some(rect) = self.spark_damage(payload) {
             if let Some(panel) = self.history_bounds {
                 // The expanded plot spans the shell above its footer.
@@ -28,8 +29,8 @@ impl Desktop {
             // Keep only the displayed minute for comparison after ingesting
             // the complete timestamped series.
             Frame::Spark(rect, self.history.clone())
-        } else if !self.activation_waiting() && self.unchanged_inspector_read(payload) {
-            Frame::Unchanged
+        } else if !self.activation_waiting() {
+            self.inspector_frame(payload)
         } else {
             Frame::Full
         }
@@ -88,6 +89,13 @@ impl Desktop {
     /// Compute damage against the last layout before applying the event batch.
     /// The host unions this with pending input, animations and resize damage.
     pub fn progress_damage(&self, update: &Update) -> Option<Rect> {
+        match self.progress_frame(update)? {
+            Frame::Region(r) => Some(r),
+            _ => None,
+        }
+    }
+
+    fn progress_frame(&self, update: &Update) -> Option<Frame> {
         let Update::Events(events) = update else {
             return None;
         };
@@ -107,6 +115,7 @@ impl Desktop {
             return None;
         }
         let mut unknown_size = false;
+        let mut rates = false;
         let mut bottom = 0_f32;
         for event in events {
             let payload = &event["payload"];
@@ -119,6 +128,7 @@ impl Desktop {
             let id = job["id"].as_str()?;
             let old = self.jobs.iter().find(|j| j["id"] == id)?.as_object()?;
             let new = job.as_object()?;
+            rates |= old.get("bytesPerSecond") != new.get("bytesPerSecond");
             // A rate change affects the status bar too. Unknown fields,
             // additions and removals must always take the full redraw path.
             if job["state"] != "downloading"
@@ -128,7 +138,11 @@ impl Desktop {
                     Some(other) => {
                         !matches!(
                             key.as_str(),
-                            "receivedBytes" | "progress" | "estimatedRemaining" | "updatedAt"
+                            "receivedBytes"
+                                | "progress"
+                                | "estimatedRemaining"
+                                | "updatedAt"
+                                | "bytesPerSecond"
                         ) && value != other
                     }
                 })
@@ -149,7 +163,9 @@ impl Desktop {
             if let Some(col) = id
                 .strip_prefix("sort:")
                 .or_else(|| id.strip_prefix("list:resize:"))
-                && (matches!(col, "status" | "eta" | "lastTry") || (unknown_size && col == "size"))
+                && (matches!(col, "status" | "eta" | "lastTry")
+                    || (rates && col == "rate")
+                    || (unknown_size && col == "size"))
             {
                 left = left.min(rect.x);
             }
@@ -175,7 +191,15 @@ impl Desktop {
                 r.bottom().max(pane_bottom) - top,
             );
         }
-        (r.w > 0.).then(|| r.inset(-2.))
+        if r.w <= 0. {
+            return None;
+        }
+        let rows = r.inset(-2.);
+        Some(if rates {
+            Frame::Rates(rows, self.status_bounds?)
+        } else {
+            Frame::Region(rows)
+        })
     }
 }
 
@@ -285,6 +309,49 @@ fn removed_rows_and_shifted_neighbors_cannot_be_clicked_before_repaint() {
     assert!(ui.hits.iter().any(|(_, id)| id == "menu"));
     draw(&mut ui);
     assert_eq!(ui.target(first.cx(), first.cy()), "row:b");
+}
+
+#[test]
+fn changing_rates_match_full_paint_in_both_regions() {
+    for (scale, graph) in [(1., false), (1.5, true), (1.5, false), (1., true)] {
+        let mut ui = Desktop::default();
+        let mut job = json!({"id":"a","fileName":"a.zip","state":"downloading","receivedBytes":1,
+            "totalBytes":100,"progress":0.01,"bytesPerSecond":5});
+        ui.apply(Update::Ready {
+            hello: json!({}),
+            snapshot: json!({"jobs":[job],"settings":{}}),
+        });
+        ui.select("a");
+        ui.graph = graph;
+        let mut gfx = mdshared_ui::gfx::Gfx::new();
+        let bounds = Rect::new(0., 0., 1300., 800.);
+        let mut image = mdshared_text::Bitmap::new((1300. * scale) as u32, (800. * scale) as u32);
+        ui.draw(&mut Painter::new(&mut image, &mut gfx, scale), bounds);
+        for rate in [120000000, 0, 2048] {
+            job["bytesPerSecond"] = json!(rate);
+            let update = Update::Events(vec![
+                json!({"type":"job.event","payload":{"eventType":"updated","job":job}}),
+            ]);
+            let Frame::Rates(rows, footer) = ui.frame_plan(&update) else {
+                panic!("expected two regions")
+            };
+            assert!(rows.bottom() < footer.y);
+            ui.apply(update);
+            for r in [rows, footer] {
+                let mut p = Painter::new(&mut image, &mut gfx, scale);
+                p.clip(r);
+                ui.draw(&mut p, bounds);
+            }
+            let hits = ui.hits.clone();
+            let mut full = mdshared_text::Bitmap::new(image.width, image.height);
+            ui.draw(&mut Painter::new(&mut full, &mut gfx, scale), bounds);
+            assert_eq!(ui.hits, hits);
+            assert!(
+                image.pixels == full.pixels,
+                "scale {scale}, graph {graph}, rate {rate}"
+            );
+        }
+    }
 }
 
 #[test]

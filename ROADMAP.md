@@ -1,5 +1,8 @@
 # Roadmap and executable work
 
+2026-12-16: full rolling history + changing HTTP rates: 18.750/21.875
+UI ms per submitted batch after split redraws. Above WinUI; F0.2 open.
+
 2026-12-16: G09 installed partial failure and G05 rail/graph restart
 verified on preview 0E6EBEAB. See PROGRESS for file hashes and captures.
 

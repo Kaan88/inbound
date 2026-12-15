@@ -3,6 +3,25 @@ use std::time::{Duration, Instant};
 
 pub(super) const TIMER: &str = "inspector.refresh";
 
+// Inspector history_window uses at most the last 60 download points, with
+// uploads indexed relative to the download array (not the upload tail).
+fn same_visible_history(body: &Value, old: &Value) -> bool {
+    if body["jobId"] != old["jobId"] || body["intervalSeconds"] != old["intervalSeconds"] {
+        return false;
+    }
+    let (Some(a), Some(b)) = (
+        body["bytesPerSecond"].as_array(),
+        old["bytesPerSecond"].as_array(),
+    ) else {
+        return false;
+    };
+    let start = a.len().saturating_sub(60);
+    a.len() == b.len()
+        && a[start..] == b[start..]
+        && (start..a.len())
+            .all(|i| body["uploadBytesPerSecond"].get(i) == old["uploadBytesPerSecond"].get(i))
+}
+
 #[derive(Default)]
 pub(super) struct Telemetry {
     renew: Option<Instant>,
@@ -68,13 +87,19 @@ impl Desktop {
     // These reads don't affect controls outside the Inspector. A new start
     // timestamp alone doesn't move its relative, right-aligned speed plot.
     // Always apply the reply so the request drains and the clock stays current.
-    pub(super) fn unchanged_inspector_read(&self, update: &Update) -> bool {
+    #[cfg(test)]
+    fn unchanged_inspector_read(&self, update: &Update) -> bool {
+        self.inspector_frame(update) == damage::Frame::Unchanged
+    }
+
+    pub(super) fn inspector_frame(&self, update: &Update) -> damage::Frame {
+        use damage::Frame;
         let Update::Reply(msg) = update else {
-            return false;
+            return Frame::Full;
         };
         let Some((kind, Some(job))) = msg["replyTo"].as_str().and_then(|id| self.pending.get(id))
         else {
-            return false;
+            return Frame::Full;
         };
         if !self.online
             || !self.shell_input()
@@ -83,15 +108,15 @@ impl Desktop {
             || self.pane.w <= 0.
             || !self.notice.is_empty()
         {
-            return false;
+            return Frame::Full;
         }
         // The next draw schedules a replacement for a blocked final read,
         // even when a completed job has no periodic refresh deadline.
         if !self.telemetry.blocked.is_empty() || self.telemetry.shown != self.telemetry_target() {
-            return false;
+            return Frame::Full;
         }
         let body = &msg["payload"];
-        match (kind.as_str(), msg["type"].as_str()) {
+        let unchanged = match (kind.as_str(), msg["type"].as_str()) {
             ("job.segments", Some("job.segmentsResult")) => {
                 body.is_array() && body == &self.inspector.segments
             }
@@ -100,19 +125,23 @@ impl Desktop {
             }
             ("speed.history", Some("speed.historyResult")) => {
                 let old = &self.inspector.history;
-                body["jobId"] == *job
-                    && body["bytesPerSecond"].is_array()
-                    && body["ok"] != false
-                    && [
-                        "jobId",
-                        "intervalSeconds",
-                        "bytesPerSecond",
-                        "uploadBytesPerSecond",
-                    ]
-                    .iter()
-                    .all(|key| body[*key] == old[*key])
+                if body["jobId"] != *job
+                    || !body["bytesPerSecond"].is_array()
+                    || body["ok"] == false
+                {
+                    return Frame::Full;
+                }
+                if !same_visible_history(body, old) {
+                    return Frame::Region(self.pane.inset(-2.));
+                }
+                true
             }
             _ => false,
+        };
+        if unchanged {
+            Frame::Unchanged
+        } else {
+            Frame::Full
         }
     }
 
@@ -408,6 +437,18 @@ mod tests {
             super::damage::Frame::Unchanged
         );
         assert!(!ui.unchanged_inspector_read(&history(8)));
+        assert_eq!(
+            ui.frame_plan(&history(8)),
+            damage::Frame::Region(ui.pane.inset(-2.))
+        );
+        let long = |prefix, tail| {
+            let mut down = vec![7; 61];
+            down[0] = prefix;
+            down[60] = tail;
+            json!({"jobId":"a","bytesPerSecond":down})
+        };
+        assert!(same_visible_history(&long(1, 7), &long(2, 7)));
+        assert!(!same_visible_history(&long(1, 7), &long(1, 9)));
         ui.apply(history(7));
         assert_eq!(ui.inspector.history["start"], "new");
         assert!(!ui.unchanged_inspector_read(&history(7)));
