@@ -58,6 +58,7 @@ pub struct Inspector {
     pub scroll: f32,
     pub max_scroll: f32,
     pub scroll_view: Rect,
+    pub(crate) history_card: Option<(String, Rect)>,
     pub expanded: bool,
 }
 
@@ -762,6 +763,7 @@ pub fn draw(
     dark: bool,
     hit: &mut dyn FnMut(Rect, &str),
 ) {
+    state.history_card = None;
     if bounds.w < 180. || bounds.h <= 0. {
         state.edit = Edit::default();
         return;
@@ -1127,7 +1129,17 @@ fn graph(d: &mut Dock<'_, '_>, r: Rect, s: &Inspector, job: &Value, package: boo
     } else {
         85.
     };
-    d.p.frame(Rect::new(r.x, r.y, r.w, h), 8., d.card, d.line);
+    // This card has no hit targets. A list or footer repaint still needs
+    // its layout height but not its sample conversion or stroke geometry.
+    let card = Rect::new(r.x, r.y, r.w, h);
+    let clip = d.p.clip(card);
+    d.p.restore(clip);
+    if clip.3 < (card.y * d.p.scale).floor() as i32 + d.p.origin().1
+        || clip.1 > (card.bottom() * d.p.scale).ceil() as i32 + d.p.origin().1
+    {
+        return r.y + h + 11.;
+    }
+    d.p.frame(card, 8., d.card, d.line);
     let caption = r.y + 9.;
     let caption = if !tor && !package {
         (caption * d.p.scale + d.p.scale.fract()).ceil() * d.p.px()
@@ -1234,7 +1246,7 @@ pub(crate) const HTTP_PROGRESS_HEIGHT: f32 = 100.;
 fn overview(
     d: &mut Dock<'_, '_>,
     mut r: Rect,
-    s: &Inspector,
+    s: &mut Inspector,
     j: &Value,
     status: &str,
     tone: Rgb,
@@ -1357,7 +1369,15 @@ fn overview(
     } else {
         129.
     };
+    let graph_y = r.y;
     r.y = graph(d, r, s, j, false);
+    let top = graph_y.max(d.view.y);
+    let bottom = (r.y - 11.).min(d.view.bottom());
+    if bottom > top
+        && let Some(id) = j["id"].as_str()
+    {
+        s.history_card = Some((id.to_owned(), Rect::new(r.x, top, r.w, bottom - top)));
+    }
     if tor {
         let hash = string(&t["infoHash"]);
         let short = if hash.len() > 20 && hash.is_ascii() {

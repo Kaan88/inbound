@@ -1,5 +1,16 @@
 # Progress - session handoff
 
+## 2026-12-16 - Inspector history repaint
+
+Use the visible history card for changed per-job samples, skip off-clip
+geometry and pace slow aggregate scroll in steps of about one physical
+pixel. Clipped vs full pixels and hits matched at 100% and 150%. Independent
+source review clear. suite63: 895 passed; 150% render 55 passed separately.
+rates63 (CED40993, separate from installer 66417791): 150% full history
+with varying rates, 3 x 5 s active, 30 batches, max lateness 16.8 ms.
+UI CPU median/worst 15.625/18.750 ms per batch, still above WinUI
+10.94/14.06. The frozen intervals still receive history, not idle evidence.
+
 ## 2026-12-16 - Remote files mutation review
 
 G34: a duplicate directory entry for a reviewed name now blocks deletion

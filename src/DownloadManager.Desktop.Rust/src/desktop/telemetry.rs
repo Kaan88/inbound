@@ -132,7 +132,16 @@ impl Desktop {
                     return Frame::Full;
                 }
                 if !same_visible_history(body, old) {
-                    return Frame::Region(self.pane.inset(-2.));
+                    // History only paints inside the fixed-height overview card.
+                    // Use the last visible slice; a target change, scrolling or
+                    // resizing also queues its own full repaint.
+                    let rect = self
+                        .inspector
+                        .history_card
+                        .as_ref()
+                        .filter(|(id, _)| id == job && self.inspector.tab == 0)
+                        .map_or(self.pane, |(_, card)| *card);
+                    return Frame::Region(rect.inset(-2.));
                 }
                 true
             }
@@ -418,6 +427,43 @@ mod tests {
         };
         ui.list.focus = Some("a".into());
         ui
+    }
+
+    #[test]
+    fn clipped_inspector_history_matches_full_paint() {
+        for scale in [1., 1.5] {
+            let mut ui = Desktop::default();
+            ui.apply(Update::Ready {
+                hello: json!({}),
+                snapshot: json!({"jobs":[{"id":"a","state":"downloading","fileName":"test.zip","totalBytes":100}],"settings":{}}),
+            });
+            ui.select("a");
+            let bounds = Rect::new(0., 0., 1300., 800.);
+            let mut gfx = mdshared_ui::gfx::Gfx::new();
+            let mut image =
+                mdshared_text::Bitmap::new((1300. * scale) as u32, (800. * scale) as u32);
+            ui.draw(&mut Painter::new(&mut image, &mut gfx, scale), bounds);
+            ui.telemetry_reads(Instant::now());
+            ui.pending
+                .insert("h".into(), ("speed.history".into(), Some("a".into())));
+            let update = Update::Reply(json!({"type":"speed.historyResult","replyTo":"h",
+                "payload":{"jobId":"a","intervalSeconds":1,"bytesPerSecond":[1,1500,0,3400,2]}}));
+            let damage::Frame::Region(r) = ui.frame_plan(&update) else {
+                panic!("expected history damage")
+            };
+            assert!(r.h < ui.pane.h / 2.);
+            let before = image.pixels.clone();
+            ui.apply(update);
+            let mut p = Painter::new(&mut image, &mut gfx, scale);
+            p.clip(r);
+            ui.draw(&mut p, bounds);
+            assert!(before != image.pixels);
+            let hits = ui.hits.clone();
+            let mut full = mdshared_text::Bitmap::new(image.width, image.height);
+            ui.draw(&mut Painter::new(&mut full, &mut gfx, scale), bounds);
+            assert!(full.pixels == image.pixels);
+            assert_eq!(hits, ui.hits);
+        }
     }
 
     #[test]
