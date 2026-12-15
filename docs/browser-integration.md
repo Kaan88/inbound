@@ -197,6 +197,12 @@ Firefox is required (owner decision 2026-11-06, ROADMAP EXT.E1). The same source
 
 ## Choosing a folder (EXT.R1) and the popup's list (EXT.R2)
 
+- **Category folders:** With no destination override, automatic and right-click handoffs
+  use the receiving Host's Save to rules (built-in or custom category, then default
+  folder). The extension's dedicated browser folder or a different folder chosen
+  for one download takes precedence. Leaving the app default unchanged in Ask
+  sends no override. Browser downloads neither use nor change the last manual
+  folder. A refused desktop path still goes to the default folder with a notice.
 - **When sending a download:** "Use the default folder" (default; the app's, or the server's when downloads
   go to the server) or "Ask each time". Asking holds the caught download, paused, while the toolbar popup
   (EXT.R7, below) or, as a fallback, `handoff.html` shows the default folder (from

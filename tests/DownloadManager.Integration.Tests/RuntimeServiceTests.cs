@@ -1471,7 +1471,7 @@ public sealed partial class RuntimeServiceTests
         });
         Assert.True(browser.Accepted, browser.Error);
         Assert.Equal(categoryId, browser.Job!.CategoryId);
-        Assert.Equal(ctx.Destination, browser.Job.DestinationDirectory);
+        Assert.Equal(folder, browser.Job.DestinationDirectory);
         var explicitFolder = Path.Combine(ctx.Destination, "one-off");
         var remembered = await ctx.Service.AddJobAsync(new AddJobRequest
         {
@@ -1800,10 +1800,29 @@ public sealed partial class RuntimeServiceTests
         }
     }
 
+    [Fact]
+    public async Task BrowserCategoryFolderOutsideCallerRootsIsRefusedBeforeCreation()
+    {
+        await using var ctx = await ServiceContext.CreateAsync(_server);
+        var settings = ctx.Service.GetSnapshot().Settings;
+        var outside = Path.Combine(ctx.Paths.Root, "outside-music");
+        settings.UseCategoryFolders = true;
+        settings.CategoryFolders["music"] = outside;
+        Assert.True((await ctx.Service.UpdateSettingsAsync(settings)).Ok);
+        var response = await ctx.Service.AddJobAsync(new AddJobRequest
+        {
+            Source = "chromeAuto", FileName = "song.mp3", StartMode = "later",
+            Url = "https://203.0.113.10/song.mp3",
+        }, CancellationToken.None, new CallerScope(new PathRoots([ctx.Destination])));
+        Assert.False(response.Accepted);
+        Assert.Equal("invalid_destination", response.ErrorCode);
+        Assert.False(Directory.Exists(outside));
+    }
+
     [Theory]
     [InlineData("chromeAuto")]
     [InlineData("chromeContextMenu")]
-    public async Task BrowserDownloadsUseDefaultInsteadOfLastFolderAcrossRestart(string source)
+    public async Task BrowserDownloadsUseCategoryInsteadOfLastFolderAcrossRestart(string source)
     {
         await using var ctx = await ServiceContext.CreateAsync(_server);
         var settings = ctx.Service.GetSnapshot().Settings;
@@ -1828,7 +1847,12 @@ public sealed partial class RuntimeServiceTests
             Source = source,
             StartMode = "queue",
         });
-        Assert.Equal(ctx.Destination, next.Job!.DestinationDirectory);
+        Assert.Equal(settings.CategoryFolders["music"], next.Job!.DestinationDirectory);
+        var completed = await ctx.WaitFor(next.Job.Id, j => j.State == "completed");
+        var expected = Path.Combine(settings.CategoryFolders["music"], "two.mp3");
+        Assert.Equal(expected, completed.FinalFilePath);
+        Assert.Equal(TestContent.Generate(282, 4096), await File.ReadAllBytesAsync(expected));
+        Assert.False(File.Exists(Path.Combine(ctx.Destination, "two.mp3")));
 
         await ctx.Service.ShutdownAsync();
         await using var restarted = await ServiceContext.CreateAsync(_server, ctx.Paths, ctx.Destination);
@@ -1838,7 +1862,16 @@ public sealed partial class RuntimeServiceTests
             Source = source,
             StartMode = "queue",
         });
-        Assert.Equal(ctx.Destination, afterRestart.Job!.DestinationDirectory);
+        Assert.Equal(settings.CategoryFolders["music"], afterRestart.Job!.DestinationDirectory);
+        var fallback = restarted.Service.GetSnapshot().Settings;
+        fallback.UseCategoryFolders = false;
+        Assert.True((await restarted.Service.UpdateSettingsAsync(fallback)).Ok);
+        var off = await restarted.Service.AddJobAsync(new AddJobRequest
+        {
+            Url = $"{_server.BaseAddress}/file/off.mp3?size=4096&seed=284",
+            Source = source, StartMode = "later",
+        });
+        Assert.Equal(ctx.Destination, off.Job!.DestinationDirectory);
         Assert.Equal(previous, restarted.Service.GetSnapshot().Settings.LastDestinationDirectory);
     }
 

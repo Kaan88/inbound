@@ -1,5 +1,8 @@
 # Roadmap and executable work
 
+2026-12-16: browser category routing verified through installed NativeHost
+and Host (66417791). The existing extension already omits the app default.
+
 2026-12-16: G05 row-start drag, 31 DIP compact option and colored
 navigation icons in 2B279B94. G27 new-warning scroll regression covered.
 

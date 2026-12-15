@@ -1,5 +1,21 @@
 # Progress - session handoff
 
+## 2026-12-16 - Browser downloads follow Save to category rules
+
+The Host classified both browser sources but deliberately skipped their
+category folders. Four regressions failed before the fix (red62.log).
+green63.log: 23 integration tests passed, including explicit choices,
+disabled/cleared rules, custom folders, restart, manual history, refusal
+fallback, and caller roots. Extension folder/settings tests: 76 passed.
+Independent source review clear. Updated extension help in source only.
+Preview 66417791, setup SHA-256 CEB8A33468CA6C607FFC03E05ABD57B7BB35FE7674D1FB394C10C333CE8AD20A.
+Isolated Windows 11 guest, installed Runtime hash D1F7DFA21793E8BE7172594A03FA402DD6222E41D518E12E87AA4163CABB68B0.
+Native Messaging frames sent directly to installed NativeHost, not a browser UI.
+Initial loopback fixture returned 404 for a PDF added after server startup.
+Pre-created all inputs: routes62b, 7 ACKs and SHA-256 matches: automatic ZIP,
+MP3 and EXE to Compressed, Music and Programs; unnamed right-click PDF and
+MP4 to Documents and Video; explicit ZIP to Chosen; unknown extension to root.
+
 ## 2026-12-16 - Installed drag selection and local theme
 
 Windows 11 150%, isolated Flow60, 40 completed downloads. In 2B279B94

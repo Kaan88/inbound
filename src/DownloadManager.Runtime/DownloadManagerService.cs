@@ -943,9 +943,10 @@ public sealed partial class DownloadManagerService
                     Path.GetExtension(fileName).TrimStart('.'), StringComparer.OrdinalIgnoreCase))?.Id ?? FileCategories.For(fileName)
                 : FileCategories.IsBuiltIn(categoryId) ? categoryId.ToLowerInvariant() : categoryId;
         }
+        // Browser handoffs follow category rules but never inherit a previous manual choice.
         // A caller limited to the app's folders never gets the last folder: it can be anywhere.
         var destination = ResolveDestination(request.DestinationDirectory, fileName,
-            useLastFolder: !browserDownload && caller is null, useCategoryFolder: !browserDownload, categoryId: categoryId);
+            useLastFolder: !browserDownload && caller is null, categoryId: categoryId);
         if ((caller?.Roots ?? Roots) is { } roots)
         {
             // Checked on the resolved folder, which is also the one used: a link inside a root can't lead the file out.
@@ -6154,11 +6155,11 @@ public sealed partial class DownloadManagerService
                 else if (category != of) return Path.GetFullPath(_settings.DefaultDownloadDirectory);
             }
 
-            return ResolveDestination(null, "", useLastFolder: false, useCategoryFolder: true, categoryId: category ?? "other");
+            return ResolveDestination(null, "", useLastFolder: false, categoryId: category ?? "other");
         }
     }
 
-    private string ResolveDestination(string? requested, string fileName, bool useLastFolder = true, bool useCategoryFolder = true, string? categoryId = null)
+    private string ResolveDestination(string? requested, string fileName, bool useLastFolder, string? categoryId)
     {
         if (!string.IsNullOrWhiteSpace(requested))
         {
@@ -6166,7 +6167,7 @@ public sealed partial class DownloadManagerService
         }
 
         // Folders by category can be turned off in Options; then everything goes to the download folder.
-        useCategoryFolder &= _settings.UseCategoryFolders;
+        var useCategoryFolder = _settings.UseCategoryFolders;
         var category = categoryId ?? FileCategories.For(fileName);
         var customFolder = _settings.CustomCategories.FirstOrDefault(item => item.Id == category)?.DestinationDirectory;
         if (useCategoryFolder && !string.IsNullOrWhiteSpace(customFolder)) return Path.GetFullPath(customFolder);

@@ -2,6 +2,10 @@
 
 ## Current objectives (2026-12-16)
 
+Apply Save to category rules to browser defaults as well as manual intake.
+An explicit destination wins. Browser handoffs never inherit or change
+manual folder history.
+
 Installed checks cover list-only partial removal and rail/graph restart,
 proxy draft reversion and Scheduler limit persistence.
 Continue live and visual acceptance for Options, Scheduler, Remote files,
@@ -46,8 +50,8 @@ Keep malformed numbered links out of submissions without losing valid
 neighbors. Never let a modified key accept a destructive confirmation.
 
 Seven web and extension fixes landed on the audit branch (`3b1239ee`).
-Finish Alternative B Rust desktop feasibility (physical tearing and wake-up
-verification remain open), then carry the port through full visual and
+Finish Alternative B Rust desktop feasibility (physical wake attribution
+remains open; owner saw no tearing), then carry the port through full visual and
 functional parity, filling any gaps against WinUI. Both WinUI and Uno are retired. Android is
 unpaused, with no new task assigned; latest release 0.1.5.
 All 92 desktop reference states now have synthetic comparisons and the

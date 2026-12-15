@@ -1315,7 +1315,8 @@ public sealed partial class HostCommandDispatcher
         if (caller is null && RightsOf(client).Capabilities.SupportsFolderPicker && !HandoffFolderAllowed(destination))
         {
             _log.Warn("A browser download asked for a folder outside the app's folders; it was saved in the default folder.");
-            destination = null;
+            // A refused path promises the default folder, not automatic category routing.
+            destination = settings.DefaultDownloadDirectory;
             note = HandoffFolderReplaced;
         }
 

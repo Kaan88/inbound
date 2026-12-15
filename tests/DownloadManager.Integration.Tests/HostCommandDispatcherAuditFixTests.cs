@@ -351,6 +351,9 @@ public sealed partial class HostCommandDispatcherTests
         var web = await WebAsync();
         var settings = web.Service.GetSettings();
         settings.BrowserIntegrationEnabled = true;
+        settings.UseCategoryFolders = true;
+        var compressed = Path.Combine(Inside, "Compressed");
+        settings.CategoryFolders["compressed"] = compressed;
         var favourite = Path.Combine(_root, "favourite");
         settings.FavoriteFolders = [new FavoriteFolderDto { Name = "Fav", Path = favourite }];
         Assert.True((await web.Service.UpdateSettingsAsync(settings)).Ok);
@@ -369,6 +372,14 @@ public sealed partial class HostCommandDispatcherTests
             Assert.True(ack.Accepted, ack.Error);
             return (ack, web.Service.GetJob(ack.JobId)!);
         }
+
+        var automaticFolder = await SendAsync(null, "routed.zip");
+        Assert.True(PathNames.Same(compressed, automaticFolder.Job.DestinationDirectory));
+        var explicitFolder = await SendAsync(Inside, "explicit.zip");
+        Assert.True(PathNames.Same(Inside, explicitFolder.Job.DestinationDirectory));
+        var refusedFolder = await SendAsync(Outside, "refused.zip");
+        Assert.Equal(HostCommandDispatcher.HandoffFolderReplaced, refusedFolder.Ack.Note);
+        Assert.True(PathNames.Same(Inside, refusedFolder.Job.DestinationDirectory));
 
         // The app's folders and the folders under them.
         foreach (var folder in new[] { Inside, Path.Combine(Inside, "sub"), favourite, Path.Combine(favourite, "deeper") })
