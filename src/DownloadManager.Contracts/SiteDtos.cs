@@ -350,6 +350,9 @@ public sealed class SitesSetEnabledRequest
 {
     public bool Enabled { get; set; }
 
+    /// <summary>When supplied, refuse a change based on a stale Remote files switch.</summary>
+    public bool? ExpectedEnabled { get; set; }
+
     /// <summary>Set to change "Use my own rclone"; an empty string goes back to the one Inbound finds itself; null leaves it.</summary>
     public string? OwnRclonePath { get; set; }
 

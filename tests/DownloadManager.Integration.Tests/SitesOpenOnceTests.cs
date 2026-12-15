@@ -424,6 +424,22 @@ public sealed class SitesOpenOnceTests : IAsyncLifetime
         Assert.True(edited.Site!.HasPassword);
     }
 
+    [Fact]
+    public async Task EditingTransfersAfterAnotherClientDisabledSitesCannotReenableIt()
+    {
+        var commands = await OnAsync();
+        var off = await Call<SitesStatusDto>(commands, SitesMessageTypes.SetEnabled, new SitesSetEnabledRequest { Enabled = false });
+        var stale = await Call<SitesStatusDto>(commands, SitesMessageTypes.SetEnabled,
+            new SitesSetEnabledRequest { Enabled = true, ExpectedEnabled = true, MaxTransfers = 9 });
+        Assert.False(stale.Enabled);
+        Assert.NotNull(stale.Error);
+        Assert.Equal(off.MaxTransfers, stale.MaxTransfers);
+        var accepted = await Call<SitesStatusDto>(commands, SitesMessageTypes.SetEnabled,
+            new SitesSetEnabledRequest { Enabled = true, ExpectedEnabled = false, MaxTransfers = 9 });
+        Assert.True(accepted.Enabled);
+        Assert.Equal(9, accepted.MaxTransfers);
+    }
+
     // ---- Helpers -----------------------------------------------------------------------------------------------------
 
     private IEnumerable<string> SiteFiles() => Directory.Exists(SitesFolder)

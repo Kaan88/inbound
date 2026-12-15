@@ -41,6 +41,22 @@ filter `Orphan|HostGoldenFrames|MoveCompletedDownload|RenameInPlace`:
 7 passed, including the changed scan, protected final filename, stale
 move/rename and both updated hello frames.
 
+### Remote files settings guard, 2026-12-15
+
+`SitesSetEnabledRequest.ExpectedEnabled` is optional. When supplied,
+the Host compares the switch under the configuration gate before saving
+the requested changes. `EditingTransfersAfterAnotherClientDisabledSitesCannotReenableIt`
+checks rejection of stale enablement and a subsequent deliberate enable.
+`SitesOpenOnceTests|HostCommandDispatcherSitesTests|ADownloadOfAFolderAndAFileArrivesWhole`:
+42 Release integration tests passed, none skipped, with `INBOUND_RCLONE`.
+Updated dispatcher expectations for the move and cleanup capabilities:
+desktop pipe gets both, web sessions do not get `orphanScanGuard`.
+`HostCommandDispatcherTests|HostCommandDispatcherWebRightsTests|HostCommandDispatcherWebFollowUpTests`:
+344 passed, 4 torrent-worker tests skipped.
+`SleepPrevention|ExecutionRevocationStopsTheCopyAndRegrantResumesTheSameBatch`:
+4 passed with recording sleep implementations, including the loopback
+transfer stop, resume and file comparison. No physical sleep test.
+
 ### Rust desktop integration checkpoint, 2026-12-15
 
 The native shell now integrates Options, queues and Scheduler, HTTP and

@@ -403,6 +403,8 @@ public sealed partial class SitesCommands : ISitesCommands, IAsyncDisposable
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
+            if (request.ExpectedEnabled is { } expected && _config.Enabled != expected)
+                return WithError(Status(), "Remote files was switched on or off elsewhere. Review its settings and try again.");
             var own = request.OwnRclonePath is null ? _config.OwnRclonePath
                 : request.OwnRclonePath.Length == 0 ? null
                 : request.OwnRclonePath;
