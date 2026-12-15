@@ -29,7 +29,7 @@ fn pane(id: &str) -> Option<u8> {
         Some(2)
     } else if id.starts_with("inspector.") {
         Some(3)
-    } else if id == "speed" || id.starts_with("graph:") {
+    } else if matches!(id, "speed" | "update" | "whats-new") || id.starts_with("graph:") {
         Some(4)
     } else {
         None
@@ -162,7 +162,7 @@ impl Desktop {
         }
     }
     pub(super) fn focus_frame(&mut self, p: &mut Painter<'_>) {
-        if self.shell_input() && !self.searching && !self.file_search {
+        if self.shell_input() {
             self.restore_shell_focus();
         }
         if self.key_focus.is_empty() || self.shell_input() && (self.searching || self.file_search) {
@@ -187,7 +187,24 @@ impl Desktop {
         }
     }
 
-    fn restore_shell_focus(&mut self) {
+    pub(super) fn restore_shell_focus(&mut self) {
+        if self.searching || self.file_search {
+            self.update_opener = None;
+            return;
+        }
+        // Update replaces the shell hits while visible. Only the first shell
+        // frame after dismissal can validate the exact opener, without fallback.
+        if let Some(id) = self.update_opener.take()
+            && self.key_focus.is_empty()
+            && pane(&id).is_some()
+            && self
+                .hits
+                .iter()
+                .any(|(r, hit)| *hit == id && r.w > 0. && r.h > 0.)
+        {
+            self.set_shell_focus(&id);
+            return;
+        }
         // Modal commands can clear list_focus, but their opener remains the
         // keyboard target. Recover only a stable selection, never a row index.
         if self.key_focus.is_empty() || pane(&self.key_focus).is_none() {

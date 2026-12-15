@@ -14,7 +14,9 @@ loopback download. The Rust controls have also driven a real authenticated
 loopback Server through queue recovery and completion, and the provider
 catalog through selected-file completion against a mock API. Both flows
 also passed through installed controls. Smart Add has explicit batch sizes
-and local per-link route choices. Continue
+and local per-link route choices. Installed QA confirmed a mock account
+replacement retires the previous web approval and leaves a local magnet
+local. Live TorBox acceptance still requires an opt-in test credential. Continue
 closing visual differences and the flow matrix; acceptance is still open.
 Account isolation for Remote files now has synthetic rclone coverage.
 Windows 11 VM checks passed for focused Mica, Microsoft Korean IME in

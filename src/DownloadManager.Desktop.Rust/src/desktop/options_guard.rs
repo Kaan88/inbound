@@ -87,6 +87,24 @@ impl Desktop {
 
     pub(super) fn options_guard_action(&mut self, id: &str) -> bool {
         if !self.overlay.confirming_options() {
+            if self.screens.options.visible() {
+                // Only the server picker may run from the Options palette.
+                // Leave it to server_action to recheck busy state and draft.
+                if self.overlay.visible() {
+                    if id == "cancel" {
+                        self.overlay.close();
+                    }
+                    return id != "server";
+                }
+                if id == "palette" {
+                    if !self.options_switch_blocked("server")
+                        && (!self.screens.options.dirty() || self.screens.options.closing_draft())
+                    {
+                        self.overlay.open(id);
+                    }
+                    return true;
+                }
+            }
             if id == "queue.discard" && self.screens.queues.confirm_window_discard() {
                 self.lifecycle.close_after_discard = true;
                 return true;
@@ -187,6 +205,35 @@ mod tests {
             assert!(d.screens.options.visible() && d.screens.options.busy());
             assert!(!d.lifecycle.close_after_discard && !d.overlay.visible());
         }
+    }
+
+    #[test]
+    fn options_palette_only_allows_guarded_server_switches() {
+        let mut d = draft();
+        assert!(d.options_shortcut('k', false));
+        assert_eq!(d.overlay.focused(), "palette.query");
+        d.command("options.apply");
+        assert!(!d.screens.options.busy());
+        d.command("cancel");
+        assert!(!d.overlay.visible() && d.screens.options.dirty());
+
+        d.options_shortcut('k', false);
+        d.command("server");
+        assert!(d.overlay.confirming_options() && d.screens.options.dirty());
+        assert_eq!(d.overlay.focused(), "cancel");
+        d.command("cancel");
+        assert!(d.screens.options.dirty() && !d.managed.ui.visible());
+
+        d.options_shortcut('k', false);
+        d.command("server");
+        d.command("confirm.discardOptions");
+        assert!(!d.screens.options.visible() && !d.overlay.visible());
+        assert!(d.managed.ui.visible());
+
+        let mut d = draft();
+        d.screens.options.action("options.apply");
+        d.options_shortcut('k', false);
+        assert!(d.screens.options.busy() && !d.overlay.visible());
     }
 
     #[test]

@@ -490,24 +490,7 @@ impl Dock<'_, '_> {
                     .frame(b, 6., bg, if primary { bg } else { self.line });
                 let cx = x + 15.;
                 let cy = b.cy();
-                match id {
-                    "inspector.stop" => {
-                        for dx in [-2.5, 0.5] {
-                            self.p.fill(Rect::new(cx + dx, cy - 4., 2., 8.), fg);
-                        }
-                    }
-                    "inspector.folder" => {
-                        let tab = Rect::new(cx - 2., cy - 5., 5., 3.);
-                        self.p.rbox(tab, 1., [241, 166, 55]);
-                        self.p
-                            .rbox(Rect::new(tab.x, cy - 3., 12., 9.), 1., [255, 201, 92]);
-                        self.p
-                            .fill(Rect::new(tab.x, cy - 3., 12., 2.), [255, 226, 148]);
-                    }
-                    _ => self
-                        .p
-                        .polygon(&[(cx - 4., cy - 5.), (cx + 5., cy), (cx - 4., cy + 5.)], fg),
-                }
+                self.action_icon(id, cx, cy, fg);
                 let offset = if id == "inspector.folder" { 30. } else { 25. };
                 self.text(
                     Rect::new(x + offset, y, width - offset - 2., 26.),
@@ -525,6 +508,34 @@ impl Dock<'_, '_> {
             x += width + 8.;
         }
         y + 26.
+    }
+    fn action_icon(&mut self, id: &str, cx: f32, cy: f32, fg: Rgb) {
+        match id {
+            "inspector.stop" | "inspector.stopAll" => {
+                for dx in [-2.5, 0.5] {
+                    self.p.fill(Rect::new(cx + dx, cy - 4., 2., 8.), fg);
+                }
+            }
+            "inspector.folder" => {
+                let tab = Rect::new(cx - 2., cy - 5., 5., 3.);
+                self.p.rbox(tab, 1., [241, 166, 55]);
+                self.p
+                    .rbox(Rect::new(tab.x, cy - 3., 12., 9.), 1., [255, 201, 92]);
+                self.p
+                    .fill(Rect::new(tab.x, cy - 3., 12., 2.), [255, 226, 148]);
+            }
+            "inspector.delete" => {
+                self.p.fill(Rect::new(cx - 4., cy - 5., 8., 1.), fg);
+                self.p.rbox(Rect::new(cx - 3., cy - 3., 6., 8.), 1., fg);
+                for dx in [-1.5, 0.5] {
+                    self.p
+                        .fill_a(Rect::new(cx + dx, cy - 2., 1., 6.), [196, 43, 28], 0.5);
+                }
+            }
+            _ => self
+                .p
+                .polygon(&[(cx - 4., cy - 5.), (cx + 5., cy), (cx - 4., cy + 5.)], fg),
+        }
     }
     fn tabs(&mut self, r: Rect, titles: &[String], selected: usize) {
         self.p
@@ -814,25 +825,41 @@ pub fn draw(
     } else {
         string(&job["fileName"])
     };
-    let left = if package || tor {
-        d.p.icon(
-            if tor {
-                "M2 5h12l-3-3M14 11H2l3 3"
-            } else {
-                "M2 4.5L8 1l6 3.5v7L8 15l-6-3.5zM2 4.5L8 8l6-3.5M8 8v7M5 3l6 3.5"
-            },
-            14.,
-            x + 7.,
-            y + 9.,
-            if tor {
-                d.purple
-            } else if dark {
-                [230, 178, 124]
-            } else {
-                [131, 81, 39]
-            },
+    let left = if package {
+        let cx = x + 9.;
+        let cy = y + 10.5;
+        d.p.polygon(
+            &[
+                (cx - 6., cy - 3.),
+                (cx, cy - 6.),
+                (cx + 6., cy - 3.),
+                (cx, cy),
+            ],
+            [240, 195, 155],
         );
-        if tor { 18. } else { 24. }
+        d.p.polygon(
+            &[
+                (cx - 6., cy - 3.),
+                (cx, cy),
+                (cx, cy + 7.),
+                (cx - 6., cy + 4.),
+            ],
+            [222, 160, 114],
+        );
+        d.p.polygon(
+            &[
+                (cx, cy),
+                (cx + 6., cy - 3.),
+                (cx + 6., cy + 4.),
+                (cx, cy + 7.),
+            ],
+            [184, 124, 89],
+        );
+        d.p.fill(Rect::new(cx - 5., cy, 3., 2.), [255, 236, 218]);
+        24.
+    } else if tor {
+        d.p.icon("M2 5h12l-3-3M14 11H2l3 3", 14., x + 7., y + 9., d.purple);
+        18.
     } else {
         0.
     };
@@ -1074,7 +1101,24 @@ fn graph(d: &mut Dock<'_, '_>, r: Rect, s: &Inspector, job: &Value, package: boo
         // the upper edge of the compact plot. The full graph has a scale.
         let max = samples.iter().fold(1_f64, |prev, (a, b)| {
             prev.max(*a).max(if tor { *b } else { 0. })
-        }) * if tor { 1. } else { 1.25 };
+        }) * if tor {
+            1.
+        } else if package {
+            1.2
+        } else {
+            1.25
+        };
+        // The package sparkline sits inside the 40 DIP plot with space
+        // below its baseline as well as above the peak.
+        let chart = if package {
+            Rect {
+                y: chart.y + 2.,
+                h: chart.h - 9.,
+                ..chart
+            }
+        } else {
+            chart
+        };
         crate::charts::speed_history(d.p, chart, &samples, interval, max, None, !tor, d.dark)
     }
     r.y + h + 11.
@@ -2116,28 +2160,16 @@ fn package_size(j: &Value, partial: bool) -> String {
 fn package_actions(d: &mut Dock<'_, '_>, r: Rect, stop: bool, resume: bool, cancel: bool) -> f32 {
     let mut x = r.x;
     let mut y = r.y;
-    for (name, id, icon, width, enabled) in [
-        ("Delete", "inspector.delete", glyph::DELETE, 67.8, true),
-        (
-            "Open folder",
-            "inspector.folder",
-            glyph::FOLDER_OPEN,
-            102.5,
-            true,
-        ),
-        ("Stop all", "inspector.stopAll", glyph::PAUSE, 75.4, stop),
-        (
-            "Resume all",
-            "inspector.resumeAll",
-            glyph::PLAY,
-            93.7,
-            resume,
-        ),
+    for (name, id, offset, width, enabled) in [
+        ("Delete", "inspector.delete", 24., 67.75, true),
+        ("Open folder", "inspector.folder", 30., 102.53, true),
+        ("Stop all", "inspector.stopAll", 25., 75.36, stop),
+        ("Resume all", "inspector.resumeAll", 25., 93.7, resume),
         (
             "Cancel package",
             "inspector.cancelPackage",
-            "",
-            106.1,
+            10.,
+            106.06,
             cancel,
         ),
     ] {
@@ -2156,28 +2188,45 @@ fn package_actions(d: &mut Dock<'_, '_>, r: Rect, stop: bool, resume: bool, canc
             mix(bg, d.ink, 0.42)
         };
         d.p.frame(b, 6., bg, if danger { bg } else { d.line });
-        let mut label = b;
-        if !icon.is_empty() {
-            let icon_color = if id == "inspector.folder" {
-                if d.dark {
-                    [250, 198, 70]
-                } else {
-                    [161, 103, 0]
-                }
-            } else {
-                ink
-            };
-            d.p.icon(icon, 13., x + 14., b.cy(), icon_color);
-            label.x += 16.;
-            label.w -= 16.;
+        if id != "inspector.cancelPackage" {
+            d.action_icon(id, x + 15., b.cy(), ink);
         }
-        d.center(label, if danger { Semibold } else { Ui }, 12., name, ink);
+        d.text(
+            Rect::new(x + offset, y, width - offset - 2., 26.),
+            if danger { Semibold } else { Ui },
+            12.,
+            name,
+            ink,
+        );
         if enabled {
             d.target(b, id)
         }
         x += width + 8.;
     }
     y + 26.
+}
+
+// The package summary shows overall progress; the child inspector
+// (and hover here) shows the actual, potentially discontiguous checkpoints.
+fn volume_progress(d: &mut Dock<'_, '_>, r: Rect, file: &Value, segments: &[Value], hover: bool) {
+    let fraction = progress(file);
+    if (hover || fraction.is_none()) && !segments.is_empty() {
+        segment_bar(d, r, segments, file);
+        return;
+    }
+    let count = if segments.is_empty() {
+        file["requestedConnections"].as_u64().unwrap_or(1) as usize
+    } else {
+        segments.len()
+    };
+    let cells = count.clamp(1, (r.w / 3.).max(1.) as usize);
+    let fraction = fraction.unwrap_or_default().clamp(0., 1.);
+    // Dividers must not round a nearly empty two-connection file up to 50%.
+    d.bar(r, fraction);
+    for i in 1..=cells {
+        let x = r.x + r.w * i as f32 / cells as f32;
+        d.p.fill(Rect::new(x - 1., r.y, 1., r.h), d.bg);
+    }
 }
 
 fn package_body(
@@ -2265,10 +2314,9 @@ fn package_body(
     );
     r.y += 40.;
     if s.tab == 0 {
-        d.text(
+        crate::shell::heading(
+            d.p,
             Rect { h: 17., ..r },
-            Semibold,
-            13.,
             &format!("Files ({count})"),
             d.ink,
         );
@@ -2308,8 +2356,23 @@ fn package_body(
                 let status = string(&j["state"]);
                 let f = progress(j).unwrap_or_default();
                 let partial = f > 0. && f < 1.;
-                let name_y = if partial { band.y - 3. } else { band.y };
-                d.p.icon(glyph::DOC, 13., c[0].x + 8., name_y + 15.5, d.ink);
+                let name_y = if partial { band.y - 4. } else { band.y };
+                let page = Rect::new(c[0].x + 4., name_y + 9.5, 9., 12.);
+                let paper = if d.dark {
+                    [225, 219, 235]
+                } else {
+                    [89, 98, 117]
+                };
+                let fold = if d.dark {
+                    [182, 175, 191]
+                } else {
+                    [186, 194, 207]
+                };
+                d.p.rbox(page, 1., paper);
+                d.p.fill(Rect::new(page.right() - 3., page.y, 3., 3.), fold);
+                for offset in [5., 7., 9.] {
+                    d.p.fill(Rect::new(page.x + 2., page.y + offset, 5., 1.), fold);
+                }
                 d.text(
                     Rect {
                         x: c[0].x + 20.,
@@ -2323,7 +2386,10 @@ fn package_body(
                     d.ink,
                 );
                 if partial {
-                    d.bar(Rect::new(c[0].x, band.bottom() - 9.5, c[0].w, 5.), f)
+                    d.bar(
+                        Rect::new(c[0].x + 1., band.bottom() - 9.5, c[0].w - 1.5, 5.),
+                        f,
+                    )
                 }
                 let status_text = if partial { percent(f) } else { label(status) };
                 d.text(c[1], Ui, 12., &status_text, d.tone(status));
@@ -2331,12 +2397,21 @@ fn package_body(
             },
         );
         if let Some(file) = selected {
-            let segments = s.rows("segments");
+            let segments = if string(&file["id"]) == s.selected_file {
+                s.rows("segments")
+            } else {
+                &[]
+            };
             let bar = file["state"] == "downloading"
-                && !segments.is_empty()
-                && string(&file["id"]) == s.selected_file;
-            let h = if bar { 142. } else { 126. };
-            d.p.frame(Rect { h, ..r }, 8., d.card, d.line);
+                && (!segments.is_empty() || progress(file).is_some());
+            let card = Rect {
+                h: if bar { 142. } else { 126. },
+                ..r
+            };
+            let hover = s
+                .pointer
+                .is_some_and(|(x, y)| d.view.contains(x, y) && card.contains(x, y));
+            d.p.frame(card, 8., d.card, d.line);
             let mut row = Rect::new(r.x + 12., r.y + 12., r.w - 24., 16.);
             d.text(
                 Rect {
@@ -2349,12 +2424,12 @@ fn package_body(
                 d.muted,
             );
             if let Some(id) = file["id"].as_str() {
-                d.button(
-                    Rect::new(row.right() - 82., row.y - 5., 82., 26.),
-                    "Details…",
-                    &format!("inspector.child:{id}"),
-                    0,
-                );
+                d.target(card, &format!("inspector.child:{id}"));
+                if hover {
+                    let button = Rect::new(row.right() - 82., row.y - 5., 82., 26.);
+                    d.p.frame(button, 6., d.card, d.line);
+                    d.center(button, Ui, 12., "Details…", d.ink);
+                }
             }
             row.y += 22.;
             d.text(row, Semibold, 12., string(&file["fileName"]), d.ink);
@@ -2385,9 +2460,9 @@ fn package_body(
             };
             row.y = d.prop(row, "Connections", &connections, Ui) + 1.;
             if bar {
-                segment_bar(d, Rect { h: 10., ..row }, segments, file)
+                volume_progress(d, Rect { h: 10., ..row }, file, segments, hover)
             }
-            r.y += h + 11.;
+            r.y = card.bottom() + 11.;
         }
     } else {
         d.text(Rect { h: 16., ..r }, Ui, 12., "Archive password", d.ink);

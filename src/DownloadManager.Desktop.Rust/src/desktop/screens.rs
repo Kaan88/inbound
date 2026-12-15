@@ -946,6 +946,17 @@ impl Desktop {
         self.issue(page, command);
         true
     }
+    pub(super) fn options_shortcut(&mut self, ch: char, shift: bool) -> bool {
+        match (ch, shift) {
+            ('k', false) => self.command("palette"),
+            ('0', false) => self.command("local"),
+            ('1'..='9', false) => self.command(&format!("server.number:{ch}")),
+            ('o', true) => self.command("server"),
+            _ => return false,
+        }
+        true
+    }
+
     pub(super) fn screen_input(&mut self, cx: &mut Cx<'_, Update>, event: &Event) -> bool {
         if self.overlay.visible()
             || self.info.visible()
@@ -967,18 +978,10 @@ impl Desktop {
             && !k.mods.alt
             && !k.repeat
             && let Some(KeyName::Char(ch)) = k.name
+            && self.options_shortcut(ch, k.mods.shift)
         {
-            let command = match (ch, k.mods.shift) {
-                ('0', false) => "local".into(),
-                ('1'..='9', false) => format!("server.number:{ch}"),
-                ('o', true) => "server".into(),
-                _ => String::new(),
-            };
-            if !command.is_empty() {
-                self.server_action(&command);
-                cx.request_redraw_all();
-                return true;
-            }
+            cx.request_redraw_all();
+            return true;
         }
         if let Event::FilesDropped(drop) = event {
             if page == Sites {

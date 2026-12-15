@@ -7,6 +7,8 @@ using DownloadManager.Providers.TorBox;
 using DownloadManager.Runtime;
 using DownloadManager.Runtime.Ipc;
 using DownloadManager.Runtime.Remote;
+using DownloadManager.TestSupport;
+using DownloadManager.Torrents;
 using TestServer;
 using System.Diagnostics;
 using System.Security.Cryptography;
@@ -22,7 +24,10 @@ try
     paths.EnsureCreated();
     var downloads = root.CreateSubdirectory("downloads");
     var settings = new JsonSettingsStore(paths);
-    await settings.SaveAsync(new AppSettings { DefaultDownloadDirectory = downloads.FullName });
+    var installed = args is ["--installed-qa", ..];
+    await settings.SaveAsync(new AppSettings { DefaultDownloadDirectory = downloads.FullName, TorrentsEnabled = installed });
+    await using var supervisor = installed ? new TorrentWorkerSupervisor(() => new FakeTorrentEngine(),
+        new TorrentSupervisorOptions()) : null;
     await using var http = await TestServerHost.StartAsync();
     var mock = http.TorBox;
     mock.Reset();
@@ -42,7 +47,7 @@ try
         handler: handler, checkpoints: checkpoints);
     var service = new DownloadManagerService(paths, new JsonJobStore(paths), checkpoints,
         settings, engine, enableSchedulerTimer: false, linkBroker: new RemoteLinkBroker(providers),
-        linkSecrets: providers);
+        linkSecrets: providers, torrentEngine: supervisor is null ? null : new TorrentDownloadEngine(supervisor, new TorrentStore(paths)));
     // Hold accepted selections at Waiting until the client explicitly advances the coordinator.
     var remote = new RemoteJobCoordinator(providers, new JsonRemoteJobStore(paths), service,
         new RemoteCoordinatorOptions { RunLoops = false });
@@ -62,9 +67,9 @@ try
             server.Start();
             try
             {
-                if (args is ["--installed-qa", ..])
+                if (installed)
                 {
-                    try { await InstalledQaAsync(args, downloads, remote, mock, item, selected); }
+                    try { await InstalledQaAsync(args, downloads, remote, mock, item, selected, account); }
                     catch (Exception e)
                     {
                         Console.Error.WriteLine($"FAIL: {e.Message}");
@@ -107,7 +112,7 @@ finally
 }
 
 static async Task InstalledQaAsync(string[] args, DirectoryInfo downloads, RemoteJobCoordinator remote,
-    MockTorBox mock, MockTorBoxItem item, MockTorBoxFile selected)
+    MockTorBox mock, MockTorBoxItem item, MockTorBoxFile selected, RemoteAccountStore account)
 {
     if (args is not ["--installed-qa", { Length: 64 } expected])
         throw new ArgumentException("--installed-qa <expected Rust SHA256>");
@@ -141,7 +146,7 @@ static async Task InstalledQaAsync(string[] args, DirectoryInfo downloads, Remot
             throw new InvalidOperationException($"Unexpected UI path: {actual}");
         Console.WriteLine($"PID={ui.Id} EXE={actual} SHA256={sha}");
         Console.WriteLine($"PIPE={PipeNames.HostPipe()} DOWNLOADS={downloads.FullName}");
-        Console.WriteLine("Select only Contract/second.bin in TorBox. Commands: tick, verify, finish (after remote deletion), quit.");
+        Console.WriteLine("Select only Contract/second.bin in TorBox. Commands: rotate (before any job), tick, verify, finish (after remote deletion), quit.");
         var path = Path.Combine(downloads.FullName, "Contract", "second.bin");
         Guid? accepted = null;
         var verified = false;
@@ -149,6 +154,16 @@ static async Task InstalledQaAsync(string[] args, DirectoryInfo downloads, Remot
         {
             if (ui.HasExited) throw new InvalidOperationException("Installed UI exited.");
             var jobs = remote.List();
+            if (command == "rotate" && jobs.Count == 0 && accepted is null)
+            {
+                var previous = account.Revision;
+                mock.ApiKey = Guid.NewGuid().ToString();
+                await account.SetKeyAsync(mock.ApiKey);
+                if (account.Revision == previous || mock.Submissions.Count != 0)
+                    throw new InvalidOperationException("Expected a replacement account and no prior submissions.");
+                Console.WriteLine("Rotated mock account; submissions=0.");
+                continue;
+            }
             if (command == "tick")
             {
                 if (jobs is not [{ State: RemoteJobState.Waiting, SelectionMode: RemoteSelectionMode.Chosen,

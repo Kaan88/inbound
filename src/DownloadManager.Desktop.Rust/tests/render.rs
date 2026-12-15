@@ -580,29 +580,9 @@ fn updates(jobs: &[Value]) -> Update {
     )
 }
 
-// The HTML counts the collapsed Apollo entry once. Use its summary for the
-// common scenes; package_workspace exercises real grouping with both volumes.
-fn common_rows(jobs: &[Value]) -> Vec<Value> {
-    let mut rows = jobs[..14].to_vec();
-    rows[3] = job(
-        4,
-        "NASA_Apollo_Imagery_Archive (2 files)",
-        9.6 * GB,
-        "downloading",
-        0.52,
-        34.2,
-        "Multi-part RAR · archive.org · auto-extract queued",
-    );
-    rows[3]["categoryId"] = jobs[3]["categoryId"].clone();
-    rows[3]["updatedAt"] = jobs[3]["updatedAt"].clone();
-    rows[3]["estimatedRemaining"] = jobs[14]["estimatedRemaining"].clone();
-    rows
-}
-
 fn common_workspace(jobs: &[Value]) -> Desktop {
-    let rows = common_rows(jobs);
-    let mut ui = desktop(&rows, 1);
-    workspace(&mut ui, &rows);
+    let mut ui = desktop(jobs, 1);
+    workspace(&mut ui, jobs);
     ui
 }
 
@@ -650,8 +630,7 @@ fn main_http_renders_live_progress() {
 }
 
 fn torrent_workspace(jobs: &[Value]) -> Desktop {
-    let rows = common_rows(jobs);
-    let mut update = ready(&rows);
+    let mut update = ready(jobs);
     if let Update::Ready { hello, snapshot } = &mut update {
         hello["capabilities"].as_array_mut().unwrap().extend([
             json!("torrentSourceGuard"),
@@ -663,7 +642,7 @@ fn torrent_workspace(jobs: &[Value]) -> Desktop {
     let mut ui = Desktop::default();
     ui.dark = true;
     ui.apply(update);
-    workspace(&mut ui, &rows);
+    workspace(&mut ui, jobs);
     ui.filter("tor");
     ui.select(jobs[0]["id"].as_str().unwrap());
     let torrent = &jobs[0]["torrent"];

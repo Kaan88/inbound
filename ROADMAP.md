@@ -12,7 +12,8 @@ real Host transport/Runtime fixture and synthetic restart tests pass.
 The paired loopback Server and mock-provider contracts now verify completed
 file hashes through Rust actions, including restart and revocation on Server.
 Installed Windows 11 checks also passed for pairing, revocation, mock
-provider selection/deletion and local batch sizes. Live TorBox is open.
+provider selection/deletion, account replacement, paged review and local
+batch sizes. Live TorBox is open (29 live reads skipped: no process key).
 F0.2 passed focused 150% Mica; process CPU below WinUI in the
 [synthetic comparison](tools/DesktopParity/WinUiBenchmark/README.md),
 UI-thread CPU above. VM frame sampling only; physical tearing and OS wakes open.

@@ -1399,6 +1399,23 @@ fn line_center(p: &mut Painter<'_>, face: Face, size: f32, baseline: f32) -> f32
     ((baseline * p.scale).round() - (ascent * p.scale).round()) / p.scale + height / 2.
 }
 
+// Collapsed table borders cover fractional device pixels at e.g. 150% DPI.
+// Snapping both edges independently makes adjacent rules alternate in weight.
+fn grid_rule(p: &mut Painter<'_>, r: Rect, color: mdshared_ui::gfx::Rgb) {
+    let scale = p.scale;
+    let start = r.y * scale;
+    let end = r.bottom() * scale;
+    if start.fract() == 0. && end.fract() == 0. {
+        p.fill(r, color);
+        return;
+    }
+    for pixel in start.floor() as i32..end.ceil() as i32 {
+        let y = pixel as f32;
+        let coverage = end.min(y + 1.) - start.max(y);
+        p.fill_a(Rect::new(r.x, y / scale, r.w, 1. / scale), color, coverage);
+    }
+}
+
 fn button_hit(view: Rect, button: Rect, hit: &mut dyn FnMut(Rect, &str), target: &str) {
     let x = button.x.max(view.x);
     let y = button.y.max(view.y);
@@ -1620,14 +1637,11 @@ pub fn draw(
             {
                 p.fill_a(background, color(0xffffff, 0), 0.04);
             }
-            let before_divider = is_side && !jobs.is_empty() && offset + ROW == prefix - 4.;
-            if !before_divider {
-                let rule = Rect::new(view.x, r.bottom(), view.w, 1.);
-                if contrast.is_some() {
-                    p.fill_a(rule, rgb(0x808080), 0.07);
-                } else {
-                    p.fill(rule, color(0x1f1f1f, 0xf6f6f6));
-                }
+            let rule = Rect::new(view.x, r.bottom(), view.w, 1.);
+            if contrast.is_some() {
+                p.fill_a(rule, rgb(0x808080), 0.07);
+            } else {
+                grid_rule(p, rule, color(0x1f1f1f, 0xf6f6f6));
             }
             let size = if selected { 12.5 } else { 12. };
             // The first local row abuts the provider divider without a top rule.
@@ -1650,7 +1664,18 @@ pub fn draw(
                 }
                 if key == "icon" {
                     let cy = r.cy();
-                    if is_side {
+                    if contrast.is_none() {
+                        let (glyph, tint) = if is_side {
+                            ("☁", accent)
+                        } else if is_package {
+                            ("📦", ink)
+                        } else if tor {
+                            ("⇄", purple)
+                        } else {
+                            ("📄", ink)
+                        };
+                        p.text_center(Face::Ui, size, Rect { y, h: ROW, ..*cell }, glyph, tint);
+                    } else if is_side {
                         p.rbox(Rect::new(cell.cx() - 5.5, cy - 1.5, 11., 5.), 2.5, accent);
                         p.rbox(Rect::new(cell.cx() - 3.5, cy - 4., 7., 7.), 3.5, accent);
                     } else if is_package {
@@ -1663,14 +1688,6 @@ pub fn draw(
                         );
                     } else if tor {
                         p.icon("M2 5H14L11 2M14 11H2L5 14", 12., cell.cx(), cy, purple);
-                    } else if contrast.is_none() {
-                        let page = Rect::new(cell.cx() - 4., cy - 6., 9., 12.);
-                        p.rbox(page, 1., color(0xe1dbeb, 0x596275));
-                        let fold = color(0xb6afbf, 0xbac2cf);
-                        p.fill(Rect::new(page.right() - 3., page.y, 3., 3.), fold);
-                        for offset in [5., 7., 9.] {
-                            p.fill(Rect::new(page.x + 2., page.y + offset, 5., 1.), fold);
-                        }
                     } else {
                         p.icon(
                             "M3 1.5H9L13 5.5V14.5H3ZM9 1.5V5.5H13M5.5 8H10.5M5.5 11H9",
@@ -1700,17 +1717,22 @@ pub fn draw(
                         } else {
                             list.inline.open.contains(id)
                         };
-                        let path = if opened {
-                            "M3 6L8 11L13 6"
-                        } else {
-                            "M6 3L11 8L6 13"
-                        };
                         let gutter = expandable
                             && visible.iter().any(|(c, b)| {
                                 c.key == "icon" && (b.right() - cell.x).abs() < 1. && b.w >= 28.
                             });
                         let center = if gutter { cell.x - 3. } else { left + 8. };
-                        p.icon(path, 10., center, r.cy(), muted);
+                        let disclosure = Rect::new(center - 8., r.cy() - 7.5, 16., 16.);
+                        p.text_center(
+                            Face::Ui,
+                            10.,
+                            disclosure,
+                            if opened { "⌄" } else { "›" },
+                            muted,
+                        );
+                        if is_package && selected {
+                            cy = line_center(p, Face::Ui, size, baseline - 1.);
+                        }
                         let x = (center - 12.).max(view.x);
                         let w = (center + 9.).min(view.right()) - x;
                         if w > 0. {
@@ -1774,7 +1796,7 @@ pub fn draw(
                                 left.round(),
                                 y + if action.is_some() { 24. } else { 22. },
                                 width,
-                                5.,
+                                (5. * p.scale).floor().max(1.) / p.scale,
                             );
                             p.rbox(bar, 2.5, line);
                             let fill = if row.seeding() {
@@ -1886,7 +1908,7 @@ pub fn draw(
             p.fill(Rect::new(rect.right() - 1., rect.y, 1., rect.h), accent);
         }
         p.restore(body);
-        p.fill(Rect::new(bounds.x, view.y, bounds.w, 1.), line);
+        grid_rule(p, Rect::new(bounds.x, view.y, bounds.w, 1.), line);
         for horizontal in [false, true] {
             let (length, max, pos, before, after) = if horizontal {
                 (view.w, list.max_x, list.scroll_x, "list:left", "list:right")

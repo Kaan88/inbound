@@ -350,7 +350,7 @@ impl Chrome<'_, '_> {
         }
         let face = if id == "add" { Semibold } else { Ui };
         let arrow = matches!(id, "server" | "limit") && !label.is_empty();
-        let mut x = r.x + 10.;
+        let mut x = r.x + if id == "torbox" { 7. } else { 10. };
         if !icon.is_empty() {
             self.p.icon(
                 icon,
@@ -369,7 +369,14 @@ impl Chrome<'_, '_> {
             if icon.is_empty() && !arrow {
                 self.p.text_center(face, 12., r, label, fade(fg));
             } else {
-                let right = r.right() - if arrow { 21. } else { 9. };
+                let right = r.right()
+                    - if arrow {
+                        21.
+                    } else if id == "torbox" {
+                        5.
+                    } else {
+                        9.
+                    };
                 self.p
                     .text(face, 12., x, r.cy(), label, fade(fg), right - x);
             }

@@ -20,6 +20,48 @@ stuck remote preview: immutable raw state now preserves request identity
 and the test reads the returned text. Extension worker: 406 tests passed,
 typecheck and Chrome/Firefox builds passed; store links not opened live.
 
+### Installed routing recheck and package comparisons, 2026-12-15
+
+Installed `D0DB4655…45B35AA6` in a fresh offline Windows 11 clone. The
+guest `certutil` and the fixture's running-image check both matched the
+staged Rust executable. With two ordinary links, changing the mock account
+cleared approval and showed “Choose a route again” and Start 0. With a
+magnet explicitly switched to This PC and the ordinary URL deselected,
+changing the mock account retained This PC and Start 1. The installed UI
+then showed one local torrent, Waiting for TorBox (0), and `rotate` again
+found zero provider jobs/submissions. In-memory worker, no peer traffic.
+The five-link review paged 1–4 → 5–5 without overlapping advanced controls.
+See `tools/DesktopParity/README.md`, local `artifacts/desktop-parity/`
+captures `hash9`, `after9`, `localmag9`, `localstarted9`, `finalrotate9`,
+`pagination9` and `pagination9next`. Clone removed. The live read suite
+reported all 29 skipped (`TORBOX_API_KEY` unset).
+
+Updated list glyphs, package Inspector and confirmations. Common captures
+now use real grouped volumes rather than a fabricated single job. `compare.py
+--all` compared 92/92 per scale: maximum-channel difference >30 median/worst
+2.719% / 4.207% at 100% (main-disconnected), 2.559% / 3.679% at 150%
+(smart-add). Main-package 3.937% / 3.208%; confirm-package 3.543% / 3.397%.
+The reference shows enabled actions and rates while disconnected; the Rust
+UI suppresses live values and rejects unavailable commands. No pixel sign-off.
+
+PR-02, PR-05 and PR-09: Options palette switching uses the dirty guard,
+Update restores the valid opener and Inspector thumb/track presses retire
+list Delete focus. Full automated Rust run 646 passed, 3 ignored, manual
+and window probes skipped. Subsequent badge focus regression and library
+rerun: 585 passed, 2 ignored. After retaining continuous progress between
+the selected volume's dividers, both package render tests passed at both scales.
+
+Final preview Setup `1AE52E70…1F758A08` installed in a second offline
+Windows 11 clone. HostFixture verified the running Rust image against
+`31CA3FD00B951DE014F879FE4319C0958595B3CA766125046E3D27916FA1665A`.
+`verifyFinal9` shows the local mock provider received only ID 73 and the
+2,048-byte second.bin passed SHA-256, CDN credentials=0. `completedFinal9`
+shows Completed. `finalPass9` confirms exactly one approved mock deletion
+and rechecked local bytes. `finalGuard9`, `finalKeep9`, `finalPicker9`:
+Ctrl+K from dirty General → another server → Enter kept the unsaved checkbox
+edit by default; repeating and clicking Discard opened the server switcher.
+No external TorBox, physical tearing or OS wake-up evidence from this run.
+
 ### Smart Add routes and installed acceptance, 2026-12-15
 
 `cf87b300` adds an explicit ordinary-file TorBox override. Direct remains

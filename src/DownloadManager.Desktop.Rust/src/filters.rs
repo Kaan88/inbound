@@ -363,7 +363,7 @@ pub fn draw_with_counts(
         };
         let base = if key == active { selected } else { normal };
         let extra_digits = state.totals[i].checked_ilog10().unwrap_or(0);
-        let width = (p.measure(face, 12., &label) + 22.)
+        let width = (p.measure(face, 12., &label) + 17.)
             .max(base + extra_digits as f32 * 6.671875)
             .min(room);
         if x + width > right {
@@ -415,14 +415,12 @@ pub fn draw_with_counts(
             if on { color(0x333a48, 0xdce7f6) } else { bg },
             edge,
         );
-        p.text(
+        p.text_center(
             face,
             12.,
-            r.x + 11.,
-            r.cy(),
+            r,
             &label,
             tone.unwrap_or(if on { ink } else { muted }),
-            r.w - 21.,
         );
         if r.bottom() <= bar.bottom() {
             hit(r, &format!("nav:{key}"));

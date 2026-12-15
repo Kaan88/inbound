@@ -999,7 +999,7 @@ impl Overlay {
                 Kind::CancelTorrent => ["Cancel this torrent and delete its partial files?", ""],
                 _ => [
                     "Cancel the unfinished files in this package? Completed files and partial data are",
-                    "kept. Resume depends on which files the Host can restart.",
+                    "kept. Resume can undo this only if the cancel stopped every file in the package.",
                 ],
             } {
                 while !remaining.is_empty() {
@@ -1043,13 +1043,14 @@ impl Overlay {
         } else {
             "Delete selected downloads?"
         };
-        p.text(Semibold, 16., left, r.y + 28., title, c.text, w - 74.);
+        let title_y = confirmation_line(r.y + 28., p.scale);
+        p.text(Semibold, 16., left, title_y, title, c.text, w - 74.);
         let close = Rect::new(right - 30., r.y + 15., 30., 26.);
         hit(close, "cancel");
         if self.hot(close) {
             p.rbox(close, 6., c.hover);
         }
-        p.text_center(Ui, 18., close, "×", c.text);
+        p.text_center(Ui, 12., close, "✕", c.text);
         p.fill(Rect::new(r.x + 1., r.y + 55., w - 2., 1.), c.line);
         if package {
             for (i, line) in lines.iter().enumerate() {
@@ -1057,7 +1058,7 @@ impl Overlay {
                     Ui,
                     13.,
                     left,
-                    r.y + 80.5 + i as f32 * 17.,
+                    confirmation_line(r.y + 80.5 + i as f32 * 17., p.scale),
                     line,
                     c.text,
                     w - 38.,
@@ -1090,14 +1091,16 @@ impl Overlay {
             focus(p, cancel, 6., c.bar, c.hi);
         }
         p.rbox(primary, 6., [196, 43, 28]);
-        p.text_center(Semibold, 12.5, primary, action, [255; 3]);
+        // The HTML buttons use Arial, whose ink sits higher than the UI face.
+        let label_rect = |r: Rect| Rect::new(r.x, r.y - 1., r.w, r.h);
+        p.text_center(Semibold, 12.5, label_rect(primary), action, [255; 3]);
         p.frame(
             cancel,
             6.,
             if self.hot(cancel) { c.hover } else { c.card },
             c.line,
         );
-        p.text_center(Ui, 12.5, cancel, safe, c.text);
+        p.text_center(Ui, 12.5, label_rect(cancel), safe, c.text);
         if !matches!(self.summary, Some((0, _, _))) {
             hit(primary, self.primary());
         }
@@ -1140,12 +1143,14 @@ impl Overlay {
         let (_, name, label) = self.summary.as_ref().unwrap();
         let w = r.w;
         let left = r.x + 19.;
-        let cy = r.y + 80.5;
+        let cy = confirmation_line(r.y + 80.5, p.scale);
         let prefix = p.text(Ui, 13., left, cy, "Remove ", c.text, w - 38.);
         let suffix = p.measure(Ui, 13., " from the list?");
+        // Match the wider <strong> run with the toolkit's heaviest face.
+        // Use its actual elided advance to keep the question on the same line.
         let used = p.text(
             Semibold,
-            13.,
+            13.45,
             left + prefix,
             cy,
             name,
@@ -1196,7 +1201,18 @@ impl Overlay {
                 if self.hot(check) { c.accent } else { [118; 3] },
             );
         }
-        p.text(Ui, 12.5, left + 27., check.cy(), label, c.text, w - 65.);
+        let label_y = confirmation_line(check.cy(), p.scale);
+        p.text(Ui, 12.5, left + 27., label_y, label, c.text, w - 65.);
+    }
+}
+
+// At fractional DPI the browser rounds the line baseline up where the
+// toolkit rounds the centered layout down. Keep hit rectangles in DIPs.
+fn confirmation_line(cy: f32, scale: f32) -> f32 {
+    if (cy * scale).fract() < 0.5 {
+        cy + (scale.fract() * 2.).min(1.) / scale
+    } else {
+        cy
     }
 }
 

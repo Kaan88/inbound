@@ -7,5 +7,6 @@
   <ItemGroup>
     <ProjectReference Include="../../../src/DownloadManager.Host/DownloadManager.Host.csproj" />
     <ProjectReference Include="../../TestServer/TestServer.csproj" />
+    <ProjectReference Include="../../../tests/DownloadManager.TestSupport/DownloadManager.TestSupport.csproj" />
   </ItemGroup>
 </Project>

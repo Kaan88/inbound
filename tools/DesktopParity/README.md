@@ -102,3 +102,12 @@ second.bin, Download selected. Enter `tick` in the fixture console, then
 `verify` after completion. Delete Contract on the mock using the app, confirm,
 then enter `finish`. Expect exit 0, one remote deletion and unchanged local
 bytes. `quit` aborts. This check uses no external account.
+
+For the account-change check, use a fresh installed-QA session. Review two
+ordinary example.org file links and explicitly choose TorBox for one. Enter
+`rotate` in the console before submitting. The provider selection must clear
+and require a new route decision. Repeat with a synthetic magnet and a URL,
+choosing This PC for the magnet and deselecting the URL. Rotate again, then
+start just the magnet. Expect one local torrent and zero provider intents.
+`rotate` again checks for no provider jobs or submissions. This fixture uses
+an in-memory torrent worker, so it verifies routing, not peer transfers.

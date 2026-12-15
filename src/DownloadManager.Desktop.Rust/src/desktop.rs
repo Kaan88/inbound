@@ -39,6 +39,7 @@ pub struct Desktop {
     pub dark: bool,
     contrast: Option<mdshared_ui::tokens::SystemColors>,
     key_focus: String,
+    update_opener: Option<String>,
     rail: shell::Rail,
     stable_size: Option<(f32, f32)>,
     rescaling: bool,
@@ -129,6 +130,27 @@ fn can_drag(hello: &Value, job: &Value) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn inspector_scroll_press_retires_list_delete_focus() {
+        for thumb in [true, false] {
+            let mut d = Desktop::default();
+            d.set_shell_focus("row:previous");
+            d.pane = Rect::new(200., 0., 400., 400.);
+            d.inspector.scroll_view = d.pane;
+            d.inspector.max_scroll = 1200.;
+            let (track, handle) = d.inspector.scrollbar().unwrap();
+            let y = if thumb {
+                handle.cy()
+            } else {
+                track.bottom() - 5.
+            };
+            assert!(d.press_inspector_scroll(track.cx(), y));
+            assert!(!d.list_focus);
+            assert_eq!(d.key_focus, "inspector.tab:0");
+            assert_eq!(d.pressed.is_some(), thumb);
+            assert_eq!(d.inspector.scroll > 0., !thumb);
+        }
+    }
     #[test]
     fn inline_reads_share_inspector_request_and_do_not_follow_focus() {
         for inspector_first in [true, false] {
@@ -486,6 +508,26 @@ impl Desktop {
             "notifyOnCompletion":settings["notifyOnCompletion"],
             "showCompletionDialog":settings["showCompletionDialog"]
         });
+    }
+    fn press_inspector_scroll(&mut self, x: f32, y: f32) -> bool {
+        let Some((track, thumb)) = self.inspector.scrollbar() else {
+            return false;
+        };
+        if !self.pane.contains(x, y) || !track.contains(x, y) {
+            return false;
+        }
+        self.focus_pointer("", x, y);
+        self.pressed = None;
+        if thumb.contains(x, y) {
+            self.press_origin.1 = y - thumb.y;
+            self.pressed = Some("inspector:thumb".into());
+        } else {
+            let page = self.inspector.scroll_view.h;
+            self.inspector.scroll = (self.inspector.scroll
+                + if y < thumb.y { -page } else { page })
+            .clamp(0., self.inspector.max_scroll);
+        }
+        true
     }
     pub fn select(&mut self, id: &str) {
         self.activate(&format!("row:{id}"), Mods::default());
@@ -874,6 +916,7 @@ impl Desktop {
                     self.offline_version = self.updates.badge().to_owned();
                 }
                 self.updates = Default::default();
+                self.update_opener = None;
                 self.online = false;
                 self.browser.update(false, &Value::Null, &[]);
                 self.server_notice.disconnect();
@@ -2243,7 +2286,7 @@ impl Desktop {
                     &self.removal
                 },
                 self.dark,
-                &enabled,
+                &|id| enabled(id) && (!self.screens.options.visible() || id == "server"),
                 &mut |r, id| hits.push((r, id.into())),
             );
         }
@@ -2539,9 +2582,9 @@ impl host::App for Desktop {
             self.managed
                 .ui
                 .caret()
+                .or_else(|| self.overlay.caret())
                 .or_else(|| self.screens.caret())
                 .or_else(|| self.add.as_ref().and_then(|a| a.caret()))
-                .or_else(|| self.overlay.caret())
                 .or_else(|| self.archive.caret())
                 .or_else(|| self.search_caret())
                 .or_else(|| {
@@ -2851,20 +2894,7 @@ impl host::App for Desktop {
                 let id = self.target(x, y);
                 if self.shell_input() {
                     self.lifecycle.header.clear();
-                    if self.pane.contains(x, y)
-                        && let Some((track, thumb)) = self.inspector.scrollbar()
-                        && track.contains(x, y)
-                    {
-                        self.pressed = None;
-                        if thumb.contains(x, y) {
-                            self.press_origin.1 = y - thumb.y;
-                            self.pressed = Some("inspector:thumb".into());
-                        } else {
-                            let page = self.inspector.scroll_view.h;
-                            self.inspector.scroll = (self.inspector.scroll
-                                + if y < thumb.y { -page } else { page })
-                            .clamp(0., self.inspector.max_scroll);
-                        }
+                    if self.press_inspector_scroll(x, y) {
                         cx.request_redraw_all();
                         return;
                     }

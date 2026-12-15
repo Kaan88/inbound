@@ -233,6 +233,7 @@ impl Desktop {
             }
             return true;
         }
+        let update_was_visible = self.updates.visible();
         let command = match id {
             "browser.dismiss" => {
                 self.browser.dismiss();
@@ -300,7 +301,11 @@ impl Desktop {
                 .action(&format!("archive.extract:{}", &id[8..])),
             _ => return false,
         };
-        self.key_focus.clear();
+        if !update_was_visible && self.updates.visible() {
+            self.update_opener = Some(std::mem::take(&mut self.key_focus));
+        } else {
+            self.key_focus.clear();
+        }
         self.overlay.close();
         if let Some(folder) = self.archive.take_folder()
             && !self.managed.remote()
@@ -463,6 +468,55 @@ fn info_keys_ignore_repeat_and_stale_links_then_scroll_and_close() {
     assert!(ui.key_focus.is_empty());
     ui.panel_key("info.close", &KeyName::Enter, false, false);
     assert!(!ui.info.visible());
+}
+
+#[test]
+fn update_badge_press_then_escape_does_not_restore_list_delete_focus() {
+    let mut ui = Desktop::default();
+    ui.online = true;
+    ui.hello = json!({"hostKind":"windows","hostVersion":"0.9.3","capabilities":["updater"]});
+    ui.set_shell_focus("row:previous");
+    let badge = Rect::new(810., 566., 80., 24.);
+    let shell = vec![
+        (badge, "update".to_string()),
+        (Rect::new(200., 120., 400., 31.), "row:previous".to_string()),
+    ];
+    ui.hits = shell.clone();
+    ui.key_focus.clear();
+    let id = ui.target(badge.cx(), badge.cy());
+    ui.focus_pointer(&id, badge.cx(), badge.cy());
+    ui.command(&id);
+    assert!(ui.updates.visible());
+    ui.panel_key("update.close", &KeyName::Escape, false, false);
+    ui.hits = shell;
+    ui.restore_shell_focus();
+    assert_eq!(ui.key_focus, "update");
+    assert!(!ui.list_focus);
+}
+
+#[test]
+fn update_escape_restores_only_the_opener_present_on_the_next_shell_frame() {
+    for (opener, expected) in [("menu", "menu"), ("row:gone", ""), ("update.close", "")] {
+        let mut ui = Desktop::default();
+        ui.online = true;
+        ui.hello = json!({"hostKind":"windows","hostVersion":"0.9.3","capabilities":["updater"]});
+        ui.set_shell_focus(opener);
+        ui.command("update");
+        assert!(ui.updates.visible());
+        let rect = Rect::new(0., 0., 80., 28.);
+        ui.hits = vec![(rect, "update.close".into())];
+        ui.panel_key("update.close", &KeyName::Tab, false, false);
+        assert_eq!(ui.key_focus, "update.close");
+        ui.panel_key("update.close", &KeyName::Escape, false, false);
+        assert!(!ui.updates.visible());
+        assert!(ui.key_focus.is_empty());
+
+        ui.hits = vec![(rect, "menu".into()), (rect, "row:other".into())];
+        ui.list.focus = Some("other".into());
+        ui.restore_shell_focus();
+        assert_eq!(ui.key_focus, expected);
+        assert!(ui.update_opener.is_none());
+    }
 }
 
 #[test]
