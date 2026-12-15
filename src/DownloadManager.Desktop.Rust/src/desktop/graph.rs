@@ -286,13 +286,13 @@ impl Graph {
             now
         } else {
             // A second of history on a wide time range often moves less
-            // than two device pixels. Sample at half-pixel steps, keeping
+            // than two device pixels. Use subpixel steps (up to 0.75 px), keeping
             // the usual cadence for fast motion and the exact final frame.
             let pixels = self.plot_pixels * scroll.from / self.slots() as f64;
             let step = if pixels > 0. {
                 scroll
                     .duration
-                    .div_f64((pixels * 2.).ceil().max(1.))
+                    .div_f64((pixels / 0.75).ceil().max(1.))
                     .max(FRAME_INTERVAL)
             } else {
                 FRAME_INTERVAL
@@ -973,6 +973,11 @@ mod tests {
             Some(start + Duration::from_millis(500))
         );
         graph.plot_pixels = 2700.;
+        assert_eq!(
+            graph.next_frame_at(start + Duration::from_millis(200), false),
+            Some(start + Duration::from_millis(500))
+        );
+        graph.plot_pixels = 3600.;
         assert_eq!(
             graph.next_frame_at(start, false),
             Some(start + SCROLL_DURATION / 3)

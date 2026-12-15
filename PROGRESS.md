@@ -1,5 +1,16 @@
 # Progress - session handoff
 
+## 2026-12-16 - Default expanded graph replay below baseline
+
+rust55.png (0E6EBEAB, 150%, 2400x1500, focused, 500 jobs/5 active,
+3 x 5s, 30 batches, max late 17.4ms): 3.125/6.250 UI ms and
+25.567/25.910 UI Mcycles median/worst per submitted batch vs WinUI
+10.938/15.625 and 37.841/42.825. Five global history replies in each
+interval. Up to 0.75 device pixels per step for slow scrolling. Suite
+before this last step change 880 passed plus 55 at 150%; after it all
+15 graph tests passed. This fixture serves one sample per read, not a
+full rolling history. Not physical display or idle evidence.
+
 ## 2026-12-16 - Partial failure reporting and intake checks
 
 G09: Host guarded deletion reports the failed name after the stopping

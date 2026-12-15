@@ -1,5 +1,9 @@
 # Roadmap and executable work
 
+2026-12-16: F0.2 default expanded chart below the WinUI CPU and cycle
+baseline on rust55 (three rounds). Full-history workloads, physical
+display and wake measurements remain open.
+
 2026-12-16: G05/G13 rendered workflow coverage and G09 partial failure
 reporting extended; OS-level checks still open. See PROGRESS.
 

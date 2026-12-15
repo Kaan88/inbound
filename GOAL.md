@@ -8,7 +8,8 @@ proxy draft reversion and Scheduler limit persistence.
 Continue live and visual acceptance for Options, Scheduler, Remote files,
 container intake, torrent controls and update flow.
 
-Reduce expanded chart CPU on the shared production two-pipe replay.
+Retain the default expanded graph's production replay improvement while
+checking full histories and variable-rate traffic.
 The steady HTTP in-process paint result does not establish end-to-end
 CPU parity. Keep variable rates, physical wakes and display checks open.
 
