@@ -892,7 +892,11 @@ impl Ui<'_, '_> {
         );
     }
     fn choice(&mut self, b: Rect, id: &str, label: &str, selected: bool, radio: bool) {
-        let mark = r(b.x + 5., b.cy() - 6.5, 13., 13.);
+        let mark = if radio {
+            r(b.x + 5., b.cy() - 5., 13., 13.)
+        } else {
+            r(b.x + 4., b.cy() - 6.5, 13., 13.)
+        };
         let radius = if radio { 6.5 } else { 2. };
         if selected {
             self.p.rbox(mark, radius, [0, 120, 212]);
@@ -907,10 +911,10 @@ impl Ui<'_, '_> {
         self.p.text(
             Face::Ui,
             12.5,
-            b.x + 27.,
+            b.x + if radio { 28. } else { 27. },
             b.cy(),
             label,
-            self.pal.text,
+            if radio { self.pal.muted } else { self.pal.text },
             b.w - 28.,
         );
         self.hit(b, id)
@@ -921,6 +925,9 @@ impl Ui<'_, '_> {
         let pair = c.pairs.get(c.index);
         let mut context = s.review_route(req, &c.destination);
         let w = b.w.min(600.);
+        // A short route fits under the title. Keep wrapped or managed endpoints
+        // together in the paged review so no part of a path is lost.
+        let route = self.wrap(&context, Face::Ui, w - 46.);
         let machine = self.host.clone();
         let host = machine.as_deref().unwrap_or("this PC");
         let remote = format!("remote {}", name(&s.site));
@@ -976,18 +983,32 @@ impl Ui<'_, '_> {
         }
         if c.incomplete && (req["direction"] != "between" || pair.is_some()) {
             context.push(format!(
-                "Only part of {dst} is listed, so other files may be there too."
+                "Only part of {dst} is listed, so others may be there too."
             ));
             if c.index + 1 < c.pairs.len() {
                 context.push("Applying to the remaining items also covers unlisted names.".into());
             }
         }
-        let lines = self.wrap(&context, Face::Ui, w - 46.);
+        let subtitle = route.len() == 1 && context.len() > 1;
+        let lines = self.wrap(&context[usize::from(subtitle)..], Face::Ui, w - 46.);
         let compare = pair.is_some();
         let reserved = if compare { 308. } else { 251. };
-        let h = (reserved + 18. * lines.len() as f32).min(530.).min(b.h);
+        let h = (reserved + 18. * lines.len() as f32 + 0.4)
+            .min(530.)
+            .min(b.h);
         let panel = self.review_panel(b, w, h, &title);
         let x = panel.x + 19.;
+        if subtitle {
+            self.p.text(
+                Face::Ui,
+                12.,
+                x,
+                panel.y + 46.,
+                &route[0],
+                self.pal.muted,
+                w - 38.,
+            );
+        }
         self.review_rows(
             s,
             r(x, panel.y + 72., w - 38., h - reserved),
@@ -998,7 +1019,7 @@ impl Ui<'_, '_> {
         let y = panel.bottom() - 157.;
         if let Some((a, t)) = pair {
             for (i, (label, v)) in [(src, a), (dst, t)].into_iter().enumerate() {
-                let cy = y - 57. + i as f32 * 27.;
+                let cy = y - 58. + i as f32 * 27.;
                 let value = if folder(v) {
                     "Folder".into()
                 } else {
@@ -1011,21 +1032,21 @@ impl Ui<'_, '_> {
                 };
                 self.p.text(
                     Face::Ui,
-                    12.5,
+                    12.,
                     x,
-                    cy,
+                    if newer == Some(label) { cy - 2. } else { cy },
                     &format!("On {label}"),
                     self.pal.muted,
                     120.,
                 );
                 let width = (w - 231.).max(0.);
                 self.p
-                    .text(Face::Ui, 12.5, x + 130., cy, &value, self.pal.text, width);
+                    .text(Face::Ui, 12., x + 130., cy, &value, self.pal.text, width);
                 if newer == Some(label) {
                     let chip = r(
-                        x + 137. + self.p.measure(Face::Ui, 12.5, &value).min(width),
-                        cy - 10.5,
-                        49.,
+                        x + 130. + self.p.measure(Face::Ui, 12., &value).min(width),
+                        cy - 10.,
+                        48.5,
                         21.,
                     );
                     self.p.rbox(
@@ -1083,12 +1104,28 @@ impl Ui<'_, '_> {
         } else {
             skip.push_str("  (recommended)")
         }
+        // SiteTransferPaths.Numbered inserts the number before the last
+        // extension. The Host checks availability at transfer time.
+        let example = pair
+            .filter(|_| file && req["direction"] == "download")
+            .and_then(|(a, _)| {
+                let n = name(a);
+                let dot = n.rfind('.').filter(|&i| i > 0).unwrap_or(n.len());
+                let (stem, ext) = n.split_at(dot);
+                let label = format!("Keep both, download a copy (e.g. {stem} (2){ext})");
+                (!n.chars().any(|c| {
+                    c.is_control() || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+                }) && self.p.measure(Face::Ui, 12.5, &label) <= w - 66.)
+                    .then_some(label)
+            });
         for (i, (id, label)) in [
             ("skip", skip.as_str()),
             ("replace", replace.as_str()),
             (
                 "keepBoth",
-                "Keep both, give the incoming copy a numbered name",
+                example
+                    .as_deref()
+                    .unwrap_or("Keep both, give the incoming copy a numbered name"),
             ),
         ]
         .into_iter()

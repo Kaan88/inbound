@@ -27,6 +27,9 @@ pub struct Remote<'a> {
     pub progress: f32,
 }
 
+/// Hit frame, text viewport, foreground and selection accent for the live editor.
+pub type SearchLayout = (Rect, Rect, Rgb, Rgb);
+
 #[derive(Default)]
 pub struct Shell<'a> {
     pub dark: bool,
@@ -35,6 +38,7 @@ pub struct Shell<'a> {
     pub server: &'a str,
     pub limit: &'a str,
     pub query: &'a str,
+    pub search_layout: Option<&'a std::cell::Cell<Option<SearchLayout>>>,
     pub focused: bool,
     pub collapsed: bool,
     /// Group keys to fold: all, unf, tor.
@@ -82,6 +86,95 @@ impl Shell<'_> {
     }
 }
 
+/// The list keeps 320 DIP where possible; below that the Inspector keeps
+/// enough room for its controls even with the expanded rail at 720 DIP.
+pub fn split_inspector(area: &mut Rect) -> Option<Rect> {
+    if area.w < 504. {
+        return None;
+    }
+    let width = (area.w - 320.).clamp(320., 420.);
+    area.w -= width;
+    Some(Rect::new(area.right(), area.y, width, area.h))
+}
+
+#[derive(Default)]
+pub struct Rail {
+    bounds: Rect,
+    scroll: f32,
+    max: f32,
+    // Content coordinates include offscreen actions, unlike pointer hits.
+    actions: Vec<(String, f32, f32)>,
+}
+
+impl Rail {
+    pub fn wheel(&mut self, (x, y): (f32, f32), dy: f32) -> bool {
+        if !self.bounds.contains(x, y) {
+            return false;
+        }
+        self.scroll = (self.scroll - dy).clamp(0., self.max);
+        true
+    }
+
+    /// Tab within the rail, including rows outside the current clip.
+    pub fn cycle(&mut self, focus: &mut String, reverse: bool) -> bool {
+        let Some(i) = self
+            .actions
+            .iter()
+            .position(|(id, ..)| id == focus.as_str())
+        else {
+            return false;
+        };
+        let n = self.actions.len();
+        let next = if reverse { i + n - 1 } else { i + 1 } % n;
+        focus.clone_from(&self.actions[next].0);
+        self.reveal(focus);
+        true
+    }
+
+    pub fn reveal(&mut self, focus: &str) {
+        if let Some(&(_, top, bottom)) = self.actions.iter().find(|(id, ..)| id == focus) {
+            self.scroll = self
+                .scroll
+                .max(bottom - self.bounds.h)
+                .min(top)
+                .clamp(0., self.max);
+        }
+    }
+}
+
+#[test]
+fn rail_tab_reveals_offscreen_rows_and_wheel_stays_in_bounds() {
+    let mut rail = Rail {
+        bounds: Rect::new(0., 46., 196., 100.),
+        max: 200.,
+        actions: vec![
+            ("nav:all".into(), 33., 59.),
+            ("nav:sites-home".into(), 266., 292.),
+        ],
+        ..Default::default()
+    };
+    let mut focus = String::from("nav:all");
+    assert!(rail.cycle(&mut focus, false));
+    assert_eq!(focus, "nav:sites-home");
+    assert_eq!(rail.scroll, 192.);
+    assert!(!rail.wheel((10., 30.), 500.));
+    assert!(rail.wheel((10., 60.), -500.));
+    assert_eq!(rail.scroll, 200.);
+    assert!(rail.cycle(&mut focus, true));
+    assert_eq!(rail.scroll, 33.);
+}
+
+#[test]
+fn inspector_fits_at_minimum_width_and_keeps_the_wide_mockup_size() {
+    for (window, rail, width) in [(700., 54., 326.), (720., 196., 320.), (1440., 196., 420.)] {
+        let mut list = Rect::new(rail, 46., window - rail, 600.);
+        let pane = split_inspector(&mut list).unwrap();
+        assert_eq!(pane.w, width);
+        assert_eq!(pane.x, list.right());
+        assert_eq!(pane.right(), window);
+    }
+}
+
 struct Chrome<'a, 'b> {
     p: &'a mut Painter<'b>,
     s: &'a Shell<'a>,
@@ -110,6 +203,21 @@ pub fn draw_with_banners(
     p: &mut Painter<'_>,
     bounds: Rect,
     state: &Shell<'_>,
+    hit: &mut dyn FnMut(Rect, &str),
+    banners: impl FnOnce(&mut Painter<'_>, Rect, &mut dyn FnMut(Rect, &str)) -> Rect,
+) -> Rect {
+    let mut rail = Rail {
+        scroll: state.rail_scroll,
+        ..Default::default()
+    };
+    draw_with_rail(p, bounds, state, &mut rail, hit, banners)
+}
+
+pub fn draw_with_rail(
+    p: &mut Painter<'_>,
+    bounds: Rect,
+    state: &Shell<'_>,
+    navigation: &mut Rail,
     hit: &mut dyn FnMut(Rect, &str),
     banners: impl FnOnce(&mut Painter<'_>, Rect, &mut dyn FnMut(Rect, &str)) -> Rect,
 ) -> Rect {
@@ -164,8 +272,10 @@ pub fn draw_with_banners(
         ui.hit,
     );
     let body = Rect::new(rest.x + rail, rest.y, rest.w - rail, rest.h.max(0.));
+    navigation.actions.clear();
+    navigation.bounds = Rect::new(bounds.x, body.y, rail, body.h);
     if rail > 0. && body.h > 0. {
-        ui.rail(Rect::new(bounds.x, body.y, rail, body.h), bounds.w < 720.);
+        ui.rail(navigation, bounds.w < 720.);
     }
     if bottom == 28. {
         ui.status(Rect::new(
@@ -331,13 +441,11 @@ impl Chrome<'_, '_> {
         let w = (room * 0.5 + 7.).clamp(room.min(if compact { 220. } else { 296. }), 520.);
         let pill = Rect::new(left, r.y + 6.5, w, 32.);
         let key_w = if w >= 138. { 43.53125 + 11. } else { 0. };
-        let enabled = self.target(
-            Rect {
-                w: w - key_w,
-                ..pill
-            },
-            "search",
-        );
+        let frame = Rect {
+            w: w - key_w,
+            ..pill
+        };
+        let enabled = self.target(frame, "search");
         self.p.frame(
             pill,
             16.,
@@ -379,6 +487,13 @@ impl Chrome<'_, '_> {
         }
         let text_x = left + 38.859375;
         if end > text_x {
+            if enabled && let Some(layout) = s.search_layout {
+                let area = Rect::new(text_x, pill.y, end - text_x, pill.h);
+                layout.set(Some((frame, area, self.text, self.accent)));
+                if s.focused {
+                    return;
+                }
+            }
             let text = if s.query.is_empty() {
                 "Filter downloads, paste a URL or magnet link, or press Ctrl+K for commands…"
             } else {
@@ -394,25 +509,25 @@ impl Chrome<'_, '_> {
         }
     }
 
-    fn rail(&mut self, r: Rect, forced_compact: bool) {
+    fn rail(&mut self, navigation: &mut Rail, forced_compact: bool) {
+        let r = navigation.bounds;
         let s = self.s;
         let compact = forced_compact || s.collapsed;
         let clip = self.p.clip(r);
         self.p
             .fill(Rect::new(r.right() - 1., r.y, 1., r.h), self.line);
         let open = |key: &str| !compact && !s.folded.contains(&key);
-        let torrents = [
-            ("downloading", "Downloading"),
-            ("seeding", "Seeding"),
-            ("stopped", "Stopped"),
-            ("checking", "Checking"),
-            ("stalled", "Stalled"),
-        ]
-        .into_iter()
-        .filter(|(key, _)| {
-            !matches!(*key, "checking" | "stalled")
-                || s.count(&format!("tor:{key}")).unwrap_or(0) > 0
-        });
+        let torrents = crate::filters::TORRENT_VIEWS
+            .into_iter()
+            .filter(|&(key, _)| {
+                matches!(key, "tor:downloading" | "tor:seeding" | "tor:stopped")
+                    || s.active == "tor"
+                    || s.active.starts_with("tor:")
+                    || matches!(
+                        key,
+                        "tor:checking" | "tor:stalled" | "tor:files" | "tor:errored"
+                    ) && s.count(key).unwrap_or(0) > 0
+            });
         let rows = 9
             + s.remotes.len()
             + if open("all") { s.categories.len() } else { 0 }
@@ -423,7 +538,17 @@ impl Chrome<'_, '_> {
                 0
             };
         let height = 40. + 27. * rows as f32 + if compact { 0. } else { 27. };
-        let mut y = r.y + 8. - s.rail_scroll.clamp(0., (height - r.h).max(0.));
+        navigation.max = (height - r.h).max(0.);
+        navigation.scroll = navigation.scroll.clamp(0., navigation.max);
+        let origin = r.y - navigation.scroll;
+        let mut y = origin + 8.;
+        let mut register = |id: &str, rect: Rect| {
+            if s.enabled.is_some_and(|f| f(id)) {
+                navigation
+                    .actions
+                    .push((id.into(), rect.y - origin, rect.bottom() - origin));
+            }
+        };
         if !compact {
             self.p.text(
                 Semibold,
@@ -449,13 +574,24 @@ impl Chrome<'_, '_> {
             // The width breakpoint forces the narrow rail. There is no expand action.
             self.p
                 .icon(glyph::SIDEBAR, 14., toggle.cx(), toggle.cy(), self.muted);
-        } else if toggle.y >= r.y && toggle.bottom() <= r.bottom() {
-            self.button(toggle, "rail.toggle", "", if compact { "»" } else { "«" });
+        } else {
+            register("rail.toggle", toggle);
+            if toggle.y >= r.y && toggle.bottom() <= r.bottom() {
+                self.button(toggle, "rail.toggle", "", if compact { "»" } else { "«" });
+            }
         }
         y += 25.;
         let mut row = |id: &str, icon: &str, label: &str, remote: Option<&Remote<'_>>| {
             let rect = Rect::new(r.x + 6., y, r.w - 13., 26.);
             y += 27.;
+            let group = !compact && matches!(id, "all" | "tor" | "unf");
+            let action = format!("nav:{id}");
+            if !id.is_empty() {
+                register(&action, rect);
+                if group {
+                    register(&format!("fold:{id}"), rect);
+                }
+            }
             let top = rect.y.max(r.y);
             let h = rect.bottom().min(r.bottom()) - top;
             if h <= 0. {
@@ -473,9 +609,7 @@ impl Chrome<'_, '_> {
                 );
                 return;
             }
-            let group = !compact && matches!(id, "all" | "tor" | "unf");
             let inset = if group { 21. } else { 0. };
-            let action = format!("nav:{id}");
             let enabled = self.target(Rect::new(rect.x + inset, top, rect.w - inset, h), &action);
             let active = s.active == id
                 || (compact
@@ -626,7 +760,7 @@ impl Chrome<'_, '_> {
         row("tor", TORRENT, "Torrents", None);
         if open("tor") {
             for (key, name) in torrents {
-                row(&format!("tor:{key}"), "", name, None);
+                row(key, "", name, None);
             }
         }
         row("extractions", glyph::BOX, "Extractions", None);

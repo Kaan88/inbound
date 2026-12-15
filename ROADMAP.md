@@ -9,8 +9,10 @@ and near-pixel matching of the approved mockups.
 
 **Checkpoint:** seven fixes in `3b1239ee`. Rust Phase 0 partial:
 real Host transport/Runtime fixture and synthetic restart tests pass.
-F0.2 passed focused 150% Mica; WinUI cost comparison and tearing remain.
-F0.4 passed Korean IME at 150%; 100% and monitor changes remain.
+F0.2 passed focused 150% Mica; process CPU below WinUI in the
+[synthetic comparison](tools/DesktopParity/WinUiBenchmark/README.md),
+UI-thread CPU above. VM frame sampling only; physical tearing and OS wakes open.
+F0.4 passed Korean IME at 100% and 150% and settled cross-monitor repaint.
 F0.5 copied to Explorer with matching bytes in Windows 11. F0.3 has
 tree-level checks only. See [verification](tools/DesktopParity/README.md).
 Parallel parity work: native screen and dialog fixtures cover all 92

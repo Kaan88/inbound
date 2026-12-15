@@ -20,6 +20,47 @@ stuck remote preview: immutable raw state now preserves request identity
 and the test reads the returned text. Extension worker: 406 tests passed,
 typecheck and Chrome/Firefox builds passed; store links not opened live.
 
+### Alternative B workflow and dual-monitor check, 2026-12-15
+
+Second disposable Windows 11 linked clone, network and clipboard off,
+read-only QA share; 1920x1080 at 100% and 2560x1600 at 150%. Removed
+the clone after capturing evidence under `artifacts/desktop-parity/`.
+
+- `commit100`, `tray100`: Microsoft Korean IME in Smart Add at 100%.
+  Windows sometimes kept the old physical size during a drag. The Rust
+  window now restores logical dimensions after mouse release and scale
+  settlement. `dpi3final`, `dpi3-return`, `add3settled` show the 100→150→100
+  workspace and Smart Add retaining “preserved” and its caret on the 150%
+  screen. The layout can still be compact mid-transition.
+- `benchmark-result`, `cleanbench`: same 150% guest, 2400x1500 client,
+  500 rows, 5 active at 2 Hz, three rounds of 5 s idle + 5 s active.
+  [WinUI fixture](tools/DesktopParity/WinUiBenchmark/README.md) replays pipe
+  events; Rust release window probe feeds equivalent events in process.
+  Process CPU ms/update median/worst: Rust 14.062/15.625 vs WinUI
+  39.062/62.500; UI thread 14.062/15.625 vs 9.375/12.500. Idle process
+  ms/5 s 0/0 vs 203.125/234.375. A separate run with screenshot capture
+  is excluded from these timings. Not a live network, OS wake or GPU test.
+- `frames150/ticks.png`: 64 guest frames, nine unique images. No split
+  updates visible across the five rows. One 11.25% tick showed 11.2% in
+  the list vs 11.3% in Inspector; unified decimal rounding. Physical
+  scanout and post-fix guest replay remain unverified.
+- G01–10: automatic versus manual activation, deferred completion, package
+  settlement, keyboard traversal/shortcuts, search editing, scrolling rail,
+  narrow Inspector, visible-tab telemetry and disconnected controls. The
+  368-pass/4-skip dispatcher run preceded the final removal hardening.
+  Guarded removal now uses a single reviewed request, up to 4,096 entries,
+  under the settings gate. Runner cancellation retains partial data until
+  durable marking. Storage failures may leave a partial result; very large
+  requests can outlast the IPC timeout. No automatic replay.
+- `492547e4`: 11/11 focused Host tests (guarded removal, package and
+  golden frames). Four removal review findings cleared on recheck.
+  Rust library 437 passed/2 ignored; render 49 passed/1 ignored per scale;
+  pipe and contract tests 4 passed. Release preview republished. All 92
+  comparisons per scale: pixels over 30 median/worst 3.351/4.856% at 100%,
+  3.685/4.961% at 150%. Worst both `main-disconnected`: the reference
+  shows stale rates and brightly styled actions, which the offline client
+  suppresses. No visual waiver or full workflow sign-off.
+
 ### Alternative B live Windows 11 guest, 2026-12-15
 
 Used an offline disposable linked clone of `Inbound-Win11-Test` (`rig-base`),

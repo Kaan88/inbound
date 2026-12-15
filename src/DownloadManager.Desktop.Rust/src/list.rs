@@ -469,20 +469,30 @@ impl List {
     }
 
     pub fn move_focus(&mut self, jobs: &[Value], rows: isize, extend: bool) {
+        self.move_focus_by(jobs, extend, |current, count| {
+            current.map_or(0, |i| i.saturating_add_signed(rows).min(count - 1))
+        });
+    }
+
+    /// Choose a row in the displayed order, including packages and inline files.
+    pub(crate) fn move_focus_by(
+        &mut self,
+        jobs: &[Value],
+        extend: bool,
+        choose: impl FnOnce(Option<usize>, usize) -> usize,
+    ) {
         if jobs.is_empty() {
             return;
         }
         let order = self.order(jobs, now());
         let group = self.group_focus.as_ref().map(|id| format!("package:{id}"));
-        let index = self
+        let current = self
             .inline
             .focus
             .as_deref()
             .or(group.as_deref().or(self.focus.as_deref()))
-            .and_then(|id| order.find(jobs, id))
-            .map_or(0, |i| {
-                i.saturating_add_signed(rows).min(order.len(jobs) - 1)
-            });
+            .and_then(|id| order.find(jobs, id));
+        let index = choose(current, order.len(jobs));
         self.select(index, jobs, &order, false, extend);
         let top = provider_height(self.provider_rows().count(), true) + index as f32 * ROW;
         self.scroll_y = self
@@ -1222,7 +1232,10 @@ impl Job<'_> {
             "status" if self.j["memberCount"].is_number() => {
                 let status = self.status();
                 if self.state() == "downloading" && self.progress() > 0. {
-                    return format!("{status} {:.1}%", self.progress() * 100.);
+                    return format!(
+                        "{status} {:.1}%",
+                        crate::inspector::downloading_percent(self.progress())
+                    );
                 }
                 return format!(
                     "{status} · {}/{}",
@@ -1711,7 +1724,10 @@ pub fn draw(
                             );
                             cy -= 3.5;
                             if label == "Downloading" {
-                                label = format!("Downloading {:.1}%", f * 100.);
+                                label = format!(
+                                    "Downloading {:.1}%",
+                                    crate::inspector::downloading_percent(f)
+                                );
                             }
                         }
                         match row.state() {

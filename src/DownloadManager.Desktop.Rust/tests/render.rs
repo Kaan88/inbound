@@ -908,6 +908,36 @@ fn cancelling_overlays_preserves_the_torrent_selection() {
 }
 
 #[test]
+fn disconnected_footer_tracks_the_last_snapshot_without_opening_updates() {
+    let mut ui = Desktop::default();
+    ui.dark = true;
+    let mut canvas = Canvas::new(1.);
+    let mut previous = None;
+    for version in ["0.9.4", "0.9.5"] {
+        let mut snapshot_update = ready(&[]);
+        if let Update::Ready { snapshot, .. } = &mut snapshot_update {
+            snapshot["status"]["latestVersion"] = json!(version);
+        }
+        ui.apply(snapshot_update);
+        ui.apply(Update::Offline);
+        canvas.draw(&mut ui);
+        let start = canvas.px(972) * canvas.bitmap.width as usize * 4;
+        let footer = canvas.bitmap.pixels[start..].to_vec();
+        if let Some(old) = previous.replace(footer) {
+            assert!(old != canvas.bitmap.pixels[start..], "stale version badge");
+        }
+        let offline = canvas.bitmap.pixels.clone();
+        ui.apply(Update::Offline);
+        ui.command("update");
+        canvas.draw(&mut ui);
+        assert!(
+            offline == canvas.bitmap.pixels,
+            "offline updater changed UI"
+        );
+    }
+}
+
+#[test]
 fn loading_empty_and_failed_connections_are_distinct() {
     let mut ui = Desktop::default();
     ui.dark = true;
@@ -1243,6 +1273,7 @@ fn archive_prompt_opens_inline_then_in_a_sheet() {
     let mut ui = http_workspace(&jobs);
     ui.command("inspector");
     ui.filter("extractions");
+    ui.select(jobs[5]["id"].as_str().unwrap());
     let mut canvas = Canvas::new(1.);
     canvas.draw(&mut ui);
     let list = canvas.bitmap.pixels.clone();

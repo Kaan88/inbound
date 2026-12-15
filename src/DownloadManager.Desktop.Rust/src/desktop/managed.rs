@@ -171,7 +171,13 @@ impl Desktop {
     }
     pub(super) fn server_action(&mut self, id: &str) -> bool {
         if !self.managed.ui.visible() {
-            if !matches!(id, "server" | "servers-list" | "edit-server" | "local") {
+            let number = id
+                .strip_prefix("server.number:")
+                .and_then(|n| n.parse::<usize>().ok())
+                .filter(|n| (1..=9).contains(n));
+            if number.is_none()
+                && !matches!(id, "server" | "servers-list" | "edit-server" | "local")
+            {
                 return false;
             }
             if self.add.is_some()
@@ -192,6 +198,14 @@ impl Desktop {
                 return true;
             }
             self.overlay.close();
+            if let Some(n) = number {
+                if let Some(entry) = self.managed.entries.get(n - 1).cloned() {
+                    self.switch(Some(entry));
+                } else {
+                    self.notice = "No saved server at that number.".into();
+                }
+                return true;
+            }
             if id == "local" {
                 self.switch(None);
                 return true;

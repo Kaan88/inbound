@@ -17,6 +17,8 @@ pub enum Intent {
     Updates,
     Progress,
     Job(String, Option<String>),
+    ManualJob(String, Option<String>),
+    ShowJob(String),
     Package(String, Option<String>),
     Torrents(Vec<String>, bool),
 }
@@ -167,8 +169,9 @@ pub fn parse(args: &[String]) -> Result<Intent, String> {
     }
     let (kind, id) = target.ok_or(bad)?;
     match kind.as_str() {
+        "--job" if manual => Ok(Intent::ManualJob(id, remote)),
         "--job" => Ok(Intent::Job(id, remote)),
-        "--show-job" if remote.is_none() && !manual => Ok(Intent::Job(id, None)),
+        "--show-job" if remote.is_none() && !manual => Ok(Intent::ShowJob(id)),
         "--package" if !manual => Ok(Intent::Package(id, remote)),
         _ => Err(bad.into()),
     }
@@ -286,11 +289,11 @@ impl Queue {
 pub fn enqueue(root: &Path, intent: &Intent) -> io::Result<()> {
     let now = ticks();
     let body = match intent {
-        Intent::Job(id, None) => {
+        Intent::ShowJob(id) => {
             let id = guid(id).ok_or_else(invalid)?;
             return Queue::open(root, true)?.publish(SHOW_JOB, &format!("{now:020} {id}"));
         }
-        Intent::Job(id, remote) | Intent::Package(id, remote) => {
+        Intent::Job(id, remote) | Intent::ManualJob(id, remote) | Intent::Package(id, remote) => {
             let kind = if matches!(intent, Intent::Package(..)) {
                 "package"
             } else {
@@ -298,6 +301,9 @@ pub fn enqueue(root: &Path, intent: &Intent) -> io::Result<()> {
             };
             let id = guid(id).ok_or_else(invalid)?;
             let mut body = format!("--{kind} {id}");
+            if matches!(intent, Intent::ManualJob(..)) {
+                body.push_str(" --manual");
+            }
             if let Some(s) = remote {
                 body.push_str(&format!(" --server {}", server(s).ok_or_else(invalid)?));
             }
@@ -394,7 +400,7 @@ fn decode(name: &str, path: &Path, now: u64) -> Option<Intent> {
         let body = read_record(path, 128).ok()?;
         let (stamp, id) = body.split_once(' ')?;
         return (now.abs_diff(stamp.parse().ok()?) <= 60 * SECOND)
-            .then_some(Intent::Job(guid(id)?, None));
+            .then_some(Intent::ShowJob(guid(id)?));
     }
     let (stamp, is_torrent) = record(name)?;
     if now.abs_diff(stamp) > (if is_torrent { 120 } else { 60 }) * SECOND {
@@ -486,7 +492,7 @@ mod tests {
         assert_eq!(launch(&["--page", "UPDATEs"]), Ok(Intent::Updates));
         assert_eq!(
             launch(&["--job", ID, "--manual", "--server", &SERVER.to_uppercase()]),
-            Ok(Intent::Job(ID.into(), Some(SERVER.into())))
+            Ok(Intent::ManualJob(ID.into(), Some(SERVER.into())))
         );
         assert!(launch(&["--show-job", ID, "--server", SERVER]).is_err());
         assert!(launch(&["--package", ID, "--server", "../bad"]).is_err());
@@ -533,10 +539,11 @@ mod tests {
         )
         .unwrap();
         let items = drain(&root.0);
-        assert!(items.contains(&Intent::Job(ID.into(), None)));
+        assert!(items.contains(&Intent::ShowJob(ID.into())));
         assert!(items.contains(&Intent::Torrents(vec![r"C:\a.torrent".into()], true)));
         for intent in [
             Intent::Package(ID.into(), None),
+            Intent::ManualJob(ID.into(), Some(SERVER.into())),
             Intent::Job(ID.into(), Some(SERVER.into())),
             Intent::Package(ID.into(), Some(SERVER.into())),
             Intent::Progress,
@@ -561,17 +568,29 @@ mod tests {
     }
 
     #[test]
-    fn newest_local_job_wins_without_overwriting_torrents() {
+    fn only_show_in_app_coalesces_across_launches() {
         let root = Temp::new();
-        let last = Intent::Job(ID.into(), None);
+        let last = launch(&["--show-job", ID]).unwrap();
+        let automatic = launch(&["--job", ID]).unwrap();
+        let manual = launch(&["--job", ID, "--manual"]).unwrap();
+        assert_eq!(last, Intent::ShowJob(ID.into()));
+        assert_eq!(automatic, Intent::Job(ID.into(), None));
+        assert_eq!(manual, Intent::ManualJob(ID.into(), None));
         let batch = Intent::Torrents(
             vec!["magnet:?xt=a".into(), r"D:\test\b.torrent".into()],
             true,
         );
-        enqueue(&root.0, &Intent::Job(Uuid::new_v4().to_string(), None)).unwrap();
+        enqueue(&root.0, &Intent::ShowJob(Uuid::new_v4().to_string())).unwrap();
+        enqueue(&root.0, &automatic).unwrap();
+        enqueue(&root.0, &manual).unwrap();
         enqueue(&root.0, &batch).unwrap();
         enqueue(&root.0, &last).unwrap();
-        assert_eq!(drain(&root.0), vec![batch, last]);
+        let items = drain(&root.0);
+        assert_eq!(items.len(), 4);
+        for expected in [automatic, manual, batch, last] {
+            assert!(items.contains(&expected));
+        }
+        assert!(drain(&root.0).is_empty());
     }
 
     #[test]

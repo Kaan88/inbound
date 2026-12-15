@@ -56,6 +56,7 @@ struct Form {
 
 pub struct Properties {
     page: Page,
+    // Frozen when opened: confirmation and the Host guard must describe the same file.
     job: Value,
     package: Option<Package>,
     settings: Value,
@@ -278,7 +279,8 @@ impl Properties {
         self.focus = match page {
             Page::Edit => CANCEL,
             Page::Refresh => FIELD,
-            Page::Complete if self.can_open() => "properties.open",
+            // Automatic completion can arrive between key events. Opening
+            // the downloaded file always requires an explicit choice.
             _ => CANCEL,
         }
         .into();
@@ -525,7 +527,13 @@ impl Properties {
                 self.scroll = 0.;
             }
             (Page::Delete, "properties.confirm") => {
-                let body = json!({"jobId":job["id"],"deleteFile":true});
+                let body = json!({
+                    "jobId": job["id"], "jobIds": [job["id"]], "deleteFile": true,
+                    "expectedJobs": [{
+                        "jobId": job["id"], "fileName": job["fileName"],
+                        "finalFilePath": job["finalFilePath"]
+                    }]
+                });
                 return self.send("job.remove", body);
             }
             (Page::Edit | Page::Complete, "properties.copyAddress" | "properties.copyPath") => {
@@ -1343,7 +1351,7 @@ impl Properties {
             ),
             Page::Refresh => (520., 106., "Refresh download address".into()),
             Page::Package => (560., 254., self.package.as_ref().unwrap().title()),
-            Page::Delete => (440., 66., "Delete this download and its file?".into()),
+            Page::Delete => (440., 90., "Delete this download and its file?".into()),
             Page::Closed => return,
         };
         let busy = self.pending.is_some();
@@ -1429,6 +1437,10 @@ impl Properties {
                 );
                 ui.label(
                     Rect::new(x, r.y + 28., r.w, 24.),
+                    text(&self.job, "finalFilePath"),
+                );
+                ui.label(
+                    Rect::new(x, r.y + 52., r.w, 24.),
                     "This removes the download from the list and deletes the saved file.",
                 );
             }
@@ -1694,7 +1706,7 @@ mod tests {
     #[test]
     fn completion_uses_revision_and_requires_confirmation_for_file_removal() {
         let mut d = Properties::default();
-        let job = json!({"id":"a","state":"completed","startedAt":"2026-12-15T23:59:58+01:00","completedAt":"2026-12-16T00:00:02+01:00","totalBytes":4096});
+        let job = json!({"id":"a","state":"completed","fileName":"a.zip","finalFilePath":"C:/a.zip","startedAt":"2026-12-15T23:59:58+01:00","completedAt":"2026-12-16T00:00:02+01:00","totalBytes":4096});
         assert_eq!(metrics(&job)[2].1, "1 KB/s");
         d.open(
             "completion",
@@ -1718,7 +1730,11 @@ mod tests {
         d.action("properties.delete");
         assert_eq!(
             d.action("properties.confirm"),
-            Some(("job.remove".into(), json!({"jobId":"a","deleteFile":true})))
+            Some((
+                "job.remove".into(),
+                json!({"jobId":"a","jobIds":["a"],"deleteFile":true,
+                    "expectedJobs":[{"jobId":"a","fileName":"a.zip","finalFilePath":"C:/a.zip"}]})
+            ))
         );
     }
 }

@@ -1,5 +1,57 @@
 use super::*;
 
+// Only buttons drawn by the foreground panel may receive keyboard focus.
+// In particular, a banner underneath a dialog is not part of its tab order.
+fn panel_buttons<'a>(close: &str, hits: &'a [(Rect, String)]) -> Vec<&'a str> {
+    let mut buttons = Vec::new();
+    for (r, id) in hits {
+        let id = id.as_str();
+        let button = match close {
+            "browser.cancel" => matches!(id, "browser.cancel" | "browser.confirm"),
+            "docker.close" => matches!(
+                id,
+                "docker.close" | "docker.compose" | "docker.run" | "docker.notes" | "docker.skip"
+            ),
+            "info.close" => matches!(
+                id,
+                "info.close"
+                    | "info.back"
+                    | "info.notices"
+                    | "info.chrome"
+                    | "info.edge"
+                    | "info.firefox"
+                    | "info.elsewhere"
+                    | "info.releases"
+            ),
+            "update.close" => matches!(
+                id,
+                "update.close"
+                    | "update.cancel"
+                    | "update.later"
+                    | "update.notes"
+                    | "update.check"
+                    | "update.download"
+                    | "update.install"
+                    | "update.installAnyway"
+            ),
+            _ => false,
+        };
+        if button && r.w > 0. && r.h > 0. && !buttons.contains(&id) {
+            buttons.push(id);
+        }
+    }
+    // Installing has no close button, even if a notes link is still drawn.
+    let Some(cancel) = buttons.iter().position(|id| *id == close) else {
+        return Vec::new();
+    };
+    let safe = buttons
+        .iter()
+        .position(|id| matches!(*id, "info.back" | "update.cancel" | "update.later"))
+        .unwrap_or(cancel);
+    buttons[..=safe].rotate_right(1);
+    buttons
+}
+
 impl Desktop {
     pub(super) fn notice_modal(&self) -> bool {
         self.browser.confirming() || self.server_notice.visible()
@@ -244,6 +296,7 @@ impl Desktop {
                 .action(&format!("archive.extract:{}", &id[8..])),
             _ => return false,
         };
+        self.key_focus.clear();
         self.overlay.close();
         if let Some(folder) = self.archive.take_folder()
             && !self.managed.remote()
@@ -263,58 +316,98 @@ impl Desktop {
         self.request_panel(command);
         true
     }
-    pub(super) fn panel_event(&mut self, cx: &mut Cx<'_, Update>, event: &Event) -> bool {
-        if self.notice_modal() {
-            match event {
-                Event::Key(k) if matches!(k.name, Some(KeyName::Enter | KeyName::Escape)) => self
-                    .command(if self.browser.confirming() {
-                        "browser.cancel"
-                    } else {
-                        "docker.close"
-                    }),
-                Event::Wheel { dy, .. } if self.server_notice.visible() => {
-                    self.command(if *dy > 0. { "docker.up" } else { "docker.down" })
-                }
-                Event::Key(_)
-                | Event::Wheel { .. }
-                | Event::Text(_)
-                | Event::FilesDropped(_)
-                | Event::FileDropped(_) => {}
-                _ => return false,
-            }
-            cx.request_redraw_all();
-            return true;
+    fn panel_scroll(&mut self, close: &str, dy: f32, steps: usize) {
+        self.key_focus.clear();
+        let action = match close {
+            "info.close" => return self.info.scroll(dy * steps as f32),
+            "docker.close" if dy > 0. => "docker.up",
+            "docker.close" => "docker.down",
+            "update.close" if dy > 0. => "update.up",
+            "update.close" => "update.down",
+            _ => return,
+        };
+        for _ in 0..steps {
+            self.command(action);
         }
-        if self.add.is_some() || self.overlay.visible() {
+    }
+
+    fn panel_key(&mut self, close: &str, key: &KeyName, shift: bool, repeat: bool) {
+        match key {
+            KeyName::Up | KeyName::PageUp => {
+                self.panel_scroll(close, 64., if *key == KeyName::Up { 1 } else { 5 });
+            }
+            KeyName::Down | KeyName::PageDown => {
+                self.panel_scroll(close, -64., if *key == KeyName::Down { 1 } else { 5 });
+            }
+            KeyName::Escape if !repeat => self.command(close),
+            KeyName::Tab => {
+                let buttons = panel_buttons(close, &self.hits);
+                if buttons.is_empty() {
+                    self.key_focus.clear();
+                    return;
+                }
+                let n = buttons.len();
+                let next = match buttons.iter().position(|id| *id == self.key_focus) {
+                    Some(i) if shift => (i + n - 1) % n,
+                    Some(i) => (i + 1) % n,
+                    None => 0,
+                };
+                self.key_focus = buttons[next].into();
+            }
+            KeyName::Enter | KeyName::Space if !repeat && !shift => {
+                let buttons = panel_buttons(close, &self.hits);
+                let focus = std::mem::take(&mut self.key_focus);
+                if buttons.contains(&focus.as_str()) {
+                    self.command(&focus);
+                } else if focus.is_empty()
+                    && *key == KeyName::Enter
+                    && let Some(default) = buttons.first().map(|id| id.to_string())
+                {
+                    self.command(&default);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub(super) fn panel_event(&mut self, cx: &mut Cx<'_, Update>, event: &Event) -> bool {
+        if !self.notice_modal() && (self.add.is_some() || self.overlay.visible()) {
             return false;
         }
-        if !self.info.visible() && !self.updates.visible() && self.archive.event(cx, event) {
+        let close = if self.browser.confirming() {
+            "browser.cancel"
+        } else if self.server_notice.visible() {
+            "docker.close"
+        } else if self.info.visible() {
+            "info.close"
+        } else if self.updates.visible() {
+            "update.close"
+        } else if self.archive.event(cx, event) {
             if let Some(action) = self.archive.take_action() {
                 self.command(action);
             }
             cx.request_redraw_all();
             return true;
-        }
-        if !self.info.visible() && !self.updates.visible() && !self.archive.visible() {
+        } else if self.archive.visible() {
+            "archive.close"
+        } else {
             return false;
-        }
+        };
         match event {
-            Event::Key(k) if k.name == Some(KeyName::Escape) => {
-                self.command(if self.info.visible() {
-                    "info.close"
-                } else if self.updates.visible() {
-                    "update.close"
-                } else {
-                    "archive.close"
-                });
+            Event::Key(k) if close == "archive.close" => {
+                if k.name == Some(KeyName::Escape) {
+                    self.command(close);
+                }
             }
-            Event::Wheel { dy, .. } if self.info.visible() => self.info.scroll(*dy),
-            Event::Wheel { dy, .. } if self.updates.visible() => {
-                self.command(if *dy > 0. { "update.up" } else { "update.down" })
+            Event::Key(k) if !k.mods.ctrl && !k.mods.alt => {
+                if let Some(key) = &k.name {
+                    self.panel_key(close, key, k.mods.shift, k.repeat);
+                }
             }
+            Event::Wheel { dy, .. } if close != "archive.close" => self.panel_scroll(close, *dy, 1),
             Event::Key(_)
-            | Event::Text(_)
             | Event::Wheel { .. }
+            | Event::Text(_)
             | Event::FileDropped(_)
             | Event::FilesDropped(_) => {}
             _ => return false,
@@ -322,6 +415,76 @@ impl Desktop {
         cx.request_redraw_all();
         true
     }
+}
+
+#[test]
+fn repair_tab_defaults_to_cancel_and_skips_backdrop_and_hidden_panel() {
+    let mut ui = Desktop::default();
+    ui.hits = [
+        "browser.cancel",
+        "browser.body",
+        "browser.confirm",
+        "browser.cancel",
+        "docker.skip",
+    ]
+    .map(|id| (Rect::new(0., 0., 80., 28.), id.into()))
+    .into();
+    for (reverse, expected) in [
+        (false, "browser.cancel"),
+        (true, "browser.confirm"),
+        (false, "browser.cancel"),
+    ] {
+        ui.panel_key("browser.cancel", &KeyName::Tab, reverse, false);
+        assert_eq!(ui.key_focus, expected);
+    }
+}
+
+#[test]
+fn info_keys_ignore_repeat_and_stale_links_then_scroll_and_close() {
+    let mut ui = Desktop::default();
+    ui.panel_action("about");
+    ui.hits = ["info.close", "info.body", "info.notices", "info.close"]
+        .map(|id| (Rect::new(0., 0., 80., 28.), id.into()))
+        .into();
+    ui.panel_key("info.close", &KeyName::Tab, false, false);
+    ui.panel_key("info.close", &KeyName::Enter, false, true);
+    assert!(ui.info.visible());
+    ui.panel_key("info.close", &KeyName::Tab, false, false);
+    assert_eq!(ui.key_focus, "info.notices");
+    ui.hits.retain(|(_, id)| id != "info.notices");
+    ui.panel_key("info.close", &KeyName::Enter, false, false);
+    assert!(ui.info.visible() && ui.key_focus.is_empty());
+    ui.panel_key("info.close", &KeyName::Tab, false, false);
+    ui.panel_key("info.close", &KeyName::PageDown, false, false);
+    assert!(ui.key_focus.is_empty());
+    ui.panel_key("info.close", &KeyName::Enter, false, false);
+    assert!(!ui.info.visible());
+}
+
+#[test]
+fn update_install_requires_explicit_focus_and_blocks_escape_while_installing() {
+    let mut ui = Desktop::default();
+    ui.updates
+        .open(&json!({"hostKind":"windows","hostVersion":"0.9.3","capabilities":["updater"]}));
+    ui.updates.reply("update.checkResult", &json!({"ok":true,"status":"updateAvailable",
+        "installedVersion":"0.9.3.0","availableVersion":"v0.9.4","size":1048576,"sha256":"ab".repeat(32)}));
+    assert!(ui.updates.action("update.download").is_some());
+    ui.updates.reply(
+        "update.downloadResult",
+        &json!({"ok":true,"size":1048576,"sha256":"AB".repeat(32)}),
+    );
+    ui.hits = ["update.close", "update.later", "update.install"]
+        .map(|id| (Rect::new(0., 0., 80., 28.), id.into()))
+        .into();
+    ui.panel_key("update.close", &KeyName::Tab, false, false);
+    assert_eq!(ui.key_focus, "update.later");
+    ui.panel_key("update.close", &KeyName::Tab, true, false);
+    assert_eq!(ui.key_focus, "update.install");
+    ui.panel_key("update.close", &KeyName::Enter, false, false);
+    ui.hits.clear();
+    ui.panel_key("update.close", &KeyName::Escape, false, false);
+    assert!(ui.updates.visible() && ui.key_focus.is_empty());
+    assert!(ui.updates.action("update.install").is_none());
 }
 
 #[test]

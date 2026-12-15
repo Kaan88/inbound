@@ -1,4 +1,13 @@
 use super::*;
+mod actions;
+#[cfg(test)]
+mod tests;
+
+pub(super) fn row(id: &str) -> bool {
+    ["row:", "package:", "provider:", "torrent-file:"]
+        .iter()
+        .any(|prefix| id.starts_with(prefix))
+}
 
 fn pane(id: &str) -> Option<u8> {
     if matches!(
@@ -16,42 +25,125 @@ fn pane(id: &str) -> Option<u8> {
         Some(0)
     } else if id.starts_with("nav:") || id.starts_with("fold:") || id == "rail.toggle" {
         Some(1)
-    } else if ["row:", "package:", "provider:", "torrent-file:", "sort:"]
-        .iter()
-        .any(|prefix| id.starts_with(prefix))
-    {
+    } else if row(id) || id.starts_with("sort:") {
         Some(2)
     } else if id.starts_with("inspector.") {
         Some(3)
-    } else if id == "speed" || id.starts_with("graph.") {
+    } else if id == "speed" || id.starts_with("graph:") {
         Some(4)
     } else {
         None
     }
 }
 impl Desktop {
+    pub(super) fn shell_input(&self) -> bool {
+        !self.overlay.visible()
+            && self.add.is_none()
+            && !self.screens.covers_inspector()
+            && !self.managed.ui.visible()
+            && !self.info.visible()
+            && !self.notice_modal()
+            && !self.archive.visible()
+            && !self.archive.inline()
+            && !self.updates.visible()
+            && !self.lifecycle.exit_pending
+    }
+
+    fn current_row(&self) -> Option<String> {
+        self.list
+            .package
+            .as_ref()
+            .map(|id| format!("package:{id}"))
+            .or_else(|| self.list.focus.as_ref().map(|id| format!("row:{id}")))
+            .or_else(|| {
+                self.list
+                    .provider
+                    .iter()
+                    .filter_map(|j| j["id"].as_str())
+                    .find(|id| self.list.provider_selected.contains(*id))
+                    .map(|id| format!("provider:{id}"))
+            })
+    }
+
+    pub(super) fn sync_row_focus(&mut self) {
+        self.lifecycle.header.clear();
+        self.list_focus = true;
+        self.key_focus = self.current_row().unwrap_or_default();
+    }
+
+    pub(super) fn set_shell_focus(&mut self, id: &str) {
+        self.searching = false;
+        self.file_search = false;
+        self.list_focus = row(id);
+        self.lifecycle.header.clear();
+        if id.starts_with("sort:") {
+            self.lifecycle.header = id.into();
+        }
+        self.key_focus = id.into();
+    }
+
+    pub(super) fn focus_pointer(&mut self, id: &str, x: f32, y: f32) {
+        if pane(id).is_some() {
+            self.set_shell_focus(id);
+        } else if let Some(key) = id.strip_prefix("list:resize:") {
+            self.set_shell_focus(&format!("sort:{key}"));
+        } else if self.pane.contains(x, y) {
+            self.set_shell_focus(&format!("inspector.tab:{}", self.inspector.tab));
+        } else {
+            self.list_focus = false;
+        }
+    }
+
     pub(super) fn cycle_focus(&mut self, reverse: bool, within: bool) {
-        let current = pane(&self.key_focus).unwrap_or(if self.list_focus { 2 } else { 0 });
+        let anchor = if self.file_search {
+            "inspector.filter".into()
+        } else if self.searching {
+            "search".into()
+        } else if self.key_focus.is_empty() && self.list_focus {
+            self.current_row().unwrap_or_default()
+        } else {
+            self.key_focus.clone()
+        };
+        let current = pane(&anchor).unwrap_or(if self.list_focus { 2 } else { 0 });
         let next = if within {
             let keys = self
                 .hits
                 .iter()
                 .filter(|(_, id)| pane(id) == Some(current))
                 .collect::<Vec<_>>();
-            let Some(at) = keys.iter().position(|(_, id)| id == &self.key_focus) else {
-                return;
+            let at = keys.iter().position(|(_, id)| id == &anchor);
+            if keys.is_empty() {
+                return self.cycle_focus(reverse, false);
+            }
+            let index = match (at, reverse) {
+                (Some(i), true) => (i + keys.len() - 1) % keys.len(),
+                (Some(i), false) => (i + 1) % keys.len(),
+                (None, true) => keys.len() - 1,
+                (None, false) => 0,
             };
-            let offset = if reverse { keys.len() - 1 } else { 1 };
-            Some(&keys[(at + offset) % keys.len()].1)
+            Some(&keys[index].1)
         } else {
             (1..=5).find_map(|step| {
                 let n = (current + if reverse { 5 - step } else { step }) % 5;
-                let row = self.list.focus.as_ref().map(|id| format!("row:{id}"));
+                let preferred = match n {
+                    1 => Some(format!(
+                        "nav:{}",
+                        if self.active == "waitTB" {
+                            "waiting"
+                        } else {
+                            &self.active
+                        }
+                    )),
+                    2 => self.current_row(),
+                    3 => Some(format!("inspector.tab:{}", self.inspector.tab)),
+                    4 => Some("speed".into()),
+                    _ => None,
+                };
                 self.hits
                     .iter()
                     .filter(|(_, id)| pane(id) == Some(n))
                     .min_by_key(|(_, id)| {
-                        if n != 2 || Some(id) == row.as_ref() {
+                        if Some(id) == preferred.as_ref() {
                             0
                         } else if id.starts_with("sort:") {
                             2
@@ -62,19 +154,21 @@ impl Desktop {
                     .map(|(_, id)| id)
             })
         };
-        if let Some(id) = next {
-            self.key_focus = id.clone();
-            self.searching = false;
-            self.file_search = false;
-            self.list_focus = pane(id) == Some(2);
-            self.lifecycle.header.clear();
+        if let Some(id) = next.cloned() {
+            self.set_shell_focus(&id);
+            if row(&id) && self.current_row().as_ref() != Some(&id) {
+                self.select_shell_row(&id, Mods::default());
+            }
         }
     }
-    pub(super) fn focus_frame(&self, p: &mut Painter<'_>) {
-        if self.key_focus.is_empty() {
+    pub(super) fn focus_frame(&mut self, p: &mut Painter<'_>) {
+        if self.shell_input() && !self.searching && !self.file_search {
+            self.restore_shell_focus();
+        }
+        if self.key_focus.is_empty() || self.shell_input() && (self.searching || self.file_search) {
             return;
         }
-        if let Some((r, _)) = self.hits.iter().find(|(_, id)| *id == self.key_focus) {
+        if let Some((r, _)) = self.hits.iter().rfind(|(_, id)| *id == self.key_focus) {
             let ink = self
                 .contrast
                 .map(|c| c.window_text)
@@ -90,6 +184,34 @@ impl Desktop {
             for x in [r.x, r.right() - 2.] {
                 p.fill(Rect::new(x, r.y, 2., r.h), ink);
             }
+        }
+    }
+
+    fn restore_shell_focus(&mut self) {
+        // Modal commands can clear list_focus, but their opener remains the
+        // keyboard target. Recover only a stable selection, never a row index.
+        if self.key_focus.is_empty() || pane(&self.key_focus).is_none() {
+            return;
+        }
+        if self.hits.iter().any(|(_, id)| id == &self.key_focus) {
+            self.list_focus = row(&self.key_focus);
+            return;
+        }
+        let fallback = match pane(&self.key_focus) {
+            Some(2) if row(&self.key_focus) => {
+                if self.current_row().as_ref() == Some(&self.key_focus) {
+                    return; // scrolled out of the viewport
+                }
+                self.current_row().unwrap_or_default()
+            }
+            Some(3) => format!("inspector.tab:{}", self.inspector.tab),
+            Some(4) => "speed".into(),
+            _ => String::new(),
+        };
+        if self.hits.iter().any(|(_, id)| *id == fallback) {
+            self.set_shell_focus(&fallback);
+        } else {
+            self.set_shell_focus("");
         }
     }
 }

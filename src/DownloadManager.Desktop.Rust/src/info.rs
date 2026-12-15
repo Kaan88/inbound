@@ -196,8 +196,8 @@ impl Info {
         let c = Colors::new(dark);
         let stats = self.page == Page::Statistics;
         let help = matches!(self.page, Page::About | Page::News);
-        let inset = if help { 19. } else { 18. };
-        let header = if help { 56. } else { 52. };
+        let inset = if help || stats { 19. } else { 18. };
+        let header = if help || stats { 56. } else { 52. };
         let w = (bounds.w * 0.94).min(if stats { 650. } else { 540. });
         let clip = p.clip(bounds);
         p.fill_a(bounds, [0; 3], if dark { 0.54 } else { 0.28 });
@@ -215,7 +215,7 @@ impl Info {
         };
         let title = match self.page {
             Page::Statistics => {
-                layout.statistics(&self.stats);
+                layout.statistics(&self.stats, self.error);
                 "Statistics — Inbound Download Manager".to_owned()
             }
             Page::Extensions => {
@@ -242,7 +242,7 @@ impl Info {
             }
             Page::Closed => unreachable!(),
         };
-        if !self.error.is_empty() {
+        if !stats && !self.error.is_empty() {
             layout.paragraph(self.error, c.muted);
         }
         let height = layout.y + 4.;
@@ -260,7 +260,8 @@ impl Info {
         let mid = r.y + header / 2.;
         p.text(Semibold, 16., r.x + inset, mid, &title, c.text, w - 68.);
         let close = Rect::new(r.right() - inset - 30., mid - 15., 30., 30.);
-        p.text_center(Ui, 16., close, if help { "✕" } else { "×" }, c.text);
+        let cross = if help || stats { "✕" } else { "×" };
+        p.text_center(Ui, 16., close, cross, c.text);
         hit(close, "info.close");
         let view = Rect::new(r.x + inset, r.y + header, w - 2. * inset, h - header - 56.);
         p.fill(Rect::new(r.x + 1., view.y - 1., w - 2., 1.), c.line);
@@ -329,17 +330,17 @@ impl Info {
         } else {
             "OK"
         };
-        let button_w = if help { 45. } else { 92. };
+        let button_w = if help { 45. } else { 92_f32.min(view.w) };
         let button = Rect::new(r.right() - inset - button_w, footer.y + 13., button_w, 30.);
         p.frame(
             button,
-            5.,
+            if stats { 6. } else { 5. },
             if stats { c.card } else { c.accent },
-            if stats { c.edge } else { c.accent },
+            if stats { c.line } else { c.accent },
         );
         p.text_center(
-            Semibold,
-            if help { 12.5 } else { 13. },
+            if stats { Ui } else { Semibold },
+            if help || stats { 12.5 } else { 13. },
             button,
             label,
             if stats { c.text } else { c.on },
@@ -636,7 +637,7 @@ impl Layout<'_, '_> {
             );
         }
     }
-    fn statistics(&mut self, v: &Value) {
+    fn statistics(&mut self, v: &Value, error: &str) {
         self.text(
             Rect::new(0., self.y, self.w, 27.),
             Semibold,
@@ -645,8 +646,13 @@ impl Layout<'_, '_> {
             "Download statistics",
         );
         self.y += 41.;
-        if v.is_null() {
+        if !error.is_empty() {
+            self.paragraph(error, self.c.muted);
+            self.link("Try again", "info.refresh");
+        } else if v.is_null() {
             self.paragraph("Waiting for statistics…", self.c.muted);
+        }
+        if v.is_null() {
             return;
         }
         self.heading("Transfer totals");
@@ -658,54 +664,72 @@ impl Layout<'_, '_> {
             1
         };
         let width = (self.w + 8.) / cols as f32 - 8.;
-        for (i, (label, key)) in [
+        let tiles = [
             ("Recorded progress", "recordedBytes"),
             ("Completed download data", "completedBytes"),
             ("Completed today", "completedTodayBytes"),
             ("Current transfer rate", "bytesPerSecond"),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let x = (i % cols) as f32 * (width + 8.);
-            self.card(Rect::new(x, self.y, width, 58.));
-            let size = if self.p.measure(Ui, 11., label) > width - 14. {
-                10.
-            } else {
-                11.
-            };
-            self.text(
-                Rect::new(x + 7., self.y + 8., width - 14., 16.),
-                Ui,
-                size,
-                self.c.muted,
-                label,
-            );
-            let (n, unit) = quantity(&v[key]);
-            let dx = self.p.measure(Semibold, 15., &n) + 5.;
-            self.text(
-                Rect::new(x + 9., self.y + 25., width - 18., 22.),
-                Semibold,
-                15.,
-                self.c.text,
-                &n,
-            );
-            let suffix = if i == 3 && !unit.is_empty() {
-                format!("{unit}/s")
-            } else {
-                unit.into()
-            };
-            self.text(
-                Rect::new(x + 9. + dx, self.y + 27., (width - dx - 14.).max(0.), 20.),
-                Ui,
-                11.5,
-                self.c.muted,
-                &suffix,
-            );
-            if (i + 1) % cols == 0 {
-                self.y += 66.;
+        ];
+        let inner = width - 22.;
+        for row in tiles.chunks(cols) {
+            // Stretch the row to its tallest tile; each value follows its own label.
+            let labels: Vec<_> = row
+                .iter()
+                .map(|&(label, _)| {
+                    self.p.paragraph_lines_wrapped(
+                        Ui,
+                        11.,
+                        inner,
+                        label,
+                        self.c.muted,
+                        Wrap::Anywhere,
+                    )
+                })
+                .collect();
+            let height =
+                40. + 15. * labels.iter().map(|lines| lines.len()).max().unwrap_or(1) as f32;
+            for (i, (&(label, key), lines)) in row.iter().zip(labels).enumerate() {
+                let x = i as f32 * (width + 8.);
+                self.parts.push((
+                    Rect::new(x, self.y, width, height),
+                    Part::Box(7., self.c.card, self.c.line),
+                ));
+                let mut y = self.y + 9.;
+                for line in lines {
+                    self.text(
+                        Rect::new(x + 11., y, inner, 15.),
+                        Ui,
+                        11.,
+                        self.c.muted,
+                        label[line.range].trim_end(),
+                    );
+                    y += 15.;
+                }
+                let (n, unit) = quantity(&v[key]);
+                let dx = self.p.measure(Semibold, 15., &n) + 4.;
+                self.text(
+                    Rect::new(x + 11., y + 2., inner, 20.),
+                    Semibold,
+                    15.,
+                    self.c.text,
+                    &n,
+                );
+                let suffix = if key == "bytesPerSecond" && !unit.is_empty() {
+                    format!("{unit}/s")
+                } else {
+                    unit.into()
+                };
+                self.text(
+                    Rect::new(x + 11. + dx, y + 3., (inner - dx).max(0.), 20.),
+                    Ui,
+                    11.5,
+                    self.c.muted,
+                    &suffix,
+                );
             }
+            self.y += height + 8.;
         }
+        self.y += 4.;
         self.counts(
             v,
             "Download counts",
@@ -727,19 +751,19 @@ impl Layout<'_, '_> {
                 ("Stopped", "pausedCount"),
             ],
         );
-        self.paragraph("Recorded data measures saved download progress, not network-interface traffic. Removed entries stay in the statistics.",self.c.muted);
+        self.small("Recorded data measures saved download progress, not network-interface traffic. Removed entries stay in the statistics.", self.c.muted, 17.4, 12.);
         if let Some(t) = v["capturedAt"].as_str() {
             let mut updated = format!("Updated {}", t.get(11..19).unwrap_or(t));
             if let Some(d) = v["firstRecordedAt"].as_str() {
                 updated.push_str(&format!(" · Tracking since {}", date(d)));
             }
-            self.paragraph(&updated, self.c.muted);
+            self.small(&updated, self.c.muted, 17.4, 12.);
         }
     }
     fn counts(&mut self, v: &Value, title: &str, rows: &[(&str, &str)]) {
         self.heading(title);
-        self.card(Rect::new(0., self.y, self.w, 8. + rows.len() as f32 * 29.));
-        self.y += 4.;
+        self.card(Rect::new(0., self.y, self.w, 10. + rows.len() as f32 * 28.));
+        self.y += 5.;
         for &(label, key) in rows {
             let mut n = v[key]
                 .as_u64()
@@ -749,26 +773,26 @@ impl Layout<'_, '_> {
             }
             let width = self.p.measure(Ui, 13., &n) + 1.;
             self.text(
-                Rect::new(10., self.y, (self.w - width - 24.).max(0.), 29.),
+                Rect::new(11., self.y, (self.w - width - 24.).max(0.), 27.),
                 Ui,
                 13.,
                 self.c.text,
                 label,
             );
             self.text(
-                Rect::new(self.w - width - 10., self.y, width, 29.),
+                Rect::new(self.w - width - 10., self.y, width, 27.),
                 Ui,
                 13.,
                 self.c.text,
                 &n,
             );
-            self.y += 29.;
+            self.y += 28.;
             self.parts.push((
-                Rect::new(10., self.y - 1., self.w - 20., 1.),
+                Rect::new(11., self.y - 1., self.w - 22., 1.),
                 Part::Box(0., self.c.line, self.c.line),
             ));
         }
-        self.y += 16.;
+        self.y += 17.;
     }
     fn news(&mut self, info: &Info) {
         if let Some(d) = info.news["date"].as_str() {
@@ -852,6 +876,10 @@ impl Layout<'_, '_> {
         self.link("Full release notes", "info.releases");
     }
 }
+
+#[cfg(all(test, windows))]
+#[path = "../tests/render/info.rs"]
+mod render_tests;
 
 #[cfg(test)]
 mod tests {

@@ -216,6 +216,19 @@ pub fn matches(job: &Value, active: &str, query: &str) -> bool {
         || (job["addressHidden"] != true && job["isRemote"] != true && contains(text(job, "url")))
 }
 
+// TorrentListRules.SubTags, in sidebar order. The first three are permanent.
+pub const TORRENT_VIEWS: [(&str, &str); 9] = [
+    ("tor:downloading", "Downloading"),
+    ("tor:seeding", "Seeding"),
+    ("tor:stopped", "Stopped"),
+    ("tor:active", "Active"),
+    ("tor:stalled", "Stalled"),
+    ("tor:checking", "Checking"),
+    ("tor:files", "Waiting for files"),
+    ("tor:completed", "Completed"),
+    ("tor:errored", "Failed"),
+];
+
 fn title(key: &str) -> Cow<'_, str> {
     Cow::Borrowed(match key {
         "all" => "All Downloads",
@@ -230,9 +243,11 @@ fn title(key: &str) -> Cow<'_, str> {
         "pwd" => "Needs password",
         "queues" => "Queues",
         _ if key.starts_with("tor:") => {
-            let mut chars = key[4..].chars();
-            let first = chars.next().unwrap_or_default().to_ascii_uppercase();
-            return Cow::Owned(format!("Torrents — {first}{}", chars.as_str()));
+            let label = TORRENT_VIEWS
+                .iter()
+                .find(|(id, _)| *id == key)
+                .map_or(&key[4..], |(_, name)| *name);
+            return Cow::Owned(format!("Torrents — {label}"));
         }
         _ => key.strip_prefix("cat:").unwrap_or(key),
     })
@@ -269,7 +284,7 @@ fn summary(jobs: &[Value], list: &List) -> Summary {
                 result.totals[i] += 1;
             }
         }
-        if !id.is_empty() && list.selected.contains(id) {
+        if !list.stale_remote && !id.is_empty() && list.selected.contains(id) {
             result.resume |= job["canResume"] == true;
             result.stop |= job["canPause"] == true;
             result.delete |= job["state"] != "extracting";
@@ -541,6 +556,11 @@ mod tests {
         assert!(all.resume && all.stop && all.delete);
         let visible = summary(&jobs[1..], &list);
         assert!(!visible.resume && visible.stop);
+        list.stale_remote = true;
+        let offline = summary(&jobs, &list);
+        assert_eq!(offline.totals, all.totals);
+        assert!(!offline.resume && !offline.stop && !offline.delete);
+        list.stale_remote = false;
         list.clear();
         assert!(!summary(&jobs, &list).delete);
     }

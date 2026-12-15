@@ -6,6 +6,7 @@ struct Ui<'a, 'p> {
     hit: &'a mut dyn FnMut(Rect, &str),
     pal: Palette,
     focus: String,
+    removing: bool,
     enabled: bool,
     controls: Vec<(String, Rect)>,
 }
@@ -24,7 +25,12 @@ impl Ui<'_, '_> {
         if live {
             self.register(r, id);
             if self.focus == id {
-                self.p.frame(r.inset(-3.), 7., c.popup, c.accent);
+                if self.removing {
+                    self.p.rbox(r.inset(-4.), 10., c.accent);
+                    self.p.rbox(r.inset(-2.), 8., c.bar);
+                } else {
+                    self.p.frame(r.inset(-3.), 7., c.popup, c.accent);
+                }
             }
         }
         let mut face = Face::Ui;
@@ -275,7 +281,11 @@ impl Servers {
                 pane: [41; 3],
                 bar: [38; 3],
                 popup_line: [68; 3],
-                accent: [74, 163, 240],
+                accent: if self.page == Page::Remove {
+                    DARK.accent
+                } else {
+                    [74, 163, 240]
+                },
                 ..DARK
             }
         } else {
@@ -286,6 +296,7 @@ impl Servers {
             hit,
             pal,
             focus: self.focus.clone(),
+            removing: self.page == Page::Remove,
             enabled: self.pending.is_none(),
             controls: std::mem::take(&mut self.controls),
         };
@@ -357,7 +368,7 @@ impl Servers {
                     620.,
                     254. + 36. * self.entries.len().clamp(1, 6) as f32 + status,
                 ),
-                Page::Remove => (format!("Remove {selected}?"), 520., 215.),
+                Page::Remove => (format!("Remove {selected}?"), 520., 144. + status),
                 Page::Pair => (
                     if self.selected.is_some() {
                         format!("Edit {selected}")
@@ -377,7 +388,14 @@ impl Servers {
             }
         };
         let width = f32::min(width, bounds.w - 12.);
-        let height = if matches!(self.page, Page::List | Page::Folder) && !self.discard {
+        const REMOVE_TEXT: &str = "This PC forgets the server and asks the server to forget this PC's pairing. Its downloads stay on the server.";
+        let mut remove_lines = Vec::new();
+        let height = if self.page == Page::Remove && !self.discard {
+            // 56 DIP header and footer, plus 16 DIP padding above and below the text.
+            remove_lines =
+                ui.p.paragraph_lines(Face::Ui, 13., width - 38., REMOVE_TEXT, c.text);
+            height + 17. * remove_lines.len() as f32
+        } else if matches!(self.page, Page::List | Page::Folder) && !self.discard {
             let min_height = if self.page == Page::Folder {
                 360.
             } else {
@@ -412,6 +430,7 @@ impl Servers {
             65.
         };
         let primary_w = match self.page {
+            Page::Remove => 75.,
             Page::Folder => 136.,
             Page::Pair if !self.discard => {
                 if self.selected.is_some() {
@@ -487,7 +506,17 @@ impl Servers {
                 }
             }
             Page::Remove => {
-                ui.p.paragraph(Face::Ui,13.,x,y,w,"This PC forgets the server and asks the server to forget this PC’s pairing. Its downloads stay on the server.",c.text);
+                for (i, line) in remove_lines.into_iter().enumerate() {
+                    ui.p.text(
+                        Face::Ui,
+                        13.,
+                        x,
+                        y + 8.5 + i as f32 * 17.,
+                        REMOVE_TEXT[line.range].trim_end(),
+                        c.text,
+                        w,
+                    );
+                }
                 ui.button(
                     primary,
                     "server.confirm",

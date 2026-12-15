@@ -309,6 +309,27 @@ impl Desktop {
             self.screens.local_options = None;
         }
     }
+    fn check_completion_removal(&self, body: &Value) -> Result<(), &'static str> {
+        if !self.online || !self.supports("removeSelectionGuard") {
+            return Err("Connect to a Host that can verify the reviewed selection.");
+        }
+        let reviewed = &body["expectedJobs"][0];
+        if ["jobId", "fileName", "finalFilePath"].iter().all(|key| {
+            reviewed[*key]
+                .as_str()
+                .is_some_and(|s| !s.trim().is_empty())
+        }) && self.jobs.iter().any(|job| {
+            job["state"] == "completed"
+                && job["id"] == reviewed["jobId"]
+                && job["fileName"] == reviewed["fileName"]
+                && job["finalFilePath"] == reviewed["finalFilePath"]
+        }) {
+            Ok(())
+        } else {
+            Err("The completed download changed. Reopen it from the list.")
+        }
+    }
+
     fn issue(&mut self, page: Page, req: Request) {
         if page == Options && !self.screens.options.visible() {
             self.screens.local_options = None;
@@ -317,6 +338,13 @@ impl Desktop {
         let Some((mut kind, mut body)) = req else {
             return;
         };
+        if page == Properties
+            && kind == "job.remove"
+            && let Err(error) = self.check_completion_removal(&body)
+        {
+            self.screens.deliver(page, "error", &json!({"error":error}));
+            return;
+        }
         if page == Options && self.managed.remote() && self.screens.options.command_is_local() {
             if self.screens.local_pending.is_some() {
                 self.screens.local_pending = None;
@@ -943,6 +971,37 @@ fn file_input(kind: &str, body: &Value) -> bool {
         s.get(..8)
             .is_some_and(|v| v.eq_ignore_ascii_case("magnet:?"))
     })
+}
+
+#[test]
+fn completion_removal_requires_current_file_and_guard_capability() {
+    let mut d = Desktop::default();
+    let job = json!({"id":"a","state":"completed","fileName":"a.zip","finalFilePath":"C:/a.zip"});
+    d.online = true;
+    d.jobs.push(job.clone());
+    d.screens.properties.open("completion", &job, &Value::Null);
+    d.screens.properties.action("properties.delete");
+    let req = d.screens.properties.action("properties.confirm");
+    assert!(
+        d.check_completion_removal(&req.as_ref().unwrap().1)
+            .is_err()
+    );
+    d.issue(Properties, req);
+    d.hello = json!({"capabilities":["removeSelectionGuard"]});
+    for field in ["id", "fileName", "finalFilePath", "state"] {
+        d.jobs[0][field] = json!("changed");
+        let req = d.screens.properties.action("properties.confirm");
+        assert!(
+            d.check_completion_removal(&req.as_ref().unwrap().1)
+                .is_err()
+        );
+        d.issue(Properties, req);
+        d.jobs[0] = job.clone();
+    }
+    let (_, body) = d.screens.properties.action("properties.confirm").unwrap();
+    assert!(d.check_completion_removal(&body).is_ok());
+    d.jobs.clear();
+    assert!(d.check_completion_removal(&body).is_err());
 }
 
 #[test]

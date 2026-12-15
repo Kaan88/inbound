@@ -5,7 +5,10 @@ mod lifecycle;
 mod limit;
 mod managed;
 mod panels;
+mod removal;
 mod screens;
+mod search;
+mod telemetry;
 mod torrent;
 use crate::{
     filters,
@@ -35,6 +38,9 @@ pub struct Desktop {
     pub dark: bool,
     contrast: Option<mdshared_ui::tokens::SystemColors>,
     key_focus: String,
+    rail: shell::Rail,
+    stable_size: Option<(f32, f32)>,
+    rescaling: bool,
     announcements: crate::access::Announcements,
     client: Option<Client>,
     managed: managed::Managed,
@@ -53,7 +59,7 @@ pub struct Desktop {
     inspector_write: Option<String>,
     hide_inspector: bool,
     active: String,
-    query: String,
+    query: search::Search,
     searching: bool,
     list_focus: bool,
     file_search: bool,
@@ -80,6 +86,7 @@ pub struct Desktop {
     screens: screens::Screens,
     finishes: completion::Burst,
     updates: crate::updates::Updates,
+    offline_version: String,
     statistics: bool,
     stats_timer: bool,
     repair_timer: bool,
@@ -88,6 +95,8 @@ pub struct Desktop {
     return_group: Option<(String, String, usize)>,
     archive_pending: Option<String>,
     removal: Vec<Value>,
+    removing: removal::Plan,
+    telemetry: telemetry::Telemetry,
     add: Option<crate::add::Add>,
     add_pending: std::collections::HashSet<String>,
     sites: Vec<Value>,
@@ -277,7 +286,7 @@ impl Desktop {
             self.filtered = self
                 .jobs
                 .iter()
-                .filter(|j| filters::matches(j, &key, &self.query))
+                .filter(|j| filters::matches(j, &key, self.query.text()))
                 .cloned()
                 .collect();
             self.list.reconcile_filtered(&self.jobs, &self.filtered);
@@ -411,7 +420,7 @@ impl Desktop {
         if !matches!(self.active.as_str(), "all" | "waitTB") {
             return;
         }
-        let query = self.query.to_lowercase();
+        let query = self.query.text().to_lowercase();
         for row in &self.provider {
             if !filters::matches(row, &self.active, "") {
                 continue;
@@ -437,6 +446,7 @@ impl Desktop {
         }
     }
     fn details(&mut self) {
+        self.telemetry = Default::default();
         self.return_group = None;
         self.file_search = false;
         let archive_sets = self.inspector.archive_sets.take();
@@ -452,36 +462,6 @@ impl Desktop {
         {
             if let Some(id) = group["jobIds"][0].as_str() {
                 self.inspector.selected_file = id.to_owned();
-                if self.online && !self.hide_inspector && self.client.is_some() {
-                    self.send("speed.history", json!({"jobId":id}), false);
-                }
-            }
-            return;
-        }
-        if self.list.package.is_some()
-            || !self.online
-            || self.hide_inspector
-            || self.client.is_none()
-        {
-            return;
-        }
-        if let Some(id) = self.list.focus.clone() {
-            let torrent = self
-                .jobs
-                .iter()
-                .any(|j| j["id"] == id && j["torrent"].is_object());
-            let requests: &[&str] = if torrent {
-                &[
-                    "speed.history",
-                    "torrent.trackers",
-                    "torrent.pieces",
-                    "torrent.details",
-                ]
-            } else {
-                &["speed.history", "job.connections", "job.segments"]
-            };
-            for &kind in requests {
-                self.send(kind, json!({"jobId":id}), false);
             }
         }
     }
@@ -521,7 +501,7 @@ impl Desktop {
         self.screens.sites.prefill_form(key, value);
     }
     pub fn search(&mut self, text: &str) {
-        self.query = text.to_owned();
+        self.query.set_text(text);
         self.refresh();
     }
     pub fn connection_error(&mut self, server: &str) {
@@ -800,12 +780,18 @@ impl Desktop {
                     self.inspector.edit_reply("error", &Value::Null);
                 }
                 self.limit = None;
-                self.finishes = Default::default();
+                // A reconnect can precede the completed job event. A target
+                // switch, unlike this transport outage, rebuilds Desktop.
                 self.disconnect_screens();
                 self.cancel_package = None;
                 self.cancel_job = None;
                 self.archive = Default::default();
                 self.archive_pending = None;
+                // Keep only the local version label, never an actionable updater
+                // or an in-flight installer across transport generations.
+                if self.online && !self.managed.remote() {
+                    self.offline_version = self.updates.badge().to_owned();
+                }
                 self.updates = Default::default();
                 self.online = false;
                 self.browser.update(false, &Value::Null, &[]);
@@ -813,6 +799,8 @@ impl Desktop {
                 self.disconnected = true;
                 self.pressed = None;
                 self.removal.clear();
+                self.removing = Default::default();
+                self.telemetry = Default::default();
                 self.overlay.close();
                 if let Some(add) = &mut self.add {
                     for (kind, _) in self
@@ -882,6 +870,7 @@ impl Desktop {
                 self.groups(&snapshot["settings"]["downloadGroups"]);
                 self.settings = snapshot["settings"].take();
                 self.unreachable.clear();
+                self.offline_version.clear();
                 self.disconnected = false;
                 self.online = true;
                 self.reconnect_options();
@@ -977,6 +966,10 @@ impl Desktop {
                         Some("archive.changed") => {
                             self.send("archive.list", json!({}), false);
                         }
+                        Some(kind)
+                            if kind
+                                .strip_suffix("Result")
+                                .is_some_and(Self::telemetry_kind) => {}
                         Some(kind) => self.broadcast(kind, payload.take()),
                         None => {}
                     }
@@ -989,7 +982,7 @@ impl Desktop {
             Update::Reply(mut msg) => {
                 let Some((kind, job)) = msg["replyTo"]
                     .as_str()
-                    .and_then(|id| self.pending.remove(id))
+                    .and_then(|id| self.take_pending_reply(id))
                 else {
                     return;
                 };
@@ -1067,6 +1060,10 @@ impl Desktop {
                         self.refused += 1;
                     }
                     self.pump_bulk();
+                    return;
+                }
+                if self.removal_reply(&msg) || self.telemetry_reply(&kind, job.as_deref(), &mut msg)
+                {
                     return;
                 }
                 if job.is_some()
@@ -1216,6 +1213,9 @@ impl Desktop {
         }
     }
     fn activate(&mut self, id: &str, mods: Mods) {
+        if !self.online && (id == "update" || id.starts_with("inspector.")) {
+            return;
+        }
         if self.lifecycle.exit_pending {
             return;
         }
@@ -1362,26 +1362,7 @@ impl Desktop {
             let frozen = std::mem::take(&mut self.removal);
             let completed = self.overlay.completed_only();
             self.overlay.close();
-            if !self.online
-                || frozen.is_empty()
-                || !frozen.iter().all(|old| {
-                    self.jobs.iter().any(|j| {
-                        j["id"] == old["id"]
-                            && (!completed || j["state"] == "completed")
-                            && j["finalFilePath"] == old["finalFilePath"]
-                            && j["fileName"] == old["fileName"]
-                    })
-                })
-            {
-                self.notice = "Selection changed. Review it before deleting.".into();
-                return;
-            }
-            let ids: Vec<_> = frozen.iter().map(|j| &j["id"]).collect();
-            self.send(
-                "job.remove",
-                json!({"jobId":ids[0],"jobIds":ids,"deleteFile":!completed&&id=="confirm.deleteFiles"}),
-                false,
-            );
+            self.start_removal(frozen, completed, id == "confirm.deleteFiles");
             return;
         }
         self.overlay.close();
@@ -1448,13 +1429,6 @@ impl Desktop {
             }
         } else if id.starts_with("inspector.file:") {
             self.inspector.activate(id);
-            if self.client.is_some() && self.online && self.list.package.is_some() {
-                self.send(
-                    "speed.history",
-                    json!({"jobId":self.inspector.selected_file}),
-                    false,
-                );
-            }
         } else if let Some(key) = id.strip_prefix("fold:") {
             if !self.folded.remove(key) {
                 self.folded.insert(key.into());
@@ -1462,28 +1436,6 @@ impl Desktop {
         } else if let Some(tab) = id.strip_prefix("inspector.tab:") {
             self.inspector.tab = tab.parse().unwrap_or(0);
             self.inspector.scroll = 0.;
-            if let Some(key) = self.list.focus.clone()
-                && self
-                    .jobs
-                    .iter()
-                    .any(|j| j["id"] == key && j["torrent"].is_object())
-            {
-                let kinds = [
-                    "speed.history",
-                    "torrent.files",
-                    "torrent.peers",
-                    "torrent.trackers",
-                    "torrent.pieces",
-                    "torrent.options",
-                ];
-                if let Some(kind) = kinds.get(self.inspector.tab) {
-                    if *kind == "torrent.files" {
-                        self.request_files(&key, false);
-                    } else {
-                        self.send(kind, json!({"jobId":key}), false);
-                    }
-                }
-            }
         } else {
             match id {
                 "retry" if !self.online => {
@@ -1620,6 +1572,11 @@ impl Desktop {
             "tor",
             "tor:seeding",
             "tor:downloading",
+            "tor:stopped",
+            "tor:active",
+            "tor:files",
+            "tor:completed",
+            "tor:errored",
             "tor:checking",
             "tor:stalled",
             "pwd",
@@ -1673,6 +1630,9 @@ impl Desktop {
                 .sum(),
         );
         let rail_key = self.screens.sites.rail_key();
+        if let Some(queues) = self.settings["queues"].as_array() {
+            counts.push(("queues", queues.len()));
+        }
         if !self.sites.is_empty() {
             counts.push(("sites-home", self.sites.len()));
         }
@@ -1828,10 +1788,16 @@ impl Desktop {
         } else {
             "Connecting…".into()
         };
+        let search_layout = std::cell::Cell::new(None);
+        let search_focused = self.searching && self.shell_input();
         let shell = Shell {
             contrast: self.contrast,
             limit: &limit,
-            update: self.updates.badge(),
+            update: if self.disconnected && !remote_error {
+                &self.offline_version
+            } else {
+                self.updates.badge()
+            },
             dark: self.dark,
             active: rail_key.as_deref().unwrap_or(&self.active),
             inspector_open: !self.hide_inspector,
@@ -1841,14 +1807,15 @@ impl Desktop {
             } else {
                 &self.unreachable
             },
-            query: &self.query,
-            focused: self.searching,
+            query: self.query.text(),
+            search_layout: Some(&search_layout),
+            focused: search_focused,
             folded: &folded,
             categories: &cats,
             counts: &counts,
             selected: self.list.selected.len(),
-            download: &down,
-            upload: &up,
+            download: if self.online { &down } else { "—" },
+            upload: if self.online { &up } else { "—" },
             history: &self.history,
             speed_open: self.graph,
             connection: if self.online {
@@ -1869,40 +1836,51 @@ impl Desktop {
             enabled: Some(&enabled),
             ..Default::default()
         };
-        let mut area = shell::draw_with_banners(p, bounds, &shell, &mut hit, |p, mut rest, hit| {
-            if self.graph {
-                rest = self.chart.draw(p, rest, self.dark, hit);
-            }
-            if self.disconnected {
-                let state = if self.unreachable.is_empty() {
-                    "disconnected"
+        let mut area = shell::draw_with_rail(
+            p,
+            bounds,
+            &shell,
+            &mut self.rail,
+            &mut hit,
+            |p, mut rest, hit| {
+                if self.graph {
+                    rest = self.chart.draw(p, rest, self.dark, hit);
+                }
+                if self.disconnected {
+                    let state = if self.unreachable.is_empty() {
+                        "disconnected"
+                    } else {
+                        "error"
+                    };
+                    crate::workspace::banner(
+                        p,
+                        Rect { h: 43., ..rest },
+                        state,
+                        &self.unreachable,
+                        self.dark,
+                        hit,
+                    );
+                    rest.y += 43.;
+                    rest.h -= 43.;
+                }
+                let banner = if self.managed.remote() {
+                    self.server_notice.banner(p, rest, self.dark, hit)
                 } else {
-                    "error"
+                    self.browser.draw_hint(p, rest, self.dark, hit)
                 };
-                crate::workspace::banner(
-                    p,
-                    Rect { h: 43., ..rest },
-                    state,
-                    &self.unreachable,
-                    self.dark,
-                    hit,
-                );
-                rest.y += 43.;
-                rest.h -= 43.;
-            }
-            let banner = if self.managed.remote() {
-                self.server_notice.banner(p, rest, self.dark, hit)
-            } else {
-                self.browser.draw_hint(p, rest, self.dark, hit)
-            };
-            rest.y += banner;
-            rest.h = (rest.h - banner).max(0.);
-            if self.active == "extractions" || self.archive.inline() || self.archive.has_notice() {
-                self.archive.bar(p, rest, self.dark, hit)
-            } else {
-                rest
-            }
-        });
+                rest.y += banner;
+                rest.h = (rest.h - banner).max(0.);
+                if self.active == "extractions"
+                    || self.archive.inline()
+                    || self.archive.has_notice()
+                {
+                    self.archive.bar(p, rest, self.dark, hit)
+                } else {
+                    rest
+                }
+            },
+        );
+        self.query.draw(p, search_layout.get(), search_focused);
         self.pane = Rect::default();
         let workspace = area;
         let package = self
@@ -1924,16 +1902,15 @@ impl Desktop {
             );
         }
         if !self.hide_inspector
-            && area.w >= 740.
             && let Some(job) = package.or_else(|| {
                 self.list
                     .focus
                     .as_ref()
                     .and_then(|id| self.jobs.iter().find(|j| j["id"] == *id))
             })
+            && let Some(pane) = shell::split_inspector(&mut area)
         {
-            self.pane = Rect::new(area.right() - 420., area.y, 420., area.h);
-            area.w -= 420.;
+            self.pane = pane;
             self.inspector.global_completion = self.settings["showCompletionDialog"].as_bool();
             self.inspector.child_view =
                 self.return_group.as_ref().is_some_and(|(group, key, _)| {
@@ -1948,8 +1925,27 @@ impl Desktop {
             self.inspector.can_start_seeding =
                 self.supports("torrents") && self.settings["torrentsEnabled"] == true;
             self.inspector.pointer = Some(self.pointer);
-            inspector::draw(p, self.pane, &mut self.inspector, job, self.dark, &mut hit);
+            if self.online {
+                inspector::draw(p, self.pane, &mut self.inspector, job, self.dark, &mut hit);
+            } else {
+                let mut cached = job.clone();
+                for key in ["bytesPerSecond", "estimatedRemaining", "activeConnections"] {
+                    cached[key] = Value::Null;
+                }
+                if cached["torrent"].is_object() {
+                    cached["torrent"]["uploadRate"] = Value::Null;
+                }
+                inspector::draw(
+                    p,
+                    self.pane,
+                    &mut self.inspector,
+                    &cached,
+                    self.dark,
+                    &mut |_, _| {},
+                );
+            }
         }
+        self.list.stale_remote = !self.online;
         let area = filters::draw_with_counts(
             p,
             area,
@@ -1967,7 +1963,7 @@ impl Desktop {
         };
         let area = if matches!(self.active.as_str(), "all" | "extractions") {
             self.archive
-                .standalone(p, area, self.dark, &self.jobs, &self.query, &mut hit)
+                .standalone(p, area, self.dark, &self.jobs, self.query.text(), &mut hit)
         } else {
             area
         };
@@ -1987,7 +1983,6 @@ impl Desktop {
             };
             crate::workspace::draw(p, area, state, self.dark, &mut hit);
         } else {
-            self.list.stale_remote = remote_error;
             list::draw(p, area, &mut self.list, jobs, self.dark, &mut hit);
             if remote_error && self.contrast.is_none() {
                 p.fill_a(area, if self.dark { [23; 3] } else { [255; 3] }, 0.5);
@@ -2102,6 +2097,9 @@ impl Desktop {
         }
         self.hits = hits;
         self.focus_frame(p);
+        if search_focused {
+            self.query.draw_menu(p, bounds, self.dark);
+        }
     }
 }
 
@@ -2172,9 +2170,56 @@ impl host::App for Desktop {
         cx.request_redraw_all();
     }
     fn timer_fired(&mut self, cx: &mut Cx<'_, Update>, name: &str) {
+        if name == telemetry::TIMER {
+            self.refresh_telemetry(cx);
+            return;
+        }
+        if name == "desktop.dpi" {
+            // Do not fight the Windows sizing loop while dragging over the seam.
+            #[cfg(windows)]
+            #[link(name = "user32")]
+            unsafe extern "system" {
+                fn GetAsyncKeyState(key: i32) -> i16;
+            }
+            // SAFETY: VK_LBUTTON has no pointer parameters. Only inspect the
+            // down bit during a pending monitor transition.
+            #[cfg(windows)]
+            if unsafe { GetAsyncKeyState(1) } < 0 {
+                cx.timer_at(
+                    name,
+                    std::time::Instant::now() + std::time::Duration::from_millis(150),
+                );
+                return;
+            }
+            self.rescaling = false;
+            // Windows can preserve the physical size on a cross-monitor drag,
+            // leaving the client smaller than its logical minimum.
+            let window = cx.window();
+            if !window.is_maximized() && window.is_minimized() != Some(true) {
+                let size = window.inner_size();
+                let mut target = size;
+                let (w, h) = self.stable_size.unwrap_or_else(|| cx.size());
+                target.width = (w.max(700.) * cx.scale()).round() as u32;
+                target.height = (h.max(560.) * cx.scale()).round() as u32;
+                if let Some(m) = window.current_monitor() {
+                    target.width = target.width.min(m.size().width);
+                    target.height = target.height.min(
+                        m.size()
+                            .height
+                            .saturating_sub((48. * cx.scale()) as u32)
+                            .max(1),
+                    );
+                }
+                if target != size {
+                    let _ = window.request_inner_size(target);
+                }
+            }
+            cx.request_redraw_all();
+            return;
+        }
         if name == "history.refresh" {
             self.graph_timer = false;
-            if !cx.hidden() && self.graph_refresh {
+            if !cx.hidden() && cx.window().is_minimized() != Some(true) && self.graph_refresh {
                 self.refresh_history();
             }
         }
@@ -2244,10 +2289,16 @@ impl host::App for Desktop {
         if self.overlay.visible() {
             self.overlay.timer(cx, name);
         }
+        if self.searching && self.shell_input() {
+            self.query.timer(cx, name);
+        }
     }
     fn draw(&mut self, cx: &mut Cx<'_, Update>, p: &mut Painter<'_>, _: Rect) {
         self.dispatch_activation();
         let (w, h) = cx.size();
+        if !self.rescaling && !cx.maximized() && w >= 700. && h >= 560. {
+            self.stable_size = Some((w, h));
+        }
         use mdshared_ui::{
             appearance::Scheme,
             chrome::{self, WinButton},
@@ -2266,7 +2317,9 @@ impl host::App for Desktop {
         cx.set_backdrop(mdshared_app::backdrop::Backdrop::Mica, &pal);
         let top = chrome::win_button_rect(w, 0).h;
         self.show_next_finish();
+        self.finishes.schedule(cx);
         self.draw(p, Rect::new(0., top, w, h - top));
+        self.refresh_telemetry(cx);
         self.screens.schedule_local(cx);
         if self.browser.running() && !self.repair_timer {
             self.repair_timer = true;
@@ -2275,7 +2328,12 @@ impl host::App for Desktop {
                 std::time::Instant::now() + std::time::Duration::from_millis(150),
             );
         }
-        if self.graph_refresh && !self.graph_timer && self.online && !cx.hidden() {
+        if self.graph_refresh
+            && !self.graph_timer
+            && self.online
+            && !cx.hidden()
+            && cx.window().is_minimized() != Some(true)
+        {
             self.graph_timer = true;
             cx.timer_at(
                 "history.refresh",
@@ -2305,6 +2363,7 @@ impl host::App for Desktop {
                 .or_else(|| self.add.as_ref().and_then(|a| a.caret()))
                 .or_else(|| self.overlay.caret())
                 .or_else(|| self.archive.caret())
+                .or_else(|| self.search_caret())
                 .or_else(|| {
                     self.inspector_editable()
                         .then(|| self.inspector.edit_caret())
@@ -2337,6 +2396,13 @@ impl host::App for Desktop {
         cx.frost(p, title);
     }
     fn event(&mut self, cx: &mut Cx<'_, Update>, event: Event) {
+        if matches!(event, Event::Scale(_)) {
+            self.rescaling = true;
+            cx.timer_at(
+                "desktop.dpi",
+                std::time::Instant::now() + std::time::Duration::from_millis(150),
+            );
+        }
         match &event {
             Event::Theme { dark } => {
                 self.dark = *dark;
@@ -2348,7 +2414,7 @@ impl host::App for Desktop {
                 cx.request_redraw_all();
                 return;
             }
-            Event::Press { .. } => self.key_focus.clear(),
+            Event::Press { .. } if self.shell_input() => self.key_focus.clear(),
             _ => {}
         }
         if let Event::Action(request) = &event {
@@ -2426,10 +2492,19 @@ impl host::App for Desktop {
             }
             return;
         }
-        if self.inspector_editable() && self.inspector.edit_event(cx, &event) {
+        // A press outside the focused editor must blur it before another field
+        // takes the event. In particular, let the inspector release its IME first.
+        let search_first = self.searching;
+        if search_first && self.search_event(cx, &event) {
+            return;
+        }
+        if self.online && self.inspector_editable() && self.inspector.edit_event(cx, &event) {
             let req = self.inspector.take_request();
             self.submit_inspector(req);
             cx.request_redraw_all();
+            return;
+        }
+        if !search_first && self.search_event(cx, &event) {
             return;
         }
         if !self.managed.ui.visible()
@@ -2545,53 +2620,30 @@ impl host::App for Desktop {
                 x,
                 y,
                 ..
-            } if !self.overlay.visible()
-                && self.online
-                && self.add.is_none()
-                && !self.screens.covers_inspector()
-                && !self.info.visible()
-                && !self.notice_modal()
-                && !self.archive.visible()
-                && !self.updates.visible() =>
-            {
+            } if self.shell_input() && self.online => {
                 self.pressed = None;
                 let id = self.target(x, y);
                 if let Some(key) = id.strip_prefix("provider:") {
                     if !self.list.provider_selected.contains(key) {
-                        self.list.provider_selected.clear();
-                        self.list.provider_selected.insert(key.into());
-                    }
-                    let ids = self
-                        .list
-                        .provider
-                        .iter()
-                        .filter_map(|j| j["id"].as_str())
-                        .filter(|id| self.list.provider_selected.contains(*id))
-                        .collect::<Vec<_>>()
-                        .join(",");
-                    self.command(&format!("provider:waiting:menu:{ids}"));
-                } else if id.starts_with("torrent-file:") {
-                    let jobs = if self.active == "all" && self.query.is_empty() {
-                        &self.jobs
+                        self.select_shell_row(&id, Mods::default());
                     } else {
-                        &self.filtered
-                    };
-                    if self.list.activate(&id, jobs, false, false) {
-                        self.list_focus = true;
-                        self.searching = false;
-                        self.details();
-                        self.overlay.jobs(x, y);
+                        self.set_shell_focus(&id);
                     }
-                } else if let Some(key) = id.strip_prefix("row:") {
-                    if !self.list.selected.contains(key) {
-                        self.command(&id);
+                    self.waiting_action("menu");
+                } else if focus::row(&id) {
+                    if id
+                        .strip_prefix("row:")
+                        .is_some_and(|key| self.list.selected.contains(key))
+                    {
+                        self.set_shell_focus(&id);
+                    } else {
+                        self.select_shell_row(&id, Mods::default());
                     }
-                    if self.list.selected.contains(key) {
-                        self.list_focus = true;
-                        self.searching = false;
+                    if !self.list.selected.is_empty() {
                         self.overlay.jobs(x, y);
                     }
                 } else if id.starts_with("sort:") {
+                    self.set_shell_focus(&id);
                     self.command("columns");
                 }
             }
@@ -2604,19 +2656,18 @@ impl host::App for Desktop {
                 self.press_origin = (x, y);
                 self.pointer = (x, y);
                 let id = self.target(x, y);
-                self.lifecycle.header.clear();
-                if clicks == 2 && id.starts_with("torrent-file:") && self.list_focus {
-                    self.pressed = None;
-                    let jobs = if self.active == "all" && self.query.is_empty() {
-                        &self.jobs
-                    } else {
-                        &self.filtered
-                    };
-                    if self.list.activate(&id, jobs, false, false) {
-                        self.open_torrent_files();
+                if self.shell_input() {
+                    self.lifecycle.header.clear();
+                    if clicks == 2 && focus::row(&id) && cx.mods() == Mods::default() {
+                        self.pressed = None;
+                        self.select_shell_row(&id, Mods::default());
+                        self.primary_row();
+                        cx.request_redraw_all();
+                        return;
                     }
-                    cx.request_redraw_all();
-                    return;
+                    if !focus::row(&id) {
+                        self.focus_pointer(&id, x, y);
+                    }
                 }
                 if id.starts_with("list:resize:") || id.starts_with("sort:") {
                     self.lifecycle.header = id.clone();
@@ -2655,6 +2706,8 @@ impl host::App for Desktop {
                 let id = self.target(x, y);
                 if self.list.end_marquee() {
                     self.pressed = None;
+                    self.list.provider_selected.clear();
+                    self.sync_row_focus();
                     self.details();
                     cx.request_redraw_all();
                     return;
@@ -2664,6 +2717,9 @@ impl host::App for Desktop {
                         "window.close" => self.close_window(cx),
                         "window.max" => cx.toggle_maximize(),
                         "window.min" => cx.minimize(),
+                        _ if focus::row(&id) && self.shell_input() => {
+                            self.select_shell_row(&id, cx.mods())
+                        }
                         _ => self.activate(&id, cx.mods()),
                     }
                 }
@@ -2677,6 +2733,10 @@ impl host::App for Desktop {
                 self.pressed = None;
             }
             Event::Wheel { dx, dy, .. } => {
+                if self.rail.wheel(self.pointer, dy) {
+                    cx.request_redraw_all();
+                    return;
+                }
                 if self.pane.contains(self.pointer.0, self.pointer.1) {
                     self.inspector.scroll =
                         (self.inspector.scroll - dy).clamp(0., self.inspector.max_scroll.max(0.));
@@ -2685,40 +2745,14 @@ impl host::App for Desktop {
                 }
             }
             Event::Key(key) => {
-                if key.name == Some(KeyName::F(6))
-                    || key.name == Some(KeyName::Tab) && !self.key_focus.is_empty()
-                {
-                    self.cycle_focus(key.mods.shift, key.name == Some(KeyName::Tab));
-                    cx.request_redraw_all();
+                if !self.shell_input() {
                     return;
                 }
-                if !self.key_focus.is_empty() {
-                    let id = std::mem::take(&mut self.key_focus);
-                    if key.name == Some(KeyName::Enter) {
-                        if !key.repeat && self.hits.iter().any(|(_, k)| *k == id) {
-                            self.activate(&id, key.mods);
-                        }
-                        cx.request_redraw_all();
-                        return;
-                    }
-                }
-                if key.mods.shift
-                    && !self.lifecycle.header.is_empty()
-                    && !self.searching
-                    && !self.file_search
+                if let Some(name) = key.name.clone()
+                    && self.focus_key(name, key.mods, key.repeat)
                 {
-                    let delta = match key.name {
-                        Some(KeyName::Left) => Some(-1),
-                        Some(KeyName::Right) => Some(1),
-                        Some(KeyName::Home) => Some(0),
-                        _ => None,
-                    };
-                    if let Some(delta) = delta
-                        && self.list.resize_key(&self.lifecycle.header, delta)
-                    {
-                        cx.request_redraw_all();
-                        return;
-                    }
+                    cx.request_redraw_all();
+                    return;
                 }
                 if self.file_search {
                     match key.name {
@@ -2756,58 +2790,29 @@ impl host::App for Desktop {
                     Some(KeyName::Delete)
                         if !key.repeat
                             && self.list_focus
+                            && self.lifecycle.header.is_empty()
+                            && self.list.provider_selected.is_empty()
                             && !self.searching
                             && !key.mods.ctrl
                             && !key.mods.alt =>
                     {
                         self.activate("delete", key.mods)
                     }
-                    Some(KeyName::F(10))
-                        if key.mods.shift
-                            && self.list_focus
-                            && !self.searching
-                            && !self.list.selected.is_empty() =>
+                    Some(KeyName::Escape) if self.shell_input() => {
+                        self.searching = false;
+                        self.search("");
+                    }
+                    _ if self.searching => {}
+                    Some(KeyName::Char('a'))
+                        if key.mods.ctrl
+                            && !key.mods.alt
+                            && !key.mods.shift
+                            && (self.list_focus || self.key_focus.is_empty())
+                            && !self.key_focus.starts_with("provider:") =>
                     {
-                        if let Some(id) = self.list.focus.as_ref()
-                            && let Some((rect, _)) = self
-                                .hits
-                                .iter()
-                                .find(|(_, key)| key.strip_prefix("row:") == Some(id.as_str()))
-                        {
-                            self.overlay.jobs(rect.x + 40., rect.bottom());
-                        }
-                    }
-                    Some(KeyName::F(10)) if key.mods.shift && !self.searching => {
-                        self.activate("columns", key.mods)
-                    }
-                    Some(KeyName::Char('f')) if key.mods.ctrl => {
-                        self.searching = true;
-                        self.list_focus = false;
-                    }
-                    Some(KeyName::F(3)) if !self.query.is_empty() && !jobs.is_empty() => {
-                        self.searching = false;
-                        self.list_focus = true;
-                        self.list
-                            .move_focus(jobs, if key.mods.shift { -1 } else { 1 }, false);
-                        self.details();
-                    }
-                    Some(KeyName::Escape) => {
-                        self.query.clear();
-                        self.searching = false;
-                        self.refresh();
-                    }
-                    Some(KeyName::Enter) if self.searching => self.searching = false,
-                    _ if self.searching => {
-                        if key.name == Some(KeyName::Backspace) {
-                            self.query.pop();
-                        } else if let Some(text) = key.text {
-                            self.query.extend(text.chars().filter(|c| !c.is_control()));
-                        }
-                        self.refresh();
-                    }
-                    Some(KeyName::Char('a')) if key.mods.ctrl => {
-                        self.list_focus = true;
-                        self.list.select_all(jobs)
+                        self.list.provider_selected.clear();
+                        self.list.select_all(jobs);
+                        self.sync_row_focus();
                     }
                     Some(KeyName::Left | KeyName::Right)
                         if self.list_focus && !key.mods.ctrl && !key.mods.shift && !key.repeat =>
@@ -2816,24 +2821,26 @@ impl host::App for Desktop {
                             .list
                             .torrent_arrow(jobs, key.name == Some(KeyName::Right))
                         {
+                            self.sync_row_focus();
                             self.refresh_inline_files();
                         }
                     }
-                    Some(KeyName::Up | KeyName::Down) => {
-                        self.list_focus = true;
+                    Some(KeyName::Up | KeyName::Down)
+                        if self.list_focus || self.key_focus.is_empty() =>
+                    {
+                        self.list.provider_selected.clear();
                         self.list.move_focus(
                             jobs,
                             if key.name == Some(KeyName::Up) { -1 } else { 1 },
                             key.mods.shift,
                         );
+                        self.sync_row_focus();
                         self.details();
                     }
-                    Some(KeyName::Enter) if !key.repeat && self.list_focus => {
-                        if self.list.focused_torrent_file().is_some() {
-                            self.open_torrent_files();
-                        } else {
-                            self.activate("open", key.mods)
-                        }
+                    Some(KeyName::Enter)
+                        if !key.repeat && self.list_focus && !key.mods.ctrl && !key.mods.alt =>
+                    {
+                        self.primary_row();
                     }
                     _ => return,
                 }

@@ -1,0 +1,423 @@
+use super::*;
+use std::time::{Duration, Instant};
+
+pub(super) const TIMER: &str = "inspector.refresh";
+
+#[derive(Default)]
+pub(super) struct Telemetry {
+    shown: Option<Target>,
+    deadline: Option<Instant>,
+    // A target change may be observed by a reply before the next paint.
+    initial: bool,
+    blocked: HashMap<&'static str, String>,
+}
+
+#[derive(PartialEq, Eq)]
+struct Target {
+    job: String,
+    live: &'static [&'static str],
+    once: &'static [&'static str],
+    running: bool,
+}
+
+impl Telemetry {
+    // Draws (including those caused by replies) must neither poll nor postpone a tick.
+    fn due(&mut self, now: Instant) -> bool {
+        if !self.initial && self.deadline.is_none_or(|at| now < at) {
+            return false;
+        }
+        let Some(shown) = &self.shown else {
+            return false;
+        };
+        if shown.running && !shown.live.is_empty() {
+            self.deadline = Some(now + Duration::from_secs(1));
+        }
+        true
+    }
+}
+
+impl Desktop {
+    fn telemetry_target(&self) -> Option<Target> {
+        if !self.online || !self.inspector_editable() || self.pane.h <= 0. {
+            return None;
+        }
+        if let Some(package) = &self.list.package {
+            // Match package_body: never substitute one member for concurrent transfers.
+            let group = self.list.groups.iter().find(|g| g["id"] == *package)?;
+            let mut single = None;
+            for id in group["jobIds"].as_array()? {
+                let child = self.jobs.iter().find(|j| j["id"] == *id)?;
+                if child["state"] != "completed" {
+                    if single.is_some() || child["state"] != "downloading" {
+                        return None;
+                    }
+                    single = id.as_str();
+                }
+            }
+            return Some(Target {
+                job: single?.to_owned(),
+                live: &["speed.history"],
+                once: &[],
+                running: true,
+            });
+        }
+        let id = self.list.focus.as_deref()?;
+        let job = self.jobs.iter().find(|j| j["id"] == id)?;
+        let torrent = &job["torrent"];
+        let running = matches!(
+            job["state"].as_str(),
+            Some("connecting" | "downloading" | "verifying")
+        ) || torrent["seeding"] == true
+            || torrent["checking"] == true
+            || torrent["repairing"] == true;
+        let (live, once): (&[&str], &[&str]) = match (torrent.is_object(), self.inspector.tab) {
+            (false, 0) if job["activeConnections"].is_u64() => {
+                (&["speed.history", "job.segments"], &[])
+            }
+            (false, 0) => (&["speed.history", "job.segments", "job.connections"], &[]),
+            (false, 1) => (&["job.connections"], &[]),
+            (true, 0) => (&["speed.history", "torrent.pieces"], &["torrent.details"]),
+            (true, 1) => (&["torrent.files"], &[]),
+            (true, 2) => (&["torrent.peers"], &[]),
+            (true, 3) => (&["torrent.trackers"], &[]),
+            (true, 4) => (&["torrent.pieces"], &[]),
+            (true, 5) => (&[], &["torrent.options"]),
+            _ => return None,
+        };
+        Some(Target {
+            job: id.to_owned(),
+            live,
+            once,
+            running: running && !live.is_empty(),
+        })
+    }
+
+    fn telemetry_pending(&self, kind: &str, job: &str) -> bool {
+        self.pending
+            .values()
+            .any(|(k, id)| k == kind && id.as_deref() == Some(job))
+    }
+
+    fn sync_telemetry(&mut self) {
+        let target = self.telemetry_target();
+        if self.telemetry.shown == target {
+            return;
+        }
+        self.telemetry = Telemetry {
+            initial: target.is_some(),
+            shown: target,
+            ..Default::default()
+        };
+        let Some(shown) = &self.telemetry.shown else {
+            return;
+        };
+        for &kind in shown.live.iter().chain(shown.once) {
+            if let Some((request, _)) = self
+                .pending
+                .iter()
+                .find(|(_, (k, id))| k == kind && id.as_deref() == Some(shown.job.as_str()))
+            {
+                self.telemetry.blocked.insert(kind, request.clone());
+            }
+        }
+    }
+
+    // Observe any target transition while replyTo is still in pending, before
+    // either file consumer sees it. Even a stale error drains the old request.
+    pub(super) fn take_pending_reply(&mut self, request: &str) -> Option<(String, Option<String>)> {
+        let stale = self.stale_telemetry(request);
+        self.pending.remove(request).filter(|_| !stale)
+    }
+
+    fn stale_telemetry(&mut self, request: &str) -> bool {
+        let Some((kind, Some(_))) = self.pending.get(request) else {
+            return false;
+        };
+        if !Self::telemetry_kind(kind) {
+            return false;
+        }
+        self.sync_telemetry();
+        if !self.telemetry.blocked.values().any(|id| id == request) {
+            return false;
+        }
+        if let Some(read) = self.file_reads.get_mut(request) {
+            // Files is the only read on this tab. The edit invalidation path
+            // drains both consumers and issues the replacement itself.
+            read.edited = true;
+            self.telemetry.blocked.remove("torrent.files");
+            if self.telemetry.shown.as_ref().is_some_and(|t| !t.running) {
+                self.telemetry.initial = false;
+            }
+            return false;
+        }
+        true
+    }
+
+    fn telemetry_reads(&mut self, now: Instant) -> Vec<&'static str> {
+        self.sync_telemetry();
+        let due = self.telemetry.due(now);
+        let initial = std::mem::take(&mut self.telemetry.initial);
+        let Some(shown) = &self.telemetry.shown else {
+            return vec![];
+        };
+        let mut reads = Vec::new();
+        for &kind in shown.live.iter().chain(shown.once) {
+            if let Some(request) = self.telemetry.blocked.get(kind) {
+                if self.pending.contains_key(request) {
+                    continue;
+                }
+                self.telemetry.blocked.remove(kind);
+            } else if !initial && !(due && shown.live.contains(&kind)) {
+                continue;
+            }
+            if kind == "torrent.files" || !self.telemetry_pending(kind, &shown.job) {
+                reads.push(kind);
+            }
+        }
+        reads
+    }
+
+    pub(super) fn refresh_telemetry(&mut self, cx: &mut Cx<'_, Update>) {
+        if self.client.is_none() || cx.hidden() || cx.window().is_minimized() == Some(true) {
+            self.telemetry = Telemetry::default();
+            return;
+        }
+        let previous = self.telemetry.deadline;
+        let reads = self.telemetry_reads(Instant::now());
+        for kind in reads {
+            let job = self.telemetry.shown.as_ref().unwrap().job.clone();
+            if kind == "torrent.files" {
+                // Join inline reads; respect outstanding edits and reopened rows.
+                self.request_files(&job, false);
+            } else {
+                self.send(kind, json!({"jobId":job}), false);
+            }
+        }
+        if let Some(at) = self.telemetry.deadline
+            && previous != Some(at)
+        {
+            cx.timer_at(TIMER, at);
+        }
+    }
+
+    pub(super) fn telemetry_kind(kind: &str) -> bool {
+        matches!(
+            kind,
+            "speed.history"
+                | "job.connections"
+                | "job.segments"
+                | "torrent.details"
+                | "torrent.files"
+                | "torrent.peers"
+                | "torrent.trackers"
+                | "torrent.pieces"
+                | "torrent.options"
+        )
+    }
+
+    // Called after replyTo lookup, shared file reads and inspector writes
+    // (setOptions shares optionsResult with the read).
+    pub(super) fn telemetry_reply(
+        &mut self,
+        kind: &str,
+        job: Option<&str>,
+        msg: &mut Value,
+    ) -> bool {
+        let result = msg["type"].as_str().unwrap_or_default();
+        let request = result.strip_suffix("Result").unwrap_or_default();
+        if !Self::telemetry_kind(request) {
+            return Self::telemetry_kind(kind) && !matches!(result, "error" | "protocol.error");
+        }
+        if request != kind || !self.online {
+            return true;
+        }
+        let body = &mut msg["payload"];
+        if kind == "speed.history" && job.is_none() {
+            return !body["jobId"].is_null();
+        }
+        let Some(id) = job else { return true };
+        if (kind == "speed.history" || !body["jobId"].is_null()) && body["jobId"] != id {
+            return true;
+        }
+        if kind == "torrent.options"
+            && !body["options"]["jobId"].is_null()
+            && body["options"]["jobId"] != id
+        {
+            return true;
+        }
+        if kind == "torrent.files" {
+            return self.list.package.is_some() || self.detail_id() != Some(id);
+        }
+        let Some(target) = self.telemetry_target() else {
+            return true;
+        };
+        if target.job != id || !(target.live.contains(&kind) || target.once.contains(&kind)) {
+            return true;
+        }
+        if kind == "speed.history" && body["ok"] != false {
+            self.inspector.history = body.take();
+            return true;
+        }
+        false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ui(job: Value) -> Desktop {
+        let mut ui = Desktop {
+            online: true,
+            jobs: vec![job],
+            pane: Rect::new(0., 0., 420., 600.),
+            ..Default::default()
+        };
+        ui.list.focus = Some("a".into());
+        ui
+    }
+
+    #[test]
+    fn redraws_do_not_poll_or_delay_refresh_and_idle_stops() {
+        let mut ui = ui(json!({"id":"a","state":"downloading"}));
+        let now = Instant::now();
+        assert!(!ui.telemetry_reads(now).is_empty());
+        let tick = ui.telemetry.deadline.unwrap();
+        assert!(ui.telemetry_reads(now).is_empty());
+        assert!(!ui.telemetry_reads(tick).is_empty());
+        ui.jobs[0]["state"] = json!("paused");
+        assert!(!ui.telemetry_reads(tick).is_empty());
+        assert!(ui.telemetry.deadline.is_none());
+        assert!(ui.telemetry_reads(tick + Duration::from_secs(5)).is_empty());
+        ui.hide_inspector = true;
+        assert!(ui.telemetry_target().is_none());
+        ui.hide_inspector = false;
+        ui.pane.w = 0.;
+        assert!(ui.telemetry_target().is_none());
+        ui.pane.w = 420.;
+        ui.online = false;
+        assert!(ui.telemetry_target().is_none());
+    }
+
+    #[test]
+    fn completion_discards_old_reply_and_replaces_only_blocked_read_once() {
+        for paint_first in [false, true] {
+            let mut ui = ui(json!({"id":"a","state":"downloading","activeConnections":1}));
+            let now = Instant::now();
+            assert_eq!(ui.telemetry_reads(now), ["speed.history", "job.segments"]);
+            ui.pending
+                .insert("old".into(), ("speed.history".into(), Some("a".into())));
+            ui.jobs[0]["state"] = json!("completed");
+            if paint_first {
+                assert_eq!(ui.telemetry_reads(now), ["job.segments"]);
+                assert!(ui.telemetry_reads(now).is_empty());
+            }
+            assert!(ui.take_pending_reply("old").is_none());
+            assert!(!ui.pending.contains_key("old"));
+            let reads = ui.telemetry_reads(now);
+            if paint_first {
+                assert_eq!(reads, ["speed.history"]);
+            } else {
+                assert_eq!(reads, ["speed.history", "job.segments"]);
+            }
+            ui.pending
+                .insert("new".into(), ("speed.history".into(), Some("a".into())));
+            assert!(ui.take_pending_reply("new").is_some());
+            assert!(ui.telemetry_reads(now + Duration::from_secs(5)).is_empty());
+            assert!(ui.telemetry.deadline.is_none());
+        }
+    }
+
+    #[test]
+    fn slow_current_read_is_not_invalidated_by_an_ordinary_tick() {
+        let mut ui = ui(json!({"id":"a","state":"downloading"}));
+        ui.inspector.tab = 1;
+        let now = Instant::now();
+        assert_eq!(ui.telemetry_reads(now), ["job.connections"]);
+        ui.pending
+            .insert("slow".into(), ("job.connections".into(), Some("a".into())));
+        assert!(ui.telemetry_reads(now + Duration::from_secs(2)).is_empty());
+        assert!(ui.take_pending_reply("slow").is_some());
+    }
+
+    #[test]
+    fn shared_files_drain_through_edit_invalidation_without_a_second_final_read() {
+        let mut ui = ui(json!({"id":"a","state":"downloading","torrent":{}}));
+        ui.inspector.tab = 1;
+        let now = Instant::now();
+        assert_eq!(ui.telemetry_reads(now), ["torrent.files"]);
+        ui.pending
+            .insert("old".into(), ("torrent.files".into(), Some("a".into())));
+        ui.request_files("a", false);
+        ui.request_files("a", true);
+        ui.jobs[0]["state"] = json!("completed");
+        assert!(ui.take_pending_reply("old").is_some());
+        let read = &ui.file_reads["old"];
+        assert!(read.edited && read.inline && read.inspector);
+        assert!(ui.telemetry_reads(now).is_empty());
+        assert!(ui.telemetry.deadline.is_none());
+    }
+
+    #[test]
+    fn tabs_limit_live_reads_and_seeding_keeps_peers_live() {
+        let mut ui = ui(json!({"id":"a","state":"downloading"}));
+        ui.inspector.tab = 1;
+        assert_eq!(ui.telemetry_target().unwrap().live, ["job.connections"]);
+        ui.inspector.tab = 2;
+        assert!(ui.telemetry_target().is_none());
+        ui.jobs[0] = json!({"id":"a","state":"completed","torrent":{"seeding":true}});
+        for (tab, kind) in [
+            "torrent.files",
+            "torrent.peers",
+            "torrent.trackers",
+            "torrent.pieces",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            ui.inspector.tab = tab + 1;
+            let target = ui.telemetry_target().unwrap();
+            assert!(target.running);
+            assert_eq!(target.live, [kind]);
+        }
+        ui.inspector.tab = 5;
+        let options = ui.telemetry_target().unwrap();
+        assert!(!options.running && options.live.is_empty());
+        assert_eq!(options.once, ["torrent.options"]);
+    }
+
+    #[test]
+    fn outstanding_reads_and_replies_are_scoped_to_kind_and_job() {
+        let mut ui = ui(json!({"id":"a","state":"downloading"}));
+        ui.pending
+            .insert("total".into(), ("speed.history".into(), None));
+        assert!(!ui.telemetry_pending("speed.history", "a"));
+        ui.pending
+            .insert("one".into(), ("speed.history".into(), Some("a".into())));
+        assert!(ui.telemetry_pending("speed.history", "a"));
+        assert!(!ui.telemetry_pending("speed.history", "b"));
+        assert!(!ui.telemetry_pending("job.connections", "a"));
+        let mut msg = json!({"type":"speed.historyResult","payload":{"jobId":"a"}});
+        assert!(ui.telemetry_reply("job.connections", Some("a"), &mut msg));
+        assert!(ui.telemetry_reply("speed.history", Some("b"), &mut msg));
+        assert!(ui.telemetry_reply("speed.history", None, &mut msg));
+        ui.inspector.tab = 1;
+        assert!(ui.telemetry_reply("speed.history", Some("a"), &mut msg));
+        assert!(ui.inspector.history.is_null());
+        ui.inspector.tab = 0;
+        assert!(ui.telemetry_reply("speed.history", Some("a"), &mut msg));
+        assert_eq!(ui.inspector.history["jobId"], "a");
+    }
+
+    #[test]
+    fn package_history_follows_the_only_unfinished_member_not_file_focus() {
+        let mut ui = ui(json!({"id":"a","state":"completed"}));
+        ui.jobs.push(json!({"id":"b","state":"downloading"}));
+        ui.list.package = Some("g".into());
+        ui.list.groups.push(json!({"id":"g","jobIds":["a","b"]}));
+        ui.inspector.selected_file = "a".into();
+        assert_eq!(ui.telemetry_target().unwrap().job, "b");
+        ui.jobs[0]["state"] = json!("queued");
+        assert!(ui.telemetry_target().is_none());
+    }
+}

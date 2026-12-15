@@ -339,6 +339,16 @@ mod window {
         type Message = ();
 
         fn start(&mut self, cx: &mut Cx<'_, ()>) {
+            if std::env::args_os().any(|a| a == "--require-150")
+                && let Some(monitor) = cx.window().available_monitors().find(|m| {
+                    m.scale_factor() == 1.5 && m.size().width >= 2400 && m.size().height >= 1500
+                })
+            {
+                let mut pos = monitor.position();
+                pos.x += ((monitor.size().width - 2400) / 2).min(40) as i32;
+                pos.y += ((monitor.size().height - 1500) / 2).min(10) as i32;
+                cx.window().set_outer_position(pos);
+            }
             if std::env::args_os().any(|a| a == "--foreground") {
                 cx.window().focus_window();
             }
@@ -357,6 +367,12 @@ mod window {
             match name {
                 "ready" => {
                     if report_display(cx) {
+                        if std::env::args_os().any(|a| a == "--require-150") {
+                            let mut size = cx.window().inner_size();
+                            size.width = 2400;
+                            size.height = 1500;
+                            let _ = cx.window().request_inner_size(size);
+                        }
                         cx.timer_at("settled", Instant::now() + Duration::from_secs(2));
                     } else if self.interval.start.elapsed() < Duration::from_secs(20) {
                         cx.timer_at("ready", Instant::now() + Duration::from_secs(1));
@@ -368,6 +384,10 @@ mod window {
                     }
                 }
                 "settled" | "active-end" => {
+                    if std::env::args_os().any(|a| a == "--require-150") {
+                        let size = cx.window().inner_size();
+                        assert_eq!((size.width, size.height), (2400, 1500));
+                    }
                     if name == "settled" && self.require_focus && !report_display(cx) {
                         cx.exit();
                         return;

@@ -59,6 +59,42 @@ fn server_selection_remove_and_pair_can_be_cancelled() {
 }
 
 #[test]
+fn remove_confirmation_targets_match_the_mockup_and_lock_while_pending() {
+    for scale in [1., 1.5] {
+        let mut canvas = Canvas::new(scale);
+        let mut dialog = servers(None);
+        dialog.open("servers-list");
+        dialog.action(&format!("server.select:{PI}"));
+        assert!(dialog.action("server.remove").is_none());
+        let mut targets = |dialog: &mut Servers| {
+            let mut hits = Vec::new();
+            dialog.draw(
+                &mut Painter::new(&mut canvas.bitmap, &mut canvas.gfx, canvas.scale),
+                Rect::new(0., 46., 1600., 926.),
+                true,
+                &mut |r, id| hits.push((r, id.to_owned())),
+            );
+            hits
+        };
+        let hits = targets(&mut dialog);
+        for (id, x, y) in [
+            ("server.cancel", 1026., 448.),
+            ("server.confirm", 931., 570.),
+            ("server.cancel", 1009., 570.),
+        ] {
+            assert!(hits.iter().any(|(r, action)| {
+                action == id && (r.cx() - x).abs() < 1. && (r.cy() - y).abs() < 1.
+            }));
+        }
+        let (kind, body) = dialog.action("server.confirm").unwrap();
+        assert_eq!(kind, "server.remove");
+        assert_eq!(body, json!({"id":PI}));
+        assert!(targets(&mut dialog).is_empty());
+        assert!(dialog.action("server.confirm").is_none());
+    }
+}
+
+#[test]
 fn add_server_requires_consent_and_only_pairing_sends_the_password() {
     let mut ui = http_workspace(&main_jobs());
     let mut canvas = Canvas::new(1.);

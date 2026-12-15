@@ -140,11 +140,14 @@ fn eta(v: &Value) -> String {
     };
     parse().unwrap_or_else(|| "—".into())
 }
+pub(crate) fn downloading_percent(f: f64) -> f64 {
+    (f.max(0.) * 1000.).round().min(999.) / 10.
+}
 fn percent(f: f64) -> String {
     let n = if f >= 1. {
         100.
     } else {
-        (f.max(0.) * 1000.).round().min(999.) / 10.
+        downloading_percent(f)
     };
     format!("{n}%")
 }
@@ -463,23 +466,24 @@ impl Dock<'_, '_> {
                 let cx = x + 15.;
                 let cy = b.cy();
                 match id {
-                    "inspector.stop" => self.p.fill(Rect::new(cx - 2.5, cy - 3.5, 5., 7.), fg),
-                    "inspector.folder" => self.p.icon(
-                        glyph::FOLDER_OPEN,
-                        15.,
-                        cx + 2.,
-                        cy,
-                        if self.dark {
-                            [250, 198, 70]
-                        } else {
-                            [161, 103, 0]
-                        },
-                    ),
+                    "inspector.stop" => {
+                        for dx in [-2.5, 0.5] {
+                            self.p.fill(Rect::new(cx + dx, cy - 4., 2., 8.), fg);
+                        }
+                    }
+                    "inspector.folder" => {
+                        let tab = Rect::new(cx - 2., cy - 5., 5., 3.);
+                        self.p.rbox(tab, 1., [241, 166, 55]);
+                        self.p
+                            .rbox(Rect::new(tab.x, cy - 3., 12., 9.), 1., [255, 201, 92]);
+                        self.p
+                            .fill(Rect::new(tab.x, cy - 3., 12., 2.), [255, 226, 148]);
+                    }
                     _ => self
                         .p
                         .polygon(&[(cx - 4., cy - 5.), (cx + 5., cy), (cx - 4., cy + 5.)], fg),
                 }
-                let offset = if id == "inspector.folder" { 29. } else { 23. };
+                let offset = if id == "inspector.folder" { 30. } else { 25. };
                 self.text(
                     Rect::new(x + offset, y, width - offset - 2., 26.),
                     if primary { Semibold } else { Ui },
@@ -575,7 +579,7 @@ impl Dock<'_, '_> {
             let on = i == selected;
             self.text(
                 Rect {
-                    y: cell.y - 1.5,
+                    y: cell.y - 2.5,
                     w: cell.w + gap.min(6.),
                     ..cell
                 },
@@ -586,7 +590,7 @@ impl Dock<'_, '_> {
             );
             if on {
                 self.p
-                    .fill(Rect::new(x, r.bottom() - 2., cell.w, 2.), self.accent)
+                    .fill(Rect::new(x, r.bottom() - 2., cell.w, 1.), self.accent)
             }
             self.target(cell, &format!("inspector.tab:{i}"));
             x = cell.right() + gap;
@@ -621,7 +625,9 @@ impl Dock<'_, '_> {
         self.p.rbox(r, 3., self.line);
         let w = r.w * f.clamp(0., 1.) as f32;
         if w > 0. {
-            self.p.rbox(Rect::new(r.x, r.y, w, r.h), 3., self.accent);
+            let clip = self.p.clip(Rect::new(r.x, r.y, w, r.h));
+            self.p.rbox(r, 3., self.accent);
+            self.p.restore(clip);
         }
     }
     fn field(&mut self, r: Rect, value: &str, hint: &str, id: &str) {
@@ -822,7 +828,7 @@ pub fn draw(
     );
     let pop = Rect::new(x + w - 29., y, 29., 26.);
     d.p.frame(pop, 6., d.card, d.line);
-    d.p.icon(glyph::OPEN_WITH, 12., pop.cx(), pop.cy(), d.ink);
+    d.p.icon("M3 13L13 3M3 8v5h5M8 3h5v5", 12., pop.cx(), pop.cy(), d.ink);
     d.target(pop, "inspector.popout");
     if package {
         let r = Rect::new(pop.x - 11. - chip, y, chip, 21.);
@@ -1359,40 +1365,32 @@ fn connections(d: &mut Dock<'_, '_>, r: Rect, s: &Inspector, j: &Value) -> f32 {
         ("Downloaded", column),
         ("State", column),
     ];
-    // The dock is too narrow for six full columns. Pair each request with
-    // its telemetry on a second line, retaining the same scroll virtualization.
-    table(
+    // Keep a request on one line in the dock. Surface the two extra columns
+    // on hover, after drawing the table so later rows cannot cover the tip.
+    let mut detail = None;
+    let end = table(
         d,
         r,
         &headers[..if compact { 4 } else { 6 }],
         None,
-        rows.len() * if compact { 2 } else { 1 },
+        rows.len(),
         "No connections",
-        |d, line, band, c| {
-            let i = if compact { line / 2 } else { line };
+        |d, i, band, c| {
             let v = &rows[i];
-            if compact && line % 2 == 1 {
-                let text = format!(
-                    "Downloaded: {}     State: {}",
-                    size(&v["receivedBytes"]),
-                    label(string(&v["state"]))
-                );
-                d.text(
-                    Rect {
-                        w: band.right() - c[1].x - 8.,
-                        ..c[1]
-                    },
-                    Ui,
-                    12.,
-                    &text,
-                    d.muted,
-                );
-                return;
+            if compact {
+                // Passive list hits invalidate hover without issuing a command.
+                d.target(band, &format!("list:connection:{i}"));
+                if s.pointer
+                    .is_some_and(|(x, y)| d.view.contains(x, y) && band.contains(x, y))
+                {
+                    d.p.fill_a(band, d.accent, 0.09);
+                    detail = Some((band, v));
+                }
             }
             d.text(c[0], Ui, 12., &(i + 1).to_string(), d.ink);
             d.text(c[1], Mono, 12., &connection_range(v, j), d.ink);
             if let Some(frac) = connection_progress(v, j) {
-                d.bar(Rect::new(c[2].x, c[2].cy() - 2., c[2].w, 5.), frac);
+                d.bar(Rect::new(c[2].x, c[2].cy() - 3., c[2].w, 5.), frac);
             } else {
                 d.text(c[2], Ui, 12., "—", d.muted)
             }
@@ -1402,7 +1400,23 @@ fn connections(d: &mut Dock<'_, '_>, r: Rect, s: &Inspector, j: &Value) -> f32 {
                 d.text(c[5], Ui, 12., &label(string(&v["state"])), d.ink);
             }
         },
-    )
+    );
+    if let Some((band, v)) = detail {
+        let text = format!(
+            "Downloaded: {}     State: {}",
+            size(&v["receivedBytes"]),
+            label(string(&v["state"]))
+        );
+        let y = if band.bottom() + 30. <= d.view.bottom() {
+            band.bottom() + 2.
+        } else {
+            band.y - 30.
+        };
+        let tip = Rect::new(band.x, y, band.w, 28.);
+        d.p.frame(tip, 5., d.bg, d.line);
+        d.center(tip.inset(4.), Ui, 12., &text, d.ink);
+    }
+    end
 }
 
 fn limits(d: &mut Dock<'_, '_>, r: Rect, edit: &mut Edit, tor: bool) -> f32 {
@@ -2264,7 +2278,7 @@ fn package_body(
             let status = if file["state"] == "downloading"
                 && let Some(f) = progress(file)
             {
-                format!("Downloading {:.1}%", (f * 100.).clamp(0., 99.9))
+                format!("Downloading {:.1}%", downloading_percent(f))
             } else {
                 status_text(file, string(&file["state"]))
             };
@@ -2543,6 +2557,35 @@ mod tests {
             origin(&json!({"addressHidden":true,"url":"https://example.org","source":"browser"})),
             "browser"
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn eight_http_requests_fit_the_reference_table_without_scrolling() {
+        use mdshared_text::Bitmap;
+        use mdshared_ui::gfx::Gfx;
+        let mut bitmap = Bitmap::new(420, 446);
+        let mut gfx = Gfx::new();
+        let mut state = Inspector {
+            tab: 1,
+            connections: Value::Array(vec![json!({"receivedBytes": 25, "state":"downloading"}); 8]),
+            ..Default::default()
+        };
+        let mut last = None;
+        draw(
+            &mut Painter::new(&mut bitmap, &mut gfx, 1.),
+            Rect::new(0., 46., 420., 400.),
+            &mut state,
+            &json!({"state":"downloading", "totalBytes":100}),
+            true,
+            &mut |r, id| {
+                if id == "list:connection:7" {
+                    last = Some(r);
+                }
+            },
+        );
+        assert_eq!(state.max_scroll, 0.);
+        assert!(last.unwrap().contains(80., 405.));
     }
 
     #[cfg(windows)]
