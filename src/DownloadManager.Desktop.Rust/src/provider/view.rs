@@ -342,8 +342,14 @@ impl Provider {
                 h,
             );
             self.menu_rect = Some(menu);
-            c.p.shadow(menu, 7., c.dark);
-            c.p.frame(menu, 7., c.card, c.line);
+            let mut pal = if c.dark {
+                mdshared_ui::theme::DARK
+            } else {
+                mdshared_ui::theme::LIGHT
+            };
+            pal.popup = c.card;
+            pal.popup_line = c.line;
+            crate::overlay::MenuSurface::default().draw(c.p, menu, &pal, None);
             for (i, (cmd, label, enabled)) in actions.iter().enumerate() {
                 let r = rect(menu.x + 6., menu.y + 5. + i as f32 * 29., 218., 29.);
                 c.label(

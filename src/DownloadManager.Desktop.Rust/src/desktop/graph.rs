@@ -2,9 +2,9 @@
 //! Request on connect, expand and once per active second (including the final
 //! stop). No idle timer: the Host backfills silent seconds on the next read.
 use crate::{charts, list};
-use mdshared_ui::gfx::{Face::Ui, Painter, Rect};
+use mdshared_ui::gfx::{Face::Ui, Painter, Path, Rect, Rgb};
 use serde_json::{Value, json};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 const PERIODS: [(u32, &str); 4] = [
     (60, "1 min"),
@@ -12,6 +12,30 @@ const PERIODS: [(u32, &str); 4] = [
     (1800, "30 min"),
     (3600, "1 h"),
 ];
+const SCROLL_DURATION: Duration = Duration::from_secs(1);
+const MAX_SCROLL_SLOTS: usize = 3;
+const FRAME_INTERVAL: Duration = Duration::from_millis(16);
+
+#[derive(Clone, Copy, Debug)]
+struct Scroll {
+    from: f64,
+    start: Instant,
+    duration: Duration,
+}
+
+impl Scroll {
+    fn offset(self, now: Instant, reduced_motion: bool) -> f64 {
+        if reduced_motion || self.from <= 0. || self.duration.is_zero() {
+            return 0.;
+        }
+        let elapsed = now.saturating_duration_since(self.start);
+        if elapsed >= self.duration {
+            return 0.;
+        }
+        let progress = elapsed.as_secs_f64() / self.duration.as_secs_f64();
+        (self.from * (1. - progress)).max(0.)
+    }
+}
 
 pub(super) struct Graph {
     seconds: u32,
@@ -19,6 +43,8 @@ pub(super) struct Graph {
     end: Option<i64>,
     received: Instant,
     samples: Vec<(f64, f64)>,
+    carry: Vec<(f64, f64)>,
+    scroll: Option<Scroll>,
     live_upload: Option<f64>,
     scale: charts::SpeedScale,
     epoch: Instant,
@@ -34,6 +60,8 @@ impl Default for Graph {
             end: None,
             received: Instant::now(),
             samples: Vec::new(),
+            carry: Vec::new(),
+            scroll: None,
             live_upload: None,
             scale: Default::default(),
             epoch: Instant::now(),
@@ -41,6 +69,31 @@ impl Default for Graph {
             plot: Rect::default(),
         }
     }
+}
+
+fn positive(value: f64) -> f64 {
+    if value.is_finite() { value.max(0.) } else { 0. }
+}
+
+fn axis_age(seconds: u64) -> String {
+    match seconds {
+        0 => "Now".to_owned(),
+        1..60 => format!("−{seconds}s"),
+        _ if seconds.is_multiple_of(60) => format!("−{} min", seconds / 60),
+        _ => format!("−{}:{:02}", seconds / 60, seconds % 60),
+    }
+}
+
+fn hover_age(plot: Rect, slots: usize, offset: f64, pointer_x: f32) -> usize {
+    if slots == 0 || plot.w <= 0. || !pointer_x.is_finite() {
+        return 0;
+    }
+    let ratio = ((pointer_x - plot.x) / plot.w).clamp(0., 1.);
+    let pos = f64::from(ratio) * slots as f64;
+    let max_age = slots + offset.floor() as usize;
+    let min_age = (offset.ceil() as usize).min(max_age);
+    let exact = slots as f64 + offset - pos;
+    exact.round().clamp(min_age as f64, max_age as f64) as usize
 }
 
 fn sample(value: &Value) -> f64 {
@@ -181,6 +234,71 @@ impl Graph {
             .map(|live| if sampled.is_finite() { sampled } else { live })
     }
 
+    fn header_layout(area: Rect) -> Option<(bool, f32, f32)> {
+        if area.w < 240. || area.h < 156. {
+            return None;
+        }
+        let narrow = area.w < 720.;
+        let rows = if area.w < 480. {
+            3.
+        } else if narrow {
+            2.
+        } else {
+            1.
+        };
+        Some((narrow, rows, 8. + rows * 24.))
+    }
+
+    pub(super) fn panel_height(area: Rect, collapsed: bool) -> f32 {
+        let Some((_, _, header)) = Self::header_layout(area) else {
+            return 0.;
+        };
+        if collapsed {
+            header
+        } else {
+            (header + 96.).min(area.h - 32.).max(header + 54.)
+        }
+    }
+
+    fn slots(&self) -> usize {
+        (self.seconds / self.interval) as usize
+    }
+
+    fn scroll_offset_at(&self, now: Instant, reduced_motion: bool) -> f64 {
+        if self.slots() == 0 || self.samples.is_empty() {
+            return 0.;
+        }
+        self.scroll
+            .map_or(0., |scroll| scroll.offset(now, reduced_motion))
+    }
+
+    fn next_frame_at(&self, now: Instant, reduced_motion: bool) -> Option<Instant> {
+        let scroll = self.scroll?;
+        if reduced_motion || self.slots() == 0 || self.samples.is_empty() {
+            return None;
+        }
+        let end = scroll.start + scroll.duration;
+        Some(if now >= end {
+            now
+        } else {
+            (now + FRAME_INTERVAL).min(end)
+        })
+    }
+
+    /// Next monotonic deadline for a smooth-scroll repaint (~60 Hz), or `None`
+    /// when settled, idle, empty, or reduced motion is enabled. Remains `Some`
+    /// until the final settled (`offset == 0`) frame has been drawn.
+    pub(super) fn next_frame(&self, now: Instant) -> Option<Instant> {
+        self.next_frame_at(now, mdshared_ui::platform::motion_reduced())
+    }
+
+    /// Immediately settle any in-flight smooth scroll (e.g. on minimize, hide,
+    /// collapse, close, or disconnect).
+    pub(super) fn cancel_scroll(&mut self) {
+        self.scroll = None;
+        self.carry.clear();
+    }
+
     pub(super) fn request(&self) -> (&'static str, Value) {
         ("speed.history", json!({}))
     }
@@ -195,6 +313,7 @@ impl Graph {
         if self.seconds != seconds {
             self.seconds = seconds;
             self.scale = Default::default();
+            self.cancel_scroll();
         }
         true
     }
@@ -206,6 +325,15 @@ impl Graph {
     }
 
     pub(super) fn reply(&mut self, kind: &str, body: &Value) -> bool {
+        self.reply_at(
+            kind,
+            body,
+            Instant::now(),
+            mdshared_ui::platform::motion_reduced(),
+        )
+    }
+
+    fn reply_at(&mut self, kind: &str, body: &Value, now: Instant, reduced_motion: bool) -> bool {
         if kind != "speed.historyResult" || !body["jobId"].is_null() {
             return false;
         }
@@ -219,25 +347,115 @@ impl Graph {
         let up = body["uploadBytesPerSecond"]
             .as_array()
             .filter(|v| v.len() == down.len());
-        self.interval = interval as u32;
-        self.received = Instant::now();
-        self.end = body["start"]
+        let new_interval = interval as u32;
+        let new_end = body["start"]
             .as_str()
             .and_then(list::timestamp)
             .filter(|t| t.is_finite() && t.abs() < 1e12)
             .map(|t| t.floor() as i64 + down.len().saturating_sub(1) as i64 * interval as i64);
-        self.samples.clear();
         let skip = down.len().saturating_sub(1 + 3600 / interval as usize);
+        let mut new_samples = Vec::with_capacity(down.len() - skip);
         for (i, value) in down.iter().enumerate().skip(skip) {
-            self.samples
-                .push((sample(value), up.map_or(f64::NAN, |v| sample(&v[i]))));
+            new_samples.push((sample(value), up.map_or(f64::NAN, |v| sample(&v[i]))));
         }
+
+        let old_interval = self.interval;
+        let old_end = self.end;
+        let old_total = self.carry.len() + self.samples.len();
+
+        let next_scroll = if !new_samples.is_empty()
+            && !self.samples.is_empty()
+            && old_interval == new_interval
+            && let (Some(prev), Some(next)) = (old_end, new_end)
+        {
+            if next == prev {
+                if reduced_motion { None } else { self.scroll }
+            } else if next > prev {
+                let delta_slots = (next - prev) as f64 / interval as f64;
+                let slots = (self.seconds / new_interval) as usize;
+                if !reduced_motion && slots > 0 && delta_slots <= MAX_SCROLL_SLOTS as f64 {
+                    let remaining = self.scroll_offset_at(now, false);
+                    let from = (remaining + delta_slots)
+                        .min(MAX_SCROLL_SLOTS as f64)
+                        .min(slots as f64);
+                    (from > 0.).then_some(Scroll {
+                        from,
+                        start: now,
+                        duration: SCROLL_DURATION,
+                    })
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        let mut next_carry = Vec::new();
+        if next_scroll.is_some()
+            && old_interval == new_interval
+            && old_total > 0
+            && !new_samples.is_empty()
+            && let (Some(prev_end), Some(next_end)) = (old_end, new_end)
+        {
+            let step = interval as i64;
+            let old_first = prev_end - (old_total - 1) as i64 * step;
+            let new_first = next_end - (new_samples.len() - 1) as i64 * step;
+            if new_first > old_first && (new_first - old_first) % step == 0 {
+                let older = ((new_first - old_first) / step) as usize;
+                if older <= old_total {
+                    let start_idx = older.saturating_sub(MAX_SCROLL_SLOTS);
+                    next_carry.extend(
+                        self.carry
+                            .iter()
+                            .chain(self.samples.iter())
+                            .skip(start_idx)
+                            .take(older - start_idx)
+                            .copied(),
+                    );
+                }
+            }
+        }
+
+        self.interval = new_interval;
+        self.received = now;
+        self.end = new_end;
+        self.samples = new_samples;
+        self.carry = next_carry;
+        self.scroll = next_scroll;
         true
     }
 
     fn visible(&self) -> &[(f64, f64)] {
         let count = 1 + (self.seconds / self.interval) as usize;
         &self.samples[self.samples.len().saturating_sub(count)..]
+    }
+
+    fn series_for(&self, offset: f64) -> (usize, usize, Vec<(f64, f64)>) {
+        let slots = self.slots();
+        let extra = if slots == 0 || offset <= 0. {
+            0
+        } else {
+            offset.ceil() as usize
+        };
+        let len = slots + extra + 1;
+        let carry_len = if extra > 0 { self.carry.len() } else { 0 };
+        let avail = carry_len + self.samples.len();
+        let take = avail.min(len);
+        let skip = avail - take;
+        let mut series = Vec::with_capacity(len);
+        series.resize(len - take, (f64::NAN, f64::NAN));
+        let raw = self.carry[..carry_len]
+            .iter()
+            .chain(self.samples.iter())
+            .skip(skip);
+        series.extend(raw.map(|&(down, up)| {
+            let shown = self.live_upload.is_some() && down.is_finite();
+            (down, if shown { up } else { f64::NAN })
+        }));
+        (slots, extra, series)
     }
 
     pub(super) fn pointer(&mut self, x: f32, y: f32) -> bool {
@@ -274,25 +492,35 @@ impl Graph {
         collapsed: bool,
         hit: &mut dyn FnMut(Rect, &str),
     ) -> Rect {
+        self.draw_at(
+            p,
+            area,
+            dark,
+            collapsed,
+            hit,
+            Instant::now(),
+            mdshared_ui::platform::motion_reduced(),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_at(
+        &mut self,
+        p: &mut Painter<'_>,
+        area: Rect,
+        dark: bool,
+        collapsed: bool,
+        hit: &mut dyn FnMut(Rect, &str),
+        now: Instant,
+        reduced_motion: bool,
+    ) -> Rect {
         self.plot = Rect::default();
-        if area.w < 240. || area.h < 156. {
+        let Some((narrow, rows, header)) = Self::header_layout(area) else {
             self.pointer = None;
+            self.cancel_scroll();
             return area;
-        }
-        let narrow = area.w < 720.;
-        let rows = if area.w < 480. {
-            3.
-        } else if narrow {
-            2.
-        } else {
-            1.
         };
-        let header: f32 = 8. + rows * 24.;
-        let height = if collapsed {
-            header
-        } else {
-            (header + 96.).min(area.h - 32.).max(header + 54.)
-        };
+        let height = Self::panel_height(area, collapsed);
         let panel = Rect::new(area.x, area.bottom() - height, area.w, height);
         let clip = p.clip(panel);
         let bg = if dark { [32; 3] } else { [243; 3] };
@@ -321,13 +549,13 @@ impl Graph {
             hit(r, &format!("graph:{seconds}"));
         }
 
-        let [now, average, peak, up] = summary(self.visible());
+        let [current, average, peak, up] = summary(self.visible());
         let upload = self.upload_figure(up);
         let figures = if upload.is_some() { 4 } else { 3 };
         let columns = if rows == 3. { 2 } else { figures };
         let w = (panel.w - if narrow { 12. } else { 246. }) / columns as f32;
         for (i, (name, value, color)) in [
-            ("↓ Now", now, accent),
+            ("↓ Now", current, accent),
             ("Average", average, text),
             ("Peak", peak, text),
             ("↑ Now", upload.unwrap_or(f64::NAN), orange),
@@ -349,6 +577,7 @@ impl Graph {
         let remaining = Rect::new(area.x, area.y, area.w, area.h - height);
         if collapsed {
             self.pointer = None;
+            self.cancel_scroll();
             p.restore(clip);
             return remaining;
         }
@@ -358,42 +587,92 @@ impl Graph {
             panel.w - 20.,
             height - header - 5.,
         );
-        let count = self.visible().len();
-        let slots = (self.seconds / self.interval) as usize;
-        let mut series = vec![(f64::NAN, f64::NAN); slots + 1 - count];
-        series.extend(self.visible().iter().map(|&(down, up)| {
-            let shown = self.live_upload.is_some() && down.is_finite();
-            (down, if shown { up } else { f64::NAN })
-        }));
-        let top = self.scale.update(&series, self.epoch.elapsed());
-        let margin = p.measure(Ui, 10., &label(top)) + 8.;
-        self.plot = Rect::new(
-            chart.x + margin,
-            chart.y + 6.,
-            chart.w - margin,
-            chart.h - 21.,
-        );
+        let offset = self.scroll_offset_at(now, reduced_motion);
+        if offset == 0. {
+            self.cancel_scroll();
+        }
+        let (slots, extra, series) = self.series_for(offset);
+        let top = self
+            .scale
+            .update(&series, now.saturating_duration_since(self.epoch));
+        let top_label = label(top);
+        let margin = p.measure(Ui, 10., &top_label) + 8.;
+        let muted = if dark { [163; 3] } else { [92; 3] };
+        let chart_clip = p.clip(chart);
+        let has_axes = chart.w >= 180. && chart.h >= 48. && margin < chart.w / 2.;
+        self.plot = if has_axes {
+            Rect::new(
+                chart.x + margin,
+                chart.y + 6.,
+                chart.w - margin,
+                chart.h - 21.,
+            )
+        } else {
+            chart
+        };
         if let Some((x, y)) = self.pointer {
             self.pointer(x, y);
         }
-        let age = self.pointer.map(|(x, _)| {
-            let ratio = (x - self.plot.x) / self.plot.w;
-            slots.saturating_sub((f64::from(ratio) * slots as f64).round() as usize)
-        });
-        let hover = age.map(|age| (age, series[slots - age]));
         let plot = self.plot;
+        if has_axes {
+            for (y, caption) in [(plot.y, top_label.as_str()), (plot.bottom(), "0")] {
+                p.text_center(
+                    Ui,
+                    10.,
+                    Rect::new(chart.x, y - 6., margin - 6., 12.),
+                    caption,
+                    muted,
+                );
+            }
+            if slots > 0 {
+                let left = axis_age((slots as u64).saturating_mul(self.interval as u64));
+                p.text_center(
+                    Ui,
+                    10.,
+                    Rect::new(plot.x - 32., plot.bottom() + 2., 64., 13.),
+                    &left,
+                    muted,
+                );
+            }
+            p.text_center(
+                Ui,
+                10.,
+                Rect::new(plot.right() - 26., plot.bottom() + 2., 26., 13.),
+                "Now",
+                muted,
+            );
+        }
+        for y in [plot.y, plot.cy(), plot.bottom() - p.px()] {
+            for i in 0..(plot.w / 7.).ceil() as usize {
+                p.fill(Rect::new(plot.x + i as f32 * 7., y, 4., p.px()), edge);
+            }
+        }
         let x_at = |i: usize| {
             if slots == 0 {
                 plot.right()
             } else {
-                plot.x + plot.w * i as f32 / slots as f32
+                plot.x + plot.w * ((i as f64 - extra as f64 + offset) / slots as f64) as f32
             }
         };
-        // The shared chart suppresses all-zero upload series. For a running
-        // torrent, recorded zeros are meaningful. Paint only measured runs,
-        // underneath downloads so coincident idle lines stay blue as in WinUI.
-        if self.live_upload.is_some() && !series.iter().any(|&(_, up)| up > 0.) {
-            let y = plot.bottom() - 1.;
+        let inset = (plot.h / 2.).min(1.);
+        let y_at =
+            |v: f64| plot.bottom() - inset - (positive(v) / top) as f32 * (plot.h - 2. * inset);
+        let dot = |p: &mut Painter<'_>, x: f32, v: f64, color: Rgb| {
+            p.rbox(Rect::new(x - 2.5, y_at(v) - 2.5, 5., 5.), 2.5, color);
+        };
+        let has_positive_upload = series.iter().any(|&(_, up)| positive(up) > 0.);
+        let wave_top = (plot.y - 3.).max(chart.y);
+        let wave_bottom = (plot.bottom() + 3.).min(chart.bottom());
+        let wave_clip = p.clip(Rect::new(
+            plot.x,
+            wave_top,
+            plot.w,
+            (wave_bottom - wave_top).max(0.),
+        ));
+        // Recorded zeros for a running torrent are meaningful; paint only
+        // measured runs underneath downloads so coincident idle lines stay blue.
+        if self.live_upload.is_some() && !has_positive_upload {
+            let y = plot.bottom() - inset;
             let mut start = 0;
             for run in series.chunk_by(|a, b| a.1.is_finite() == b.1.is_finite()) {
                 if run[0].1.is_finite() {
@@ -408,22 +687,59 @@ impl Graph {
                 start += run.len();
             }
         }
-        charts::speed_history(p, chart, &series, self.interval, top, None, false, dark);
-        let mark = |p: &mut Painter<'_>, x: f32, (down, up): (f64, f64)| {
+        for upload in [false, true] {
+            if upload && !has_positive_upload {
+                break;
+            }
+            let color = if upload { orange } else { accent };
+            let mut path = Path::new();
+            let mut previous = None;
+            let mut has_line = false;
+            for (i, &(d, u)) in series.iter().enumerate() {
+                let value = if upload { u } else { d };
+                // Unknown intervals are gaps, not samples at zero. Start a new
+                // path after each gap and retain isolated measurements as dots.
+                if !value.is_finite() {
+                    previous = None;
+                    continue;
+                }
+                let x = x_at(i);
+                let next_finite = series
+                    .get(i + 1)
+                    .is_some_and(|&(nd, nu)| (if upload { nu } else { nd }).is_finite());
+                if previous.is_none() && !next_finite {
+                    dot(p, x, value, color);
+                }
+                path = if previous.is_none() {
+                    path.move_to(x, y_at(value))
+                } else {
+                    has_line = true;
+                    path.line_to(x, y_at(value))
+                };
+                previous = Some(i);
+            }
+            if has_line {
+                p.stroke_path(&path, if upload { 1.6 } else { 2.0 }, color, 1.0);
+            }
+        }
+        p.restore(wave_clip);
+        p.restore(chart_clip);
+        let hover = self.pointer.map(|(px, _)| {
+            let age = hover_age(plot, slots, offset, px);
+            let idx = (slots + extra).saturating_sub(age);
+            (age, idx, series[idx])
+        });
+        if self.samples.is_empty() {
+            p.text_center(Ui, 12., plot, "No speed history", text);
+        } else if let Some((age, idx, (down, up))) = hover {
+            let tip = self.tooltip(age, (down, up));
+            let x = x_at(idx).clamp(plot.x, (plot.right() - p.px()).max(plot.x));
+            p.fill(Rect::new(x, plot.y, p.px(), plot.h), text);
             for (v, color) in [(up, orange), (down, accent)] {
                 if v.is_finite() {
-                    let y = plot.bottom() - 1. - (v / top) as f32 * (plot.h - 2.);
-                    p.rbox(Rect::new(x - 2.5, y - 2.5, 5., 5.), 2.5, color);
+                    dot(p, x, v, color);
                 }
             }
-        };
-        if count == 0 {
-            p.text_center(Ui, 12., plot, "No speed history", text);
-        } else if let Some((age, (down, up))) = hover {
-            let tip = self.tooltip(age, (down, up));
-            let x = x_at(slots - age).min(plot.right() - p.px());
-            p.fill(Rect::new(x, plot.y, p.px(), plot.h), text);
-            mark(p, x, (down, up));
             let width = (p.measure(Ui, 11., &tip) + 14.).min(chart.w);
             let left = (x - width / 2.).clamp(chart.x, (chart.right() - width).max(chart.x));
             let r = Rect::new(left, chart.y, width, 22.);
@@ -535,6 +851,191 @@ mod tests {
         assert!(graph.pointer(110., 40.));
         assert!(graph.pointer(111., 40.));
         assert!(graph.pointer.is_none());
+    }
+
+    #[test]
+    fn panel_height_matches_layout_breakpoints_and_returns_zero_when_too_small() {
+        assert_eq!(
+            Graph::panel_height(Rect::new(0., 0., 239., 300.), false),
+            0.
+        );
+        assert_eq!(
+            Graph::panel_height(Rect::new(0., 0., 800., 155.), false),
+            0.
+        );
+        assert_eq!(Graph::panel_height(Rect::new(0., 0., 800., 155.), true), 0.);
+        // Wide (>= 720): 1 row -> header = 32, expanded = 128
+        assert_eq!(
+            Graph::panel_height(Rect::new(0., 0., 800., 300.), true),
+            32.
+        );
+        assert_eq!(
+            Graph::panel_height(Rect::new(0., 0., 800., 300.), false),
+            128.
+        );
+        // Medium (480..720): 2 rows -> header = 56, expanded = 152 (capped at area.h - 32)
+        assert_eq!(
+            Graph::panel_height(Rect::new(0., 0., 600., 300.), true),
+            56.
+        );
+        assert_eq!(
+            Graph::panel_height(Rect::new(0., 0., 600., 300.), false),
+            152.
+        );
+        assert_eq!(
+            Graph::panel_height(Rect::new(0., 0., 600., 160.), false),
+            128.
+        );
+        // Narrow (240..480): 3 rows -> header = 80, min expanded = 134
+        assert_eq!(
+            Graph::panel_height(Rect::new(0., 0., 320., 300.), true),
+            80.
+        );
+        assert_eq!(
+            Graph::panel_height(Rect::new(0., 0., 320., 160.), false),
+            134.
+        );
+    }
+
+    #[test]
+    fn smooth_scroll_tracks_monotonic_time_handles_early_and_large_jumps_and_reduced_motion() {
+        let mut graph = Graph::default();
+        assert!(graph.action("graph:60"));
+        let t0 = Instant::now();
+        assert!(graph.next_frame_at(t0, false).is_none());
+
+        // First reply never scrolls.
+        assert!(graph.reply_at(
+            "speed.historyResult",
+            &json!({"start":"2026-12-15T12:00:00Z","intervalSeconds":1,"bytesPerSecond":[100,200,300]}),
+            t0,
+            false,
+        ));
+        assert_eq!(graph.scroll_offset_at(t0, false), 0.);
+        assert!(graph.next_frame_at(t0, false).is_none());
+
+        // Advancing by 1s arms a 1-slot scroll over 1s.
+        let t1 = t0 + Duration::from_secs(1);
+        assert!(graph.reply_at(
+            "speed.historyResult",
+            &json!({"start":"2026-12-15T12:00:00Z","intervalSeconds":1,"bytesPerSecond":[100,200,300,400]}),
+            t1,
+            false,
+        ));
+        assert!((graph.scroll_offset_at(t1, false) - 1.0).abs() < 1e-6);
+        assert!(
+            (graph.scroll_offset_at(t1 + Duration::from_millis(500), false) - 0.5).abs() < 1e-6
+        );
+        assert_eq!(
+            graph.next_frame_at(t1 + Duration::from_millis(500), false),
+            Some(t1 + Duration::from_millis(516))
+        );
+        // Near completion clamps deadline to exact end; reduced motion suppresses all motion.
+        assert_eq!(
+            graph.next_frame_at(t1 + Duration::from_millis(995), false),
+            Some(t1 + Duration::from_secs(1))
+        );
+        assert_eq!(
+            graph.scroll_offset_at(t1 + Duration::from_millis(500), true),
+            0.
+        );
+        assert!(
+            graph
+                .next_frame_at(t1 + Duration::from_millis(500), true)
+                .is_none()
+        );
+
+        // Early reply at +800ms carries remaining 0.2 slot smoothly into 1.2 slots.
+        let t2 = t1 + Duration::from_millis(800);
+        assert!(graph.reply_at(
+            "speed.historyResult",
+            &json!({"start":"2026-12-15T12:00:00Z","intervalSeconds":1,"bytesPerSecond":[100,200,300,400,500]}),
+            t2,
+            false,
+        ));
+        assert!((graph.scroll_offset_at(t2, false) - 1.2).abs() < 1e-6);
+
+        // Same-timestamp reply keeps existing scroll running untouched.
+        let t2b = t2 + Duration::from_millis(250);
+        assert!(graph.reply_at(
+            "speed.historyResult",
+            &json!({"start":"2026-12-15T12:00:00Z","intervalSeconds":1,"bytesPerSecond":[100,200,300,400,550]}),
+            t2b,
+            false,
+        ));
+        assert!((graph.scroll_offset_at(t2b, false) - 0.9).abs() < 1e-6);
+
+        // Large jump (> MAX_SCROLL_SLOTS, e.g. post-minimize backfill) snaps cleanly.
+        let t3 = t2 + Duration::from_secs(10);
+        assert!(graph.reply_at(
+            "speed.historyResult",
+            &json!({"start":"2026-12-15T12:00:10Z","intervalSeconds":1,"bytesPerSecond":[100,200,300,400,500]}),
+            t3,
+            false,
+        ));
+        assert_eq!(graph.scroll_offset_at(t3, false), 0.);
+        assert!(graph.next_frame_at(t3, false).is_none());
+
+        // Switching period cancels any active scroll.
+        let t4 = t3 + Duration::from_secs(1);
+        assert!(graph.reply_at(
+            "speed.historyResult",
+            &json!({"start":"2026-12-15T12:00:11Z","intervalSeconds":1,"bytesPerSecond":[100,200,300,400,500]}),
+            t4,
+            false,
+        ));
+        assert!(graph.next_frame_at(t4, false).is_some());
+        assert!(graph.action("graph:300"));
+        assert_eq!(graph.scroll_offset_at(t4, false), 0.);
+        assert!(graph.next_frame_at(t4, false).is_none());
+    }
+
+    #[test]
+    fn hover_age_maps_shifted_samples_and_clamps_to_on_screen_range() {
+        let plot = Rect::new(50., 10., 600., 80.);
+        // 6 slots -> 100 px per slot. At offset 0.5, ages 1..=6 lie at x = 600, 500, ..., 100.
+        assert_eq!(hover_age(plot, 6, 0.5, 400.), 3);
+        assert_eq!(hover_age(plot, 6, 0.5, 600.), 1);
+        assert_eq!(hover_age(plot, 6, 0.5, 650.), 1); // right edge stays on-screen (not age 0)
+        assert_eq!(hover_age(plot, 6, 0.5, 50.), 6); // left edge stays on-screen (not age 7)
+        // At offset 1.0, ages 1..=7 map directly to x = 650..=50 (continuous with pre-arrival frame).
+        assert_eq!(hover_age(plot, 6, 1.0, 650.), 1);
+        assert_eq!(hover_age(plot, 6, 1.0, 50.), 7);
+        // At rest (offset 0.0), ages 0..=6 map to x = 650..=50.
+        assert_eq!(hover_age(plot, 6, 0.0, 650.), 0);
+        assert_eq!(hover_age(plot, 6, 0.0, 50.), 6);
+    }
+
+    #[test]
+    fn full_hour_carry_preserves_exiting_sample_without_altering_summary() {
+        let mut graph = Graph::default();
+        assert!(graph.action("graph:3600"));
+        let t0 = Instant::now();
+        let first: Vec<u64> = (1..=3600).collect();
+        assert!(graph.reply_at(
+            "speed.historyResult",
+            &json!({"start":"2026-12-15T12:00:01Z","intervalSeconds":1,"bytesPerSecond":first}),
+            t0,
+            false,
+        ));
+        let second: Vec<u64> = (2..=3601).collect();
+        let t1 = t0 + Duration::from_secs(1);
+        assert!(graph.reply_at(
+            "speed.historyResult",
+            &json!({"start":"2026-12-15T12:00:02Z","intervalSeconds":1,"bytesPerSecond":second}),
+            t1,
+            false,
+        ));
+        assert_eq!(graph.carry.len(), 1);
+        assert_eq!(graph.carry[0].0, 1.);
+        // Summary uses only the latest visible window, never carried-over samples.
+        let [current, _, peak, _] = summary(graph.visible());
+        assert_eq!((current, peak), (3601., 3601.));
+        let (slots, extra, series) = graph.series_for(0.5);
+        assert_eq!((slots, extra, series.len()), (3600, 1, 3602));
+        assert!(series[0].0.is_nan());
+        assert_eq!(series[1].0, 1.); // carried exiting sample at age = 3600
+        assert_eq!(series[3601].0, 3601.); // incoming sample at age = 0
     }
 }
 impl super::Desktop {

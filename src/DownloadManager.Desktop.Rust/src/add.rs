@@ -2960,7 +2960,7 @@ pub fn draw(
         return;
     }
     if state.focus == 0 {
-        state.links.draw_menu(ui.p, &pal, bounds);
+        crate::menu_bar::draw_textarea_menu(&mut state.links, ui.p, &pal, bounds);
     } else {
         state.fields[state.focus]
             .input

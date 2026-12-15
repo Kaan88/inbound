@@ -15,6 +15,8 @@ pub use provider_layout::ProviderLayout;
 
 pub const HEADER: f32 = 28.;
 pub const ROW: f32 = 31.;
+const ROW_TEXT_FACE: Face = Face::Ui;
+const ROW_TEXT_SIZE: f32 = 12.;
 const TRACK: f32 = 14.;
 
 pub struct Column {
@@ -1713,11 +1715,12 @@ pub fn draw(
             } else {
                 grid_rule(p, rule, color(0x1f1f1f, 0xf6f6f6));
             }
-            let size = if selected { 12.5 } else { 12. };
+            let face = ROW_TEXT_FACE;
+            let size = ROW_TEXT_SIZE;
             // The first local row abuts the provider divider without a top rule.
             let after_divider = count > 0 && offset == prefix;
             let baseline = r.cy() + if after_divider { 4.5 } else { 5.5 };
-            let text_cy = line_center(p, Face::Ui, size, baseline);
+            let text_cy = line_center(p, face, size, baseline);
             let action = if is_side || is_package || file.is_some() {
                 None
             } else {
@@ -1744,10 +1747,10 @@ pub fn draw(
                         } else if tor {
                             ("⇄", purple, 0., 0.)
                         } else {
-                            ("📄", ink, if selected { 2. } else { 1. }, 1.)
+                            ("📄", ink, 1., 1.)
                         };
                         let icon = Rect::new(cell.x + dx, y + dy, cell.w, ROW);
-                        p.text_center(Face::Ui, size, icon, glyph, tint);
+                        p.text_center(face, size, icon, glyph, tint);
                     } else if is_side {
                         p.rbox(Rect::new(cell.cx() - 5.5, cy - 1.5, 11., 5.), 2.5, accent);
                         p.rbox(Rect::new(cell.cx() - 3.5, cy - 4., 7., 7.), 3.5, accent);
@@ -1804,7 +1807,7 @@ pub fn draw(
                             muted,
                         );
                         if is_package {
-                            cy = line_center(p, Face::Ui, size, baseline - 1.);
+                            cy = line_center(p, face, size, baseline - 1.);
                         }
                         let x = (center - 12.).max(view.x);
                         let w = (center + 9.).min(view.right()) - x;
@@ -1829,7 +1832,7 @@ pub fn draw(
                     }
                 }
                 if is_side && key == "name" {
-                    let name = p.elide(Face::Ui, size, &label, width);
+                    let name = p.elide(face, size, &label, width);
                     let spans = [Span::new(0..name.len(), RunStyle::default().italic())];
                     let block =
                         BlockText::new(&name, BlockStyle::new(size, ink, accent)).spans(&spans);
@@ -1890,7 +1893,7 @@ pub fn draw(
                             progress_layer(p, bar, fill, true);
                             p.restore(progress);
                             button_cy -= 3.5;
-                            cy = line_center(p, Face::Ui, size, button_cy + 5.);
+                            cy = line_center(p, face, size, button_cy + 5.);
                             if label == "Downloading" {
                                 label = format!(
                                     "Downloading {:.1}%",
@@ -1919,7 +1922,7 @@ pub fn draw(
                     && file.is_none()
                     && let Some(set) = j["archive"]["id"].as_str().filter(|s| !s.is_empty())
                 {
-                    let title = if width >= p.measure(Face::Ui, size, &label) + 78. {
+                    let title = if width >= p.measure(face, size, &label) + 78. {
                         "Details…"
                     } else {
                         "…"
@@ -1952,9 +1955,9 @@ pub fn draw(
                         measured.max(reference_width).min(width - 6.)
                     };
                     width = (width - w - 6.).max(0.);
-                    let x = left + p.measure(Face::Ui, size, &label).min(width) + 6.;
+                    let x = left + p.measure(face, size, &label).min(width) + 6.;
                     let baseline = if button_cy < r.cy() { 4. } else { 4.5 };
-                    cy = line_center(p, Face::Ui, size, button_cy + baseline);
+                    cy = line_center(p, face, size, button_cy + baseline);
                     let button = Rect::new(x, button_cy - 10., w, 20.);
                     p.frame(button, 4., color(0x292929, 0xffffff), line);
                     if icon_only {
@@ -1980,7 +1983,7 @@ pub fn draw(
                     continue;
                 }
                 if col.right || key == "q" {
-                    let gap = (width - p.measure(Face::Ui, size, &label)).max(0.);
+                    let gap = (width - p.measure(face, size, &label)).max(0.);
                     left += if col.right { gap } else { gap / 2. };
                 }
                 let c = if selected && let Some(theme) = contrast {
@@ -1988,7 +1991,7 @@ pub fn draw(
                 } else {
                     c
                 };
-                p.text(Face::Ui, size, left, cy, &label, c, width);
+                p.text(face, size, left, cy, &label, c, width);
             }
         }
         if let Some(rect) = list.marquee_rect() {
@@ -2317,5 +2320,273 @@ mod tests {
         assert_eq!(row.cell("seedTime"), "1h 0m");
         assert_eq!(row.cell("eta"), "50s");
         assert_eq!(row.progress(), 0.75);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn selection_and_hover_keep_identical_row_text_metrics_and_face() {
+        use mdshared_text::Bitmap;
+        use mdshared_ui::gfx::Gfx;
+        use mdshared_ui::tokens::SystemColors;
+
+        let jobs = vec![
+            json!({"id":"j1","fileName":"archive-2026.tar.zst","state":"completed","totalBytes":4096,"receivedBytes":4096}),
+            json!({"id":"m1","fileName":"part01.rar","state":"completed","totalBytes":1024,"receivedBytes":1024}),
+            json!({"id":"m2","fileName":"part02.rar","state":"completed","totalBytes":1024,"receivedBytes":1024}),
+            json!({"id":"t1","fileName":"linux-distro.iso","state":"paused","totalBytes":8192,"receivedBytes":0,"torrent":{"hasMetadata":true,"fileCount":2}}),
+        ];
+        let base_list = |contrast| {
+            let mut list = List {
+                groups: vec![json!({"id":"g1","name":"Bundle","jobIds":["m1","m2"]})],
+                provider: vec![
+                    json!({"id":"p1","provider":"torbox","state":"waiting","name":"remote-pack.mkv"}),
+                ],
+                contrast,
+                ..Default::default()
+            };
+            list.expand_group("g1");
+            assert!(list.activate("torrent-expand:t1", &jobs, false, false));
+            assert_eq!(list.torrent_reads(&jobs), ["t1"]);
+            list.track_torrent_read("t1", Some("req-t1".into()));
+            assert!(list.torrent_reply(
+                "req-t1",
+                &json!({"ok":true,"files":[
+                    {"index":0,"path":"docs/readme.txt","size":512,"done":512,"wanted":true},
+                    {"index":1,"path":"checksums.sha256","size":256,"done":0,"wanted":true},
+                ]}),
+            ));
+            list
+        };
+        let bounds = Rect::new(0., 0., 960., 300.);
+        let mut gfx = Gfx::new();
+        let render = |gfx: &mut Gfx, list: &mut List, scale: f32| {
+            let mut bitmap = Bitmap::new((bounds.w * scale) as u32, (bounds.h * scale) as u32);
+            draw(
+                &mut Painter::new(&mut bitmap, gfx, scale),
+                bounds,
+                list,
+                &jobs,
+                true,
+                &mut |_, _| {},
+            );
+            bitmap
+        };
+
+        // With identical window/highlight colors, selecting any row kind must keep
+        // every column's text metrics, face and layout bit-for-bit identical.
+        let flat = SystemColors {
+            window: rgb(0x181818),
+            window_text: rgb(0xe6e6e6),
+            highlight: rgb(0x181818),
+            highlight_text: rgb(0xe6e6e6),
+            hot_light: rgb(0xe6e6e6),
+            gray_text: rgb(0xe6e6e6),
+            button_face: rgb(0x181818),
+            button_text: rgb(0xe6e6e6),
+        };
+        let targets: [(&str, Option<&str>); 6] = [
+            ("provider:p1", None),
+            ("row:j1", Some("row:j1")),
+            ("package:g1", Some("package:g1")),
+            ("row:m1", Some("row:m1")),
+            ("row:t1", Some("row:t1")),
+            ("torrent-file:t1:0", Some("torrent-file:t1:0")),
+        ];
+        for scale in [1., 1.5] {
+            let mut list = base_list(Some(flat));
+            let unselected = render(&mut gfx, &mut list, scale);
+            for (label, action) in targets {
+                list.clear();
+                list.provider_selected.clear();
+                if let Some(action) = action {
+                    assert!(list.activate(action, &jobs, false, false), "{label}");
+                } else {
+                    list.provider_selected.insert("p1".into());
+                }
+                let selected = render(&mut gfx, &mut list, scale);
+                assert_eq!(
+                    selected.pixels, unselected.pixels,
+                    "selecting {label} at {scale}x changed row text metrics or face"
+                );
+            }
+        }
+
+        // In default dark mode, keep existing selection and hover highlights while
+        // drawing every row's filename (and regular file icon) identically at Face::Ui 12px.
+        let bgra = |hex: u32| {
+            let [r, g, b] = rgb(hex);
+            [b, g, r, 255]
+        };
+        let pixel_at = |bmp: &Bitmap, x: usize, y: usize| -> [u8; 4] {
+            let i = (y * bmp.width as usize + x) * 4;
+            bmp.pixels[i..i + 4].try_into().unwrap()
+        };
+        let slice_box = |bmp: &Bitmap, x0: usize, x1: usize, y0: usize, y1: usize| -> Vec<u8> {
+            let stride = bmp.width as usize * 4;
+            (y0..y1)
+                .flat_map(|y| {
+                    bmp.pixels[y * stride + x0 * 4..y * stride + x1 * 4]
+                        .iter()
+                        .copied()
+                })
+                .collect()
+        };
+
+        // Displayed row geometry at 1x for bounds 960x300 (no scrollbars):
+        // icon=[0.5, 30.5], name=[30.5, 273.5] (base left=38.5, base width=227.0).
+        // (action_id, activate_action, row_y, extra_indent, baseline_delta, is_side, filename)
+        let rows: [(&str, Option<&str>, f32, f32, f32, bool, &str); 6] = [
+            ("provider:p1", None, 28., 0., 5.5, true, "remote-pack.mkv"),
+            (
+                "row:j1",
+                Some("row:j1"),
+                63.,
+                0.,
+                4.5,
+                false,
+                "archive-2026.tar.zst",
+            ),
+            (
+                "package:g1",
+                Some("package:g1"),
+                94.,
+                19.,
+                4.5,
+                false,
+                "Bundle (2 files)",
+            ),
+            (
+                "row:m1",
+                Some("row:m1"),
+                125.,
+                16.,
+                5.5,
+                false,
+                "part01.rar",
+            ),
+            (
+                "row:t1",
+                Some("row:t1"),
+                187.,
+                0.,
+                5.5,
+                false,
+                "linux-distro.iso",
+            ),
+            (
+                "torrent-file:t1:0",
+                Some("torrent-file:t1:0"),
+                218.,
+                19.,
+                5.5,
+                false,
+                "readme.txt",
+            ),
+        ];
+
+        let mut list = base_list(None);
+        let unselected = render(&mut gfx, &mut list, 1.);
+        for (action_id, action, row_y, indent, baseline_delta, is_side, name) in rows {
+            list.clear();
+            list.provider_selected.clear();
+            list.hover = Some(action_id.into());
+            let hovered = render(&mut gfx, &mut list, 1.);
+
+            list.hover = None;
+            if let Some(action) = action {
+                assert!(list.activate(action, &jobs, false, false), "{action_id}");
+            } else {
+                list.provider_selected.insert("p1".into());
+            }
+            let selected = render(&mut gfx, &mut list, 1.);
+
+            // Sample an empty cell (rate column at x=700) to verify highlights stay intact.
+            let sample_y = row_y as usize + 4;
+            let bg_unselected = pixel_at(&unselected, 700, sample_y);
+            let bg_hovered = pixel_at(&hovered, 700, sample_y);
+            let bg_selected = pixel_at(&selected, 700, sample_y);
+            assert_eq!(bg_unselected, bgra(0x181818), "{action_id} unselected bg");
+            assert_eq!(bg_selected, bgra(0x333a48), "{action_id} selected bg");
+            assert_ne!(
+                bg_hovered, bg_unselected,
+                "{action_id} hover highlight missing"
+            );
+            assert_ne!(
+                bg_hovered, bg_selected,
+                "{action_id} hover should differ from selection"
+            );
+
+            let left = 38.5 + indent;
+            let width = 227. - indent;
+            let x0 = left.floor() as usize;
+            let x1 = (left + width).floor() as usize;
+            let y0 = row_y as usize + 1;
+            let y1 = row_y as usize + ROW as usize;
+
+            for (state_name, actual, mode) in [
+                ("unselected", &unselected, 0u8),
+                ("hovered", &hovered, 1u8),
+                ("selected", &selected, 2u8),
+            ] {
+                let mut reference = Bitmap::new(bounds.w as u32, bounds.h as u32);
+                {
+                    let mut p = Painter::new(&mut reference, &mut gfx, 1.);
+                    p.fill(bounds, rgb(0x181818));
+                    let bg_rect = Rect::new(0., row_y + 1., bounds.w, ROW - 1.);
+                    match mode {
+                        1 => p.fill_a(bg_rect, rgb(0xffffff), 0.04),
+                        2 => p.fill(bg_rect, rgb(0x333a48)),
+                        _ => {}
+                    }
+                    let cy = line_center(
+                        &mut p,
+                        ROW_TEXT_FACE,
+                        ROW_TEXT_SIZE,
+                        row_y + ROW / 2. + baseline_delta,
+                    );
+                    if is_side {
+                        let mut layouts = RichLayouts::new();
+                        let shown = p.elide(ROW_TEXT_FACE, ROW_TEXT_SIZE, name, width);
+                        let spans = [Span::new(0..shown.len(), RunStyle::default().italic())];
+                        let block = BlockText::new(
+                            &shown,
+                            BlockStyle::new(ROW_TEXT_SIZE, rgb(0xe6e6e6), rgb(0x4aa3f0)),
+                        )
+                        .spans(&spans);
+                        let layout =
+                            layouts.layout(&mut *p.gfx, 0, 0, f32::INFINITY, p.scale, &block);
+                        let clip = p.clip(Rect::new(left, row_y, width, ROW));
+                        draw_text(&mut p, &layout, left, cy - layout.height() / 2.);
+                        p.restore(clip);
+                    } else {
+                        p.text(
+                            ROW_TEXT_FACE,
+                            ROW_TEXT_SIZE,
+                            left,
+                            cy,
+                            name,
+                            rgb(0xe6e6e6),
+                            width,
+                        );
+                    }
+                    if action_id == "row:j1" {
+                        let icon = Rect::new(1.5, row_y + 1., 30., ROW);
+                        p.text_center(ROW_TEXT_FACE, ROW_TEXT_SIZE, icon, "📄", rgb(0xe6e6e6));
+                    }
+                }
+                assert_eq!(
+                    slice_box(actual, x0, x1, y0, y1),
+                    slice_box(&reference, x0, x1, y0, y1),
+                    "{action_id} ({state_name}) filename diverged from Face::Ui 12px"
+                );
+                if action_id == "row:j1" {
+                    assert_eq!(
+                        slice_box(actual, 2, 30, y0, y1),
+                        slice_box(&reference, 2, 30, y0, y1),
+                        "row:j1 ({state_name}) file icon shifted or resized"
+                    );
+                }
+            }
+        }
     }
 }

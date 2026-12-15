@@ -118,6 +118,8 @@ const FIELDS: [&str; 3] = ["server.name", "server.address", "server.password"];
 
 #[derive(Default)]
 pub struct Servers {
+    tab: Option<(Rect, String)>,
+    surface: crate::overlay::MenuSurface,
     entries: Vec<Entry>,
     active: Option<String>,
     selected: Option<String>,
@@ -144,6 +146,9 @@ pub struct Servers {
 }
 
 impl Servers {
+    pub(crate) fn focus_id(&self) -> &str {
+        &self.focus
+    }
     pub fn load(&mut self, entries: &[Value], active: Option<&str>) {
         self.entries.clear();
         for v in entries {
@@ -293,6 +298,7 @@ impl Servers {
     }
 
     pub fn open(&mut self, id: &str) {
+        self.surface = Default::default();
         if self.pending.is_some() || self.dirty() {
             return;
         }

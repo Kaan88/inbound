@@ -100,6 +100,7 @@ pub fn split_inspector(area: &mut Rect) -> Option<Rect> {
 
 #[derive(Default)]
 pub struct Rail {
+    pub(crate) accent_progress: Option<f32>,
     bounds: Rect,
     scroll: f32,
     max: f32,
@@ -307,7 +308,7 @@ pub fn draw_with_rail(
     body
 }
 
-const MENU: &str = "M2 3h12M2 8h12M2 13h12";
+pub(crate) const MENU: &str = "M2 3h12M2 8h12M2 13h12";
 const CLOUD: &str = "M4 13a3 3 0 0 1 0-6a4 4 0 0 1 8 0a3 3 0 0 1 0 6z";
 const TORRENT: &str = "M2 5h12l-3-3M14 11H2l3 3";
 
@@ -373,9 +374,8 @@ impl Chrome<'_, '_> {
         }
         if !label.is_empty() {
             if icon.is_empty() && !arrow {
-                // The dropdown glyph changes the run's vertical metrics.
                 let offset = match id {
-                    "add" => -1.5,
+                    "add" => -0.5,
                     "inspector" => -0.5,
                     _ => 0.,
                 };
@@ -423,9 +423,7 @@ impl Chrome<'_, '_> {
             return;
         }
         let small = r.w < 500.;
-        // The mockup centers one text run. Separate icon and arrow gutters
-        // left only 20 px for the label, causing the painter to ellipsize it.
-        let label = "+ Add ▾";
+        let label = "+ Add";
         let add_w = if small {
             34.
         } else {
@@ -688,8 +686,9 @@ impl Chrome<'_, '_> {
             };
             self.p.rbox(rect, 6., bg);
             if active {
+                let mark = 8. + 6. * navigation.accent_progress.unwrap_or(1.);
                 self.p.rbox(
-                    Rect::new(rect.x + 2., rect.y + 6., 3., 14.),
+                    Rect::new(rect.x + 2., rect.y + 13. - mark * 0.5, 3., mark),
                     1.5,
                     self.accent,
                 );

@@ -130,8 +130,7 @@ impl Announcements {
     }
 }
 
-// The popup backdrop consists of four "cancel" rectangles. Only the last
-// Cancel in Delete is the actual button. Scroll thumbs are drag-only.
+// Outside-dismiss rectangles and drag-only scroll thumbs aren't controls.
 fn targets(hits: &[Hit]) -> impl Iterator<Item = (Rect, &str)> {
     let cancel = if hits.iter().any(|(_, k)| k == "confirm.toggleFiles") {
         hits.iter().rposition(|(_, k)| k == "cancel")
@@ -139,7 +138,10 @@ fn targets(hits: &[Hit]) -> impl Iterator<Item = (Rect, &str)> {
         None
     };
     hits.iter().enumerate().filter_map(move |(i, (r, k))| {
-        (!k.is_empty() && !k.starts_with("list:thumb-") && (k != "cancel" || Some(i) == cancel))
+        (!k.is_empty()
+            && k != "overlay:backdrop"
+            && !k.starts_with("list:thumb-")
+            && (k != "cancel" || Some(i) == cancel))
             .then_some((*r, k.as_str()))
     })
 }
@@ -280,7 +282,7 @@ pub fn build(
     let has = |key: &str| hits.iter().any(|(_, k)| k == key);
     let delete = has("confirm.toggleFiles");
     let add = has("add.cancel");
-    let popup = has("cancel") && !delete;
+    let popup = has("overlay:backdrop") && !delete && !has("cancel");
     let palette = popup
         && (focused == "palette"
             || focused == "palette.query"
@@ -616,7 +618,7 @@ mod tests {
         assert_eq!(tab.is_selected(), Some(true));
         tree.end(focus);
         tree.begin();
-        let popup = hits(&["cancel", "cancel", "add", "columns"]);
+        let popup = hits(&["overlay:backdrop", "overlay:backdrop", "add", "columns"]);
         let query = build(&mut tree, 1., &popup, &[], &list, "columns", 1);
         assert_eq!(tree.get_mut(query).unwrap().role(), Role::SearchInput);
         assert_eq!(
@@ -633,7 +635,7 @@ mod tests {
     fn empty_palette_keeps_focus_and_window_buttons_outside_results() {
         let mut tree = Tree::new(id("root"));
         tree.begin();
-        let popup = hits(&["cancel", "cancel", "window.close"]);
+        let popup = hits(&["overlay:backdrop", "overlay:backdrop", "window.close"]);
         let query = build(&mut tree, 1., &popup, &[], &List::default(), "palette", 0);
         assert_eq!(query, id("palette.query"));
         assert_eq!(

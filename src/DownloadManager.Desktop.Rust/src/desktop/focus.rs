@@ -181,11 +181,20 @@ impl Desktop {
                     [0, 64, 142]
                 });
             let r = r.inset(1.);
-            for y in [r.y, r.bottom() - 2.] {
-                p.fill(Rect::new(r.x, y, r.w, 2.), ink);
+            if row(&self.key_focus) && self.contrast.is_none() {
+                p.rbox(
+                    Rect::new(r.x + 1., r.y + 3., 3., (r.h - 6.).max(1.)),
+                    1.5,
+                    ink,
+                );
+                return;
             }
-            for x in [r.x, r.right() - 2.] {
-                p.fill(Rect::new(x, r.y, 2., r.h), ink);
+            let width = if self.contrast.is_some() { 2. } else { p.px() };
+            for y in [r.y, r.bottom() - width] {
+                p.fill(Rect::new(r.x, y, r.w, width), ink);
+            }
+            for x in [r.x, r.right() - width] {
+                p.fill(Rect::new(x, r.y, width, r.h), ink);
             }
         }
     }

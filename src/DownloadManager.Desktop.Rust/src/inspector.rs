@@ -629,7 +629,7 @@ impl Dock<'_, '_> {
             // Center the native face in the reference tab's advance width.
             // Retain the full gap allowance for elision on narrow docks.
             let face = if on { Semibold } else { Ui };
-            let size = if on { 12.5 } else { 12. };
+            let size = 12.;
             let inset = ((cell.w - self.p.measure(face, size, title)) * 0.5).max(0.);
             self.text(
                 Rect {

@@ -519,7 +519,7 @@ impl ServerNotice {
             (76., 76., "Close", "docker.close"),
         ] {
             let b = Rect::new(view.right() - offset, r.bottom() - 43., width, 30.);
-            if id == "docker.close" {
+            if id == "docker.close" && crate::feedback::keyboard() {
                 p.rbox(
                     b.inset(-2.),
                     7.,

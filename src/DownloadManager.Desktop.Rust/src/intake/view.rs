@@ -1474,7 +1474,7 @@ impl Intake {
         ui.p.restore(clip);
         if !ui.locked || self.inspecting() {
             if self.editors.focus_source {
-                self.editors.source.draw_menu(ui.p, &pal, bounds)
+                crate::menu_bar::draw_textarea_menu(&mut self.editors.source, ui.p, &pal, bounds)
             } else {
                 self.editors.input.draw_menu(ui.p, &pal, bounds)
             }

@@ -1697,8 +1697,32 @@ impl Properties {
             };
             let popup = Rect::new(a.x, y, a.w, h);
             (ui.hit)(bounds, "properties.dismiss");
-            ui.p.shadow(popup, 6., dark);
-            ui.p.frame(popup, 6., c.popup, c.popup_line);
+            if let Some(tab) = crate::overlay::MenuSurface::default().draw(ui.p, popup, &c, Some(a))
+            {
+                let current = match menu {
+                    "properties.category" => self.form.category,
+                    "properties.system" => self.form.system,
+                    _ => self.form.program,
+                };
+                if let Some(label) = labels.get(current) {
+                    ui.p.text(
+                        Face::Ui,
+                        13.,
+                        tab.x + 14.,
+                        tab.cy(),
+                        label,
+                        c.text,
+                        tab.w - 36.,
+                    );
+                }
+                ui.p.icon(
+                    mdshared_ui::glyph::UP,
+                    11.,
+                    tab.right() - 9.,
+                    tab.cy(),
+                    c.text,
+                );
+            }
             ui.menu = None;
             for (i, s) in labels.iter().enumerate().skip(self.menu_start).take(count) {
                 let cell = Rect::new(
@@ -1723,7 +1747,7 @@ impl Properties {
                 ui.target(cell, &id);
             }
         } else if self.focus == DESC {
-            self.description.draw_menu(ui.p, &c, bounds);
+            crate::menu_bar::draw_textarea_menu(&mut self.description, ui.p, &c, bounds);
         } else if self.focus == FIELD {
             self.input.draw_menu(ui.p, &c, bounds);
         }

@@ -39,6 +39,7 @@ struct FileRead {
 #[derive(Default)]
 pub struct Desktop {
     pub dark: bool,
+    acrylic: bool,
     contrast: Option<mdshared_ui::tokens::SystemColors>,
     key_focus: String,
     update_opener: Option<String>,
@@ -1602,6 +1603,11 @@ impl Desktop {
         }
     }
     fn activate(&mut self, id: &str, mods: Mods) {
+        let id = if id == "overlay:backdrop" {
+            "cancel"
+        } else {
+            id
+        };
         if !self.online
             && (matches!(id, "update" | "speed" | "delete" | "delete-completed")
                 || id.starts_with("inspector.")
@@ -1891,6 +1897,8 @@ impl Desktop {
                     .into();
                 }
                 "theme" => self.dark = !self.dark,
+                "material.mica" => self.acrylic = false,
+                "material.acrylic" => self.acrylic = true,
                 "stop-all" if self.online => {
                     self.send("jobs.pauseAll", json!({}), false);
                 }
@@ -1975,6 +1983,25 @@ impl Desktop {
         }
     }
     pub fn draw(&mut self, p: &mut Painter<'_>, bounds: Rect) {
+        self.draw_scene(p, bounds, None);
+    }
+
+    fn draw_scene(
+        &mut self,
+        p: &mut Painter<'_>,
+        bounds: Rect,
+        mut window: Option<&mut Cx<'_, Update>>,
+    ) {
+        use mdshared_ui::anim::fluent;
+        let _materials = crate::feedback::Materials::enter(
+            self.contrast.is_none() && window.as_ref().is_some_and(|cx| cx.frosted()),
+        );
+        let mut anim = window
+            .as_deref_mut()
+            .filter(|cx| {
+                self.contrast.is_none() && !cx.hidden() && cx.window().is_minimized() != Some(true)
+            })
+            .map(|cx| cx.anim());
         let _modality = self.feedback.scope(self.contrast.is_some());
         self.list.contrast = self.contrast;
         let mut hits = Vec::new();
@@ -2191,6 +2218,8 @@ impl Desktop {
                 "menu"
                     | "server"
                     | "theme"
+                    | "material.mica"
+                    | "material.acrylic"
                     | "palette"
                     | "columns"
                     | "inspector"
@@ -2309,6 +2338,9 @@ impl Desktop {
             enabled: Some(&enabled),
             ..Default::default()
         };
+        self.rail.accent_progress = anim
+            .as_deref_mut()
+            .map(|a| a.value_from(("rail-accent", shell.active), 0_f32, 1., fluent::ENTER));
         let mut area = shell::draw_with_rail(
             p,
             bounds,
@@ -2317,9 +2349,42 @@ impl Desktop {
             &mut hit,
             |p, mut rest, hit| {
                 // The expanded chart labels the newest rates as "Now".
-                if self.online && self.graph {
+                let header = graph::Graph::panel_height(rest, true);
+                let expanded = graph::Graph::panel_height(rest, false);
+                let target = if !self.online || !self.graph {
+                    0.
+                } else if self.graph_summary {
+                    header
+                } else {
+                    expanded
+                };
+                // Animate only explicit open/fold changes. Changing window size
+                // starts a fresh track so it cannot leave stale hit regions.
+                let height = anim.as_deref_mut().map_or(target, |a| {
+                    a.value(
+                        ("speed-drawer", rest.w.to_bits(), rest.h.to_bits()),
+                        target,
+                        fluent::MOVE,
+                    )
+                });
+                if self.online && height > 0. {
                     self.chart.sync_upload(&self.jobs, self.chart.host_now());
-                    rest = self.chart.draw(p, rest, self.dark, self.graph_summary, hit);
+                    let summary = self.graph_summary && height <= header;
+                    let full = if summary { header } else { expanded };
+                    let bottom = rest.bottom();
+                    let clip = p.clip(rest);
+                    let shifted = Rect {
+                        y: rest.y + full - height,
+                        ..rest
+                    };
+                    self.chart
+                        .draw(p, shifted, self.dark, summary, &mut |r, id| {
+                            if self.graph && r.bottom() <= bottom {
+                                hit(r, id)
+                            }
+                        });
+                    p.restore(clip);
+                    rest.h -= height;
                 }
                 if self.disconnected {
                     let state = if self.pairing_ended {
@@ -2358,6 +2423,11 @@ impl Desktop {
             },
         );
         self.query.draw(p, search_layout.get(), search_focused);
+        if let Some(cx) = window.as_deref_mut() {
+            cx.frost(p, Rect { h: 46., ..bounds });
+            cx.frost(p, Rect::new(bounds.x, bounds.bottom() - 28., bounds.w, 28.));
+            cx.frost(p, Rect::new(bounds.x, area.y, area.x - bounds.x, area.h));
+        }
         self.pane = Rect::default();
         let workspace = area;
         let package = self
@@ -2568,6 +2638,18 @@ impl Desktop {
                 hits.push((r, id.into()))
             });
         } else if self.overlay.visible() {
+            self.overlay.attach(
+                &hits,
+                &limit,
+                window
+                    .as_deref_mut()
+                    .filter(|cx| {
+                        self.contrast.is_none()
+                            && !cx.hidden()
+                            && cx.window().is_minimized() != Some(true)
+                    })
+                    .map(|cx| cx.anim()),
+            );
             hits.clear();
             self.overlay.draw(
                 p,
@@ -2584,13 +2666,26 @@ impl Desktop {
             );
         }
         if self.managed.ui.visible() {
+            let tab = hits.iter().find(|(_, id)| id == "server").map(|(r, _)| *r);
+            let title = if self.unreachable.is_empty() {
+                self.managed.name()
+            } else {
+                &self.unreachable
+            }
+            .to_owned();
+            self.managed.ui.attach(tab, title);
             hits.clear();
             self.managed
                 .ui
                 .draw(p, bounds, self.dark, &mut |r, id| hits.push((r, id.into())));
         }
         self.hits = hits;
-        self.feedback.paint(p, &self.hits, self.dark);
+        let feedback_anim = window
+            .filter(|cx| {
+                self.contrast.is_none() && !cx.hidden() && cx.window().is_minimized() != Some(true)
+            })
+            .map(|cx| cx.anim());
+        self.feedback.paint(p, &self.hits, self.dark, feedback_anim);
         self.focus_frame(p);
         if search_focused {
             self.query.draw_menu(p, bounds, self.dark);
@@ -2657,6 +2752,8 @@ impl host::App for Desktop {
             }
             cx.window().focus_window();
         }
+        self.overlay.invalidate_glass();
+        self.managed.ui.invalidate_glass();
         self.apply(update);
         if self.lifecycle.exiting {
             self.save_window(cx);
@@ -2717,6 +2814,14 @@ impl host::App for Desktop {
                 }
             }
             cx.request_redraw_all();
+            return;
+        }
+        if name == "history.frame" {
+            if self.animate_history(cx) {
+                cx.request_redraw_all();
+            } else {
+                self.chart.cancel_scroll();
+            }
             return;
         }
         if name == "history.refresh" {
@@ -2805,7 +2910,7 @@ impl host::App for Desktop {
             appearance::Scheme,
             chrome::{self, WinButton},
         };
-        let pal = if let Some(colors) = &self.contrast {
+        let mut pal = if let Some(colors) = &self.contrast {
             mdshared_ui::tokens::Tokens::high_contrast_with(Some(colors), self.dark).palette
         } else {
             if self.dark {
@@ -2816,7 +2921,20 @@ impl host::App for Desktop {
             .palette()
         };
         cx.set_dark(self.dark);
-        cx.set_backdrop(mdshared_app::backdrop::Backdrop::Mica, &pal);
+        if self.contrast.is_none() {
+            pal.title = if self.dark { [32; 3] } else { [243; 3] };
+            pal.pane = pal.title;
+            pal.bar = pal.title;
+        }
+        use mdshared_app::backdrop::Backdrop;
+        cx.set_backdrop(
+            if self.acrylic {
+                Backdrop::Acrylic
+            } else {
+                Backdrop::Mica
+            },
+            &pal,
+        );
         let top = chrome::win_button_rect(w, 0).h;
         self.show_next_finish();
         self.finishes.schedule(cx);
@@ -2835,7 +2953,7 @@ impl host::App for Desktop {
             self.command(&route);
         }
         self.show_news(cx);
-        self.draw(p, Rect::new(0., top, w, h - top));
+        self.draw_scene(p, Rect::new(0., top, w, h - top), Some(cx));
         self.refresh_telemetry(cx);
         self.screens.schedule_local(cx);
         if self.browser.running() && !self.repair_timer {
@@ -2846,6 +2964,14 @@ impl host::App for Desktop {
             );
         }
         let now = std::time::Instant::now();
+        if self.animate_history(cx)
+            && let Some(at) = self.chart.next_frame(now)
+        {
+            cx.timer_at("history.frame", at);
+        } else {
+            cx.cancel_timer("history.frame");
+            self.chart.cancel_scroll();
+        }
         if self.resume_history(now) {
             self.refresh_history();
         }
@@ -2980,7 +3106,10 @@ impl host::App for Desktop {
             return;
         }
         if self.managed.ui.visible() {
+            let before = self.managed.ui.focus_id().to_owned();
             let handled = self.managed.ui.event(cx, &event);
+            self.feedback
+                .navigation(&event, before != self.managed.ui.focus_id());
             if let Some(action) = self.managed.ui.take_action() {
                 self.command(&action);
                 cx.request_redraw_all();
@@ -3095,9 +3224,12 @@ impl host::App for Desktop {
             if self.overlay.input(cx, &event) {
                 return;
             }
+            let before = self.overlay.focused().to_owned();
             if let Some(action) = self.overlay.event(&event) {
                 self.activate(&action, cx.mods());
             }
+            self.feedback
+                .navigation(&event, before != self.overlay.focused());
             if matches!(
                 event,
                 Event::Key(_) | Event::Wheel { .. } | Event::Text(_) | Event::PointerMove { .. }

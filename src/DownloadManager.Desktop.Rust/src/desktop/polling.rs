@@ -2,6 +2,17 @@ use super::*;
 use std::time::{Duration, Instant};
 
 impl Desktop {
+    pub(super) fn animate_history(&self, cx: &Cx<'_, Update>) -> bool {
+        self.graph
+            && !self.graph_summary
+            && self.online
+            && self.shell_input()
+            && self.hits.iter().any(|(_, id)| id == "graph:summary")
+            && self.contrast.is_none()
+            && !cx.hidden()
+            && cx.window().is_minimized() != Some(true)
+    }
+
     pub(super) fn history_due(&self) -> bool {
         self.online
             && (self.graph_refresh
@@ -18,6 +29,7 @@ impl Desktop {
     }
 
     pub(super) fn suspend_graph(&mut self) {
+        self.chart.cancel_scroll();
         self.graph_suspended.get_or_insert_with(Instant::now);
     }
 

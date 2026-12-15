@@ -6,6 +6,9 @@ A17 first, then start the authorized Alternative B Rust port, Phase 0.
 Coordinate toolkit overlap with `mdfile` before adding components.
 Continue through full Alternative B parity, including missing WinUI flows
 and near-pixel matching of the approved mockups.
+The owner's subsequent interaction refinements supersede the mockup's
+Add chevron and selection-dependent typography. Track motion and system
+material acceptance separately from static raster comparisons.
 
 **Checkpoint:** seven fixes in `3b1239ee`. Rust Phase 0 partial:
 real Host transport/Runtime fixture and synthetic restart tests pass.

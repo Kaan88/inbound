@@ -4,7 +4,7 @@ use mdshared_ui::gfx::Gfx;
 
 #[test]
 fn keyboard_modality_does_not_focus_remote_cards_or_review_cancel() {
-    let _keyboard = crate::feedback::Feedback::default().scope(false);
+    let _keyboard = crate::feedback::Feedback::default().scope(true);
     let mut gfx = Gfx::new();
     let mut draw = |s: &mut Sites| {
         let mut bitmap = Bitmap::new(900, 600);

@@ -20,6 +20,30 @@ stuck remote preview: immutable raw state now preserves request identity
 and the test reads the returned text. Extension worker: 406 tests passed,
 typecheck and Chrome/Firefox builds passed; store links not opened live.
 
+### Desktop interaction and materials, 2026-12-15
+
+The dismiss layer now has a non-button hit ID. The toolkit draws the joined
+tab and dropdown from one blur capture. Ctrl+K exposes Mica and Acrylic.
+Row selection bitmap checks cover six row types at 1x and 1.5x. The owner's
+requested Add label and stable selection sizes differ from the old reference.
+Static renders (no OS backdrop): 92/92 each, >30 median/worst 2.564/3.972%
+and 2.455/3.530% respectively. These comparisons do not measure motion.
+
+Windows 11, isolated installed EBE059A0: menu18 vs ui18 had identical
+RGB in (370,96)-(1320,134); stopped18 and restarted18 show the Main queue
+switch to Start then Stop. Ctrl+K Acrylic changed chrome RGB at (542,120)
+from (238,244,249) to (220,228,234); server18 shows the joined switcher.
+Review caught invisible arrow navigation in confirmations and server rows;
+focus movement now reveals the cue, with a Delete regression.
+
+Installed 8CF7579A (installer SHA-256
+`67B6ED548ECBEC1256B5CA2D2559188D020D0B641C9365CC910984D9CF8862DD`):
+upload18 verified three synthetic history samples, 524288 down/196608 up
+B/s. One-minute chart captures edge18-0..13 moved the blue edge from
+x=610 to 588 in 0.831 s, 14 distinct positions. This verifies intermediate
+motion, not display refresh rate or tearing. Frames are separate from Host
+sampling. Rust lib + tests: 676 + 1 + 5 + 3 + 54 passed, 3 ignored.
+
 ### Selection commands and removal checks, 2026-12-15
 
 Windows 11 clone, installed `08FA6711`, isolated Host, loopback HTTP.

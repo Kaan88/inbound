@@ -181,6 +181,7 @@ impl Sites {
             return;
         }
         if let Some(menu) = &mut self.home.menu {
+            crate::menu_bar::apply_glass(menu);
             menu.draw_in(p, pal, workspace);
         } else if self.home.focused
             && let Some(e) = &mut self.home.address

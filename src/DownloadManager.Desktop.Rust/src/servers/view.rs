@@ -273,6 +273,13 @@ impl Servers {
             self.bar.clear();
         }
     }
+    pub(crate) fn invalidate_glass(&mut self) {
+        self.surface.invalidate();
+    }
+    pub(crate) fn attach(&mut self, tab: Option<Rect>, title: String) {
+        self.tab = tab.map(|r| (r, title));
+    }
+
     pub fn draw(
         &mut self,
         p: &mut Painter<'_>,
@@ -321,12 +328,27 @@ impl Servers {
             let width = 300f32.min(bounds.w - 20.);
             let panel = Rect::new(
                 bounds.right() - width - 10.,
-                bounds.y - 2.,
+                self.tab.as_ref().map_or(bounds.y - 2., |(r, _)| r.bottom()),
                 width,
                 h + if self.message.is_empty() { 81. } else { 127. },
             );
-            ui.p.shadow(panel, 8., dark);
-            ui.p.frame(panel, 8., pal.popup, pal.popup_line);
+            if let Some(r) =
+                self.surface
+                    .draw(ui.p, panel, &pal, self.tab.as_ref().map(|(r, _)| *r))
+                && let Some((_, name)) = &self.tab
+            {
+                ui.p.icon(
+                    glyph::SYSTEM,
+                    13.,
+                    if r.w <= 40. { r.cx() } else { r.x + 16.5 },
+                    r.cy(),
+                    pal.text,
+                );
+                if r.w > 40. {
+                    ui.p.text(Face::Ui, 12., r.x + 27., r.cy(), name, pal.text, r.w - 48.);
+                    ui.p.icon(glyph::UP, 11., r.right() - 13., r.cy(), pal.text);
+                }
+            }
             let x = panel.x + 6.;
             let w = panel.w - 12.;
             self.rows(&mut ui, Rect::new(x, panel.y + 6., w, h), 30.);

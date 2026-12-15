@@ -1,10 +1,11 @@
 //! Give a field's menu scrollbar first refusal before the toolkit activates a row.
-use crate::menu_bar::MenuBar;
+use crate::menu_bar::{MenuBar, apply_glass};
 use mdshared_ui::{
     controls::field::FramedField,
-    gfx::Rect,
+    gfx::{Painter, Rect},
     host::{Button, Cx, Event},
     textfield::{FieldArea, FieldInput as Input, FieldOutcome, TextField},
+    theme::Palette,
 };
 use std::ops::{Deref, DerefMut};
 
@@ -120,5 +121,15 @@ impl FieldInput {
         self.route(cx, event, |input, cx| {
             field.on_event(cx, input, rect, focused, event)
         })
+    }
+
+    pub(crate) fn draw_menu(&mut self, p: &mut Painter<'_>, pal: &Palette, window: Rect) {
+        if let Some(menu) = self.inner.menu_mut() {
+            apply_glass(menu);
+        }
+        if let Some(menu) = self.inner.edit_menu_mut() {
+            apply_glass(menu);
+        }
+        self.inner.draw_menu(p, pal, window);
     }
 }

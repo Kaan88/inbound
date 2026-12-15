@@ -482,7 +482,11 @@ impl Add {
                 r,
                 5.,
                 if active { ui.pal.on } else { ui.pal.field },
-                if active { ui.pal.accent } else { ui.pal.line },
+                if active && crate::feedback::keyboard() {
+                    ui.pal.accent
+                } else {
+                    ui.pal.line
+                },
             );
             let label = if let Some(row) = route {
                 let name = if i == 0 { "This PC" } else { "TorBox" };
@@ -554,6 +558,7 @@ impl Add {
         );
         self.tab_order = std::mem::take(&mut ui.order);
         if let Some(id) = &self.control
+            && crate::feedback::keyboard()
             && !id.starts_with("add.choice.")
             && let Some((_, r)) = self
                 .tab_order

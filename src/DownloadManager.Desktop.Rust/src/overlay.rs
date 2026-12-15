@@ -80,6 +80,12 @@ const PALETTE: &[Command] = &[
     ("whats-new", "What's New…", "Help"),
     ("limit", "Download limits…", "Throttle"),
     ("stop-all", "Stop All", "Downloads"),
+    ("material.mica", "Use Mica window backdrop", "Appearance"),
+    (
+        "material.acrylic",
+        "Use Acrylic window backdrop",
+        "Appearance",
+    ),
     ("delete-completed", "Delete Completed…", "Downloads"),
 ];
 
@@ -234,9 +240,119 @@ pub struct Overlay {
     limit_error: bool,
     checked: Option<usize>,
     anchor: (f32, f32),
+    tab: Option<Rect>,
+    limit_title: String,
+    glass: MenuSurface,
+    entrance: Option<f32>,
+}
+
+#[derive(Default)]
+pub(crate) struct MenuSurface(Option<(Rect, bool, mdshared_ui::menu::Menu<()>)>);
+impl MenuSurface {
+    pub(crate) fn draw(
+        &mut self,
+        p: &mut Painter<'_>,
+        card: Rect,
+        pal: &mdshared_ui::theme::Palette,
+        tab: Option<Rect>,
+    ) -> Option<Rect> {
+        use mdshared_ui::menu::{Glass, Item, Look, Menu};
+        let glass = crate::feedback::glass();
+        if card.h < 1. || card.w < 1. {
+            return None;
+        }
+        // One continuous contrast-fitted surface including the tab. The variable
+        // rows and hit regions are drawn separately. Look caps bands at 256 DIP.
+        if !self
+            .0
+            .as_ref()
+            .is_some_and(|(r, g, _)| *r == card && *g == glass)
+        {
+            let bands = (card.h / 256.).ceil() as usize;
+            let mut look = Look::ROUNDED;
+            look.soft_shadow = true;
+            look.glass = glass.then_some(Glass::DEFAULT.with_pointer_hover_fill_only());
+            look.pad = 0.;
+            look.row = card.h / bands as f32;
+            let spans = (0..bands).map(|_| Item::new((), "")).collect();
+            let menu = Menu::new(spans, card.x, card.y, false)
+                .with_look(look)
+                .min_width(card.w);
+            self.0 = Some((card, glass, menu));
+        }
+        let (_, _, menu) = self.0.as_mut()?;
+        let area = card.inset(-4.);
+        menu.place_in(p, area);
+        let joined = tab.filter(|&r| menu.draw_join_under(p, pal, r));
+        menu.draw_in(p, pal, area);
+        joined.filter(|&r| menu.draw_join_over(p, pal, r))
+    }
+    pub(crate) fn invalidate(&mut self) {
+        if let Some((_, _, menu)) = &mut self.0 {
+            menu.under_changed();
+        }
+    }
 }
 
 impl Overlay {
+    pub(crate) fn invalidate_glass(&mut self) {
+        self.glass.invalidate();
+    }
+    pub(crate) fn attach(
+        &mut self,
+        hits: &[(Rect, String)],
+        limit: &str,
+        anim: Option<&mut mdshared_ui::anim::Animator>,
+    ) {
+        self.entrance = anim.map(|a| {
+            a.value_from(
+                ("dropdown", self.kind as u8),
+                0.62_f32,
+                1.,
+                mdshared_ui::anim::document::MENU_ENTER,
+            )
+        });
+        let key = match self.kind {
+            Kind::Menu => "menu",
+            Kind::Columns => "columns",
+            Kind::Limit if self.limit_x.is_some() => "limit",
+            _ => {
+                self.tab = None;
+                return;
+            }
+        };
+        self.tab = hits.iter().rev().find(|(_, k)| k == key).map(|(r, _)| *r);
+        if key == "limit" {
+            self.limit_title = format!("Limit: {}", if limit.is_empty() { "-" } else { limit });
+        }
+    }
+
+    fn menu_surface(&mut self, p: &mut Painter<'_>, card: Rect, c: &Colors) {
+        let mut pal = if c.dark { DARK } else { LIGHT };
+        pal.popup = c.popup;
+        pal.popup_line = c.edge;
+        if let Some(r) = self.glass.draw(p, card, &pal, self.tab) {
+            match self.kind {
+                Kind::Menu => p.icon(crate::shell::MENU, 13., r.cx(), r.cy(), c.text),
+                Kind::Columns => {
+                    p.icon("M2 2h12v12H2zM6 2v12M10 2v12", 13., r.cx(), r.cy(), c.text)
+                }
+                _ if r.w <= 40. => p.icon(mdshared_ui::glyph::SLIDERS, 13., r.cx(), r.cy(), c.text),
+                _ => {
+                    p.text(
+                        Ui,
+                        12.,
+                        r.x + 15.,
+                        r.cy(),
+                        &self.limit_title,
+                        c.text,
+                        r.w - 32.,
+                    );
+                    p.icon(mdshared_ui::glyph::UP, 11., r.right() - 9., r.cy(), c.text);
+                }
+            }
+        }
+    }
     pub fn completed_only(&self) -> bool {
         self.kind == Kind::Delete && self.completed_only
     }
@@ -734,7 +850,7 @@ impl Overlay {
         let c = Colors::new(dark);
         // The mockup's scrims are children of .workspace, between the shell bars.
         let workspace = Rect::new(bounds.x, bounds.y + 46., bounds.w, (bounds.h - 74.).max(0.));
-        let clip = p.clip(if self.kind == Kind::Menu {
+        let clip = p.clip(if self.kind == Kind::Menu || self.tab.is_some() {
             bounds
         } else {
             workspace
@@ -813,6 +929,11 @@ impl Overlay {
         } else {
             height
         };
+        let top = self.tab.map_or(top, |t| t.bottom() - bounds.y);
+        let x = self.tab.map_or(x, |t| {
+            let anchor = if columns { t.right() - w } else { t.x };
+            (anchor - bounds.x).clamp(0., (bounds.w - w).max(0.))
+        });
         let h = (viewport + header + 2. * pad).min((bottom - bounds.y - top - 10.).max(0.));
         let card = if self.kind == Kind::Jobs {
             Rect::new(
@@ -828,7 +949,19 @@ impl Overlay {
         } else {
             Rect::new(bounds.x + x, bounds.y + top, w, h)
         };
-        popup(p, bounds, card, self.kind, &c, hit);
+        let fade = self.entrance.filter(|&t| t < 1.).map(|t| {
+            let h = self.tab.map_or(0., |r| r.h);
+            (
+                p.snapshot(Rect::new(card.x, card.y - h, card.w, card.h + h).inset(-46.)),
+                t,
+            )
+        });
+        if palette || self.kind == Kind::LimitEdit {
+            popup(p, bounds, card, self.kind, &c, hit);
+        } else {
+            outside(bounds, card, hit);
+            self.menu_surface(p, card, &c);
+        }
         let inside = p.clip(card.inset(1.));
         if let Some(spec) = self.limit_spec {
             p.text(
@@ -949,7 +1082,12 @@ impl Overlay {
                 } else if palette {
                     p.fill(r, c.on);
                 } else {
-                    p.rbox(r, 5., c.hover);
+                    p.rbox_a(
+                        r,
+                        5.,
+                        c.hover,
+                        if crate::feedback::glass() { 0.80 } else { 1. },
+                    );
                 }
                 if !row.active && (hovered || self.pointer.is_none()) {
                     hint = Some((target, disabled_reason(&row.id, enabled)));
@@ -1028,6 +1166,9 @@ impl Overlay {
             self.bar.clear();
         }
         p.restore(inside);
+        if let Some((under, alpha)) = fade {
+            p.fade(&under, alpha);
+        }
         if let Some((target, reason)) = hint {
             let width = (p.measure(Ui, 12., reason) + 20.).min(bounds.w);
             let x = target.x.min(bounds.right() - width);
@@ -1295,6 +1436,9 @@ fn confirmation_line(cy: f32, scale: f32) -> f32 {
 }
 
 fn focus(p: &mut Painter<'_>, r: Rect, radius: f32, bg: Rgb, ink: Rgb) {
+    if !crate::feedback::keyboard() {
+        return;
+    }
     p.rbox(r.inset(-4.), radius + 4., ink);
     p.rbox(r.inset(-2.), radius + 2., bg);
 }
@@ -1307,16 +1451,7 @@ fn popup(
     c: &Colors,
     hit: &mut dyn FnMut(Rect, &str),
 ) {
-    for area in [
-        Rect::new(b.x, b.y, b.w, r.y - b.y),
-        Rect::new(b.x, r.bottom(), b.w, b.bottom() - r.bottom()),
-        Rect::new(b.x, r.y, r.x - b.x, r.h),
-        Rect::new(r.right(), r.y, b.right() - r.right(), r.h),
-    ] {
-        if area.w > 0. && area.h > 0. {
-            hit(area, "cancel");
-        }
-    }
+    outside(b, r, hit);
     let (radius, shade) = match kind {
         Kind::Palette => (10., Shade::new(0., 18., 48., 0.6)),
         kind if kind.confirmation() => (10., Shade::new(0., 20., 54., 0.6)),
@@ -1324,6 +1459,19 @@ fn popup(
     };
     p.soft_shadow(r, radius, &[shade], 1.);
     p.frame(r, radius, c.popup, c.edge);
+}
+
+fn outside(b: Rect, r: Rect, hit: &mut dyn FnMut(Rect, &str)) {
+    for area in [
+        Rect::new(b.x, b.y, b.w, r.y - b.y),
+        Rect::new(b.x, r.bottom(), b.w, b.bottom() - r.bottom()),
+        Rect::new(b.x, r.y, r.x - b.x, r.h),
+        Rect::new(r.right(), r.y, b.right() - r.right(), r.h),
+    ] {
+        if area.w > 0. && area.h > 0. {
+            hit(area, "overlay:backdrop");
+        }
+    }
 }
 
 pub(crate) fn modal_shadow(p: &mut Painter<'_>, panel: Rect, dark: bool) {
@@ -1445,6 +1593,32 @@ mod tests {
         o.close();
         assert_eq!(o.pasted_link(), None);
     }
+    #[test]
+    fn connected_glass_reuses_the_backdrop_until_contents_change() {
+        let mut surface = MenuSurface::default();
+        let mut image = mdshared_text::Bitmap::new(900, 1200);
+        let mut gfx = mdshared_ui::gfx::Gfx::new();
+        let mut p = Painter::new(&mut image, &mut gfx, 1.5);
+        let tab = Rect::new(10., 39.5, 30.78125, 26.);
+        let card = Rect::new(10., tab.bottom(), 250., 680.);
+        let _glass = crate::feedback::Materials::enter(true);
+        for frame in 0..3 {
+            p.fill(card, [32; 3]);
+            if frame == 2 {
+                p.fill(Rect::new(36., 132., 100., 70.), [31, 88, 162]);
+                surface.invalidate();
+            }
+            assert_eq!(surface.draw(&mut p, card, &DARK, Some(tab)), Some(tab));
+            let menu = &surface.0.as_ref().unwrap().2;
+            assert_eq!(menu.glass_taken(), if frame == 2 { 2 } else { 1 });
+            assert!(menu.glass_tint().is_some());
+            assert!((menu.rect().bottom() - card.bottom()).abs() <= 0.5);
+        }
+        let _opaque = crate::feedback::Materials::enter(false);
+        assert_eq!(surface.draw(&mut p, card, &LIGHT, Some(tab)), Some(tab));
+        assert_eq!(surface.0.as_ref().unwrap().2.glass_taken(), 0);
+    }
+
     #[test]
     fn menu_and_palette_exclude_ambiguous_queue_ids() {
         let settings = serde_json::json!({"queues":[
