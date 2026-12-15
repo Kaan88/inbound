@@ -34,12 +34,16 @@ public sealed partial class RuntimeServiceTests
 
         public Guid BlockJob { get; set; }
         public DownloadState? BlockAnyJobIn { get; set; }
+        public bool RejectRemovalMarker { get; set; }
         public Task Entered => _entered.Task;
 
         public void Release() => _release.Set();
 
         public Task SaveAsync(DownloadJob job, CancellationToken cancellationToken = default)
         {
+            if (RejectRemovalMarker && job.RemovalPending)
+                throw new IOException("Injected removal marker failure.");
+
             if ((job.Id == BlockJob && job.State == DownloadState.Connecting) || job.State == BlockAnyJobIn)
             {
                 _entered.TrySetResult();
@@ -234,8 +238,50 @@ public sealed partial class RuntimeServiceTests
 
     // ---- Removal ----
 
+    private sealed class WaitForRemoval : HttpMessageHandler
+    {
+        public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Entered.TrySetResult();
+            await Task.Delay(Timeout.Infinite, cancellationToken);
+            throw new InvalidOperationException("Expected cancellation.");
+        }
+    }
+
     [Fact]
-    public async Task RemovingAWholePackageNeverAnnouncesItAsFinished()
+    public async Task GuardedRemovalKeepsActivePartialFileWhenRemovalMarkerFails()
+    {
+        using var handler = new WaitForRemoval();
+        BlockingJobStore? store = null;
+        await using var ctx = await ServiceContext.CreateAsync(_server, handler: handler, hooks: new ContextHooks
+        {
+            WrapJobs = inner => store = new BlockingJobStore(inner) { RejectRemovalMarker = true },
+        });
+        var job = await AddToPackage(ctx, "guarded.bin", null, start: "startNow");
+        await handler.Entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        // Hold the runner in the request until removal cancels it, with partial data at risk.
+        await File.WriteAllTextAsync(job.PartFilePath, "partial data");
+        var reviewed = new ReviewedRemoval(job.Id, job.FinalFilePath, job.FileName);
+        var removed = await ctx.Service.RemoveManyAsync([job.Id], deleteFile: true, expectedJobs: [reviewed]);
+
+        Assert.False(removed.Ok);
+        Assert.Contains("Injected removal marker failure.", removed.Error);
+        Assert.NotNull(ctx.Service.GetJob(job.Id));
+        Assert.Equal("partial data", await File.ReadAllTextAsync(job.PartFilePath));
+
+        store!.RejectRemovalMarker = false;
+        var retry = await ctx.Service.RemoveManyAsync([job.Id], deleteFile: true, expectedJobs: [reviewed]);
+        Assert.True(retry.Ok, retry.Error);
+        Assert.Null(ctx.Service.GetJob(job.Id));
+        Assert.False(File.Exists(job.PartFilePath));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RemovingAWholePackageNeverAnnouncesItAsFinished(bool guarded)
     {
         var events = new List<PackageCompletedEventArgs>();
         await using var ctx = await ServiceContext.CreateAsync(_server, autoResume: false, maxConcurrent: 5);
@@ -255,7 +301,9 @@ public sealed partial class RuntimeServiceTests
         }
 
         var order = running.Select(job => job.Id).Concat(finished.Select(job => job.Id)).ToList();
-        var removed = await ctx.Service.RemoveManyAsync(order, deleteFile: true);
+        var review = ctx.Service.GetSnapshot().Jobs.Select(job =>
+            new ReviewedRemoval(job.Id, job.FinalFilePath, job.FileName)).ToList();
+        var removed = await ctx.Service.RemoveManyAsync(order, deleteFile: true, expectedJobs: guarded ? review : null);
         Assert.True(removed.Ok, removed.Error);
         await SettleEvents();
         Assert.Equal(0, CountOf(events));

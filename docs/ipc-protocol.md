@@ -5,6 +5,19 @@ page gives the framing rules, the remote provider messages and the archive messa
 `MessageTypes` in `src/DownloadManager.Contracts/Protocol.cs`, and the payloads are the classes in
 `Dtos.cs` and `RemoteDtos.cs` next to it.
 
+## Reviewed removals
+
+With `removeSelectionGuard`, send `job.remove` with `jobIds` and an
+`expectedJobs` array containing exactly one `{jobId,fileName,finalFilePath}`
+per reviewed ID. `completedOnly:true` requires `deleteFile:false` and
+rejects any non-completed job. Send one request (up to 4,096 guarded IDs,
+still subject to the frame limit; ordinary batches permit 1,000).
+The Host checks the selection under the settings gate, stops runners
+without deleting payloads, rechecks before marking each removal and
+suppresses package completion until the operation ends. Failure stops
+the operation but does not roll back prior removals. Refresh before
+another review; never automatically replay after a lost reply.
+
 ## Connection and framing
 
 - A per-user named pipe, `\\.\pipe\DownloadManager-<hash>`. Only the current user and SYSTEM can open it. A client

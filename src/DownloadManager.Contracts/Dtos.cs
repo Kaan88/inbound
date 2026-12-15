@@ -724,7 +724,12 @@ public sealed class JobActionRequest
     public bool OnlyIfUnfinished { get; set; }
     /// <summary>Remove only: several downloads in one request (a package). <see cref="JobId"/> is ignored when set.</summary>
     public List<Guid>? JobIds { get; set; }
+    /// <summary>With removeSelectionGuard, require the entire reviewed selection to match.</summary>
+    public List<ReviewedRemoval>? ExpectedJobs { get; set; }
+    public bool CompletedOnly { get; set; }
 }
+
+public sealed record ReviewedRemoval(Guid JobId, string FinalFilePath, string FileName);
 
 /// <summary>
 /// A rectangle in physical screen pixels. Issue #68: <c>job.drag</c> may carry the popup row as <c>bounds</c> and, from a

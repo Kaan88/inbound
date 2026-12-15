@@ -1418,6 +1418,12 @@ public sealed partial class DownloadManagerService
         return new JobActionResponse { Ok = true, Job = Map(runtime.Job) };
     }
 
+    private const string SelectionChanged = "Selection changed. Review it before deleting.";
+
+    private static bool MatchesRemoval(JobRuntime runtime, ReviewedRemoval expected, bool completedOnly) =>
+        runtime.Job.Id == expected.JobId && runtime.Job.FinalFilePath == expected.FinalFilePath &&
+        runtime.Job.FileName == expected.FileName && (!completedOnly || runtime.Job.State == DownloadState.Completed);
+
     public async Task<JobActionResponse> RemoveAsync(
         Guid id,
         bool deleteFile,
@@ -1452,18 +1458,44 @@ public sealed partial class DownloadManagerService
         IReadOnlyList<Guid> ids,
         bool deleteFile,
         CancellationToken cancellationToken = default,
-        CallerScope? caller = null)
+        CallerScope? caller = null,
+        IReadOnlyList<ReviewedRemoval>? expectedJobs = null, bool completedOnly = false)
     {
-        if (ids.Count > 1000) return new JobActionResponse { Error = "Remove at most 1000 downloads at a time." };
+        // One guarded request spans the whole review. Never release package
+        // completion suppression between chunks of a large selection.
+        int limit = expectedJobs is null ? 1000 : 4096;
+        if (ids.Count > limit) return new JobActionResponse { Error = $"Remove at most {limit} downloads at a time." };
         var unique = ids.Distinct().ToList();
+        Dictionary<Guid, ReviewedRemoval>? review = null;
+        if (completedOnly && (deleteFile || expectedJobs is null)) return new() { Error = SelectionChanged };
+        if (expectedJobs is not null)
+        {
+            if (ids.Count == 0 || ids.Count != unique.Count || ids.Count != expectedJobs.Count)
+                return new() { Error = SelectionChanged };
+            review = new();
+            foreach (var row in expectedJobs)
+                if (row is null || !review.TryAdd(row.JobId, row)) return new() { Error = SelectionChanged };
+        }
         // All or none, before any of them is stopped. One already gone is skipped below, as it is for any caller.
         if (deleteFile && caller is not null && unique.Where(id => HeldBy(id, caller) == false).Take(1).ToList() is [var outsideId])
             return new JobActionResponse { Ok = false, Error = CallerScope.OutsideJobRefused, Job = GetJob(outsideId) };
+        if (review is not null) await _settingsUpdateGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try { return await RemoveSelectionAsync(unique, deleteFile, cancellationToken, caller, review, completedOnly).ConfigureAwait(false); }
+        finally { if (review is not null) _settingsUpdateGate.Release(); }
+    }
+
+    private async Task<JobActionResponse> RemoveSelectionAsync(List<Guid> unique, bool deleteFile,
+        CancellationToken cancellationToken, CallerScope? caller, Dictionary<Guid, ReviewedRemoval>? review, bool completedOnly)
+    {
         var names = new Dictionary<Guid, string>();
         lock (_sync)
         {
-            // The gate is released between removals, and what is left partway through
-            // a package's removal can look finished. Its files are about to go.
+            // A partly removed package can look finished. Suppress checks
+            // until the operation has either completed or stopped.
+            if (review is not null)
+                foreach (var id in unique)
+                    if (!review.TryGetValue(id, out var row) || !_jobs.TryGetValue(id, out var live) ||
+                        !MatchesRemoval(live, row, completedOnly)) return new() { Error = SelectionChanged };
             _packageChecksHeld++;
             foreach (var id in unique)
             {
@@ -1474,7 +1506,9 @@ public sealed partial class DownloadManagerService
                 {
                     runtime.CancelRequested = true;
                     runtime.CancelledForRemoval = true;
-                    runtime.DeleteOnCancel = deleteFile;
+                    // Guarded removals must retain all payloads until the final
+                    // review check and durable removal marker both succeed.
+                    runtime.DeleteOnCancel = review is null && deleteFile;
                     runtime.Cts?.Cancel();
                 }
             }
@@ -1485,7 +1519,11 @@ public sealed partial class DownloadManagerService
         {
             foreach (var id in unique)
             {
-                var result = await RemoveAsync(id, deleteFile, cancellationToken, caller).ConfigureAwait(false);
+                var result = review is null
+                    ? await RemoveAsync(id, deleteFile, cancellationToken, caller).ConfigureAwait(false)
+                    : await RemoveCoreAsync(id, deleteFile, cancellationToken, caller, review[id], completedOnly).ConfigureAwait(false);
+                if (!result.Ok && review is not null)
+                    return new() { Error = $"Removal stopped after {unique.IndexOf(id)} of {unique.Count}. {result.Error}" };
                 if (!result.Ok && result.Error != "Job not found.")
                     failures.Add($"{names.GetValueOrDefault(id, id.ToString("D"))}: {result.Error}");
             }
@@ -1507,7 +1545,7 @@ public sealed partial class DownloadManagerService
     }
 
     private async Task<JobActionResponse> RemoveCoreAsync(Guid id, bool deleteFile, CancellationToken cancellationToken,
-        CallerScope? caller = null)
+        CallerScope? caller = null, ReviewedRemoval? expected = null, bool completedOnly = false)
     {
         JobRuntime? runtime;
         Task? runner;
@@ -1518,11 +1556,13 @@ public sealed partial class DownloadManagerService
                 return new JobActionResponse { Ok = false, Error = "Job not found." };
             }
 
+            if (expected is not null && !MatchesRemoval(runtime, expected, completedOnly))
+                return new() { Error = SelectionChanged };
             runtime.CancelRequested = true;
             runtime.CancelledForRemoval = true;
             // What the runner does with the partial data as it stops: the same as for one that had already
             // stopped, so keeping it doesn't depend on whether the transfer was still winding down (UI.B19).
-            runtime.DeleteOnCancel = deleteFile;
+            runtime.DeleteOnCancel = expected is null && deleteFile;
             runtime.Cts?.Cancel();
             runner = runtime.Runner;
         }
@@ -1542,7 +1582,16 @@ public sealed partial class DownloadManagerService
         }
 
         // A seeding torrent leaves the torrent engine first, so its files are no longer open (T2).
+        lock (_sync)
+            if (expected is not null && !MatchesRemoval(runtime, expected, completedOnly))
+                return new() { Error = SelectionChanged };
         await StopTorrentSeedingAsync(runtime).ConfigureAwait(false);
+
+        // A winding-down runner may have resolved a new filename. Moves by
+        // other clients are excluded by _settingsUpdateGate from here on.
+        lock (_sync)
+            if (expected is not null && !MatchesRemoval(runtime, expected, completedOnly))
+                return new() { Error = SelectionChanged };
 
         // Recorded before anything is taken apart, so a kill from here on still ends with the job
         // gone at the next start, not running again outside its package.

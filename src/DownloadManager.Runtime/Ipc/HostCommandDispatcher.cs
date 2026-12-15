@@ -114,6 +114,7 @@ public sealed partial class HostCommandDispatcher
         capabilities.Add(JobQueueRequest.UnqueuedPreconditionCapability);
         capabilities.Add(JobActionRequest.StopUnfinishedCapability);
         capabilities.Add("moveSourceGuard");
+        capabilities.Add("removeSelectionGuard");
         capabilities.Add("groupMembershipGuard");
         if (rights.Scope is null && rights.Capabilities.SupportsFolderPicker) capabilities.Add("orphanScanGuard");
         // Issue #68: job.drag, only for the person at this machine.
@@ -496,8 +497,9 @@ public sealed partial class HostCommandDispatcher
                 case MessageTypes.JobRemove:
                     var remove = message.GetPayload<JobActionRequest>();
                     await Reply(client, message, MessageTypes.JobActionResult,
-                        await (remove.JobIds is { Count: > 0 } removeIds
-                            ? _service.RemoveManyAsync(removeIds, remove.DeleteFile, cancellationToken, caller)
+                        await (remove.JobIds is { Count: > 0 } || remove.ExpectedJobs is not null || remove.CompletedOnly
+                            ? _service.RemoveManyAsync(remove.JobIds ?? [remove.JobId], remove.DeleteFile, cancellationToken, caller,
+                                remove.ExpectedJobs, remove.CompletedOnly)
                             : _service.RemoveAsync(remove.JobId, remove.DeleteFile, cancellationToken, caller)).ConfigureAwait(false))
                         .ConfigureAwait(false);
                     break;
