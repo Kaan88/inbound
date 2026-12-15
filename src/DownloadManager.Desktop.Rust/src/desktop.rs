@@ -85,6 +85,7 @@ pub struct Desktop {
     graph_suspended: Option<std::time::Instant>,
     stats_suspended: bool,
     chart: graph::Graph,
+    history_bounds: Option<Rect>,
     graph_refresh: bool,
     graph_timer: bool,
     history: Vec<(f32, f32)>,
@@ -150,6 +151,45 @@ fn can_drag(hello: &Value, job: &Value) -> bool {
 mod tests {
     use super::*;
     #[test]
+    fn graph_damage_at_fractional_dpi_matches_full_scene() {
+        let mut ui = Desktop::default();
+        ui.apply(Update::Ready {
+            hello: json!({}),
+            snapshot: json!({"jobs":[],"settings":{}}),
+        });
+        ui.command("speed");
+        ui.command("graph:60");
+        let mut gfx = mdshared_ui::gfx::Gfx::new();
+        let mut image = mdshared_text::Bitmap::new(1500, 1080);
+        let bounds = Rect::new(0., 0., 1000., 720.);
+        ui.draw(&mut Painter::new(&mut image, &mut gfx, 1.5), bounds);
+        let damage = ui.history_bounds.unwrap().inset(-2.);
+        let old = image.pixels.clone();
+        assert!(ui.chart.reply(
+            "speed.historyResult",
+            &json!({
+                "start":"2026-12-15T12:00:00Z","intervalSeconds":10,
+                "bytesPerSecond":[128,256,128,256,384,512,512]
+            })
+        ));
+        let mut p = Painter::new(&mut image, &mut gfx, 1.5);
+        p.clip(damage);
+        ui.draw(&mut p, bounds);
+        assert!(image.pixels != old);
+        let mut full = mdshared_text::Bitmap::new(1500, 1080);
+        ui.draw(&mut Painter::new(&mut full, &mut gfx, 1.5), bounds);
+        assert_eq!(
+            image
+                .pixels
+                .iter()
+                .zip(&full.pixels)
+                .filter(|(a, b)| a != b)
+                .count(),
+            0
+        );
+    }
+
+    #[test]
     fn graph_summary_keeps_periods_and_gives_back_list_space() {
         let mut ui = Desktop::default();
         ui.apply(Update::Ready {
@@ -179,6 +219,7 @@ mod tests {
         assert_eq!(ui.target(toggle.cx(), toggle.cy()), "graph:summary");
         ui.command("graph:summary");
         assert!(draw(&mut ui).unwrap() > expanded + 50.);
+        assert!(ui.history_bounds.is_none());
         ui.command("graph:300");
         ui.command("graph:summary");
         assert_eq!(draw(&mut ui), Some(expanded));
@@ -2131,35 +2172,13 @@ impl Desktop {
         ];
         let cat_keys: Vec<_> = cats.iter().map(|c| format!("cat:{c}")).collect();
         let standalone = self.archive.records(&self.jobs, false).count();
-        let mut counts: Vec<_> = keys
-            .iter()
-            .copied()
-            .chain(cat_keys.iter().map(String::as_str))
-            .map(|k| {
-                if k == "waitTB" {
-                    return (
-                        k,
-                        self.provider
-                            .iter()
-                            .filter(|row| filters::matches(row, k, ""))
-                            .count(),
-                    );
-                }
-                let key = filters::resolve_key(&self.settings, k);
-                (
-                    k,
-                    self.jobs
-                        .iter()
-                        .filter(|j| filters::matches(j, &key, ""))
-                        .count()
-                        + if matches!(k, "all" | "extractions") {
-                            standalone
-                        } else {
-                            0
-                        },
-                )
-            })
-            .collect();
+        let mut counts = filters::rail_counts(
+            &self.jobs,
+            &self.provider,
+            &self.settings,
+            keys.into_iter().chain(cat_keys.iter().map(String::as_str)),
+            standalone,
+        );
         let peers: u64 = self
             .jobs
             .iter()
@@ -2435,6 +2454,7 @@ impl Desktop {
         };
         let search_layout = std::cell::Cell::new(None);
         let search_focused = self.searching && self.shell_input();
+        self.history_bounds = None;
         let shell = Shell {
             queue: toolbar_queue.as_ref().map(|bar| {
                 (
@@ -2533,6 +2553,10 @@ impl Desktop {
                     let summary = self.graph_summary && height <= header;
                     let full = if summary { header } else { expanded };
                     let bottom = rest.bottom();
+                    if height == expanded && !summary {
+                        self.history_bounds =
+                            Some(Rect::new(rest.x, bottom - height, rest.w, height));
+                    }
                     let clip = p.clip(rest);
                     let shifted = Rect {
                         y: rest.y + full - height,
@@ -3063,7 +3087,13 @@ impl host::App for Desktop {
         }
         if name == "history.frame" {
             if self.animate_history(cx) {
-                cx.request_redraw_all();
+                // mdshared unions this with damage from input and data.
+                // Redraw everything while the drawer itself is moving.
+                if let Some(panel) = self.history_bounds {
+                    cx.request_redraw(panel.inset(-2.));
+                } else {
+                    cx.request_redraw_all();
+                }
             } else {
                 self.chart.cancel_scroll();
             }

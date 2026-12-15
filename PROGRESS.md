@@ -1,5 +1,38 @@
 # Progress - session handoff
 
+## 2026-12-15 - Installed routing and redraw work
+
+`f163a651` preview: `InboundSetup-RustPreview-0.9.3-81F9A89C.exe`,
+SHA-256 `89D55B07032DD8B2B2D7F402B0DB7720424BBF5123A443163147C0A8DB26812F`.
+At 150% on Windows 11 `classified32` shows This PC checked, TorBox
+green / Cached and 64.0 KiB in both the row and the summary. `route32`
+and `guarded32` show selecting TorBox if cached and the refusal note.
+Isolated installed app, mock provider, no live submit.
+
+Follow-up (not in that installer): single-pass rail aggregation skips
+torrent subviews for ordinary downloads and resolves file categories
+once per job. `history.frame` requests only the settled graph panel,
+with full damage during drawer transitions. The pinned toolkit clips
+the painter before `App::draw` (`host/run.rs:1186–1199`); scene logic
+still runs. At 150%, a clipped graph update matched the entire fresh
+bitmap byte-for-byte. `full33.log`: 738 library, 10 integration and
+55 render passes, 3 ignored; the added clipped-render test and the
+expanded/collapsed test passed separately. 55 render passes at 150%.
+
+Same Windows guest, 150%, focused 2400×1500, 3×5 seconds per state,
+500 jobs / five active at 2 Hz. `winBench32` with graph: WinUI
+process CPU median/worst 42.188/71.875 ms/update, UI 7.812/12.500,
+idle process 218.750/250.000 ms per 5s. Rust `bench33` with Mica:
+active CPU unavailable in round two, UI cycles/update median/worst
+35,602,845/211,889,818, worst CPU 59.375 ms in round three. This
+unstable run overlapped other tests; cause unconfirmed. The window
+fixture measures full progress redraws, not animation-only damage.
+`bench33b` repeat: median/worst UI 35.131/35.153 million cycles per
+update vs WinUI 27.754/32.656; process 35.130/35.229 vs WinUI
+128.994/227.525. Idle CPU median/worst 0/0 ms per 5s. Active Rust
+CPU time again unavailable in one round; do not infer milliseconds
+from cycle counts. Process cycles lower, UI-thread cycles still higher.
+
 ## 2026-12-15 - Smart Add routing and queue admission (partial)
 
 `1F8AEC74` at 150% in the disposable Windows guest: opening the TorBox

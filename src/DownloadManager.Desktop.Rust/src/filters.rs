@@ -165,6 +165,10 @@ fn in_view(job: &Value, active: &str) -> bool {
             || active == "pwd" && password(job)
             || active == "all" && job["jobIds"].as_array().is_none_or(Vec::is_empty);
     }
+    local_view(job, state, active)
+}
+
+fn local_view(job: &Value, state: &str, active: &str) -> bool {
     match active {
         "all" => true,
         "unf" => !matches!(state, "completed" | "cancelled"),
@@ -191,6 +195,68 @@ fn in_view(job: &Value, active: &str) -> bool {
         }
         _ => false,
     }
+}
+
+// Fold the current snapshot once, without caching time-dependent torrent state.
+pub(crate) fn rail_counts<'a>(
+    jobs: &[Value],
+    provider: &[Value],
+    settings: &Value,
+    keys: impl Iterator<Item = &'a str>,
+    standalone: usize,
+) -> Vec<(&'a str, usize)> {
+    let mut counts: Vec<_> = keys
+        .map(|key| {
+            (
+                key,
+                match key {
+                    "all" | "extractions" => standalone,
+                    "waitTB" => provider.iter().filter(|j| in_view(j, key)).count(),
+                    _ => 0,
+                },
+            )
+        })
+        .collect();
+    let mut common = Vec::new();
+    let mut torrents = Vec::new();
+    let mut categories = Vec::new();
+    for (key, n) in &mut counts {
+        if *key == "waitTB" {
+            continue;
+        }
+        if key.starts_with("cat:") {
+            categories.push((resolve_key(settings, key), n));
+        } else if key.starts_with("tor:") {
+            torrents.push((*key, n));
+        } else {
+            common.push((*key, n));
+        }
+    }
+    for job in jobs {
+        let state = text(job, "state");
+        if job["provider"].is_string() || job["firstVolume"].is_string() {
+            for (key, n) in &mut common {
+                **n += usize::from(in_view(job, key));
+            }
+            continue;
+        }
+        for (key, n) in &mut common {
+            **n += usize::from(local_view(job, state, key));
+        }
+        if job["torrent"].is_object() {
+            for (key, n) in &mut torrents {
+                **n += usize::from(local_view(job, state, key));
+            }
+        }
+        let id = job["categoryId"]
+            .as_str()
+            .unwrap_or_else(|| inferred_category(text(job, "fileName")));
+        let label = job["categoryName"].as_str();
+        for (key, n) in &mut categories {
+            **n += usize::from(id.eq_ignore_ascii_case(&key[4..]) || label == Some(&key[4..]));
+        }
+    }
+    counts
 }
 
 pub fn matches(job: &Value, active: &str, query: &str) -> bool {
@@ -487,6 +553,41 @@ pub fn draw_with_counts(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn rail_counts_match_filters_for_mixed_active_and_standalone_rows() {
+        let jobs = [
+            json!({"state":"downloading","fileName":"a.ZIP"}),
+            json!({"state":"completed","torrent":{"seeding":true},"categoryName":"Video"}),
+            json!({"state":"failed","needsPassword":true,"archive":{"state":"failed"}}),
+            json!({"firstVolume":"sample.zip","jobIds":["a"]}),
+        ];
+        let provider = [json!({"provider":"TorBox","state":"waiting"})];
+        let keys = [
+            "all",
+            "waitTB",
+            "unf:active",
+            "tor:seeding",
+            "tor:active",
+            "extractions",
+            "attention",
+            "cat:Video",
+            "cat:compressed",
+        ];
+        for (key, n) in rail_counts(&jobs, &provider, &Value::Null, keys.into_iter(), 2) {
+            let src: &[Value] = if key == "waitTB" { &provider } else { &jobs };
+            assert_eq!(
+                n,
+                src.iter().filter(|j| matches(j, key, "")).count()
+                    + if matches!(key, "all" | "extractions") {
+                        2
+                    } else {
+                        0
+                    },
+                "{key}"
+            );
+        }
+    }
 
     #[test]
     fn search_intersects_view_and_uses_display_details() {

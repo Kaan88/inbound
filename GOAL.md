@@ -25,6 +25,8 @@ the review alone must not contact the provider.
 For a checked single cached magnet, highlight TorBox but prefer This PC
 when available unless the user chose TorBox or set a provider preference.
 Keep download admission separate from provider processing.
+Measure full five-job repaints separately from speed-graph motion
+and retain both process and UI-thread results for F0.2.
 
 Seven web and extension fixes landed on the audit branch (`3b1239ee`).
 Finish Alternative B Rust desktop feasibility (physical tearing and wake-up

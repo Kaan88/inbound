@@ -33,6 +33,8 @@ space estimate passed; final redesign matching remains open.
 Compact Smart Add follow-up: queue-aware submission, magnet defaults,
 34 px file summary and explicit routing. The 150% focused redraw
 measurement still exceeds the earlier WinUI UI-thread figure.
+Rail counting and settled graph damage narrowed; pixel equivalence
+checked at 150%. F0.2 remains open pending stable measurements.
 
 **Checkpoint:** seven fixes in `3b1239ee`. Rust Phase 0 partial:
 real Host transport/Runtime fixture and synthetic restart tests pass.
