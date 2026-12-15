@@ -772,6 +772,7 @@ impl Intake {
         self.can_combine_packages = self.preview.as_ref().and(b["canCombinePackages"].as_bool());
         self.expires = label(&b["expiresAt"], "");
         self.package_count = items(&b["packages"]).len();
+        let account_problem = !text(&b["accountProblem"]).is_empty();
         let mut groups = BTreeMap::new();
         for p in items(&b["packages"]) {
             if let Some(id) = index(&p["index"]) {
@@ -809,6 +810,7 @@ impl Intake {
             };
             let id = index(&e["entryId"]).filter(|i| ids.insert(*i));
             let enabled = self.preview.is_some()
+                && !account_problem
                 && id.is_some()
                 && e["canAdd"] == true
                 && word != "Unsupported";
@@ -836,8 +838,8 @@ impl Intake {
             .into_values()
             .filter(|g| !g.rows.is_empty())
             .collect();
-        self.notice = if !text(&b["accountProblem"]).is_empty() {
-            "Check the provider account in Options before adding.".into()
+        self.notice = if account_problem {
+            "Check the provider account in Options, then read the file again.".into()
         } else if let Some(problem) = items(&b["problems"]).first() {
             label(problem, "Container has warnings.")
         } else if self.groups.is_empty() {
@@ -1039,6 +1041,7 @@ impl Intake {
                     "notRunning" if self.send => "Start JDownloader before sending the file.",
                     "rejected" if self.send => "JDownloader declined the file. You can try again.",
                     "invalidInput" if self.send => "Check the container file and try again.",
+                    "timedOut" => "Timed out. Check JDownloader before sending again.",
                     _ => "No confirmation. Check JDownloader before sending again.",
                 }
                 .into()
@@ -1521,6 +1524,14 @@ impl Intake {
             self.finished = true;
             self.notice =
                 "Stopped waiting. Check JDownloader; the request may still complete.".into();
+            return None;
+        }
+        if self.container && self.review.is_none() && matches!(id, "intake.first" | "intake.last") {
+            self.scroll = if id == "intake.first" {
+                0
+            } else {
+                self.max_scroll
+            };
             return None;
         }
         if id == "intake.up" || id == "intake.down" {

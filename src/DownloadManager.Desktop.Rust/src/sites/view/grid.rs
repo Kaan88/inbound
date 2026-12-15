@@ -273,15 +273,16 @@ impl Ui<'_, '_> {
         // specific buttons last so they take precedence over expansion.
         self.hit(b, &format!("batch:get:{id}"));
         self.right_text(column(b, 1), &compact_size(num(t, "bytes")), pal.text);
-        let status = column(b, 2);
+        let mut status = column(b, 2);
         if fix {
             let label = match text(t, "problem") {
-                "hostKeyChanged" => "Check the key",
+                "hostKeyChanged" | "hostKeyNotAccepted" => "Check the key",
+                "certificateNotTrusted" => "Check the certificate",
                 "signInNeeded" => "Sign in",
                 _ => "Fix",
             };
-            let width = (self.p.measure(Face::Ui, 11., label) + 15.).min(status.w - 40.);
-            let button = r(status.x + 40., b.cy() - 10., width, 20.);
+            let width = (self.p.measure(Face::Ui, 11., label) + 15.).min(status.w);
+            let button = r(status.right() - width, b.cy() - 10., width, 20.);
             self.p.frame(
                 button,
                 5.,
@@ -290,6 +291,7 @@ impl Ui<'_, '_> {
             );
             self.p.text_center(Face::Ui, 11., button, label, pal.text);
             self.hit(button, &format!("batch:fix:{id}"));
+            status.w = (button.x - status.x - 4.).max(0.);
         }
         let total = num(t, "bytes").saturating_sub(num(t, "bytesSetAside"));
         let moving = state == "running" && t["retryAt"].is_null();
@@ -317,15 +319,17 @@ impl Ui<'_, '_> {
             _ => transfer_status(state, pal),
         };
         let bar = moving && total > 0;
-        self.p.text(
-            Face::Ui,
-            12.,
-            status.x,
-            b.cy() - if bar { 4. } else { 0. },
-            &label,
-            color,
-            status.w,
-        );
+        if !fix || self.p.measure(Face::Ui, 12., &label) <= status.w {
+            self.p.text(
+                Face::Ui,
+                12.,
+                status.x,
+                b.cy() - if bar { 4. } else { 0. },
+                &label,
+                color,
+                status.w,
+            );
+        }
         if bar {
             let track = r(status.x, b.y + 22., status.w, 5.);
             self.p.rbox(track, 2.5, pal.line);

@@ -1,5 +1,38 @@
 # Progress - session handoff
 
+## 2026-12-16 - Installed editor checks and workflow coverage
+
+Installed preview `4FD16A84` on disposable Windows 11, 150%, isolated
+Flow41. `artifacts/desktop-parity/{live41,pause41,options41}.png`: 128 MB
+loopback download, eight connections, paused at 15.2%, resumed to 18.9%.
+Scheduler (`limits41`, `saved41`, `read41`, `reopen41`): changed Main
+from 3 to 5 simultaneous files, saw Saved, verified `queue list` MAX 5,
+closed and reopened to 5. Proxy (`typed41`, `reverted41`): masked sample,
+blanked it, returned to No proxy, Apply disabled. No live proxy used.
+
+Rendered fixture checks added in the following batch:
+
+- G14 `tests/container_acceptance.rs`: 5,005 links, tri-state selection,
+  First/Last, selected IDs, blocked account, unreadable/expired inputs,
+  JDownloader timeout, cancellation and late reply handling.
+- G19 `tests/swarm_acceptance.rs` and `inspector/live.rs`: tracker URL
+  plus tier identity, missing peer values after measured zero, piece map,
+  file/start controls and independent order edits. Matched the Time goal
+  to `DownloadWindow.xaml:567`, showing hours as the unit.
+- G27 `updates/acceptance.rs`: background progress re-entry, busy warning,
+  Later default, explicit install, locked activation and error handling.
+- G34/G35 `tests/transfers_acceptance.rs`: conflicts, tab changes, 1,005
+  file paging, drawer actions, SFTP repair and simulated sign-in. Review
+  caught an offered Retry after authorization changed; the Host pins the
+  original revision (`SiteTransfers.cs:1524`). Regression failed first;
+  sign-in now directs the user to review a new transfer. Stop eligibility
+  is shared by rendering and dispatch. Both findings cleared on recheck.
+
+`artifacts/all42.log`: 858 passed, three ignored, excluding a nested pipe
+child result. Live updater install/re-entry, JDownloader, extension handoff,
+swarm events, cloud accounts and full installed transfer coverage remain
+open. These results are not full visual acceptance.
+
 ## 2026-12-16 - Options G22/G23
 
 `cargo test --locked --lib options::`: 46 passed, including eight

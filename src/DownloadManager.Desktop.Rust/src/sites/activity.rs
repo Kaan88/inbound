@@ -49,12 +49,26 @@ fn signature(t: &Value) -> Value {
     ])
 }
 
-// Trust can change during a repair, but the account, address and roots cannot.
-fn address(site: &Value) -> Value {
+// Trust and OAuth sign-in can change during a repair (which bumps revision),
+// but the account, address, TLS mode and roots cannot.
+fn visit_endpoint(site: &Value, problem: Option<&str>) -> Value {
     let mut site = site.clone();
-    if let Some(m) = site.as_object_mut() {
-        m.remove("hostKeys");
-        m.remove("trustedCertificates");
+    if let Some(m) = site.as_object_mut()
+        && let Some(problem) = problem
+    {
+        m.remove("revision");
+        match problem {
+            "hostKeyChanged" | "hostKeyNotAccepted" => {
+                m.remove("hostKeys");
+            }
+            "certificateNotTrusted" => {
+                m.remove("trustedCertificates");
+            }
+            "signInNeeded" => {
+                m.remove("authorizationRevision");
+            }
+            _ => {}
+        }
     }
     identity(&site)
 }
@@ -63,7 +77,7 @@ fn fixable(t: &Value, site: &Value) -> bool {
     t["state"] == "failed"
         && t["direction"] != "between" // The DTO doesn't say which endpoint failed.
         && match text(t, "problem") {
-            "hostKeyChanged" => site["kind"] == "sftp",
+            "hostKeyChanged" | "hostKeyNotAccepted" => site["kind"] == "sftp",
             "certificateNotTrusted" => true,
             "signInNeeded" => has(site, "signIn"),
             _ => false,
@@ -73,7 +87,7 @@ fn fixable(t: &Value, site: &Value) -> bool {
 fn ready(t: &Value, site: &Value) -> bool {
     fixable(t, site)
         && match text(t, "problem") {
-            "hostKeyChanged" => !rows(site, "hostKeys").is_empty(),
+            "hostKeyChanged" | "hostKeyNotAccepted" => !rows(site, "hostKeys").is_empty(),
             "certificateNotTrusted" => !rows(site, "trustedCertificates").is_empty(),
             "signInNeeded" => site["signedIn"] == true && site["signingIn"] != true,
             _ => false,
@@ -289,14 +303,16 @@ impl Sites {
         }
         if matches!(op, "show" | "fix") {
             let (path, select) = remote_target(&t, f.as_ref()).unwrap();
+            let fix = op == "fix";
             self.check_endpoint(text(&t, "siteId"));
             if let Some(site) = &self.opening {
+                let endpoint = visit_endpoint(site, fix.then(|| text(&t, "problem")));
                 self.activity.visit = Some(Visit {
                     batch: t,
-                    endpoint: address(site),
+                    endpoint,
                     path,
                     select,
-                    fix: op == "fix",
+                    fix,
                 });
             }
         } else if f.is_none() && t["direction"] == "download" && picked(&t).is_some() {
@@ -426,17 +442,24 @@ impl Sites {
         let before = update.then(|| self.detail_signature());
         let reading = (kind == "sites.transfer.changed" && cmd == "sites.transfer.get")
             .then(|| text(&self.pending.as_ref().unwrap().1, "id").to_owned());
+        let signing_in = self.dialog == Dialog::SignIn
+            && self
+                .activity
+                .visit
+                .as_ref()
+                .is_some_and(|v| v.fix && text(&v.batch, "problem") == "signInNeeded");
         if !event && (kind == "error" || body["ok"] == false || cmd == "obsolete") {
             self.activity.bulk.clear();
             self.activity.opening = None;
-            if !browse
-                || !matches!(
-                    text(body, "problem"),
-                    "hostKeyChanged"
-                        | "hostKeyNotAccepted"
-                        | "certificateNotTrusted"
-                        | "signInNeeded"
-                )
+            if !signing_in
+                && (!browse
+                    || !matches!(
+                        text(body, "problem"),
+                        "hostKeyChanged"
+                            | "hostKeyNotAccepted"
+                            | "certificateNotTrusted"
+                            | "signInNeeded"
+                    ))
             {
                 self.activity.visit = None;
             }
@@ -467,10 +490,22 @@ impl Sites {
             self.activity.refresh = None;
             return;
         }
+        // OAuth's clear_authorized_panes resets self.activity when sign-in updates
+        // authorizationRevision; preserve an active signInNeeded repair while
+        // sign-in continues or finishes its connection test on the same endpoint.
+        let oauth_tested = cmd == "sites.test" && kind == "sites.result" && body["ok"] == true;
+        let oauth_repair = signing_in.then(|| self.activity.visit.take()).flatten();
         self.reply_inner(kind, body);
         if !self.enabled() {
             self.activity = Activity::default();
             return;
+        }
+        if let Some(visit) = oauth_repair
+            && self.activity.visit.is_none()
+            && visit_endpoint(&self.site, Some("signInNeeded")) == visit.endpoint
+            && (self.dialog == Dialog::SignIn || oauth_tested)
+        {
+            self.activity.visit = Some(visit);
         }
         if let Some(old) = before
             && old != self.detail_signature()
@@ -493,7 +528,10 @@ impl Sites {
         }
         if let Some(visit) = &self.activity.visit {
             if list {
-                if kind != "sites.listResult" || address(&self.site) != visit.endpoint {
+                let problem = visit.fix.then(|| text(&visit.batch, "problem"));
+                if kind != "sites.listResult"
+                    || visit_endpoint(&self.site, problem) != visit.endpoint
+                {
                     self.activity.visit = None;
                 } else if let Some((_, b)) = self
                     .queue
@@ -520,12 +558,20 @@ impl Sites {
         let Some(v) = self.activity.visit.take() else {
             return;
         };
-        if !self.remote.ready || address(&self.site) != v.endpoint {
+        let problem = v.fix.then(|| text(&v.batch, "problem"));
+        if !self.remote.ready || visit_endpoint(&self.site, problem) != v.endpoint {
             return;
         }
         if v.fix {
             self.expanded = true;
             self.filter_action("tab:failed");
+            // SiteTransfers binds the batch to its original authorization.
+            // The browser may return under a different account and the
+            // transfer summary cannot prove continuity with that binding.
+            if problem == Some("signInNeeded") {
+                self.notice = "Review the signed-in remote and start a new transfer.".into();
+                return;
+            }
             if let Some(t) = self.transfers.iter().find(|t| same_batch(&v.batch, t))
                 && t["problem"] == v.batch["problem"]
                 && ready(t, &self.site)
@@ -776,7 +822,7 @@ mod tests {
         s.remote.ready = true;
         s.activity.visit = Some(Visit {
             batch: s.transfers[0].clone(),
-            endpoint: address(&s.site),
+            endpoint: visit_endpoint(&s.site, Some("hostKeyChanged")),
             path: "/docs".into(),
             select: None,
             fix: true,
@@ -787,6 +833,117 @@ mod tests {
         s.last_page = 0;
         assert!(s.activity_action("confirm"));
         assert!(s.next_command().is_none());
+    }
+
+    #[test]
+    fn fix_supports_host_key_not_accepted_and_oauth_sign_in_return() {
+        let mut s = fixture();
+        s.sites[0]["revision"] = json!("11111111111111111111111111111111");
+        s.transfers[0]["state"] = json!("failed");
+        s.transfers[0]["problem"] = json!("hostKeyNotAccepted");
+        assert!(
+            s.activity_actions(&s.transfers[0], None)
+                .contains(&("fix", "Fix"))
+        );
+        assert!(s.activity_action("batch:fix:job"));
+        assert_eq!(s.next_command().unwrap().0, "sites.list");
+        s.reply("sites.listResult", &json!({"sites":s.sites}));
+        assert_eq!(s.next_command().unwrap().0, "sites.browse");
+        s.reply(
+            "sites.browseResult",
+            &json!({
+                "ok":false,
+                "problem":"hostKeyNotAccepted",
+                "offeredKeys":[{"fingerprint":"SHA256:test","entry":"ssh-ed25519 AAAA"}]
+            }),
+        );
+        s.queue.clear();
+        s.reset_dialog();
+        s.sites[0]["revision"] = json!("22222222222222222222222222222222");
+        s.sites[0]["hostKeys"] = json!(["ssh-ed25519 AAAA"]);
+        s.site = Value::Null;
+        s.opening = Some(s.sites[0].clone());
+        s.push("sites.list", json!({}));
+        assert_eq!(s.next_command().unwrap().0, "sites.list");
+        s.reply("sites.listResult", &json!({"sites":s.sites}));
+        assert_eq!(s.next_command().unwrap().0, "sites.browse");
+        s.reply(
+            "sites.browseResult",
+            &json!({"ok":true,"path":"/docs","items":[],"total":0}),
+        );
+        while let Some((cmd, _)) = s.next_command() {
+            match cmd.as_str() {
+                "sites.transfer.list" => s.reply(
+                    "sites.transfer.listResult",
+                    &json!({"transfers":s.transfers}),
+                ),
+                "sites.remember" => s.reply("sites.result", &json!({"ok":true,"site":s.sites[0]})),
+                other => panic!("unexpected command {other}"),
+            }
+        }
+        assert!(s.confirm.is_some());
+        s.last_page = 0;
+        assert!(s.activity_action("confirm"));
+        assert_eq!(
+            s.next_command(),
+            Some(("sites.transfer.retry".into(), json!({"id":"job"})))
+        );
+
+        let mut o = Sites {
+            visible: true,
+            expanded: true,
+            hello: json!({"hostKind":"windows","capabilities":["sites"]}),
+            sites: vec![json!({
+                "id":"drive","name":"Drive","kind":"drive",
+                "revision":"11111111111111111111111111111111",
+                "authorizationRevision":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "capabilities":["signIn"],"signedIn":false,"signingIn":false
+            })],
+            transfers: vec![json!({
+                "id":"o1","siteId":"drive","siteName":"Drive","direction":"download",
+                "localFolder":"C:\\Inbox","remoteFolder":"/docs","state":"failed",
+                "problem":"signInNeeded","files":1,"filesFailed":1
+            })],
+            ..Sites::default()
+        };
+        assert!(o.activity_action("batch:fix:o1"));
+        assert_eq!(o.next_command().unwrap().0, "sites.list");
+        o.reply("sites.listResult", &json!({"sites":o.sites}));
+        assert_eq!(o.next_command().unwrap().0, "sites.browse");
+        o.reply(
+            "sites.browseResult",
+            &json!({"ok":false,"problem":"signInNeeded"}),
+        );
+        assert!(o.dialog == Dialog::SignIn);
+        o.pending = Some(("obsolete".into(), Value::Null));
+        o.reply("sites.listResult", &json!({"sites":o.sites}));
+        o.sites[0]["revision"] = json!("22222222222222222222222222222222");
+        o.sites[0]["authorizationRevision"] = json!("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
+        o.sites[0]["signedIn"] = json!(true);
+        o.site = o.sites[0].clone();
+        o.reset_dialog();
+        o.push(
+            "sites.browse",
+            json!({"id":"drive","path":"/docs","refresh":true}),
+        );
+        assert_eq!(o.next_command().unwrap().0, "sites.browse");
+        o.reply(
+            "sites.browseResult",
+            &json!({"ok":true,"path":"/docs","items":[],"total":0}),
+        );
+        while let Some((cmd, _)) = o.next_command() {
+            match cmd.as_str() {
+                "sites.transfer.list" => o.reply(
+                    "sites.transfer.listResult",
+                    &json!({"transfers":o.transfers}),
+                ),
+                "sites.remember" => o.reply("sites.result", &json!({"ok":true,"site":o.sites[0]})),
+                other => panic!("unexpected command {other}"),
+            }
+        }
+        assert!(o.confirm.is_none());
+        assert!(o.notice.contains("new transfer"), "{}", o.notice);
+        assert!(o.next_command().is_none());
     }
 
     #[test]

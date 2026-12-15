@@ -999,7 +999,14 @@ impl Intake {
         self.max_scroll = length.saturating_sub(card.h as usize);
         self.scroll = self.scroll.min(self.max_scroll);
         let page_after_selection = c && self.max_scroll > 0 && w >= 450.;
-        let page_left = if page_after_selection { 168. } else { w - 50. };
+        let jumps = page_after_selection && w >= 560. && self.max_scroll > 4 * self.page;
+        let page_left = if jumps {
+            218.
+        } else if page_after_selection {
+            168.
+        } else {
+            w - 50.
+        };
         let summary_right = w - if self.max_scroll > 0 && !page_after_selection {
             54.
         } else {
@@ -1027,10 +1034,12 @@ impl Intake {
             } else {
                 String::new()
             };
-            ui.label(
-                line(72., 16.),
-                &format!("Read {name} ({format}): {}.{expiry}", count(total, "link")),
-            );
+            let summary = if self.preview.is_none() && total == 0 {
+                format!("File: {name}")
+            } else {
+                format!("Read {name} ({format}): {}.{expiry}", count(total, "link"))
+            };
+            ui.label(line(72., 16.), &summary);
             ui.label(
                 rect(0., 100., w - 92., 16.),
                 &format!(
@@ -1039,14 +1048,44 @@ impl Intake {
                 ),
             );
             ui.link(rect(w - 85., 97., 85., 22.), "intake.read", "Read again");
-            ui.button(rect(0., 128., 69., 26.), "intake.all", "Select all", false);
+            let selectable = self.groups.iter().any(|g| g.enabled);
+            ui.button(
+                rect(0., 128., 69., 26.),
+                if selectable { "intake.all" } else { "" },
+                "Select all",
+                false,
+            );
             ui.button(
                 rect(77., 128., 83., 26.),
-                "intake.none",
+                if selectable { "intake.none" } else { "" },
                 "Select none",
                 false,
             );
-            let summary_left = if page_after_selection { 224. } else { 166. };
+            if jumps {
+                ui.button(
+                    rect(168., 129., 48., 24.),
+                    if self.scroll > 0 { "intake.first" } else { "" },
+                    "First",
+                    false,
+                );
+                ui.button(
+                    rect(268., 129., 48., 24.),
+                    if self.scroll < self.max_scroll {
+                        "intake.last"
+                    } else {
+                        ""
+                    },
+                    "Last",
+                    false,
+                );
+            }
+            let summary_left = if jumps {
+                324.
+            } else if page_after_selection {
+                224.
+            } else {
+                166.
+            };
             ui.right(
                 rect(summary_left, 128., summary_right - summary_left, 26.),
                 &format!("{n} of {total} selected. {refused} can't be added."),
@@ -1196,8 +1235,12 @@ impl Intake {
         if self.groups.is_empty() {
             ui.label(
                 card.inset(12.),
-                if self.pending.is_some() {
+                if matches!(self.pending, Some((SEND, _))) {
+                    "Waiting for JDownloader…"
+                } else if self.pending.is_some() {
                     "Reading…"
+                } else if c && !self.notice.is_empty() {
+                    &self.notice
                 } else if c {
                     "Choose a .dlc, .ccf or .rsdf file."
                 } else if !self.local && !self.can_provider() {
@@ -1446,7 +1489,10 @@ impl Intake {
             );
             status_w -= add_w + 8.;
         }
-        ui.label(rect(0., foot + 8., status_w, 40.), status);
+        // Empty container previews already show the status in the list.
+        if !c || !self.groups.is_empty() {
+            ui.label(rect(0., foot + 8., status_w, 40.), status);
+        }
         if crate::feedback::keyboard() {
             ui.p.rbox(
                 cancel.inset(-4.),

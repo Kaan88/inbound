@@ -2911,10 +2911,7 @@ impl Ui<'_, '_> {
                     if (s.transfer_scroll..s.transfer_scroll + n).contains(&i) {
                         let y = list.y + (i - s.transfer_scroll) as f32 * step;
                         let mut actions = s.activity_actions(t, Some(f));
-                        if let Some(action) = transfer::file_action(f)
-                            && !folder(f)
-                            && t["state"] != "canceled"
-                        {
+                        if let Some(action) = transfer::file_action(t, f) {
                             actions.insert(0, action);
                         }
                         if wide {

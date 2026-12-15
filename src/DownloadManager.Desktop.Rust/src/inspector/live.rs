@@ -210,7 +210,7 @@ pub(super) fn flags(peer: &Value) -> &'static str {
 pub(super) struct Order {
     key: String,
     ascending: bool,
-    shown: HashMap<(String, usize), usize>,
+    shown: HashMap<(String, u64, usize), usize>,
 }
 
 impl Order {
@@ -244,7 +244,7 @@ impl Order {
 
     // Keep surviving identities in place, append new arrivals in sorted
     // order, and always read values from the fresh Host snapshot.
-    fn hold(&mut self, indices: &mut [usize], keys: &[(String, usize)], held: bool) {
+    fn hold(&mut self, indices: &mut [usize], keys: &[(String, u64, usize)], held: bool) {
         if held && !self.shown.is_empty() {
             indices.sort_by_key(|&i| self.shown.get(&keys[i]).copied().unwrap_or(usize::MAX));
         }
@@ -350,12 +350,7 @@ impl Live {
         if matches!(sort.key.as_str(), "Progress" | "Priority" | "Done") {
             let keys: Vec<_> = rows
                 .iter()
-                .map(|f| {
-                    (
-                        String::new(),
-                        f["index"].as_u64().unwrap_or_default() as usize,
-                    )
-                })
+                .map(|f| (String::new(), f["index"].as_u64().unwrap_or_default(), 0))
                 .collect();
             self.file_order.hold(&mut indices, &keys, held);
         }
@@ -376,7 +371,7 @@ impl Live {
                 );
                 let next = self.numbers.len() + 1;
                 let number = *self.numbers.entry(key).or_insert(next);
-                (String::new(), number)
+                (String::new(), 0, number)
             })
             .collect();
         let mut indices: Vec<_> = (0..rows.len()).collect();
@@ -384,7 +379,7 @@ impl Live {
         let busy = |p: &Value| num(&p["downloadRate"]) + num(&p["uploadRate"]);
         indices.sort_by(|&i, &k| {
             let (a, b) = (&rows[i], &rows[k]);
-            let number = keys[i].1.cmp(&keys[k].1);
+            let number = keys[i].2.cmp(&keys[k].2);
             let cmp = match sort.key.as_str() {
                 "Peer" => number,
                 "Client" => {
@@ -395,8 +390,19 @@ impl Live {
                     x.to_lowercase().cmp(&y.to_lowercase())
                 }
                 "Flags" => flags(a).cmp(flags(b)),
-                "Has" => num(&a["progress"]).total_cmp(&num(&b["progress"])),
-                "Down" => num(&a["downloadRate"]).total_cmp(&num(&b["downloadRate"])),
+                "Has" | "Down" => {
+                    let field = if sort.key == "Has" {
+                        "progress"
+                    } else {
+                        "downloadRate"
+                    };
+                    match (a[field].as_f64(), b[field].as_f64()) {
+                        (Some(x), Some(y)) => x.total_cmp(&y),
+                        (None, Some(_)) => return Ordering::Greater,
+                        (Some(_), None) => return Ordering::Less,
+                        (None, None) => Ordering::Equal,
+                    }
+                }
                 _ => Ordering::Equal,
             };
             sort.compare(cmp)
@@ -404,18 +410,20 @@ impl Live {
                 .then(number)
         });
         sort.hold(&mut indices, &keys, held);
-        indices.into_iter().map(|i| (i, keys[i].1)).collect()
+        indices.into_iter().map(|i| (i, keys[i].2)).collect()
     }
 
     pub(super) fn trackers(&mut self, rows: &[Value], held: bool) -> Vec<usize> {
-        let mut seen = HashMap::<&str, usize>::new();
+        // A URL can occur in several tiers. Host refreshes may reorder them.
+        let mut seen = HashMap::new();
         let keys: Vec<_> = rows
             .iter()
             .map(|t| {
                 let url = string(&t["url"]);
-                let n = seen.entry(url).or_default();
+                let tier = t["tier"].as_u64().unwrap_or_default();
+                let n = seen.entry((url, tier)).or_insert(0);
                 *n += 1;
-                (url.to_owned(), *n)
+                (url.to_owned(), tier, *n)
             })
             .collect();
         let mut indices: Vec<_> = (0..rows.len()).collect();
@@ -604,6 +612,22 @@ mod tests {
         live.sort(2, "Peer");
         assert_eq!(live.peers(&next, true), [(2, 1), (0, 2), (1, 3)]);
         assert_eq!(live.peers(&next[..2], true), [(0, 2), (1, 3)]);
+    }
+
+    #[test]
+    fn missing_peer_readings_follow_measured_zero_in_both_directions() {
+        let mut live = Live::default();
+        let rows = [
+            json!({"port":1,"uploadRate":90}),
+            json!({"port":2,"downloadRate":0,"progress":0}),
+            json!({"port":3,"downloadRate":10,"progress":0.5}),
+        ];
+        for key in ["Has", "Down"] {
+            live.sort(2, key);
+            assert_eq!(live.peers(&rows, false), [(2, 3), (1, 2), (0, 1)]);
+            live.sort(2, key);
+            assert_eq!(live.peers(&rows, false), [(1, 2), (2, 3), (0, 1)]);
+        }
     }
 
     #[test]

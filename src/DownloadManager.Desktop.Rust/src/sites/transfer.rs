@@ -14,7 +14,12 @@ impl Sites {
         }
         // Centre the toolkit grip inside the existing five-pixel top strip.
         let offset = GRIP / 2.;
-        let area = Rect::new(bounds.x, bounds.y + offset, bounds.w, bounds.h - gap);
+        let area = Rect::new(
+            bounds.x,
+            bounds.y + offset,
+            bounds.w,
+            (bounds.h - gap).max(0.),
+        );
         let default = (bounds.h * 0.42).clamp(135., 300.);
         let wanted = self.transfer_height.filter(|h| h.is_finite() && *h > 0.);
         let mut split = Splitter::new(Hold::B(wanted.unwrap_or(default)))
@@ -26,11 +31,7 @@ impl Sites {
             split = previous;
         }
         self.transfer_split = Some((area, split));
-        if wanted.is_none() {
-            default
-        } else {
-            split.rects(area, Vertical).2.h
-        }
+        split.rects(area, Vertical).2.h
     }
 
     pub(crate) fn transfer_event(&mut self, event: &Event) -> bool {
@@ -145,7 +146,7 @@ pub(super) fn actions(t: &Value) -> Vec<(&'static str, &'static str)> {
                 .iter()
                 .map(|k| num(t, k))
                 .sum::<i64>();
-            if waiting > 0 || !t["problem"].is_null() {
+            if waiting > 0 || !text(t, "problem").is_empty() {
                 a.push(("resume", "Resume"));
                 a.push(("cancel", "Cancel"))
             }
@@ -169,9 +170,14 @@ pub(super) fn actions(t: &Value) -> Vec<(&'static str, &'static str)> {
     }
     a
 }
-pub(super) fn file_action(f: &Value) -> Option<(&'static str, &'static str)> {
+pub(super) fn file_action(t: &Value, f: &Value) -> Option<(&'static str, &'static str)> {
+    if folder(f) || t["state"] == "canceled" {
+        return None;
+    }
     match text(f, "state") {
-        "running" | "waiting" => Some(("stopFile", "Stop")),
+        "running" | "waiting" if matches!(text(t, "state"), "running" | "paused" | "failed") => {
+            Some(("stopFile", "Stop"))
+        }
         "failed" | "stopped" => Some(("startFile", "Start")),
         _ => None,
     }
@@ -662,18 +668,17 @@ impl Sites {
         let Some(op) = parts.next() else { return };
         let Some(arg) = parts.next() else { return };
         if kind == Some("file") {
-            if self.detail.is_empty()
-                || !self
-                    .transfers
-                    .iter()
-                    .any(|t| t["id"] == self.detail && t["state"] != "canceled")
-            {
+            let Some(t) = self
+                .transfers
+                .iter()
+                .find(|t| !self.detail.is_empty() && t["id"] == self.detail)
+            else {
                 return;
-            }
+            };
             let Some(f) = self.shown_file(arg) else {
                 return;
             };
-            if file_action(f).is_some_and(|(k, _)| k == op) {
+            if file_action(t, f).is_some_and(|(k, _)| k == op) {
                 self.push(
                     &format!("sites.transfer.{op}"),
                     json!({"id":self.detail,"path":f["path"]}),
@@ -749,6 +754,16 @@ impl Sites {
             return;
         }
         self.expanded = true;
+        if matches!(
+            k,
+            "sites.transfer.start"
+                | "sites.transfer.safeDownload"
+                | "sites.sync.run"
+                | "sites.transfer.retry"
+                | "sites.transfer.resume"
+        ) {
+            self.filter_action("tab:running");
+        }
         self.notice = text(body, "message").into();
         if self.queue.is_empty() {
             self.push("sites.transfer.list", json!({}))
@@ -1025,5 +1040,105 @@ mod managed_tests {
             s.review_route(&between, "Offsite · /vault")[2],
             "To: Offsite · /vault"
         );
+    }
+
+    #[test]
+    fn transfer_height_clamps_default_on_short_window_and_persists_roundtrip() {
+        let mut s = Sites {
+            visible: true,
+            expanded: true,
+            ..Sites::default()
+        };
+        let short = Rect::new(0., 0., 900., 140.);
+        assert_eq!(s.layout_transfers(short, 26.), 114.);
+
+        let bounds = Rect::new(10., 50., 900., 800.);
+        assert_eq!(s.layout_transfers(bounds, 0.), 300.);
+        assert!(s.transfer_event(&Event::Press {
+            button: Button::Left,
+            x: 100.,
+            y: 552.,
+            clicks: 1,
+        }));
+        assert!(s.transfer_event(&Event::PointerMove { x: 100., y: 492. }));
+        assert_eq!(s.transfer_height, Some(360.));
+        assert!(s.transfer_event(&Event::Release {
+            button: Button::Left,
+            x: 100.,
+            y: 492.,
+        }));
+
+        let mut saved = json!({});
+        s.save_local_navigation(&mut saved);
+        let mut restored = Sites::default();
+        restored.restore_local_navigation(&saved, "");
+        assert_eq!(restored.transfer_height, Some(360.));
+        restored.visible = true;
+        restored.expanded = true;
+        assert_eq!(restored.layout_transfers(bounds, 0.), 360.);
+
+        restored.dialog = Dialog::Confirm;
+        assert!(!restored.transfer_event(&Event::Press {
+            button: Button::Left,
+            x: 100.,
+            y: 492.,
+            clicks: 1,
+        }));
+    }
+
+    #[test]
+    fn transfer_reply_opens_running_tab_and_guards_empty_problem_and_folder_file_actions() {
+        let mut s = Sites {
+            visible: true,
+            expanded: true,
+            transfers: vec![
+                json!({"id":"r","state":"running"}),
+                json!({"id":"f","state":"failed","files":1,"filesFailed":1,"problem":""}),
+                json!({"id":"d","state":"done"}),
+            ],
+            detail: "r".into(),
+            files: vec![
+                json!({"path":"dir","isFolder":true,"state":"running"}),
+                json!({"path":"dir/a.bin","isFolder":false,"state":"running"}),
+            ],
+            ..Sites::default()
+        };
+        assert_eq!(
+            actions(&s.transfers[1]),
+            vec![("retry", "Retry"), ("clear", "Remove")]
+        );
+
+        s.batch_action("file:stopFile:0");
+        assert!(s.queue.is_empty());
+        s.batch_action("file:stopFile:1");
+        assert_eq!(
+            s.queue.pop_front(),
+            Some((
+                "sites.transfer.stopFile".into(),
+                json!({"id":"r","path":"dir/a.bin"})
+            ))
+        );
+
+        for cmd in [
+            "sites.transfer.start",
+            "sites.transfer.safeDownload",
+            "sites.sync.run",
+            "sites.transfer.retry",
+            "sites.transfer.resume",
+        ] {
+            s.filter_action("tab:failed");
+            assert!(s.filters.batches(&s.transfers).buttons()[1].2);
+            s.transfer_reply(cmd, &json!({"id":"f"}), &json!({"ok":true}));
+            assert!(s.filters.batches(&s.transfers).buttons()[0].2, "{cmd}");
+            s.queue.clear();
+        }
+
+        s.filter_action("tab:done");
+        s.transfer_reply(
+            "sites.transfer.clear",
+            &json!({"id":"d"}),
+            &json!({"ok":true}),
+        );
+        assert!(s.filters.batches(&s.transfers).buttons()[2].2);
     }
 }

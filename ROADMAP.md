@@ -1,5 +1,9 @@
 # Roadmap and executable work
 
+2026-12-16: installed G22 proxy revert and G24 limit persistence verified;
+G14/G19/G27/G34/G35 fixture coverage extended. Remaining live integration
+and visual checks in PROGRESS.
+
 2026-12-16: G22/G23 Options: 46 focused checks passed. Live integration
 checks remain partial; see PROGRESS.
 

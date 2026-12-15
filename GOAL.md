@@ -2,14 +2,12 @@
 
 ## Current objectives (2026-12-16)
 
-Options now has rendered coverage for eight G22/G23 workflows; complete
-the remaining installed checks before acceptance.
+Installed checks cover proxy draft reversion and Scheduler limit persistence.
+Continue live and visual acceptance for Options, Scheduler, Remote files,
+container intake, torrent controls and update flow.
 
 Steady HTTP progress now beats the graph-off WinUI UI-cycle baseline
 in the VM. Keep active CPU time, variable rates and physical checks open.
-
-Scheduler acceptance now includes concurrent settings changes during file
-moves. Installed editing and visual acceptance remain open (G24).
 
 Implement the owner-approved [desktop redesign](docs/plans/mdshared-port-antigravity/usability-preview.html)
 in Rust with Windows file-type icons. Keep My TorBox distinct from the local download filter, preserve

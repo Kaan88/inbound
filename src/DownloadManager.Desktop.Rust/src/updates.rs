@@ -246,6 +246,11 @@ impl Updates {
     /// `--page update-progress` attaches even before the first progress push.
     /// Keep any in-flight manual operation separate, including its reply guards.
     pub fn open_progress(&mut self, hello: &Value) {
+        // A tray activation must not replace a committed install with a
+        // dismissible observer or hide its eventual result.
+        if self.step == Step::Installing {
+            return;
+        }
         if self.show(hello) {
             self.observing = true;
             self.scroll = 0.;
@@ -259,7 +264,12 @@ impl Updates {
         }
         if matches!(
             self.step,
-            Step::Checking | Step::Downloading | Step::Installing | Step::Restarting
+            Step::Checking
+                | Step::Downloading
+                | Step::DownloadFailed
+                | Step::Ready
+                | Step::Installing
+                | Step::Restarting
         ) {
             return None;
         }
@@ -394,7 +404,11 @@ impl Updates {
                 } else if self.active.remove(id) {
                     self.active_count = self.active_count.saturating_sub(1);
                 }
-                self.busy = false;
+                // An unrelated inactive job cannot clear the Host's busy veto.
+                // Hand back to live counts once we see the activity or a snapshot.
+                if self.active_count > 0 {
+                    self.busy = false;
+                }
             }
             "settings.changed" => self.settings(body),
             "remote.account.result" => {
@@ -1149,7 +1163,7 @@ impl Updates {
         match self.step {
             Step::Checking | Step::Downloading => button("Cancel", "update.cancel", false, true),
             Step::Available => {
-                button("Later", "update.later", false, false);
+                button("Later", "update.later", false, true);
                 button("Download", "update.download", true, false);
             }
             Step::Ready | Step::InstallFailed if self.installable() => {
@@ -1163,7 +1177,7 @@ impl Updates {
                         "update.close"
                     },
                     safe,
-                    safe,
+                    true,
                 );
                 if warn {
                     button("Install anyway", "update.installAnyway", false, false);
@@ -1196,14 +1210,17 @@ impl Updates {
 }
 
 #[cfg(test)]
+mod acceptance;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
-    fn hello() -> Value {
+    pub(super) fn hello() -> Value {
         json!({"hostKind":"windows","hostVersion":"0.9.3","capabilities":["updater"]})
     }
 
-    fn offer() -> Updates {
+    pub(super) fn offer() -> Updates {
         let mut u = Updates::default();
         assert_eq!(u.open(&hello()), Some(("update.check".into(), json!({}))));
         u.reply(
@@ -1219,7 +1236,7 @@ mod tests {
         u
     }
 
-    fn ready() -> Updates {
+    pub(super) fn ready() -> Updates {
         let mut u = offer();
         assert_eq!(
             u.action("update.download"),

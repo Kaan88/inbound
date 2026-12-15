@@ -1666,7 +1666,7 @@ fn connections(d: &mut Dock<'_, '_>, r: Rect, s: &Inspector, j: &Value) -> f32 {
 }
 
 fn limits(d: &mut Dock<'_, '_>, r: Rect, edit: &mut Edit, tor: bool) -> f32 {
-    let h = if tor { 283. } else { 136. };
+    let h = if tor { 306. } else { 136. };
     d.p.frame(Rect::new(r.x, r.y, r.w, h), 8., d.card, d.line);
     let mut a = Rect::new(r.x + 12., r.y + 12., r.w - 24., 17.);
     d.text(
@@ -1762,7 +1762,7 @@ fn limits(d: &mut Dock<'_, '_>, r: Rect, edit: &mut Edit, tor: bool) -> f32 {
                 ..a
             },
             "hours",
-            "Hours",
+            "Time",
         );
         let field = Rect {
             x: a.x + if goal == "hours" { 152. } else { 70. },
@@ -1772,7 +1772,22 @@ fn limits(d: &mut Dock<'_, '_>, r: Rect, edit: &mut Edit, tor: bool) -> f32 {
         a.y += 34.;
         radio(Rect { h: 16., ..a }, "never", "Don't seed");
         edit.field(d, field, "", "inspector.goalValue");
+        if edit.goal() == "hours" {
+            d.text(
+                Rect {
+                    x: field.right() + 6.,
+                    w: (a.right() - field.right() - 6.).max(0.),
+                    ..field
+                },
+                Ui,
+                12.,
+                "hours",
+                d.muted,
+            );
+        }
         a.y += 24.;
+        d.text(Rect { h: 17., ..a }, Semibold, 13., "Download order", d.ink);
+        a.y += 23.;
         d.check(
             Rect {
                 x: a.x + 4.,
