@@ -155,6 +155,17 @@ pub fn action(hits: &[Hit], node: NodeId) -> Option<String> {
 
 fn name(key: &str) -> String {
     let (prefix, arg) = key.split_once(':').unwrap_or((key, ""));
+    if matches!(prefix, "queueStart" | "queueStop") {
+        let verb = if prefix == "queueStart" {
+            "Start"
+        } else {
+            "Stop"
+        };
+        return format!(
+            "{verb} queue {}",
+            arg.split_once(':').map_or("", |(_, label)| label)
+        );
+    }
     if matches!(prefix, "nav" | "fold") {
         let label = match arg {
             "all" => "All downloads",

@@ -25,6 +25,8 @@ to Rust recommends a recovery proof before any backend migration.
 Named queue shortcuts, waiting-list multiselect and startup transfer
 activity passed installed Windows 11 checks against isolated Runtime data.
 Installed main-menu Stop/Start alternated correctly on the Main queue.
+Dedicated Main queue toolbar and local ZIP picker verified in the Windows
+QA clone. Finish mixed extraction and package-password acceptance.
 Owner refinement: keep selected text metrics stable, reserve focus cues for
 keyboard navigation, remove Add's chevron and use connected frosted menus,
 Mica/Acrylic and restrained motion including smooth speed history.

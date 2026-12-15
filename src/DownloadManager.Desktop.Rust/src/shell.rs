@@ -37,6 +37,7 @@ pub struct Shell<'a> {
     pub inspector_open: bool,
     pub server: &'a str,
     pub limit: &'a str,
+    pub queue: Option<(&'a str, &'a str, &'a str)>,
     pub query: &'a str,
     pub search_layout: Option<&'a std::cell::Cell<Option<SearchLayout>>>,
     pub focused: bool,
@@ -451,7 +452,9 @@ impl Chrome<'_, '_> {
             "Inspector"
         };
         let insp_w = if s.inspector_open { 97.375 } else { 69.359375 };
-        let compact = right - left < server_w + limit_w + insp_w + 320.;
+        // Reserve space for search and queue controls before expanding labels.
+        let reserve = if s.queue.is_some() { 650. } else { 320. };
+        let compact = right - left < server_w + limit_w + insp_w + reserve;
         for (id, icon, text, w) in [
             ("server", glyph::SYSTEM, s.server, server_w),
             ("options", glyph::GEAR, "", 30.125),
@@ -489,6 +492,18 @@ impl Chrome<'_, '_> {
         // The pill and the blank spacer both have flex:1, until the pill reaches 520.
         let w = (room * 0.5 + 7.).clamp(room.min(if compact { 220. } else { 296. }), 520.);
         let pill = Rect::new(left, r.y + 6.5, w, 32.);
+        if let Some((label, start, stop)) = s.queue
+            && room - w >= 158.
+        {
+            let x = pill.right() + 14.;
+            let available = (right - x - 72.).min(185.);
+            let label = self.p.elide(Ui, 12., label, available);
+            self.p
+                .text(Ui, 12., x, pill.cy(), &label, self.muted, available);
+            let x = x + self.p.measure(Ui, 12., &label).min(available) + 8.;
+            self.button(Rect::new(x, y, 28., 26.), start, glyph::PLAY, "");
+            self.button(Rect::new(x + 32., y, 28., 26.), stop, glyph::STOP, "");
+        }
         let text_y = (pill.cy() * self.p.scale * 2.).round() / (self.p.scale * 2.);
         let key_w = if w >= 138. { 43.53125 + 11. } else { 0. };
         let frame = Rect {

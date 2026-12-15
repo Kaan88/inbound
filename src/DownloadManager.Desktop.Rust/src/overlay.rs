@@ -87,6 +87,8 @@ const PALETTE: &[Command] = &[
         "Appearance",
     ),
     ("delete-completed", "Delete Completed…", "Downloads"),
+    ("archive.file", "Extract archive…", "Downloads"),
+    ("archive.selected", "Extract selected", "Downloads"),
 ];
 
 #[derive(Default, PartialEq, Eq, Clone, Copy)]
@@ -1763,7 +1765,7 @@ mod tests {
         o.open("palette");
         o.capabilities(&|id| id == "add");
         key(&mut o, Up);
-        assert_eq!(o.focused(), "delete-completed");
+        assert_eq!(o.focused(), PALETTE.last().unwrap().0);
         o.capabilities(&|id| id == "add");
         assert_eq!(key(&mut o, Enter), None);
         key(&mut o, Down);

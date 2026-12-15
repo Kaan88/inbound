@@ -231,6 +231,68 @@ impl List {
         headers + remaining.len()
     }
 
+    pub(crate) fn toolbar_queue<'a>(
+        &self,
+        jobs: &'a [Value],
+        default: &'a Value,
+    ) -> Option<&'a Value> {
+        if self.selected.is_empty() || self.inline.projected {
+            return Some(default);
+        }
+        let primary = self.focus.as_ref().filter(|id| self.selected.contains(*id));
+        let group = self
+            .group_focus
+            .as_ref()
+            .filter(|id| self.selected_groups.contains(*id))
+            .or(self.package.as_ref());
+        let first = || jobs.iter().find(|j| self.selected.contains(text(j, "id")));
+        let fallback = if primary.is_none() && group.is_none() {
+            first()
+        } else {
+            None
+        };
+        let package = group
+            .and_then(|id| self.groups.iter().find(|g| g["id"] == id.as_str()))
+            .or_else(|| {
+                fallback.and_then(|j| {
+                    self.groups.iter().find(|g| {
+                        self.selected_groups.contains(text(g, "id"))
+                            && member_ids(g).any(|id| j["id"] == id)
+                    })
+                })
+            });
+        if let Some(g) = package {
+            // A filter may hide children with another queue. Inspect the full package.
+            let ids: HashSet<_> = member_ids(g).collect();
+            let mut children = jobs.iter().filter(|j| ids.contains(text(j, "id")));
+            let Some(head) = children.next() else {
+                return Some(default);
+            };
+            return Some(
+                if head["isQueued"] == true
+                    && children.all(|j| j["isQueued"] == true && j["queueId"] == head["queueId"])
+                {
+                    &head["queueId"]
+                } else {
+                    default
+                },
+            );
+        }
+        if group.is_some() {
+            return None;
+        }
+        let job = primary
+            .and_then(|id| jobs.iter().find(|j| j["id"] == id.as_str()))
+            .or(fallback)?;
+        // Detachment records the default at that moment; a later change of
+        // default must not route Stop to a queue the job no longer belongs to.
+        Some(if job["isQueued"] == false {
+            default
+        } else {
+            &job["queueId"]
+        })
+    }
+
     fn update_package(&mut self) {
         self.package = self
             .selected_groups

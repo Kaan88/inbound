@@ -1717,6 +1717,14 @@ impl Desktop {
             self.open_add(None);
             return;
         }
+        if id.starts_with("queueStart:") || id.starts_with("queueStop:") {
+            if let Some(body) = self.toolbar_request(id) {
+                self.send("queue.action", body, false);
+            } else {
+                self.notice = "Queue changed or unavailable. Choose the queue again.".into();
+            }
+            return;
+        }
         if let Some(index) = id.strip_prefix("quickQueue:") {
             let request = self
                 .overlay
@@ -2031,6 +2039,7 @@ impl Desktop {
             "extractions",
         ];
         let cat_keys: Vec<_> = cats.iter().map(|c| format!("cat:{c}")).collect();
+        let standalone = self.archive.records(&self.jobs, false).count();
         let mut counts: Vec<_> = keys
             .iter()
             .copied()
@@ -2051,7 +2060,12 @@ impl Desktop {
                     self.jobs
                         .iter()
                         .filter(|j| filters::matches(j, &key, ""))
-                        .count(),
+                        .count()
+                        + if matches!(k, "all" | "extractions") {
+                            standalone
+                        } else {
+                            0
+                        },
                 )
             })
             .collect();
@@ -2175,6 +2189,7 @@ impl Desktop {
         let repair = self.browser.can_repair();
         let can_exit = !self.pending_write() && !self.browser.running();
         let queue_control = self.can_control_queue();
+        let toolbar_queue = self.toolbar_queue();
         let some = self.online && !self.list.selected.is_empty();
         let can_edit_jobs = some && self.supports("jobs") && !self.pending_write();
         let (selection_actions, can_ungroup, can_rename) =
@@ -2231,6 +2246,7 @@ impl Desktop {
                 || id == "options" && self.managed.remote()
                 || id == "exit" && can_exit
                 || queue_control && id.starts_with("quickQueue:")
+                || toolbar_queue.as_ref().is_some_and(|bar| bar.enabled(id))
                 || can_limit && (id == "limit" || id.starts_with("limit:"))
                 || job_commands.contains(&(id, true))
                 || local_tools && matches!(id, "export-list" | "import-list")
@@ -2287,6 +2303,9 @@ impl Desktop {
         let search_layout = std::cell::Cell::new(None);
         let search_focused = self.searching && self.shell_input();
         let shell = Shell {
+            queue: toolbar_queue
+                .as_ref()
+                .map(|bar| (bar.label.as_str(), bar.start.as_str(), bar.stop.as_str())),
             release_notes: self.online && !self.managed.remote() && !self.updates.has_newer(),
             contrast: self.contrast,
             limit: &limit,
@@ -2523,6 +2542,7 @@ impl Desktop {
         } else {
             &self.filtered
         };
+        let records_top = area.y;
         let area = if matches!(self.active.as_str(), "all" | "extractions") {
             self.archive
                 .standalone(p, area, self.dark, &self.jobs, self.query.text(), &mut hit)
@@ -2543,7 +2563,9 @@ impl Desktop {
             } else {
                 "no-matches"
             };
-            crate::workspace::draw(p, area, state, self.dark, &mut hit);
+            if area.y == records_top {
+                crate::workspace::draw(p, area, state, self.dark, &mut hit);
+            }
         } else {
             self.list
                 .scrollbar_state(&self.hover, self.pressed.as_deref());

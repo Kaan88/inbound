@@ -10,22 +10,25 @@ pub(super) fn row(id: &str) -> bool {
 }
 
 fn pane(id: &str) -> Option<u8> {
-    if matches!(
-        id,
-        "menu"
-            | "add"
-            | "search"
-            | "palette"
-            | "limit"
-            | "torbox"
-            | "inspector"
-            | "options"
-            | "server"
-    ) {
+    if id.starts_with("queueStart:")
+        || id.starts_with("queueStop:")
+        || matches!(
+            id,
+            "menu"
+                | "add"
+                | "search"
+                | "palette"
+                | "limit"
+                | "torbox"
+                | "inspector"
+                | "options"
+                | "server"
+        )
+    {
         Some(0)
     } else if id.starts_with("nav:") || id.starts_with("fold:") || id == "rail.toggle" {
         Some(1)
-    } else if row(id) || id.starts_with("sort:") {
+    } else if row(id) || id.starts_with("sort:") || id.starts_with("archive.") {
         Some(2)
     } else if id.starts_with("inspector.") {
         Some(3)
@@ -224,6 +227,13 @@ impl Desktop {
         }
         if self.hits.iter().any(|(_, id)| id == &self.key_focus) {
             self.list_focus = row(&self.key_focus);
+            return;
+        }
+        // Keep the exact command through a pending write, never focus the
+        // opposite verb or a different queue when the result comes back.
+        if (self.key_focus.starts_with("queueStart:") || self.key_focus.starts_with("queueStop:"))
+            && self.pending_write()
+        {
             return;
         }
         // The focused endpoint may be outside both the selected range

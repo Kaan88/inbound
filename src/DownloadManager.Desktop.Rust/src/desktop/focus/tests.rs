@@ -12,6 +12,30 @@ fn shell(ids: &[&str]) -> Desktop {
 }
 
 #[test]
+fn tab_and_enter_reach_archive_notice_without_a_download_selected() {
+    let mut ui = shell(&[
+        "menu",
+        "nav:all",
+        "archive.noticePassword:a",
+        "archive.dismiss:a",
+        "sort:name",
+    ]);
+    ui.archive
+        .update(&[json!({"id":"a","name":"parts.zip","state":"failed","needsPassword":true})]);
+    ui.set_shell_focus("sort:name");
+    let shift = Mods {
+        shift: true,
+        ..Default::default()
+    };
+    assert!(ui.focus_key(KeyName::Tab, shift, false));
+    assert_eq!(ui.key_focus, "archive.dismiss:a");
+    assert!(ui.focus_key(KeyName::Tab, shift, false));
+    assert_eq!(ui.key_focus, "archive.noticePassword:a");
+    assert!(ui.focus_key(KeyName::Enter, Mods::default(), false));
+    assert!(ui.archive.inline());
+}
+
+#[test]
 fn tab_enters_graph_and_header_without_exposing_delete() {
     let mut ui = shell(&["menu", "nav:all", "sort:size", "row:a", "graph:60", "speed"]);
     ui.jobs = vec![json!({"id":"a"})];

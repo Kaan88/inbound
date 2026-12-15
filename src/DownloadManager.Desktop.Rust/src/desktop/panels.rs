@@ -101,6 +101,17 @@ impl Desktop {
             return false;
         }
         self.archive_pending = None;
+        if self.archive.refreshing_retries() {
+            let body = &msg["payload"];
+            let kind = msg["type"].as_str().unwrap_or("error");
+            self.archive.reply(kind, body);
+            if kind == "archive.listResult" && body["sets"].is_array() && body["ok"] != false {
+                self.broadcast(kind, body.clone());
+                let req = self.archive.next_request();
+                self.request_panel(req);
+            }
+            return true;
+        }
         let kind = match msg["type"].as_str() {
             Some(
                 k @ ("archive.extractResult" | "archive.actionResult" | "folders.browseResult"),
@@ -108,11 +119,26 @@ impl Desktop {
             _ => "error",
         };
         self.archive.reply(kind, &msg["payload"]);
-        if kind.starts_with("archive.") {
+        if kind == "archive.extractResult"
+            && msg["payload"]["ok"] == true
+            && msg["payload"]["sets"].as_array().is_some_and(|sets| {
+                sets.iter().any(|s| {
+                    s["jobIds"]
+                        .as_array()
+                        .is_some_and(|ids| !self.jobs.iter().any(|j| ids.contains(&j["id"])))
+                })
+            })
+        {
+            self.active = "extractions".into();
+            self.list.clear();
+            self.list.scroll_y = 0.;
+            self.refresh();
+        }
+        if let Some(req) = self.archive.refresh_before_retry() {
+            self.request_panel(Some(req));
+        } else if kind.starts_with("archive.") {
             self.send("archive.list", json!({}), false);
         }
-        let req = self.archive.next_request();
-        self.request_panel(req);
         true
     }
     pub(super) fn request_panel(&mut self, request: Option<(String, Value)>) {
@@ -282,7 +308,12 @@ impl Desktop {
             "archive.selected" if self.online && self.supports("archives") => self
                 .archive
                 .extract_selected(&self.jobs, &self.list.selected),
-            _ if id.starts_with("archive.") => self.archive.action(id),
+            "archive.confirmSelection" if self.online && self.supports("archives") => self
+                .archive
+                .confirm_selection(&self.jobs, &self.list.selected),
+            _ if id.starts_with("archive.") => {
+                self.archive.action_with_groups(id, &self.list.groups)
+            }
             _ if id.starts_with("password:") => {
                 if let Some(set) = self
                     .jobs

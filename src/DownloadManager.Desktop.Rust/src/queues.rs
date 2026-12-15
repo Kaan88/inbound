@@ -139,7 +139,7 @@ impl Shortcut {
         )
     }
 }
-fn eligible(q: &Value, jobs: &[Value], verb: &str) -> bool {
+pub(crate) fn eligible(q: &Value, jobs: &[Value], verb: &str) -> bool {
     match (q["isRunning"].as_bool(), verb) {
         (Some(true), "stop") | (Some(false), "start") => true,
         (Some(true), "start") => jobs.iter().any(|j| member(j, q) && waiting(j)),

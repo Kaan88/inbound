@@ -1,5 +1,41 @@
 # Progress - session handoff
 
+## 2026-12-15 — Queue controls and archive actions
+
+The toolbar shows a queue number and name when space allows. Commands
+revalidate the displayed generation, name and current eligibility. Unlike
+the old WinUI fallback for a detached job, use the current default instead
+of the default at detachment. A package uses its full membership even in
+a filtered list. See `desktop/queue_menu.rs` and `list.rs`.
+
+Locked archives have a global notice independent of completion preferences.
+The normal reference scenes show a locked row without a reminder; the render
+fixture now dismisses that attempt. The undismissed reminder shifts the list
+down one bar (first comparison before dismissal: 6.394% median at 100%).
+Keyboard activation, mixed selection, repeat confirmation, package scope
+changes and retries after a correlated refresh have focused tests in
+`desktop/focus/tests.rs`, `archive/notice_tests.rs` and `archive/selection.rs`.
+These are client checks; Host changes after dispatch are not covered by a
+transaction. Installed mixed/package cases remain open.
+
+In the isolated Win11 clone (app `E8F7FCE2`), toolbar Stop then Start
+changed Main to `stopped` then `running` in `DownloadManager.Cli queue list`
+(`stopped19`, `runningAgain19`). One click immediately after Alt+Tab did
+not start the queue; clicking in the active window did. Main menu → Extract
+archive → Browse selected `sample19.zip` (`archiveFile19`), then Extract
+switched to Extractions and reported completion (`extracted19`). `fc /b`
+against the original HostFixture.exe found no differences (`bytes19`).
+The standalone record was visible above a spurious “No downloads here”
+and had a zero rail count. Fixed both; added Ctrl+K extraction commands.
+Reinstalled `B5CCA3E3` (guest certutil matched). Ctrl+K → Extract archive →
+Browse → `check.zip` → Extract showed both records after restart, both
+counts 2, no empty message; `fc /b` again matched (`finalDialog19`,
+`result19`, `verified19`). Final library 689 passed / 2 ignored; render
+55 passed / 1 ignored at each scale. 92/92 comparisons: median/worst
+2.579/3.972% at 100%, 2.455/3.530% at 150%. The extraction reference
+scenes retain the reminder. Nine integration cases passed before the
+last count, empty-state and palette edits.
+
 ## 2026-12-15 — Live TorBox provider reads
 
 `dotnet test tests/DownloadManager.TorBox.LiveTests -c Release -p:RunLiveTests=true --filter Category=TorBoxLive`:

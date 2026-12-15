@@ -11,6 +11,8 @@ use mdshared_ui::{
 };
 use serde_json::{Value, json};
 use std::collections::HashSet;
+#[cfg(test)]
+mod notice_tests;
 mod selection;
 mod server_files;
 
@@ -116,6 +118,59 @@ impl View {
     }
 }
 
+// Group and archive snapshots arrive separately. Compare IDs, not row order
+// or changing progress fields, and include sets not currently asking.
+#[derive(PartialEq, Eq)]
+struct PackageScope {
+    name: String,
+    jobs: HashSet<String>,
+    sets: std::collections::HashMap<String, (HashSet<String>, bool)>,
+}
+
+impl PackageScope {
+    fn capture(id: &str, groups: &[Value], sets: &[Value]) -> Option<Self> {
+        fn jobs(row: &Value) -> Option<HashSet<String>> {
+            let mut ids = HashSet::new();
+            for value in row["jobIds"].as_array()? {
+                let id = value.as_str()?;
+                if id.trim().is_empty() || !ids.insert(id.to_owned()) {
+                    return None;
+                }
+            }
+            Some(ids)
+        }
+
+        let mut matching = groups.iter().filter(|g| g["id"] == id);
+        let group = matching.next()?;
+        let name = text(group, "name");
+        let members = jobs(group)?;
+        if id.trim().is_empty()
+            || name.trim().is_empty()
+            || members.is_empty()
+            || matching.next().is_some()
+        {
+            return None;
+        }
+        let mut archives = std::collections::HashMap::new();
+        for set in sets.iter().filter(|s| s["packageId"] == id) {
+            let key = text(set, "id");
+            let linked = jobs(set)?;
+            let locked = set["needsPassword"] == true && editable(set);
+            if key.trim().is_empty()
+                || !linked.is_subset(&members)
+                || archives.insert(key.to_owned(), (linked, locked)).is_some()
+            {
+                return None;
+            }
+        }
+        Some(Self {
+            name: name.to_owned(),
+            jobs: members,
+            sets: archives,
+        })
+    }
+}
+
 // Never put editor contents in command IDs, notices, debug output or pending state.
 #[derive(Default)]
 pub struct Archive {
@@ -142,14 +197,17 @@ pub struct Archive {
     notifications_off: bool,
     remote: bool,
     password_target: Option<Value>,
+    package_scope: Option<PackageScope>,
     record_page: usize,
     picker: server_files::Picker,
+    review: Option<selection::Review>,
     retries: std::collections::VecDeque<(String, String)>,
 }
 
 const FIELD: &str = "archive.field";
 const SUBMIT: &str = "archive.submit";
 const CLOSE: &str = "archive.close";
+const CONFIRM_SELECTION: &str = "archive.confirmSelection";
 const FORGET: &str = "archive.forget";
 
 impl Archive {
@@ -175,7 +233,11 @@ impl Archive {
         jobs: &'a [Value],
         all_records: bool,
     ) -> impl Iterator<Item = &'a Value> {
-        let ids: HashSet<_> = jobs.iter().filter_map(|j| j["id"].as_str()).collect();
+        let ids = std::cell::LazyCell::new(|| {
+            jobs.iter()
+                .filter_map(|j| j["id"].as_str())
+                .collect::<HashSet<_>>()
+        });
         self.sets.iter().filter(move |set| {
             all_records
                 || !set["jobIds"]
@@ -194,11 +256,11 @@ impl Archive {
         !matches!(self.view, View::Closed | View::Inline)
     }
 
-    /// Feedback for user actions outside the Extractions view. Passive password
-    /// prompts remain available via their row and the Extractions view.
+    /// Password prompts apply across views, independently of completion preferences.
     pub fn has_notice(&self) -> bool {
         self.inline()
             || (!self.visible() && (!self.notice.is_empty() || self.pending.is_some()))
+            || self.sets.iter().any(|s| self.asking_for_password(s))
             || !self.ready().is_empty()
     }
 
@@ -251,11 +313,15 @@ impl Archive {
         }
     }
 
+    fn asking_for_password(&self, set: &Value) -> bool {
+        set["needsPassword"] == true && editable(set) && !self.dismissed.contains(&attempt(set))
+    }
+
     fn asking(&self) -> Vec<&Value> {
         let mut sets: Vec<_> = self
             .sets
             .iter()
-            .filter(|s| s["needsPassword"] == true && !self.dismissed.contains(&attempt(s)))
+            .filter(|s| self.asking_for_password(s))
             .collect();
         sets.sort_by_key(|s| text(s, "updatedAt"));
         sets
@@ -277,10 +343,12 @@ impl Archive {
 
     fn show(&mut self, view: View, id: &str) {
         self.picker = Default::default();
+        self.review = None;
         if self.view == View::Again && self.pending.is_none() {
             self.retries.clear();
         }
         self.password_target = None;
+        self.package_scope = None;
         self.scroll = 0.;
         self.scroll_max = 0.;
         self.scrollbar.clear();
@@ -304,10 +372,19 @@ impl Archive {
         }
     }
 
-    pub fn open_package(&mut self, id: &str, name: &str, saved: bool) {
-        if self.pending.is_some() || id.is_empty() {
+    fn package_changed(&mut self) {
+        self.show(View::Closed, "");
+        self.notice = "The package changed. Review its archives and try again.".into();
+    }
+
+    pub fn open_package(&mut self, id: &str, groups: &[Value], saved: bool) {
+        if self.pending.is_some() {
             return;
         }
+        let Some(scope) = PackageScope::capture(id, groups, &self.sets) else {
+            self.package_changed();
+            return;
+        };
         self.notice.clear();
         self.show(View::Password, "");
         let members = self.sets.iter().filter(|s| s["packageId"] == id);
@@ -318,10 +395,11 @@ impl Archive {
         let wrong =
             !asking.is_empty() && asking.iter().all(|s| s["failureKind"] == "wrongPassword");
         self.password_target = Some(
-            json!({"packageId":id,"name":name,"needsPassword":!asking.is_empty(),
+            json!({"packageId":id,"name":scope.name,"needsPassword":!asking.is_empty(),
             "failureKind":if wrong {"wrongPassword"} else {""},
             "packageSaved":saved, "hasPassword":saved || members.clone().any(|s| s["hasPassword"] == true)}),
         );
+        self.package_scope = Some(scope);
     }
 
     fn password_set(&self) -> Option<&Value> {
@@ -458,9 +536,17 @@ impl Archive {
     /// Set actions take `archive.<verb>:<setId>`. `archive.extract:<jobId>,…`
     /// is for downloads without records; `archive.file` asks for a full path.
     pub fn action(&mut self, id: &str) -> Option<(String, Value)> {
+        self.action_with_groups(id, &[])
+    }
+
+    /// Only a notice can widen a single-set prompt to a known package. Resolve
+    /// the group at activation so a removed package falls back to its set.
+    pub fn action_with_groups(&mut self, id: &str, groups: &[Value]) -> Option<(String, Value)> {
         let (verb, arg) = id.split_once(':').unwrap_or((id, ""));
         match verb {
             CLOSE => self.show(View::Closed, ""),
+            // Only the shell can confirm a review with the live jobs and selection.
+            _ if self.review.is_some() => return None,
             "archive.dismiss" => {
                 if let Some(s) = self.set(arg) {
                     self.dismissed.insert(attempt(s));
@@ -472,6 +558,24 @@ impl Archive {
             "archive.dismissReady" => self.completed.clear(),
             "archive.dismissMessage" => self.notice.clear(),
             _ if self.pending.is_some() => {}
+            "archive.noticePassword" => {
+                let set = self.set(arg).filter(|s| self.asking_for_password(s))?;
+                let package = text(set, "packageId");
+                if !package.is_empty()
+                    && let Some(group) = groups.iter().find(|g| g["id"] == package)
+                    && !text(group, "name").trim().is_empty()
+                    && self.sets.iter().any(|other| {
+                        other["id"] != arg
+                            && other["packageId"] == package
+                            && other["needsPassword"] == true
+                            && editable(other)
+                    })
+                {
+                    self.open_package(text(group, "id"), groups, false);
+                } else {
+                    return self.action(&format!("archive.inline:{arg}"));
+                }
+            }
             "archive.file" if self.remote && arg.is_empty() => {
                 self.show(View::ServerFiles, "");
                 return self.browse(None);
@@ -480,6 +584,26 @@ impl Archive {
                 self.notice.clear();
                 self.show(View::File, "");
                 self.field.field_mut().set_text(arg);
+            }
+            #[cfg(not(test))]
+            "archive.browseLocal" if !self.remote && self.view == View::File => {
+                let paths = mdshared_ui::platform::pick_files(
+                    None,
+                    "Archive volumes",
+                    &[
+                        "zip", "rar", "7z", "tar", "gz", "bz2", "xz", "zst", "tgz", "tbz", "tbz2",
+                        "txz", "tzst", "001",
+                    ],
+                );
+                match paths.as_slice() {
+                    [] => {}
+                    [path] if path.to_str().is_some() => {
+                        self.field.field_mut().set_text(path.to_str().unwrap());
+                        self.focus = FIELD;
+                        self.notice.clear();
+                    }
+                    _ => self.notice = "Choose one archive or its first volume.".into(),
+                }
             }
             "archive.passwordFile" if !self.remote && !arg.is_empty() => {
                 self.notice.clear();
@@ -526,6 +650,17 @@ impl Archive {
                 );
             }
             SUBMIT | FORGET if matches!(self.view, View::Password | View::Inline) => {
+                if let Some(id) = self
+                    .password_target
+                    .as_ref()
+                    .and_then(|t| t["packageId"].as_str())
+                    && self.package_scope.as_ref().is_none_or(|scope| {
+                        PackageScope::capture(id, groups, &self.sets).as_ref() != Some(scope)
+                    })
+                {
+                    self.package_changed();
+                    return None;
+                }
                 let set = self.password_set()?;
                 if !editable(set) {
                     return None;
@@ -642,11 +777,31 @@ impl Archive {
         Some((kind.to_owned(), body))
     }
 
+    pub(crate) fn refresh_before_retry(&mut self) -> Option<(String, Value)> {
+        if self.pending.is_none() && !self.retries.is_empty() {
+            self.send("archive.list", json!({}))
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn refreshing_retries(&self) -> bool {
+        self.pending == Some("archive.list")
+    }
+
     /// The shell has already matched replyTo. Even a malformed reply ends the request.
     pub fn reply(&mut self, kind: &str, payload: &Value) {
         let Some(expected) = self.pending.take() else {
             return;
         };
+        if expected == "archive.list" {
+            if kind != "archive.listResult" || !payload["sets"].is_array() || payload["ok"] == false
+            {
+                self.retries.clear();
+                self.notice = "Couldn't refresh extraction records. Review remaining archives before retrying.".into();
+            }
+            return;
+        }
         let response = match expected {
             "folders.browse" => "folders.browseResult",
             "archive.extract" => "archive.extractResult",
@@ -767,7 +922,7 @@ impl Archive {
             id,
             label,
             enabled,
-            matches!(id, SUBMIT | "archive.confirm"),
+            matches!(id, SUBMIT | "archive.confirm" | CONFIRM_SELECTION),
             self.focus == id,
         );
     }
@@ -949,7 +1104,7 @@ impl Archive {
             );
             let (action, label, dismiss) = if pwd {
                 (
-                    format!("archive.inline:{id}"),
+                    format!("archive.noticePassword:{id}"),
                     "Enter Password…",
                     format!("archive.dismiss:{id}"),
                 )
@@ -1096,8 +1251,11 @@ impl Archive {
                 (if wrong { "Wrong archive password" } else { "Archive password" }, hint)
             }
             View::File => ("Extract archive", "Enter the full path of an archive on the current Host. For multipart archives, choose the first volume.".to_owned()),
-            View::Again if self.target.is_empty() => ("Extract again?", format!("Run extraction again for {} archives? The Extraction page in Options decides what happens to files that are already there.", self.retries.len())),
-            View::Again => ("Extract again?", format!("Extract \"{name}\" again? The Extraction page in Options decides what happens to files that are already there.")),
+            View::Again => match &self.review {
+                Some(review) => ("Review extraction", review.hint()),
+                None if self.target.is_empty() => ("Extract again?", format!("Run extraction again for {} archives? The Extraction page in Options decides what happens to files that are already there.", self.retries.len())),
+                None => ("Extract again?", format!("Extract \"{name}\" again? The Extraction page in Options decides what happens to files that are already there.")),
+            },
             View::Remove => ("Delete extraction record?", format!("Forget the extraction record for \"{name}\", and any archive password saved for it? No file is deleted, neither the archive nor what was extracted.")),
             View::Details => {
                 let status = label(set);
@@ -1247,7 +1405,18 @@ impl Archive {
                 pal.muted,
                 w,
             );
-            self.editor(&mut ui, Rect::new(x, y + 20., w, 30.));
+            if self.view == View::File && !self.remote && w >= 200. {
+                self.editor(&mut ui, Rect::new(x, y + 20., w - 88., 30.));
+                self.button(
+                    &mut ui,
+                    Rect::new(x + w - 80., y + 20., 80., 30.),
+                    "archive.browseLocal",
+                    "Browse…",
+                    true,
+                );
+            } else {
+                self.editor(&mut ui, Rect::new(x, y + 20., w, 30.));
+            }
         }
         for (i, &(id, label)) in actions.iter().enumerate() {
             let r = Rect::new(
@@ -1296,7 +1465,10 @@ impl Archive {
             View::Again | View::Remove | View::File => {
                 let (id, label, enabled) = match self.view {
                     View::File => (SUBMIT, "Extract", !self.field.text().trim().is_empty()),
-                    View::Again => ("archive.confirm", "Extract again", true),
+                    View::Again => match &self.review {
+                        Some(review) => (CONFIRM_SELECTION, review.button(), true),
+                        None => ("archive.confirm", "Extract again", true),
+                    },
                     _ => ("archive.confirm", "Delete", true),
                 };
                 self.button(
@@ -1547,6 +1719,37 @@ mod tests {
     }
 
     #[test]
+    fn selection_review_uses_live_confirmation_for_pointer_and_keyboard() {
+        use mdshared_text::Bitmap;
+        use mdshared_ui::gfx::Gfx;
+        let mut gfx = Gfx::new();
+        let mut bitmap = Bitmap::new(640, 480);
+        let mut p = Painter::new(&mut bitmap, &mut gfx, 1.);
+        let mut a = Archive::default();
+        let jobs = [
+            json!({"id":"a","fileName":"one.zip"}),
+            json!({"id":"b","fileName":"note.txt"}),
+        ];
+        assert!(a.extract_selected(&jobs, ["a", "b"]).is_none());
+        let mut hits = Vec::new();
+        a.draw(&mut p, Rect::new(0., 0., 640., 480.), true, &mut |_, id| {
+            hits.push(id.to_owned())
+        });
+        assert!(hits.iter().any(|id| id == CONFIRM_SELECTION));
+        assert!(!hits.iter().any(|id| id == "archive.confirm"));
+        assert_eq!(a.focus, CLOSE);
+        assert_eq!(
+            a.controls.iter().map(|&(id, _)| id).collect::<Vec<_>>(),
+            [CONFIRM_SELECTION, CLOSE]
+        );
+        assert!(a.action("archive.confirm").is_none() && a.visible());
+        a.key_action = Some(CONFIRM_SELECTION);
+        a.action(CLOSE);
+        assert!(a.take_action().is_none() && !a.visible());
+        assert!(a.confirm_selection(&jobs, ["a", "b"]).is_none());
+    }
+
+    #[test]
     fn archived_selection_cannot_bypass_confirmation_or_duplicate_job_ids() {
         let mut a = Archive::default();
         a.update(&[
@@ -1566,10 +1769,11 @@ mod tests {
     #[test]
     fn package_and_advance_password_use_exclusive_targets() {
         let mut a = Archive::default();
-        a.open_package("pkg", "Example", true);
+        let groups = [json!({"id":"pkg","name":"Example","jobIds":["j"]})];
+        a.open_package("pkg", &groups, true);
         a.update(&[]);
         assert_eq!(
-            a.action(FORGET).unwrap().1,
+            a.action_with_groups(FORGET, &groups).unwrap().1,
             json!({"packageId":"pkg","password":""})
         );
         a.reply("archive.actionResult", &json!({"ok":true}));

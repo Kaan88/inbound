@@ -414,6 +414,10 @@ fn desktop(jobs: &[Value], selected: usize) -> Desktop {
 }
 
 fn workspace(ui: &mut Desktop, jobs: &[Value]) {
+    workspace_with_reminder(ui, jobs, false);
+}
+
+fn workspace_with_reminder(ui: &mut Desktop, jobs: &[Value], show_reminder: bool) {
     if let Some(second) = jobs.get(14) {
         ui.broadcast("groups.changed",json!([{
             "id":PACKAGE,"name":"NASA_Apollo_Imagery_Archive","jobIds":[jobs[3]["id"],second["id"]]
@@ -490,6 +494,12 @@ fn workspace(ui: &mut Desktop, jobs: &[Value]) {
         "archive.listResult",
         json!({"sets":sets,"packagesWithPassword":[]}),
     );
+    // The reference shell keeps the locked row, but has no global reminder.
+    // Dismiss this attempt exactly as a user would. Test the undismissed state
+    // separately below; a new attempt must bring the reminder back.
+    if !show_reminder {
+        ui.command("archive.dismiss:20000000-0000-4000-8000-000000000005");
+    }
     ui.broadcast(
         "torrent.networkResult",
         json!({"ok":true,"ran":true,"running":true,"dhtNodes":412}),
@@ -594,7 +604,12 @@ fn common_workspace(jobs: &[Value]) -> Desktop {
 }
 
 fn http_workspace(jobs: &[Value]) -> Desktop {
-    let mut ui = common_workspace(jobs);
+    http_workspace_with_reminder(jobs, false)
+}
+
+fn http_workspace_with_reminder(jobs: &[Value], show_reminder: bool) -> Desktop {
+    let mut ui = desktop(jobs, 1);
+    workspace_with_reminder(&mut ui, jobs, show_reminder);
     history(&mut ui, &jobs[1]);
     http_details(&mut ui, &jobs[1]);
     ui
@@ -1242,7 +1257,7 @@ fn provider_and_extraction_filters_follow_their_own_snapshots() {
             json!({"sets":[],"packagesWithPassword":[]}),
         ),
     ] {
-        let mut ui = http_workspace(&jobs);
+        let mut ui = http_workspace_with_reminder(&jobs, filter == "extractions");
         ui.command("inspector");
         ui.filter(filter);
         if filter == "extractions" {
@@ -1520,9 +1535,30 @@ fn completed_file_deletion_can_be_declined() {
 }
 
 #[test]
-fn archive_prompt_opens_inline_then_in_a_sheet() {
+fn new_password_attempt_shows_a_dismissible_notice_outside_extractions() {
     let jobs = main_jobs();
     let mut ui = http_workspace(&jobs);
+    let mut canvas = Canvas::new(1.);
+    let id = "20000000-0000-4000-8000-000000000005";
+    let set = json!({"id":id,"name":"locked.zip","state":"failed","attempts":2,
+        "needsPassword":true,"failureKind":"wrongPassword","jobIds":[jobs[5]["id"]]});
+    let body = json!({"sets":[set]});
+    ui.broadcast("archive.listResult", body.clone());
+    canvas.draw(&mut ui);
+    let shown = canvas.bitmap.pixels.clone();
+    ui.command(&format!("archive.dismiss:{id}"));
+    canvas.draw(&mut ui);
+    assert!(shown != canvas.bitmap.pixels);
+    let dismissed = canvas.bitmap.pixels.clone();
+    ui.broadcast("archive.listResult", body);
+    canvas.draw(&mut ui);
+    assert!(dismissed == canvas.bitmap.pixels);
+}
+
+#[test]
+fn archive_prompt_opens_inline_then_in_a_sheet() {
+    let jobs = main_jobs();
+    let mut ui = http_workspace_with_reminder(&jobs, true);
     ui.command("inspector");
     ui.filter("extractions");
     ui.select(jobs[5]["id"].as_str().unwrap());

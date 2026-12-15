@@ -37,8 +37,14 @@ G08 has regressions for package changes, local file eligibility, grouped
 selection, move root guidance, category failures and redownload review.
 Installed package and queue menu transitions passed. Further fractional
 scale rendering corrections measured on paired captures (PROGRESS).
-Main-menu named queue controls and pending-edit guards tested in source;
-installed acceptance pending. Dedicated WinUI-style toolbar buttons remain open.
+Main-menu Stop/Start verified on installed Main queue; dedicated controls
+beside Search bind to the displayed queue ID and generation. Pending edits
+disable both commands. Detached jobs use today's default, not the stale
+default stored at detach. G20 partial: global notices, local Browse,
+mixed-selection review and refreshed retry checks are in source. Installed
+Main Stop/Start and standalone ZIP Browse → Extract passed (PROGRESS).
+`docs/plans/mdshared-port-antigravity/usability-preview.html` is an
+interactive proposal; floating progress and compact intake await review.
 G09 partial: installed Delete/Shift+Delete defaults, safe Enter, grouped
 selection, completed list cleanup and explicit file deletion verified.
 Guest UI thread context switches sampled; physical wake-ups still open.

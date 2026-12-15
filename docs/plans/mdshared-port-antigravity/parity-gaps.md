@@ -37,6 +37,13 @@ test (paging, off-track drag and release over a command). Installed tests
 covered the desktop's own main menu and palette, not every editor menu.
 G09 installed removal evidence: see PROGRESS, “Selection commands and
 removal checks”. Partial failures and active-transfer cases remain open.
+G03: `desktop/queue_menu.rs` checks named toolbar commands against changed
+queue identity and eligibility. G15: `TorBoxLive` provider reads 45/45
+(PROGRESS, “Live TorBox provider reads”); desktop real-account workflows
+are separate. G20: `archive/selection.rs`, `archive/notice_tests.rs`
+and `desktop/focus/tests.rs` cover mixed extraction review, locked-package
+membership and keyboard notice activation. Installed multi-archive
+confirmation, password and standalone bulk actions remain open.
 
 | Area | Evidence in the Rust project or Host integration suite | Still to exercise |
 |---|---|---|
