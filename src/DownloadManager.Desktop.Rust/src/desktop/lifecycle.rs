@@ -66,6 +66,7 @@ pub(super) struct Lifecycle {
     pub(super) exit_pending: bool,
     pub(super) header: String,
     pub(super) completion_prefs: Value,
+    pub(super) local_theme: Option<bool>,
     seen: Option<String>,
     had_layout: bool,
     news_timer: bool,

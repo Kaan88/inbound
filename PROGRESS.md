@@ -1,5 +1,19 @@
 # Progress - session handoff
 
+## 2026-12-16 - Installed drag selection and local theme
+
+Windows 11 150%, isolated Flow60, 40 completed downloads. In 2B279B94
+Options persisted Dark and compact together but only density took effect.
+local_theme_tracks_settings_and_ignores_remote_themes failed on ui.dark
+before the fix, passed after. Installed 0C93C38A over that preview:
+Dark and 31 DIP rows restored; compared colored rail to owner screenshot.
+Dragged Size through Time left: translucent marquee while held, then
+"9 selected" after release (dark61, mid60, selected61). Light applied
+immediately from Options (light61). Setup SHA-256
+6B4EF56BBF6EE9AFDF05DAFE7E017A5F58ABD7947A13EA5A6C820F0840682C8E.
+Concurrent publish hit Core.pdb CS2012 in the contract fixture; rerun
+retry61.log 891 passed; separate 150% render 55 passed, one ignored.
+
 ## 2026-12-16 - Colored rail and drag selection from rows
 
 Owner WinUI sidebar screenshot compared to dark render (compareRail60.png).

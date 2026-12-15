@@ -229,6 +229,26 @@ mod tests {
         }
     }
     #[test]
+    fn local_theme_tracks_settings_and_ignores_remote_themes() {
+        let mut ui = Desktop::default();
+        ui.apply(Update::Ready {
+            hello: json!({}),
+            snapshot: json!({"settings":{"theme":"Dark"},"jobs":[]}),
+        });
+        assert!(ui.dark);
+        let push = |theme: &str| {
+            Update::Events(vec![
+                json!({"type":"settings.changed","payload":{"theme":theme}}),
+            ])
+        };
+        ui.apply(push("Light"));
+        assert!(!ui.dark);
+        ui.managed_seed_for_test();
+        ui.activate_host(Some("unavailable"));
+        ui.apply(push("Dark"));
+        assert!(!ui.dark);
+    }
+    #[test]
     fn stationary_drag_tracks_wheel_scroll() {
         let mut ui = Desktop::default();
         ui.apply(Update::Ready {
@@ -890,7 +910,23 @@ impl Desktop {
             }
         }
     }
+    fn apply_local_theme(&mut self, settings: &Value) {
+        let Some(name) = settings["theme"].as_str() else {
+            return;
+        };
+        let preference = match name.to_ascii_lowercase().as_str() {
+            "light" => Some(false),
+            "dark" => Some(true),
+            "system" => None,
+            _ => return,
+        };
+        if self.lifecycle.local_theme != preference {
+            self.lifecycle.local_theme = preference;
+            self.dark = preference.unwrap_or_else(mdshared_ui::platform::system_is_dark);
+        }
+    }
     fn cache_completion_preferences(&mut self, settings: &Value) {
+        self.apply_local_theme(settings);
         self.lifecycle.completion_prefs = json!({
             "notifyOnCompletion":settings["notifyOnCompletion"],
             "showCompletionDialog":settings["showCompletionDialog"]
@@ -3670,7 +3706,7 @@ impl host::App for Desktop {
         }
         match &event {
             Event::Theme { dark } => {
-                self.dark = *dark;
+                self.dark = self.lifecycle.local_theme.unwrap_or(*dark);
                 #[cfg(windows)]
                 self.sync_mini(cx);
                 cx.request_redraw_all();

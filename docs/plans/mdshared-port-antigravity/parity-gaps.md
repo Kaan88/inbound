@@ -66,6 +66,9 @@ all three file hashes unchanged (PROGRESS: installed guarded failure).
 G05: tests/layout_acceptance.rs exercises JSON reopen, three rendered
 column layouts, provider settings and selection across live reordering.
 Installed restart verified compact rail, expanded graph, selection reset.
+Installed 0C93C38A: compact rows restored after upgrade, drag from Size
+across nine completed rows and footer count verified (PROGRESS: Installed
+drag selection and local theme). Live edge scrolling still unverified.
 G13: tests/torrent_intake_acceptance.rs checks stale inspection via API,
 duplicate navigation, retry eligibility and mixed selection. These tests
 do not cover process restart or OS-level intake.

@@ -297,6 +297,9 @@ impl Desktop {
             {
                 self.screens.local_pending = None;
                 let kind = reply["type"].as_str().unwrap_or("error");
+                if kind == "settings.result" && reply["payload"]["ok"] == true {
+                    self.apply_local_theme(&reply["payload"]["settings"]);
+                }
                 self.screens.options.correlated(
                     true,
                     if matches!(kind, "host.actionResult" | "protocol.error") {
@@ -565,6 +568,9 @@ impl Desktop {
             && body["settings"].is_object()
             && body["settings"]["revision"].as_u64() >= self.settings["revision"].as_u64()
         {
+            if !self.managed.remote() {
+                self.apply_local_theme(&body["settings"]);
+            }
             self.settings = body["settings"].clone();
             self.refresh();
         }
