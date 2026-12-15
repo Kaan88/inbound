@@ -3428,6 +3428,8 @@ public sealed partial class DownloadManagerService
         {
             if (!_jobs.TryGetValue(request.JobId, out var runtime) || runtime.Job.State != DownloadState.Completed) return null;
             current = runtime.Job.FinalFilePath;
+            if (request.ExpectedSourcePath is { } expected && !string.Equals(expected, current, StringComparison.Ordinal))
+                return null;
         }
 
         if (string.IsNullOrWhiteSpace(current) || !File.Exists(current) || Path.GetDirectoryName(current) is not { Length: > 0 } folder)
@@ -3436,7 +3438,7 @@ public sealed partial class DownloadManagerService
         {
             JobId = request.JobId,
             NewFilePath = Path.Combine(folder, request.NewFileName!.Trim()),
-            ExpectedSourcePath = request.ExpectedSourcePath ?? current,
+            ExpectedSourcePath = current,
             CategoryId = request.CategoryId,
             CompletionOptions = request.CompletionOptions,
             Description = request.Description,
