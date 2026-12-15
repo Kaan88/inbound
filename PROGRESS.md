@@ -1,5 +1,9 @@
 # Progress - session handoff
 
+## 2026-12-16 - Shared scrolling chart
+
+Moved scrolling deadlines, interpolation, gap handling, sample positions and the dense line renderer to `mdshared_ui::live_chart` (Kaan88/markdown-shared-rs#404). Inbound retains its Host history, axes, colours and hover content. The 15 graph tests pass against the local toolkit checkout after fixing the pre-layout frame deadline. The follow-up (#405, fef9724b) corrects subpixel strokes, backdrop marks, damage clipping, work budgeting and invalid points; Neon cleared all five findings. Locked tests on that published revision: 897 passed, plus 55 render checks at 150% (one ignored). Notices generated for 140 dependencies. Toolkit main merges pending.
+
 ## 2026-12-16 - G34 name editors
 
 New folder suggests the first available numbered name among loaded entries.

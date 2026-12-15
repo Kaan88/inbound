@@ -2,9 +2,11 @@
 //! Request on connect, expand and once per active second (including the final
 //! stop). No idle timer: the Host backfills silent seconds on the next read.
 use crate::{charts, list};
-use mdshared_ui::gfx::{Face::Ui, Painter, Path, Rect, Rgb};
+use mdshared_ui::gfx::{Face::Ui, Painter, Rect};
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
+
+use mdshared_ui::live_chart::{Plot, Scroll, draw_line};
 
 const PERIODS: [(u32, &str); 4] = [
     (60, "1 min"),
@@ -14,28 +16,8 @@ const PERIODS: [(u32, &str); 4] = [
 ];
 const SCROLL_DURATION: Duration = Duration::from_secs(1);
 const MAX_SCROLL_SLOTS: usize = 3;
+#[cfg(test)]
 const FRAME_INTERVAL: Duration = Duration::from_millis(16);
-
-#[derive(Clone, Copy, Debug)]
-struct Scroll {
-    from: f64,
-    start: Instant,
-    duration: Duration,
-}
-
-impl Scroll {
-    fn offset(self, now: Instant, reduced_motion: bool) -> f64 {
-        if reduced_motion || self.from <= 0. || self.duration.is_zero() {
-            return 0.;
-        }
-        let elapsed = now.saturating_duration_since(self.start);
-        if elapsed >= self.duration {
-            return 0.;
-        }
-        let progress = elapsed.as_secs_f64() / self.duration.as_secs_f64();
-        (self.from * (1. - progress)).max(0.)
-    }
-}
 
 pub(super) struct Graph {
     seconds: u32,
@@ -73,10 +55,6 @@ impl Default for Graph {
             skipped_plot: false,
         }
     }
-}
-
-fn positive(value: f64) -> f64 {
-    if value.is_finite() { value.max(0.) } else { 0. }
 }
 
 fn axis_age(seconds: u64) -> String {
@@ -277,37 +255,11 @@ impl Graph {
     }
 
     fn next_frame_at(&self, now: Instant, reduced_motion: bool) -> Option<Instant> {
-        let scroll = self.scroll?;
-        if reduced_motion || self.slots() == 0 || self.samples.is_empty() {
+        if self.slots() == 0 || self.samples.is_empty() {
             return None;
         }
-        let end = scroll.start + scroll.duration;
-        Some(if now >= end {
-            now
-        } else {
-            // A second of history on a wide time range often moves less
-            // than two device pixels. Step by at most 1.25 px here, keeping
-            // the usual cadence for fast motion and the exact final frame.
-            let pixels = self.plot_pixels * scroll.from / self.slots() as f64;
-            let step = if pixels > 0. {
-                scroll
-                    .duration
-                    .div_f64((pixels / 1.25).ceil().max(1.))
-                    .max(FRAME_INTERVAL)
-            } else {
-                FRAME_INTERVAL
-            };
-            // A list repaint between ticks must not push the next tick
-            // back by another step. Anchor deadlines to the scroll.
-            let elapsed = now.saturating_duration_since(scroll.start);
-            let ticks = elapsed.as_nanos() / step.as_nanos() + 1;
-            let next = (scroll.start + step * ticks as u32).min(end);
-            if end - next < FRAME_INTERVAL {
-                end
-            } else {
-                next
-            }
-        })
+        self.scroll?
+            .next_frame(now, self.plot_pixels / self.slots() as f64, reduced_motion)
     }
 
     /// Next monotonic deadline for a smooth-scroll repaint (up to ~60 Hz), or `None`
@@ -403,11 +355,7 @@ impl Graph {
                     let from = (remaining + delta_slots)
                         .min(MAX_SCROLL_SLOTS as f64)
                         .min(slots as f64);
-                    (from > 0.).then_some(Scroll {
-                        from,
-                        start: now,
-                        duration: SCROLL_DURATION,
-                    })
+                    Scroll::new(now, SCROLL_DURATION, from)
                 } else {
                     None
                 }
@@ -684,92 +632,44 @@ impl Graph {
                 p.fill(Rect::new(plot.x + i as f32 * 7., y, 4., p.px()), edge);
             }
         }
-        let x_at = |i: usize| {
-            if slots == 0 {
-                plot.right()
-            } else {
-                plot.x + plot.w * ((i as f64 - extra as f64 + offset) / slots as f64) as f32
-            }
-        };
         let inset = (plot.h / 2.).min(1.);
-        let y_at =
-            |v: f64| plot.bottom() - inset - (positive(v) / top) as f32 * (plot.h - 2. * inset);
-        let dot = |p: &mut Painter<'_>, x: f32, v: f64, color: Rgb| {
-            p.rbox(Rect::new(x - 2.5, y_at(v) - 2.5, 5., 5.), 2.5, color);
+        let trace = Plot {
+            area: Rect::new(plot.x, plot.y + inset, plot.w, plot.h - 2. * inset),
+            intervals: slots,
+            offset,
+            min: 0.,
+            max: top,
         };
         let wave_top = (plot.y - 3.).max(chart.y);
         let wave_bottom = (plot.bottom() + 3.).min(chart.bottom());
-        let wave_clip = p.clip(Rect::new(
-            plot.x,
-            wave_top,
-            plot.w,
-            (wave_bottom - wave_top).max(0.),
-        ));
+        let wave_bounds = Rect::new(plot.x, wave_top, plot.w, (wave_bottom - wave_top).max(0.));
         // Keep coincident idle lines blue even after a positive upload sample.
-        for upload in [true, false] {
-            if upload && self.live_upload.is_none() {
-                continue;
-            }
-            let color = if upload { orange } else { accent };
-            let mut path = Path::new();
-            let mut previous = None;
-            let mut has_line = false;
-            for (i, &(d, u)) in series.iter().enumerate() {
-                let value = if upload { u } else { d };
-                // Unknown intervals are gaps, not samples at zero. Start a new
-                // path after each gap and retain isolated measurements as dots.
-                if !value.is_finite() {
-                    previous = None;
-                    continue;
-                }
-                // Consecutive samples have equal horizontal spacing. Keep
-                // endpoints, turns and gaps; omit only straight-line joins.
-                if i > 0 && i + 1 < series.len() {
-                    let sample = |(down, up): (f64, f64)| if upload { up } else { down };
-                    let a = sample(series[i - 1]);
-                    let b = sample(series[i + 1]);
-                    if a.is_finite()
-                        && b.is_finite()
-                        && positive(value) - positive(a) == positive(b) - positive(value)
-                    {
-                        continue;
-                    }
-                }
-                let x = x_at(i);
-                let next_finite = series
-                    .get(i + 1)
-                    .is_some_and(|&(nd, nu)| (if upload { nu } else { nd }).is_finite());
-                if previous.is_none() && !next_finite {
-                    dot(p, x, value, color);
-                }
-                path = if previous.is_none() {
-                    path.move_to(x, y_at(value))
-                } else {
-                    has_line = true;
-                    path.line_to(x, y_at(value))
-                };
-                previous = Some(i);
-            }
-            if has_line {
-                p.stroke_path(&path, if upload { 1.6 } else { 2.0 }, color, 1.0);
-            }
+        let mut values = Vec::with_capacity(series.len());
+        if self.live_upload.is_some() {
+            values.extend(series.iter().map(|&(_, up)| up));
+            draw_line(p, wave_bounds, trace, &values, 1.6, orange);
+            values.clear();
         }
-        p.restore(wave_clip);
+        values.extend(series.iter().map(|&(down, _)| down));
+        draw_line(p, wave_bounds, trace, &values, 2., accent);
         p.restore(chart_clip);
         let hover = self.pointer.map(|(px, _)| {
             let age = hover_age(plot, slots, offset, px);
             let idx = (slots + extra).saturating_sub(age);
-            (age, idx, series[idx])
+            (age, series[idx])
         });
         if self.samples.is_empty() {
             p.text_center(Ui, 12., plot, "No speed history", text);
-        } else if let Some((age, idx, (down, up))) = hover {
+        } else if let Some((age, (down, up))) = hover {
             let tip = self.tooltip(age, (down, up));
-            let x = x_at(idx).clamp(plot.x, (plot.right() - p.px()).max(plot.x));
+            let x = trace
+                .point(age, 0.)
+                .map_or(plot.right(), |(x, _)| x)
+                .clamp(plot.x, (plot.right() - p.px()).max(plot.x));
             p.fill(Rect::new(x, plot.y, p.px(), plot.h), text);
             for (v, color) in [(up, orange), (down, accent)] {
-                if v.is_finite() {
-                    dot(p, x, v, color);
+                if let Some((_, y)) = trace.point(age, v) {
+                    p.rbox(Rect::new(x - 2.5, y - 2.5, 5., 5.), 2.5, color);
                 }
             }
             let width = (p.measure(Ui, 11., &tip) + 14.).min(chart.w);
@@ -977,11 +877,7 @@ mod tests {
         let start = Instant::now();
         let mut graph = Graph::default();
         graph.samples.push((1., 0.));
-        graph.scroll = Some(Scroll {
-            from: 1.,
-            start,
-            duration: SCROLL_DURATION,
-        });
+        graph.scroll = Scroll::new(start, SCROLL_DURATION, 1.);
         graph.plot_pixels = 1800.;
         assert_eq!(
             graph.next_frame_at(start, false),

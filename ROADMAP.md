@@ -1,5 +1,7 @@
 # Roadmap and executable work
 
+2026-12-16: shared scrolling graph in toolkit PR #404. Inbound uses #405 (fef9724b), with locked tests and notices verified; main merges pending Windows CI.
+
 2026-12-16: browser category routing verified through installed NativeHost
 and Host (66417791). The existing extension already omits the app default.
 
