@@ -1,5 +1,17 @@
 # Progress - session handoff
 
+## 2026-12-16 - Scheduler and queue editor (G24)
+
+36 queue unit tests and four rendered `scheduler_acceptance` tests passed.
+Covered read-only schedule browsing, quota limits, one-time conversion,
+optional field reverts, completion controls, keyboard confirmation,
+membership/order review and partial move failures. Review found two ways
+to lose a concurrent settings snapshot. Both regressions failed before
+the fixes (discard saw revision 19 instead of 100; successful move kept
+the old source generation). Both passed after processing deferred settings
+on return to the parent, and the independent recheck cleared both.
+Installed editing and full visual comparison remain open.
+
 ## 2026-12-16 - Graph, confirmation keys and numbered input
 
 `done36.log`: 747 library + 21 integration + 55 render = 823

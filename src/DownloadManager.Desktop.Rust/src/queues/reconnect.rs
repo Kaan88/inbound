@@ -93,6 +93,12 @@ impl Queues {
         });
     }
 
+    pub(super) fn refresh_after_moves(&mut self) {
+        if let Some(settings) = self.deferred_settings.take() {
+            self.live_settings(&settings);
+        }
+    }
+
     pub(crate) fn checked_settings(&self, request: &Value, fresh: &Value) -> Result<Value, String> {
         if !self.can_schedule() || request["expectedRevision"] != self.saved["revision"] {
             return Err("Queue permissions changed. Review settings again.".into());

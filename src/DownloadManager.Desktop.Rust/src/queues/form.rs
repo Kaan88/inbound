@@ -15,10 +15,15 @@ fn valid_name(v: &Value) -> bool {
     (1..=80).contains(&text(v).trim().encode_utf16().count())
 }
 pub(super) fn policy(q: &mut Value) -> Result<(), &'static str> {
-    if !valid_name(&q["name"]) {
-        return Err("Enter a queue name (1–80 characters).");
+    policy_fields(q, true)
+}
+fn policy_fields(q: &mut Value, check_name: bool) -> Result<(), &'static str> {
+    if check_name {
+        if !valid_name(&q["name"]) {
+            return Err("Enter a queue name (1–80 characters).");
+        }
+        q["name"] = json!(text(&q["name"]).trim());
     }
-    q["name"] = json!(text(&q["name"]).trim());
     q["maxConcurrentDownloads"] =
         json!(integer(&q["maxConcurrentDownloads"], 1, 16).ok_or("Concurrent files: 1–16.")?);
     if q["quotaBytes"].is_string() {
@@ -30,6 +35,12 @@ pub(super) fn policy(q: &mut Value) -> Result<(), &'static str> {
             return Err("Quota: positive MB, up to 10,485,760.");
         }
         q["quotaBytes"] = json!((mb * 1048576.).round() as i64);
+    } else if q["quotaEnabled"] == true
+        && !q["quotaBytes"]
+            .as_i64()
+            .is_some_and(|b| (1..=10_485_760_i64 * 1_048_576).contains(&b))
+    {
+        return Err("Quota: positive MB, up to 10,485,760.");
     }
     q["quotaWindowHours"] =
         json!(integer(&q["quotaWindowHours"], 1, 8760).ok_or("Quota hours: 1–8,760.")?);
@@ -89,7 +100,7 @@ pub(super) fn normalize(settings: &mut Value, saved: &Value) -> Result<(), &'sta
         .enumerate()
     {
         if *q != saved["queues"][i] {
-            policy(q)?;
+            policy_fields(q, false)?;
         }
     }
     let Some(schedules) = settings["schedules"].as_array_mut() else {
@@ -102,10 +113,10 @@ pub(super) fn normalize(settings: &mut Value, saved: &Value) -> Result<(), &'sta
         if list(&saved["schedules"]).contains(s) {
             continue;
         }
+        let old = list(&saved["schedules"])
+            .iter()
+            .find(|old| old["id"] == s["id"]);
         if !allow_system {
-            let old = list(&saved["schedules"])
-                .iter()
-                .find(|old| old["id"] == s["id"]);
             if ["exitWhenDone", "shutdownWhenDone"]
                 .iter()
                 .any(|&key| s[key] == true && old.is_none_or(|previous| previous[key] != true))
@@ -137,6 +148,12 @@ pub(super) fn normalize(settings: &mut Value, saved: &Value) -> Result<(), &'sta
         } else {
             "oneTime"
         });
+        if s["startDate"].is_null()
+            && text(&s["days"]).trim().is_empty()
+            && old.is_none_or(|previous| !previous["startDate"].is_null() || previous["kind"] != "daily")
+        {
+            s["days"] = json!(DAYS.join(","));
+        }
         if s["startOnHostStartup"] != true && s["timedStartEnabled"] == false {
             return Err("Choose startup or a timed start.");
         }
@@ -193,18 +210,29 @@ impl Queues {
                 self.schedule = Some(i);
             }
             "retry" => {
-                let retry = &mut self.draft["queues"][self.selected]["retryLimit"];
-                *retry = if retry.is_null() {
-                    json!(3)
+                let omitted = self.saved["queues"][self.selected]
+                    .as_object()
+                    .is_some_and(|o| !o.contains_key("retryLimit"));
+                let q = &mut self.draft["queues"][self.selected];
+                if q["retryLimit"].is_null() {
+                    q["retryLimit"] = json!(3);
+                } else if omitted {
+                    if let Some(obj) = q.as_object_mut() {
+                        obj.remove("retryLimit");
+                    }
                 } else {
-                    Value::Null
-                };
+                    q["retryLimit"] = Value::Null;
+                }
             }
             "allow" if system && self.has("programSettings") => {
                 self.draft["allowSystemCompletionActions"] =
                     json!(self.draft["allowSystemCompletionActions"] != true);
             }
             _ => {
+                let saved_schedule = list(&self.saved["schedules"])
+                    .iter()
+                    .find(|old| old["id"] == self.draft["schedules"][i]["id"])
+                    .cloned();
                 let s = &mut self.draft["schedules"][i];
                 match verb {
                     "check"
@@ -228,23 +256,44 @@ impl Queues {
                         })
                     }
                     "mode" if system && s["shutdownWhenDone"] == true => {
-                        s["shutdownMode"] = json!(match text(&s["shutdownMode"]) {
-                            "shutdown" => "restart",
+                        let mode = text(&s["shutdownMode"]).to_ascii_lowercase();
+                        s["shutdownMode"] = json!(match mode.as_str() {
                             "restart" => "logoff",
-                            _ => "shutdown",
+                            "logoff" => "shutdown",
+                            _ => "restart",
                         })
                     }
                     "repeat"
                         if s["timedStartEnabled"] != false
                             || !s["repeatEveryMinutes"].is_null() =>
                     {
-                        s["repeatEveryMinutes"] = if s["repeatEveryMinutes"].is_null() {
-                            json!(60)
+                        if s["repeatEveryMinutes"].is_null() {
+                            s["repeatEveryMinutes"] = json!(60);
+                        } else if saved_schedule
+                            .as_ref()
+                            .and_then(Value::as_object)
+                            .is_some_and(|o| !o.contains_key("repeatEveryMinutes"))
+                        {
+                            if let Some(obj) = s.as_object_mut() {
+                                obj.remove("repeatEveryMinutes");
+                            }
                         } else {
-                            Value::Null
+                            s["repeatEveryMinutes"] = Value::Null;
                         }
                     }
-                    "clearStop" => s["stopTime"] = Value::Null,
+                    "clearStop" => {
+                        if saved_schedule
+                            .as_ref()
+                            .and_then(Value::as_object)
+                            .is_some_and(|o| !o.contains_key("stopTime"))
+                        {
+                            if let Some(obj) = s.as_object_mut() {
+                                obj.remove("stopTime");
+                            }
+                        } else {
+                            s["stopTime"] = Value::Null;
+                        }
+                    }
                     "every" => s["days"] = json!(DAYS.join(",")),
                     "day" if DAYS.contains(&arg) => {
                         let days = DAYS

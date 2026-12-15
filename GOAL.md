@@ -1,6 +1,9 @@
 # Goal — Build a private Windows download manager
 
-## Current objectives (2026-12-15)
+## Current objectives (2026-12-16)
+
+Scheduler acceptance now includes concurrent settings changes during file
+moves. Installed editing and visual acceptance remain open (G24).
 
 Implement the owner-approved [desktop redesign](docs/plans/mdshared-port-antigravity/usability-preview.html)
 in Rust with Windows file-type icons. Keep My TorBox distinct from the local download filter, preserve

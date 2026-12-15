@@ -1,5 +1,8 @@
 # Roadmap and executable work
 
+2026-12-16: G24 Scheduler remains partial. Rendered workflows and deferred
+settings regressions passed; see PROGRESS for the pending installed checks.
+
 **Owner update, 2026-12-15 (supersedes earlier triage):** WinUI and Uno
 both retired; Android unpaused. Complete A3, A29, A18, A26, A33, A34 and
 A17 first, then start the authorized Alternative B Rust port, Phase 0.

@@ -105,8 +105,12 @@ fn same_config(base: &Value, fresh: &Value) -> bool {
         .all(|k| RUNTIME.contains(&k.as_str()) || base.get(k) == fresh.get(k))
 }
 
+fn present<'a>(v: &'a Value, k: &str) -> Option<&'a Value> {
+    v.get(k).filter(|v| !v.is_null())
+}
+
 fn changed(a: &Value, b: &Value, fields: &[&str]) -> bool {
-    fields.iter().any(|&k| a.get(k) != b.get(k))
+    fields.iter().any(|&k| present(a, k) != present(b, k))
 }
 
 pub(super) fn merge(base: &Value, draft: &Value, fresh: &Value) -> Result<Value, String> {

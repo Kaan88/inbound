@@ -41,6 +41,30 @@ impl Queues {
                 };
                 None
             }
+            KeyName::Left if !k.mods.shift => {
+                if matches!(self.confirmation_focus, Cancel) {
+                    self.confirmation_focus = Primary;
+                }
+                None
+            }
+            KeyName::Right if !k.mods.shift => {
+                if matches!(self.confirmation_focus, Primary) {
+                    self.confirmation_focus = Cancel;
+                }
+                None
+            }
+            KeyName::Up if !k.mods.shift => {
+                if !self.discard && self.queues().len() > 2 {
+                    self.confirmation_focus = Destination;
+                }
+                None
+            }
+            KeyName::Down if !k.mods.shift => {
+                if matches!(self.confirmation_focus, Destination) {
+                    self.confirmation_focus = Cancel;
+                }
+                None
+            }
             KeyName::Escape => {
                 self.confirmation_focus = Cancel;
                 Some("queue.cancel")
@@ -420,19 +444,27 @@ impl Queues {
         let (id, label, enabled) = if self.discard {
             ("discard", "Discard", true)
         } else if self.continuing {
-            ("save", "Continue", true)
+            ("save", "Continue", self.writable())
         } else {
             match self.page {
                 Page::List => ("new", "New queue", self.writable()),
                 Page::Delete => (
                     "confirm",
                     "Delete queue",
-                    self.destination
-                        .and_then(|i| identity(&self.queues()[i]))
-                        .is_some(),
+                    self.writable()
+                        && self
+                            .destination
+                            .and_then(|i| identity(&self.queues()[i]))
+                            .is_some(),
                 ),
-                Page::Scheduler => ("save", "Apply", self.dirty()),
-                Page::Files => ("save", "Save", self.dirty()),
+                Page::Scheduler => (
+                    "save",
+                    "Apply",
+                    self.writable()
+                        && self.dirty()
+                        && (self.saved == self.draft || self.can_schedule()),
+                ),
+                Page::Files => ("save", "Save", self.writable() && self.dirty()),
                 _ => ("save", "Save", self.writable()),
             }
         };
@@ -745,7 +777,12 @@ impl Queues {
         } else {
             "No other queue"
         });
-        ui.select_box(r, "destination", label, available);
+        ui.select_box(
+            r,
+            "destination",
+            label,
+            !self.offline && !self.uncertain && available,
+        );
     }
     fn file_list(&self, ui: &mut Ui<'_, '_>, a: Rect, scheduler: bool) -> f32 {
         let files = self.files();
@@ -1052,7 +1089,7 @@ impl Queues {
             r(0., 133., a.w - 227.),
             "cycle",
             &format!("{} — {queue}", text(&s["name"])),
-            can && multiple,
+            !self.offline && !self.uncertain && multiple,
         );
         ui.button(
             Rect::new(a.right() - 219., a.y + 135., 95., 26.),
@@ -1192,7 +1229,7 @@ impl Queues {
             "Turn off the computer when the queue finishes",
             system,
         );
-        let mode = match text(&s["shutdownMode"]) {
+        let mode = match text(&s["shutdownMode"]).to_ascii_lowercase().as_str() {
             "restart" => "Restart",
             "logoff" => "Log off",
             _ => "Shut down",

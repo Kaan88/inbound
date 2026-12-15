@@ -512,6 +512,7 @@ impl Queues {
                 self.discard = false;
                 self.discard_for_exit = false;
                 self.continuing = false;
+                self.choose_destination = false;
                 self.page = self.parent;
                 self.moves.clear();
                 self.orders.clear();
@@ -519,6 +520,7 @@ impl Queues {
                 self.review = None;
                 self.applied = 0;
                 self.notice.clear();
+                self.refresh_after_moves();
                 self.select(self.selected);
             } else {
                 *self = Self::default();
@@ -556,6 +558,16 @@ impl Queues {
                     _ => Tab::Schedule,
                 };
                 self.reset_view();
+            }
+            "cycle" if scheduler && self.tab == Tab::Schedule => {
+                if let Some(i) = self.schedule {
+                    let queue = self.q()["id"].clone();
+                    let len = self.schedules().len();
+                    self.schedule = (1..=len)
+                        .map(|k| (i + k) % len)
+                        .find(|k| self.schedules()[*k]["queueId"] == queue);
+                    self.reset_view();
+                }
             }
             "file" if files => self.file = self.files().iter().position(|j| j["id"] == arg)?,
             "destination" if files || self.page == Page::Delete => {
@@ -749,9 +761,6 @@ impl Queues {
                 order.push(text(&request["jobId"]).to_owned());
             }
             self.moves.pop_front();
-            if self.moves.is_empty() {
-                self.deferred_settings = None;
-            }
         } else {
             let settings = &body["settings"];
             if !settings["queues"].is_array() {
@@ -827,6 +836,9 @@ impl Queues {
         } else {
             self.applied = 0;
             self.page = self.parent;
+            // Once the draft is committed a replaced source may be loaded.
+            self.choose_destination = false;
+            self.refresh_after_moves();
             self.reset_view();
         }
         self.notice = if self.continuing {

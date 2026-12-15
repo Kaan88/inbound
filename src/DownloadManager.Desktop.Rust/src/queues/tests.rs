@@ -502,3 +502,206 @@ fn rendered_modal_exposes_only_enabled_visible_targets() {
     let hits = draw(&mut q, true);
     assert!(hits.contains("queue.discard") && !hits.contains("queue.detach"));
 }
+
+#[test]
+fn acknowledged_move_loads_replaced_source_on_return_to_list() {
+    let mut q = open("queues");
+    q.action("queue.files:0");
+    q.action("queue.move");
+    let (_, request) = q.action("queue.save").unwrap();
+    let mut live = q.saved.clone();
+    live["revision"] = json!(101);
+    live["queues"][0]["generation"] = json!(THIRD);
+    q.live_settings(&live);
+    q.reply(
+        "job.actionResult",
+        &json!({"ok":true,"job":{"id":request["jobId"],"isQueued":true,"queueId":9}}),
+    );
+    assert!(q.page == Page::List);
+    assert_eq!(q.q()["generation"], THIRD);
+    assert_eq!(q.saved["revision"], 101);
+}
+
+#[test]
+fn discard_move_keeps_concurrent_host_policy() {
+    let mut files = open("queues");
+    files.action("queue.files:0");
+    files.action("queue.move");
+    let mut live = files.saved.clone();
+    live["revision"] = json!(100);
+    live["queues"][0]["retryLimit"] = json!(7);
+    files.live_settings(&live);
+    assert!(files.deferred_settings.is_some());
+    files.action("queue.cancel");
+    files.action("queue.discard");
+    assert!(files.page == Page::List);
+    assert_eq!(files.saved["revision"], 100);
+    assert_eq!(files.q()["retryLimit"], 7);
+    assert!(files.deferred_settings.is_none());
+}
+
+#[test]
+fn g24_regressions_cycle_mode_days_quota_and_discard_cleanup() {
+    // 1. Read-only Scheduler can still cycle multiple schedules on a queue.
+    let mut q = open("scheduler");
+    let mut settings = q.saved.clone();
+    settings["schedules"] = json!([
+        {"id":FIRST,"queueId":7,"name":"One-time","kind":"oneTime","startDate":"2026-12-20","days":"","startTime":"09:00","enabled":true,"timedStartEnabled":true},
+        {"id":SECOND,"queueId":7,"name":"Second","kind":"daily","days":"Mon","startTime":"22:00","enabled":true,"timedStartEnabled":true,"shutdownWhenDone":true}
+    ]);
+    let readonly = json!({"hostKind":"windows","capabilities":["jobs","settings","queueIdentity"]});
+    q.open("scheduler", &readonly, &settings, &[]);
+    assert_eq!(q.schedules()[q.schedule.unwrap()]["id"], FIRST);
+    q.action("queue.cycle");
+    assert_eq!(q.schedules()[q.schedule.unwrap()]["id"], SECOND);
+    assert!(q.action("queue.newSchedule").is_none());
+
+    // 2. Converting one-time with empty days -> recurring fills all days;
+    //    omitted shutdownMode advances to "restart" on first click;
+    //    toggling retry ON then OFF when omitted leaves draft clean and mergeable.
+    let mut full = open("scheduler");
+    let mut hello = json!({"hostKind":"windows","capabilities":full.caps});
+    hello["capabilities"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("programSettings"));
+    settings["queues"][0]["name"] = json!(" Main ");
+    settings["queues"][0]["quotaBytes"] = json!(0);
+    full.open("scheduler", &hello, &settings, &[]);
+    full.action("queue.retry");
+    assert!(full.dirty());
+    full.action("queue.retry");
+    assert!(
+        !full.dirty(),
+        "reverting omitted retryLimit must clear dirty"
+    );
+
+    // Numeric quota=0 must be rejected when quotaEnabled is turned on.
+    full.action("queue.tab:limits");
+    full.action("queue.quota");
+    assert!(full.action("queue.save").is_none());
+    full.draft["queues"][0]["quotaBytes"] = json!("10");
+    full.action("queue.tab:schedule");
+    // Convert first schedule from one-time (with empty days) to recurring.
+    full.draft["schedules"][0]["startDate"] = json!("");
+    // Cycle to second schedule whose shutdownMode was omitted and click mode once -> "restart".
+    full.action("queue.cycle");
+    full.action("queue.mode");
+    assert_eq!(full.schedules()[1]["shutdownMode"], "restart");
+    let (_, req) = full.action("queue.save").unwrap();
+    assert_eq!(req["settings"]["schedules"][0]["kind"], "daily");
+    assert_eq!(
+        req["settings"]["schedules"][0]["days"],
+        "Mon,Tue,Wed,Thu,Fri,Sat,Sun"
+    );
+    // Merge succeeds even though saved queue name had surrounding spaces
+    // and live Host updated retryLimit concurrently.
+    let mut live = full.saved.clone();
+    live["revision"] = json!(20);
+    live["queues"][0]["retryLimit"] = json!(5);
+    let merged = full.checked_settings(&req, &live).unwrap();
+    assert_eq!(merged["settings"]["queues"][0]["retryLimit"], 5);
+    assert_eq!(
+        merged["settings"]["queues"][0]["quotaBytes"],
+        10 * 1_048_576
+    );
+    assert_eq!(
+        merged["settings"]["schedules"][1]["shutdownMode"],
+        "restart"
+    );
+
+    // 3. Discarding Page::Files after a rejected move resets choose_destination.
+    let mut files = open("queues");
+    files.action("queue.files:0");
+    files.action("queue.move");
+    files.action("queue.save").unwrap();
+    files.reply("job.actionResult", &json!({"ok":false,"error":"Replaced"}));
+    assert!(files.choose_destination && files.destination.is_none());
+    files.action("queue.cancel");
+    assert!(files.page == Page::List);
+    files.action("queue.files:0");
+    assert!(!files.choose_destination && files.destination.is_some());
+}
+
+#[cfg(windows)]
+#[test]
+fn offline_and_readonly_disable_dead_write_targets_and_arrows_guard_confirmations() {
+    use mdshared_text::Bitmap;
+    use mdshared_ui::gfx::Gfx;
+    use mdshared_ui::host::KeyPress;
+
+    let key = |name: KeyName, shift: bool| {
+        let mut k = KeyPress {
+            name: Some(name),
+            mods: Default::default(),
+            text: None,
+            repeat: false,
+        };
+        k.mods.shift = shift;
+        Event::Key(k)
+    };
+    let mut gfx = Gfx::new();
+    let mut bitmap = Bitmap::new(1080, 820);
+    let mut draw = |q: &mut Queues| {
+        let mut hits = std::collections::HashSet::new();
+        q.draw(
+            &mut Painter::new(&mut bitmap, &mut gfx, 1.),
+            Rect::new(0., 0., 1080., 820.),
+            true,
+            &mut |_, id| {
+                hits.insert(id.to_string());
+            },
+        );
+        hits
+    };
+
+    // Offline disables Apply while preserving dirty draft; Delete disables confirm & destination.
+    let mut q = open("scheduler");
+    q.action("queue.newSchedule");
+    assert!(draw(&mut q).contains("queue.save"));
+    q.suspend(false);
+    assert!(!draw(&mut q).contains("queue.save"));
+    assert!(q.dirty());
+
+    let mut del = open("queues");
+    let mut three = del.saved.clone();
+    three["queues"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":11,"generation":THIRD,"order":3,"name":"Extra"}));
+    del.live_settings(&three);
+    del.action("queue.delete:1");
+    assert!(draw(&mut del).contains("queue.confirm"));
+    assert!(draw(&mut del).contains("queue.destination"));
+    // Bounded arrow keys on Delete confirmation (3 queues): Cancel -> Left -> Primary, Right -> Cancel, Up -> Destination, Down -> Cancel.
+    assert_eq!(del.confirmation_action(&key(KeyName::Right, false)), None);
+    assert_eq!(
+        del.confirmation_action(&key(KeyName::Enter, false)),
+        Some("queue.cancel")
+    );
+    assert_eq!(del.confirmation_action(&key(KeyName::Left, true)), None);
+    assert_eq!(
+        del.confirmation_action(&key(KeyName::Enter, false)),
+        Some("queue.cancel")
+    );
+    del.confirmation_action(&key(KeyName::Left, false));
+    del.confirmation_action(&key(KeyName::Left, false)); // bounded, no wrap
+    assert_eq!(
+        del.confirmation_action(&key(KeyName::Space, false)),
+        Some("queue.confirm")
+    );
+    del.confirmation_action(&key(KeyName::Up, false));
+    assert_eq!(
+        del.confirmation_action(&key(KeyName::Space, false)),
+        Some("queue.destination")
+    );
+    del.confirmation_action(&key(KeyName::Down, false));
+    assert_eq!(
+        del.confirmation_action(&key(KeyName::Enter, false)),
+        Some("queue.cancel")
+    );
+    del.suspend(false);
+    let hits = draw(&mut del);
+    assert!(!hits.contains("queue.confirm"));
+    assert!(!hits.contains("queue.destination"));
+}
