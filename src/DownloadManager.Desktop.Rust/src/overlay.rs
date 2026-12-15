@@ -244,6 +244,9 @@ impl Overlay {
         self.open("delete");
         self.files = files;
     }
+    pub(crate) fn showing_jobs(&self) -> bool {
+        self.kind == Kind::Jobs
+    }
     pub fn jobs(&mut self, x: f32, y: f32) {
         self.open("jobs");
         self.anchor = (x, y);

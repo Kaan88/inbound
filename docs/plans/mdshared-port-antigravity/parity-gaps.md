@@ -35,6 +35,8 @@ dragging verified in the installed multi-release What's New dialog. The
 pinned toolkit's overflow menu is now exercised by a constrained Cascade
 test (paging, off-track drag and release over a command). Installed tests
 covered the desktop's own main menu and palette, not every editor menu.
+G09 installed removal evidence: see PROGRESS, “Selection commands and
+removal checks”. Partial failures and active-transfer cases remain open.
 
 | Area | Evidence in the Rust project or Host integration suite | Still to exercise |
 |---|---|---|

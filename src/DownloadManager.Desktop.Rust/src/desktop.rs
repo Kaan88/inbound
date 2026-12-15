@@ -7,6 +7,7 @@ mod managed;
 mod options_guard;
 mod panels;
 mod polling;
+mod queue_menu;
 mod removal;
 mod screens;
 mod search;
@@ -2148,8 +2149,22 @@ impl Desktop {
         let can_exit = !self.pending_write() && !self.browser.running();
         let queue_control = self.can_control_queue();
         let some = self.online && !self.list.selected.is_empty();
+        let can_edit_jobs = some && self.supports("jobs");
+        let (selection_actions, can_ungroup, can_rename) = if some && self.overlay.showing_jobs() {
+            let jobs = self.visible().iter().filter(selected);
+            let actions = self.selection_actions(jobs.clone());
+            let membership = crate::job_tools::package_menu_eligibility(
+                "ungroup",
+                &self.hello,
+                jobs,
+                &self.list.groups,
+            );
+            (actions, membership.is_ok(), membership == Ok(true))
+        } else {
+            (queue_menu::Actions::default(), false, false)
+        };
         let single = some && one.is_some_and(|j| j["torrent"].is_null());
-        let can_group = some
+        let can_group = can_edit_jobs
             && (2..=1000).contains(&self.list.selected.len())
             && self.list.selected_row_count() >= 2
             && !self
@@ -2195,16 +2210,16 @@ impl Desktop {
                 || can_redownload && id == "redownload"
                 || can_move && id == "moveRename"
                 || can_group && id == "group"
+                || can_ungroup && id == "ungroup"
+                || can_rename && id == "renamePackage"
+                || can_edit_jobs && id == "changeCategory"
                 || some
-                    && matches!(
-                        id,
-                        "ungroup"
-                            | "renamePackage"
-                            | "changeCategory"
-                            | "priority"
-                            | "assignQueue"
-                            | "detachQueue"
-                    )
+                    && match id {
+                        "priority" => selection_actions.priority,
+                        "assignQueue" => selection_actions.assign,
+                        "detachQueue" => selection_actions.detach,
+                        _ => false,
+                    }
                 || (id == "delete-completed" && completed)
                 || (id == "stop-all" && pausable)
                 || (self.online

@@ -18,6 +18,9 @@ and local per-link route choices. Installed QA confirmed a mock account
 replacement retires the previous web approval and leaves a local magnet
 local. Live TorBox acceptance still requires an opt-in test credential. Continue
 closing visual differences and the flow matrix; acceptance is still open.
+Windows 11 checks cover list-only completed removal and explicit deletion
+of a disposable file. Research into migrating the remaining components
+to Rust is separate from implementation of the desktop frontend.
 Named queue shortcuts, waiting-list multiselect and startup transfer
 activity passed installed Windows 11 checks against isolated Runtime data.
 Installed checks also cover the limits palette, graph summary and Statistics

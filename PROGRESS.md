@@ -20,6 +20,37 @@ stuck remote preview: immutable raw state now preserves request identity
 and the test reads the returned text. Extension worker: 406 tests passed,
 typecheck and Chrome/Firefox builds passed; store links not opened live.
 
+### Selection commands and removal checks, 2026-12-15
+
+Windows 11 clone, installed `08FA6711`, isolated Host, loopback HTTP.
+Delete opened with disk deletion off and Shift+Delete with it on. Enter
+canceled both. Grouped Charlie and Bravo as QA March; Delete reviewed
+two jobs (52 B), Escape retained them. Delete Completed showed three
+jobs, no disk checkbox and Cancel focus. Left and Enter cleared the CLI
+list; guest `fc /b` compared Alpha, Bravo and Charlie to their source files
+with no differences. Downloaded a fourth copy as Delta, confirmed
+Shift+Delete with Left and Enter; only Delta disappeared from disk.
+The ungrouped completed selection incorrectly offered Rename package,
+Remove from package and Set priority. Completed jobs can still belong to Main.
+
+The row menu now checks package membership against the same rules as
+the confirmation dialog. Priority requires unfinished work; moving and
+detaching check capabilities and queue generations, and moving requires
+at least one destination that changes membership. 663 library, 9 integration
+and 54 render tests passed. After adding the no-op destination guard the
+library and 150% render suites passed again. All 92 references compared:
+Median/worst (>30 channel difference): 2.538/3.898% at 100%,
+2.413/3.429% at 150%.
+
+Installed `77B61FE6`, checked the full executable hash with HostFixture,
+then reopened the isolated Host. Echo and Foxtrot, completed and still in
+Main, offered Remove from queue but not Move, priority or package editing.
+Detaching both enabled Move and disabled Remove. Grouping them as June
+enabled Rename and Remove from package and disabled Group into package.
+
+[Backend feasibility research](docs/plans/rust-backend-feasibility.md):
+retain the current Host pending comparative recovery and resource evidence.
+
 ### File actions and installed clipboard checks, 2026-12-15
 
 Isolated Windows 11 guest, 1600×1000, no NIC or shared clipboard. With

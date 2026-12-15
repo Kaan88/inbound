@@ -31,6 +31,8 @@ and torrent filter checks passed. Installed Properties first drag and
 loopback WebDAV copy, reviewed paste, cancel and navigation passed.
 G08 has regressions for package changes, local file eligibility, grouped
 selection, move root guidance, category failures and redownload review.
+G09 partial: installed Delete/Shift+Delete defaults, safe Enter, grouped
+selection, completed list cleanup and explicit file deletion verified.
 Guest UI thread context switches sampled; physical wake-ups still open.
 F0.2 passed focused 150% Mica; process CPU below WinUI in the
 [synthetic comparison](tools/DesktopParity/WinUiBenchmark/README.md),

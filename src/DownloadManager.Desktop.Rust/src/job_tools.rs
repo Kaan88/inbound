@@ -110,13 +110,104 @@ fn suggested(name: &str) -> &str {
     }
     stem
 }
-fn queue<'a>(queues: &'a [Value], id: &Value) -> Option<&'a Value> {
+pub(crate) fn queue<'a>(queues: &'a [Value], id: &Value) -> Option<&'a Value> {
     let mut found = queues.iter().filter(|q| q["id"] == *id);
     let q = found.next()?;
     (found.next().is_none()
         && id.as_u64()? <= i32::MAX as u64
         && !Uuid::parse_str(text(&q["generation"])).ok()?.is_nil())
     .then_some(q)
+}
+
+struct MatchedGroup<'a> {
+    group: &'a Value,
+    job_ids: Vec<&'a Value>,
+}
+
+struct PackagePlan<'a> {
+    groups: Vec<MatchedGroup<'a>>,
+    members: usize,
+    total: usize,
+}
+
+fn has_capability(hello: &Value, key: &str) -> bool {
+    items(&hello["capabilities"]).iter().any(|c| c == key)
+}
+
+fn validate_package_action<'j, 'g>(
+    mode: &str,
+    hello: &Value,
+    jobs: impl IntoIterator<Item = &'j Value>,
+    groups: &'g [Value],
+) -> Result<PackagePlan<'g>, &'static str> {
+    if !matches!(mode, "ungroup" | "renamePackage") {
+        return Err("Select an action.");
+    }
+    if !has_capability(hello, "jobs") {
+        return Err("This host does not offer download controls.");
+    }
+    let mut ids = HashSet::new();
+    let mut total = 0usize;
+    let mut has_torrent = false;
+    for job in jobs {
+        total += 1;
+        let id = text(&job["id"]);
+        if id.is_empty() || !ids.insert(id) {
+            return Err("Refresh the selection before trying again.");
+        }
+        if !job["torrent"].is_null() {
+            has_torrent = true;
+        }
+    }
+    if total == 0 {
+        return Err("Select a download first.");
+    }
+    if has_torrent {
+        return Err("This action is unavailable for torrents.");
+    }
+    let mut members = HashSet::new();
+    let mut matched = Vec::new();
+    for group in groups {
+        let selected: Vec<&'g Value> = items(&group["jobIds"])
+            .iter()
+            .filter(|id| ids.contains(text(id)))
+            .collect();
+        if selected.is_empty() {
+            continue;
+        }
+        if text(&group["id"]).is_empty() || selected.iter().any(|id| !members.insert(text(id))) {
+            return Err("Package membership changed. Refresh and try again.");
+        }
+        matched.push(MatchedGroup {
+            group,
+            job_ids: selected,
+        });
+    }
+    if mode == "renamePackage" {
+        if matched.len() != 1 || members.len() != total {
+            return Err("Select downloads from a single package.");
+        }
+    } else if members.is_empty() {
+        return Err("Select downloads that belong to a package.");
+    }
+    Ok(PackagePlan {
+        groups: matched,
+        members: members.len(),
+        total,
+    })
+}
+
+/// Validate whether `"ungroup"` or `"renamePackage"` is eligible for the selected
+/// jobs, mirroring `JobTools::prepare` validation.
+pub(crate) fn package_menu_eligibility<'a>(
+    mode: &str,
+    hello: &Value,
+    jobs: impl IntoIterator<Item = &'a Value>,
+    groups: &[Value],
+) -> Result<bool, &'static str> {
+    // An ungroup review also determines whether the entire selection can be renamed.
+    validate_package_action(mode, hello, jobs, groups)
+        .map(|plan| plan.groups.len() == 1 && plan.members == plan.total)
 }
 impl JobTools {
     pub(crate) fn offer_routes(&mut self, job: &Value) {
@@ -208,7 +299,7 @@ impl JobTools {
         groups: &[Value],
         selected_rows: usize,
     ) -> Result<(), &'static str> {
-        let has = |key: &str| items(&hello["capabilities"]).iter().any(|c| c == key);
+        let has = |key: &str| has_capability(hello, key);
         if !has("jobs") {
             return Err("This host does not offer download controls.");
         }
@@ -291,38 +382,20 @@ impl JobTools {
                 )
             }
             "ungroup" | "renamePackage" => {
-                let mut members = HashSet::new();
-                for group in groups {
-                    let selected: Vec<_> = items(&group["jobIds"])
-                        .iter()
-                        .filter(|id| ids.contains(text(id)))
-                        .collect();
-                    if selected.is_empty() {
-                        continue;
-                    }
-                    if text(&group["id"]).is_empty()
-                        || selected.iter().any(|id| !members.insert(text(id)))
-                    {
-                        return Err("Package membership changed. Refresh and try again.");
-                    }
-                    self.groups
-                        .push(json!({"id":group["id"],"name":group["name"],"jobIds":selected}));
-                }
+                let plan = validate_package_action(self.mode, hello, jobs, groups)?;
+                self.groups = plan
+                    .groups
+                    .into_iter()
+                    .map(|g| json!({"id":g.group["id"],"name":g.group["name"],"jobIds":g.job_ids}))
+                    .collect();
                 if self.mode == "renamePackage" {
-                    if self.groups.len() != 1 || members.len() != jobs.len() {
-                        return Err("Select downloads from a single package.");
-                    }
                     let name = text(&self.groups[0]["name"]).to_owned();
                     self.edit(&name, false);
                     "The package name changes for all its downloads.".into()
                 } else {
-                    if members.is_empty() {
-                        return Err("Select downloads that belong to a package.");
-                    }
                     format!(
                         "Remove {} of {} from packages? Downloads and files are kept.",
-                        members.len(),
-                        jobs.len()
+                        plan.members, plan.total
                     )
                 }
             }

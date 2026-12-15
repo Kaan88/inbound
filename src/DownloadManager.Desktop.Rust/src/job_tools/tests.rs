@@ -278,3 +278,251 @@ fn conditional_queue_batch_preserves_both_generations_and_unqueued_guard() {
     assert!(t.blocked);
     assert!(t.action("jt.apply").is_none());
 }
+
+fn assert_package_eligibility(
+    mode: &str,
+    hello: &Value,
+    jobs: &[Value],
+    groups: &[Value],
+    expected: Result<(), &'static str>,
+) {
+    assert_eq!(
+        package_menu_eligibility(mode, hello, jobs, groups).map(|_| ()),
+        expected
+    );
+    if mode == "renamePackage" {
+        assert_eq!(
+            package_menu_eligibility("ungroup", hello, jobs, groups) == Ok(true),
+            expected.is_ok()
+        );
+    }
+    let mut t = JobTools::default();
+    assert!(
+        t.open(mode, hello, &json!({}), jobs, groups, jobs.len())
+            .is_none()
+    );
+    match expected {
+        Ok(()) => {
+            assert!(!t.blocked);
+            assert!(t.error.is_empty());
+        }
+        Err(reason) => {
+            assert!(t.blocked);
+            assert_eq!(t.error, reason);
+            assert!(t.action("jt.apply").is_none());
+        }
+    }
+}
+
+#[test]
+fn package_menu_eligibility_mirrors_prepare_for_valid_and_mixed_selections() {
+    let hello = json!({"capabilities":["jobs"]});
+    let a = json!({"id":"a"});
+    let b = json!({"id":"b"});
+    let c = json!({"id":"c"});
+    let single_group = [json!({"id":"g1","name":"One","jobIds":["a","b"]})];
+    let two_groups = [
+        json!({"id":"g1","name":"One","jobIds":["a"]}),
+        json!({"id":"g2","name":"Two","jobIds":["b"]}),
+    ];
+
+    // Full and partial single-package selections are valid for both actions.
+    for selection in [vec![a.clone(), b.clone()], vec![a.clone()]] {
+        assert_package_eligibility("ungroup", &hello, &selection, &single_group, Ok(()));
+        assert_package_eligibility("renamePackage", &hello, &selection, &single_group, Ok(()));
+    }
+
+    // Mixed grouped + ungrouped selection: ungroup is allowed, renamePackage is blocked.
+    let mixed_ungrouped = [a.clone(), c.clone()];
+    assert_package_eligibility("ungroup", &hello, &mixed_ungrouped, &single_group, Ok(()));
+    assert_package_eligibility(
+        "renamePackage",
+        &hello,
+        &mixed_ungrouped,
+        &single_group,
+        Err("Select downloads from a single package."),
+    );
+
+    // Mixed across multiple packages: ungroup is allowed, renamePackage is blocked.
+    let multi_package = [a.clone(), b.clone()];
+    assert_package_eligibility("ungroup", &hello, &multi_package, &two_groups, Ok(()));
+    assert_package_eligibility(
+        "renamePackage",
+        &hello,
+        &multi_package,
+        &two_groups,
+        Err("Select downloads from a single package."),
+    );
+
+    // Mixed across multiple packages plus an ungrouped item.
+    let multi_plus_ungrouped = [a.clone(), b.clone(), c.clone()];
+    assert_package_eligibility(
+        "ungroup",
+        &hello,
+        &multi_plus_ungrouped,
+        &two_groups,
+        Ok(()),
+    );
+    assert_package_eligibility(
+        "renamePackage",
+        &hello,
+        &multi_plus_ungrouped,
+        &two_groups,
+        Err("Select downloads from a single package."),
+    );
+
+    // Unrelated malformed group without selected members does not block a valid match.
+    let with_unrelated_bad = [
+        json!({"id":"","jobIds":["other"]}),
+        json!({"id":"g1","name":"One","jobIds":["a"]}),
+    ];
+    assert_package_eligibility(
+        "ungroup",
+        &hello,
+        std::slice::from_ref(&a),
+        &with_unrelated_bad,
+        Ok(()),
+    );
+    assert_package_eligibility(
+        "renamePackage",
+        &hello,
+        std::slice::from_ref(&a),
+        &with_unrelated_bad,
+        Ok(()),
+    );
+
+    // Works directly with filtered iterators like desktop.rs's selection filter.
+    let all = [a, b, c];
+    let selected_ids = HashSet::from(["a"]);
+    let selected = |j: &&Value| j["id"].as_str().is_some_and(|id| selected_ids.contains(id));
+    assert_eq!(
+        package_menu_eligibility(
+            "renamePackage",
+            &hello,
+            all.iter().filter(selected),
+            &single_group,
+        ),
+        Ok(true)
+    );
+}
+
+#[test]
+fn package_menu_eligibility_rejects_missing_membership_and_corrupt_groups() {
+    let hello = json!({"capabilities":["jobs"]});
+    let jobs = [json!({"id":"a"})];
+
+    // No groups or no matching group membership.
+    for groups in [
+        vec![],
+        vec![json!({"id":"g1","name":"Other","jobIds":["other"]})],
+        vec![json!({"id":"g1","name":"Empty"})],
+    ] {
+        assert_package_eligibility(
+            "ungroup",
+            &hello,
+            &jobs,
+            &groups,
+            Err("Select downloads that belong to a package."),
+        );
+        assert_package_eligibility(
+            "renamePackage",
+            &hello,
+            &jobs,
+            &groups,
+            Err("Select downloads from a single package."),
+        );
+    }
+
+    // Missing/empty group ID or duplicate membership across/within groups.
+    for groups in [
+        vec![json!({"id":"","name":"Broken","jobIds":["a"]})],
+        vec![json!({"name":"MissingId","jobIds":["a"]})],
+        vec![
+            json!({"id":"g1","name":"One","jobIds":["a"]}),
+            json!({"id":"g2","name":"Two","jobIds":["a"]}),
+        ],
+        vec![json!({"id":"g1","name":"Dup","jobIds":["a","a"]})],
+    ] {
+        for mode in ["ungroup", "renamePackage"] {
+            assert_package_eligibility(
+                mode,
+                &hello,
+                &jobs,
+                &groups,
+                Err("Package membership changed. Refresh and try again."),
+            );
+        }
+    }
+}
+
+#[test]
+fn package_menu_eligibility_rejects_torrents_bad_selection_and_missing_capability() {
+    let hello = json!({"capabilities":["jobs"]});
+    let groups = [json!({"id":"g1","name":"One","jobIds":["a","t"]})];
+    let normal = json!({"id":"a"});
+    let torrent = json!({"id":"t","torrent":{"infoHash":"abc"}});
+
+    // Missing jobs capability.
+    for bad_hello in [json!({}), json!({"capabilities":["remote"]})] {
+        for mode in ["ungroup", "renamePackage"] {
+            assert_package_eligibility(
+                mode,
+                &bad_hello,
+                std::slice::from_ref(&normal),
+                &groups,
+                Err("This host does not offer download controls."),
+            );
+        }
+    }
+
+    // Empty selection.
+    for mode in ["ungroup", "renamePackage"] {
+        assert_package_eligibility(mode, &hello, &[], &groups, Err("Select a download first."));
+    }
+
+    // Empty/missing or duplicate job IDs (including precedence over torrents).
+    for bad_jobs in [
+        vec![json!({})],
+        vec![json!({"id":""})],
+        vec![normal.clone(), normal.clone()],
+        vec![torrent.clone(), json!({"id":"t"})],
+    ] {
+        for mode in ["ungroup", "renamePackage"] {
+            assert_package_eligibility(
+                mode,
+                &hello,
+                &bad_jobs,
+                &groups,
+                Err("Refresh the selection before trying again."),
+            );
+        }
+    }
+
+    // Torrents (alone or mixed with normal grouped downloads, and taking precedence over corrupt groups).
+    let ungrouped_torrent = json!({"id":"u","torrent":{}});
+    let corrupt_groups = [json!({"id":"","jobIds":["t"]})];
+    for (selection, g) in [
+        (vec![torrent.clone()], &groups[..]),
+        (vec![normal.clone(), torrent.clone()], &groups[..]),
+        (vec![normal.clone(), ungrouped_torrent], &groups[..]),
+        (vec![torrent], &corrupt_groups[..]),
+    ] {
+        for mode in ["ungroup", "renamePackage"] {
+            assert_package_eligibility(
+                mode,
+                &hello,
+                &selection,
+                g,
+                Err("This action is unavailable for torrents."),
+            );
+        }
+    }
+
+    // Unsupported action names are rejected cleanly.
+    for mode in ["group", "delete", ""] {
+        assert_eq!(
+            package_menu_eligibility(mode, &hello, std::slice::from_ref(&normal), &groups),
+            Err("Select an action.")
+        );
+    }
+}
