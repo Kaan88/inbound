@@ -923,6 +923,8 @@ test('EXT.E1: on Firefox without access to the site a download stays in the brow
     await new Promise(resolve => setTimeout(resolve, 20));
     assert.ok(asked.includes('https://site.test/*'));
     assert.match(log.notes[0].message, /locked\.zip: The extension has no access to this site/);
+    const status = await sendRuntimeMessage(harness, { type: 'dm.status' }, ownPage('popup.html'));
+    assert.equal(status.leftInBrowser[0].action, 'site-access');
     assert.deepEqual(log.paused, []);
     assert.deepEqual(log.cancelled, []);
     assert.equal(harness.nativeMessages.some(message => message.type === 'handoff.request'), false);

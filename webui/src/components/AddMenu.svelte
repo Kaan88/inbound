@@ -10,9 +10,16 @@
   let { onpick, onexport, canProvider = true, canUpload = true, canTorrents = false, disabled = false }: { onpick: (kind: AddKind) => void; onexport: () => void; canProvider?: boolean; canUpload?: boolean; canTorrents?: boolean; disabled?: boolean } = $props();
 
   let open = $state(false);
+  let toggle = $state<HTMLButtonElement>();
+
+  function closeMenu() {
+    if (!open) return;
+    open = false;
+    toggle?.focus({ preventScroll: true });
+  }
 
   function pick(kind: AddKind) {
-    open = false;
+    closeMenu();
     onpick(kind);
   }
 
@@ -28,12 +35,12 @@
   ];
 </script>
 
-<svelte:window onclick={(event) => { if (open && !(event.target as HTMLElement).closest?.('[data-add-menu]')) open = false; }} onkeydown={(event) => { if (event.key === 'Escape') open = false; }} />
+<svelte:window onclick={(event) => { if (open && !(event.target as HTMLElement).closest?.('[data-add-menu]')) open = false; }} onkeydown={(event) => { if (event.key === 'Escape') closeMenu(); }} />
 
 <div class="relative mb-3" data-add-menu>
   <div class="flex">
     <button class="btn-primary min-w-0 flex-1 justify-center rounded-r-none" {disabled} onclick={() => pick('url')} title={disabled ? "Add URL. Not available until the server can be reached again." : 'Add URL (Alt+N)'}><Icon name="add" size={16} /> Add URL</button>
-    <button class="btn-primary rounded-l-none border-l border-white/30 px-2" {disabled} aria-label="More ways to add" aria-haspopup="menu" aria-expanded={open} onclick={() => (open = !open)}><Icon name="up" size={14} class={open ? '' : 'rotate-180'} /></button>
+    <button bind:this={toggle} class="btn-primary rounded-l-none border-l border-white/30 px-2" {disabled} aria-label="More ways to add" aria-haspopup="menu" aria-expanded={open} onclick={() => (open = !open)}><Icon name="up" size={14} class={open ? '' : 'rotate-180'} /></button>
   </div>
   {#if open}
     <ul class="card absolute left-0 right-0 z-40 mt-1 overflow-hidden py-1 shadow-lg" role="menu">
@@ -42,7 +49,7 @@
           <li role="none"><button class="flex w-full items-center justify-between px-3 py-1.5 text-left text-[13px] hover:bg-hover" role="menuitem" title={item.title} onclick={() => pick(item.kind)}><span>{item.label}</span>{#if item.hint}<span class="text-[11px] text-muted">{item.hint}</span>{/if}</button></li>
         {/if}
       {/each}
-      <li role="none"><button class="flex w-full px-3 py-1.5 text-left text-[13px] hover:bg-hover" role="menuitem" onclick={() => { open = false; onexport(); }}>Export download list</button></li>
+      <li role="none"><button class="flex w-full px-3 py-1.5 text-left text-[13px] hover:bg-hover" role="menuitem" onclick={() => { closeMenu(); onexport(); }}>Export download list</button></li>
     </ul>
   {/if}
 </div>

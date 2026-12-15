@@ -2,6 +2,7 @@
   import { tick } from 'svelte';
   import { copyText } from '../lib/clipboard';
   import { flip } from 'svelte/animate';
+  import { prefersReducedMotion } from 'svelte/motion';
   import ArchiveNoticeBar from '../components/ArchiveNoticeBar.svelte';
   import ArchivePassword from '../components/ArchivePassword.svelte';
   import ContextMenu, { type MenuItem } from '../components/ContextMenu.svelte';
@@ -1410,7 +1411,7 @@
   {:else if rows.length <= flipLimit}
     {#each rows as row (row.id)}
       <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-      <div animate:flip={{ duration: 180 }} {...rowAttrs(row)}>{@render rowCells(row)}</div>
+      <div animate:flip={{ duration: prefersReducedMotion.current ? 0 : 180 }} {...rowAttrs(row)}>{@render rowCells(row)}</div>
     {/each}
   {:else}
     {#each rows as row (row.id)}

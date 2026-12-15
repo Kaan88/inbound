@@ -268,6 +268,40 @@ export class HttpStatusError extends Error {
   }
 }
 
+// A lost reply is not evidence that the Host or the provider rejected a write.
+function missingReply(type: string): never {
+  switch (type) {
+    case 'settings.get':
+    case 'archive.settings.get':
+      throw new Error("Couldn't load settings. Check your connection and try again.");
+    case 'remote.container.preview':
+      throw new Error("Couldn't preview the container file. Check your connection and try again.");
+    case 'settings.update':
+    case 'archive.settings.set':
+      throw new Error("Couldn't confirm that settings were saved. Check the saved settings before making more changes.");
+    case 'remote.container.add':
+      throw new Error("Couldn't confirm which links were added. Check your provider's download list first to avoid duplicates.");
+    default:
+      throw new Error("Couldn't get a reply from Inbound. Check your connection and whether the action took effect first.");
+  }
+}
+
+function hasMutationResult(type: string, reply: Envelope): boolean {
+  const result = reply.payload as Record<string, unknown> | undefined;
+  if (reply.type === 'host.actionResult' && result?.ok === false && type !== 'remote.container.add') return true;
+  if (type === 'remote.container.add') {
+    return reply.type === 'remote.container.addResult' && typeof result?.ok === 'boolean' &&
+      Array.isArray(result.outcomes) && (!result.ok || result.outcomes.length > 0) &&
+      result.outcomes.every((item) => typeof item?.entryId === 'number' && typeof item.ok === 'boolean');
+  }
+  if (type === 'settings.update' || type === 'archive.settings.set') {
+    return reply.type === (type === 'settings.update' ? 'settings.result' : 'archive.settings.result') &&
+      typeof result?.ok === 'boolean' && (!result.ok || (result.settings !== null &&
+        typeof result.settings === 'object' && !Array.isArray(result.settings)));
+  }
+  return true;
+}
+
 /** One request on POST /api/ipc: for calls that wait on the network, which would hold up the WebSocket's queue. */
 export async function postEnvelope<T, R>(type: string, payload: T, fetcher: FetchLike = fetch as unknown as FetchLike): Promise<Envelope<R>> {
   const message = envelope(type, payload);
@@ -276,12 +310,15 @@ export async function postEnvelope<T, R>(type: string, payload: T, fetcher: Fetc
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(message),
     credentials: 'same-origin',
-  });
-  const body = (await response.json().catch(() => null)) as Envelope<R> | { error?: string } | null;
+  }).catch(() => missingReply(type));
   if (response.status === 401) throw new HttpStatusError(401, 'Signed out. Sign in again.');
-  if (!response.ok || !body || !('type' in body)) {
+  if (response.status === 408 || [502, 503, 504].includes(response.status)) missingReply(type);
+  const body = (await response.json().catch(() => null)) as Envelope<R> | { error?: string } | null;
+  if (!response.ok) {
     throw new HttpStatusError(response.status, (body as { error?: string } | null)?.error ?? `The server answered ${response.status}.`);
   }
+  if (!body || typeof body !== 'object' || !('type' in body) || typeof body.type !== 'string' ||
+      !body.type || !hasMutationResult(type, body)) missingReply(type);
 
   return body;
 }

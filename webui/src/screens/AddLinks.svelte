@@ -11,6 +11,7 @@
   import { bytes } from '../lib/format';
   import { submitsOnEnter } from '../lib/keys';
   import { store } from '../lib/store.svelte';
+  import { uploadTorrent } from '../lib/torrentIntake';
   import { torrentFileJobOf } from '../lib/torrents';
   import type { ClassifyResult, RemoteFile } from '../lib/types';
 
@@ -213,15 +214,12 @@
     uploadProblems = [];
     for (const file of files) {
       try {
-        const response = await fetch('/api/upload/torrent', { method: 'POST', body: file, credentials: 'same-origin', headers: { 'Content-Type': 'application/x-bittorrent' } });
-        // A reference to the uploaded file (upload:…), not its path on the server.
-        const body = (await response.json()) as { ok: boolean; upload?: string; error?: string };
-        if (!body.ok || !body.upload) throw new Error(body.error ?? 'The upload failed.');
-        if (lines.some((line) => line.input === body.upload)) continue;
-        extra = new Set([...extra, body.upload]);
-        const line = { ...newLine(body.upload, 0), label: file.name };
+        const { input, label } = await uploadTorrent(file);
+        if (lines.some((line) => line.input === input)) continue;
+        extra = new Set([...extra, input]);
+        const line = { ...newLine(input, 0), label };
         lines = withDefaults(renumber([...lines, line]), skipListed);
-        enqueue(body.upload);
+        enqueue(input);
       } catch (error) {
         uploadProblems = [...uploadProblems, `${file.name}: ${error instanceof Error ? error.message : String(error)}`];
       }

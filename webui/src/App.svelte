@@ -452,7 +452,7 @@
 
   <div class="relative flex min-h-0 flex-1">
     {#if drawer}<button class="fixed inset-0 z-20 bg-black/50 md:hidden" aria-label="Close the menu" tabindex="-1" onclick={() => (drawer = false)}></button>{/if}
-    <nav aria-label="Views" class="z-30 w-60 shrink-0 overflow-y-auto border-r border-divider bg-chrome p-2 max-md:fixed max-md:inset-y-0 max-md:left-0 max-md:shadow-xl max-md:transition-transform {drawer ? '' : 'max-md:-translate-x-full'}">
+    <nav aria-label="Views" class="z-30 w-60 shrink-0 overflow-y-auto border-r border-divider bg-chrome p-2 max-md:fixed max-md:inset-y-0 max-md:left-0 max-md:shadow-xl max-md:motion-safe:transition-transform {drawer ? '' : 'max-md:-translate-x-full'}">
       <!-- The drawer covers the header on a phone, so it has its own close button (U-WU-22). -->
       <div class="mb-2 flex items-center justify-between md:hidden">
         <span class="px-1 text-[13px] font-semibold">Menu</span>

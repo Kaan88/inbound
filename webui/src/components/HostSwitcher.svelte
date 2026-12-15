@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { on } from 'svelte/events';
   import Confirm from './Confirm.svelte';
   import Dialog from './Dialog.svelte';
   import Icon from './Icon.svelte';
@@ -24,14 +25,19 @@
   /** The link to another host: its address, with this host and this list in the fragment. */
   const jump = (origin: string) => handoffUrl(origin, here, hosts);
 
-  function startAdd() {
+  function closeMenu() {
     open = false;
+    toggle?.focus({ preventScroll: true });
+  }
+
+  function startAdd() {
+    closeMenu();
     problem = '';
     editing = { name: '', address: '' };
   }
 
   function startEdit(host: SavedHost) {
-    open = false;
+    closeMenu();
     problem = '';
     editing = { id: host.id, name: host.name, address: host.origin };
   }
@@ -64,9 +70,9 @@
 </script>
 
 <!-- The event's path, not the target: Add takes its own button out of the list before this runs, and the menu must stay. -->
-<svelte:window onclick={(event) => { if (open && !event.composedPath().some((node) => node instanceof HTMLElement && node.hasAttribute('data-host-switcher'))) open = false; }} onkeydown={(event) => { if (event.key === 'Escape' && open) { open = false; toggle?.focus(); } }} />
+<svelte:window onclick={(event) => { if (open && !event.composedPath().some((node) => node instanceof HTMLElement && node.hasAttribute('data-host-switcher'))) open = false; }} onkeydown={(event) => { if (event.key === 'Escape' && open) closeMenu(); }} />
 
-<div class="relative min-w-0" data-host-switcher>
+<div class="relative min-w-0" {@attach (node) => on(node, 'inbound-before-switch', closeMenu)} data-host-switcher>
   <!-- A server glyph, not the theme's monitor (U-WU-19); the host's name shows on a phone too. -->
   <button bind:this={toggle} class="btn h-8 min-w-0 gap-1.5 px-2" aria-expanded={open} aria-haspopup="true" aria-controls="host-list" aria-label="Showing downloads of {hereName}. Switch to another server" title="Switch to another server" onclick={() => (open = !open)}>
     <Icon name="server" size={15} class="shrink-0 text-icon-neutral" />
@@ -99,7 +105,7 @@
             <div class="truncate text-[12px] text-muted">{host.origin.replace(/^https?:\/\//, '')}</div>
           </a>
           <button class="host-action px-2 py-1 text-[12px] text-accent underline" aria-label="Edit {host.name}" onclick={() => startEdit(host)}>Edit</button>
-          <button class="host-action btn-icon shrink-0" aria-label="Remove {host.name}" onclick={() => { open = false; removing = host; }}><Icon name="trash" size={14} /></button>
+          <button class="host-action btn-icon shrink-0" aria-label="Remove {host.name}" onclick={() => { closeMenu(); removing = host; }}><Icon name="trash" size={14} /></button>
         </div>
       {/each}
       {#if came.offered.length > 0 && came.from}

@@ -5,6 +5,7 @@
   import Icon from '../components/Icon.svelte';
   import ExtensionLinks from '../components/ExtensionLinks.svelte';
   import { pairedExtensionsLine } from '../lib/extensionLinks';
+  import { requestJson } from '../lib/requestJson';
   import { dateTime } from '../lib/format';
   import { newUuid } from '../lib/ids';
   import { askNotifyPermission, notifyEnabled, notifySupported, storeNotify } from '../lib/notify';
@@ -206,7 +207,7 @@
       // What the server kept (a moved default folder moves the category folders under it), not what was typed.
       loadForm();
       if (extractionProblem) {
-        message = `The other settings were saved. The extraction settings were not: ${extractionProblem}`;
+        message = `The other settings were saved. Extraction settings: ${extractionProblem}`;
         page = 'extraction';
         return false;
       }
@@ -231,10 +232,12 @@
     message = '';
   }
 
-  function go(to: string) {
+  async function go(to: string) {
     leaveTo = null;
     discard();
-    location.hash = to;
+    // Let the dirty effect remove beforeunload before navigating to another host.
+    await tick();
+    location.assign(to);
   }
 
   function cancel() {
@@ -244,12 +247,14 @@
 
   // Leaving with changes typed asks first: a click on a link to another screen, Escape, Cancel, or closing the tab.
   function guardLinks(event: MouseEvent) {
-    if (!dirty || event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey) return;
-    const link = (event.target as Element | null)?.closest?.('a[href^="#/"]');
+    if (!dirty || event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    const link = (event.target as Element | null)?.closest?.('a[href^="#/"], [data-host-switcher] a[href]');
     const to = link?.getAttribute('href');
     if (!to || to === '#/settings') return;
     event.preventDefault();
     event.stopPropagation();
+    // The captured click won't reach the switcher. Restore its toggle before Dialog records focus.
+    link?.closest('[data-host-switcher]')?.dispatchEvent(new Event('inbound-before-switch'));
     leaveTo = to;
   }
   $effect(() => {
@@ -329,24 +334,22 @@
   let keepPaired = $state(false);
   let passwordFromEnvironment = $state(false);
   let pairing = $state<{ code: string; expiresAt: string } | null>(null);
+  let pairingBusy = $state(false);
   let now = $state(Date.now());
   let tokens = $state<{ id: string; name: string; createdAt: string; lastUsedAt?: string; role?: string }[]>([]);
   const roleNames: Record<string, string> = { extension: 'Browser extension', remoteClient: 'Desktop app' };
   // The clock runs only while a pairing code is showing.
   $effect(() => tickUntil(pairing ? Date.parse(pairing.expiresAt) : 0, 1000, (time) => (now = time)));
 
-  async function json<T>(path: string, init?: RequestInit): Promise<T> {
-    const response = await fetch(path, { credentials: 'same-origin', ...init, headers: { 'Content-Type': 'application/json', ...(init?.headers ?? {}) } });
-    const body = await response.json().catch(() => ({}));
-    if (!response.ok || (body as { ok?: boolean }).ok === false) throw new Error((body as { error?: string }).error ?? `The server answered ${response.status}.`);
-    return body as T;
+  function json<T>(path: string, problem: string, init?: RequestInit): Promise<T> {
+    return requestJson<T>(path, problem, { ...init, headers: { 'Content-Type': 'application/json' } });
   }
 
   async function loadSignIn() {
     try {
-      const status = await json<{ passwordFromEnvironment: boolean }>('/api/auth/status');
+      const status = await json<{ passwordFromEnvironment: boolean }>('/api/auth/status', "Couldn't load sign-in settings.");
       passwordFromEnvironment = status.passwordFromEnvironment;
-      tokens = (await json<{ tokens: typeof tokens }>('/api/auth/tokens')).tokens;
+      tokens = (await json<{ tokens: typeof tokens }>('/api/auth/tokens', "Couldn't load paired apps.")).tokens;
     } catch (error) {
       store.toast(error instanceof Error ? error.message : String(error), 'error');
     }
@@ -361,7 +364,7 @@
   });
   async function loadPairedQuietly() {
     try {
-      tokens = (await json<{ tokens: typeof tokens }>('/api/auth/tokens')).tokens;
+      tokens = (await json<{ tokens: typeof tokens }>('/api/auth/tokens', "Couldn't load paired apps.")).tokens;
     } catch {
       // No list, no line.
     }
@@ -369,7 +372,7 @@
 
   async function changePassword() {
     try {
-      const result = await json<{ unpaired?: number }>('/api/auth/password', {
+      const result = await json<{ unpaired?: number }>('/api/auth/password', "Couldn't confirm the password change.", {
         method: 'POST', body: JSON.stringify({ current, password: next, keepPairedBrowsers: keepPaired }),
       });
       current = '';
@@ -387,10 +390,28 @@
   }
 
   async function pair() {
+    if (pairingBusy || pairing) return;
+    pairingBusy = true;
     try {
-      pairing = await json<{ code: string; expiresAt: string }>('/api/auth/pairing/code', { method: 'POST', body: '{}' });
+      pairing = await json<{ code: string; expiresAt: string }>('/api/auth/pairing/code', "Couldn't get a pairing code.", { method: 'POST', body: '{}' });
     } catch (error) {
       store.toast(error instanceof Error ? error.message : String(error), 'error');
+    } finally {
+      pairingBusy = false;
+    }
+  }
+
+  async function finishPairing() {
+    if (pairingBusy || !pairing) return;
+    pairingBusy = true;
+    try {
+      await json('/api/auth/pairing/code', "Couldn't confirm the pairing code was cancelled.", { method: 'DELETE' });
+      pairing = null;
+      void loadSignIn();
+    } catch (error) {
+      store.toast(text(error), 'error');
+    } finally {
+      pairingBusy = false;
     }
   }
 
@@ -403,7 +424,7 @@
   async function revoke(token: Token) {
     removingToken = null;
     try {
-      await json(`/api/auth/tokens/${encodeURIComponent(token.id)}`, { method: 'DELETE' });
+      await json(`/api/auth/tokens/${encodeURIComponent(token.id)}`, "Couldn't confirm the app was unpaired.", { method: 'DELETE' });
       tokens = tokens.filter((t) => t.id !== token.id);
       store.toast(`${token.name}: that ${kindOf(token)} can no longer reach ${hostWord}.`);
     } catch (error) {
@@ -796,10 +817,10 @@
           <p class="mb-1 text-[13px]">In the extension's Options, choose this server and enter:</p>
           <p class="my-2 font-mono text-[28px] font-semibold tracking-[0.25em]" aria-label="Pairing code">{pairing.code.slice(0, 4)}&thinsp;{pairing.code.slice(4)}</p>
           <p class="hint">Works once, for {Math.floor(pairLeft / 60)}:{String(pairLeft % 60).padStart(2, '0')} more.</p>
-          <button class="btn mt-2" onclick={() => { pairing = null; void fetch('/api/auth/pairing/code', { method: 'DELETE', credentials: 'same-origin' }); void loadSignIn(); }}>Done</button>
+          <button class="btn mt-2" disabled={pairingBusy} onclick={finishPairing}>Done</button>
         </div>
       {:else}
-        <button class="btn mb-3" onclick={pair}><Icon name="plug" size={15} class="text-icon-info" /> Pair a browser</button>
+        <button class="btn mb-3" disabled={pairingBusy} onclick={pair}><Icon name="plug" size={15} class="text-icon-info" /> Pair a browser</button>
         <!-- UI.R41: no extension yet? Where to get it, before pairing. -->
         <details class="mb-3 max-w-xl text-[13px]">
           <summary class="cursor-pointer text-muted">Don't have the extension yet?</summary>

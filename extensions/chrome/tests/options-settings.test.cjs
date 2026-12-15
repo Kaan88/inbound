@@ -153,7 +153,9 @@ test('U-EX-17: a save that is never answered says so instead of staying on "Savi
     doc.getElementById('apply').click();
     await new Promise((resolve) => setTimeout(resolve, 30));
     await flush();
-    assert.match(doc.getElementById('saveResult').textContent, /did not answer/);
+    const message = doc.getElementById('saveResult').textContent;
+    assert.match(message, /did not answer in time.*may have been saved.*Check your settings/i);
+    assert.doesNotMatch(message, /not saved/i);
     assert.equal(doc.getElementById('apply').disabled, false, 'Apply can be tried again');
   } finally { delete global.__inboundSaveTimeoutMs; page.restore(); }
 });

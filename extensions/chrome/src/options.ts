@@ -444,7 +444,7 @@ async function apply(): Promise<boolean> {
       const response = await Promise.race([
         chrome.runtime.sendMessage({ type: "dm.saveSettings", changes }) as Promise<{ ok?: boolean; error?: string; settings?: Settings }>,
         new Promise<{ ok: false; error: string }>((resolve) => setTimeout(
-          () => resolve({ ok: false, error: "The extension did not answer. Your changes are not saved; try Apply again." }), saveTimeoutMs())),
+          () => resolve({ ok: false, error: "The extension did not answer in time. Your changes may have been saved. Check your settings before trying Apply again." }), saveTimeoutMs())),
       ]);
       if (!response?.ok) {
         footerMessage(response?.error || "Save failed.", true);

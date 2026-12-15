@@ -4,6 +4,18 @@ const EDGE_STORE_EXTENSION_ID = "ifoagddcenmjpbklkhghbdmgplldcdci";
 const UNPACKED_EXTENSION_ID = "pknddmneejadnnngffojnoecojhdfalc";
 const FIREFOX_EXTENSION_ID = "inbound-bridge@kaan88";
 
+/** Only a refused copy with an unknown ID needs replacing rather than an app update. */
+export function needsStoreCopy(extensionId: string | undefined): boolean {
+  return !!extensionId && extensionId !== STORE_EXTENSION_ID && extensionId !== EDGE_STORE_EXTENSION_ID &&
+    extensionId !== UNPACKED_EXTENSION_ID && extensionId !== FIREFOX_EXTENSION_ID;
+}
+
+export function extensionStoreUrl(): string {
+  return navigator.userAgent.includes("Edg/")
+    ? `https://microsoftedge.microsoft.com/addons/detail/${EDGE_STORE_EXTENSION_ID}`
+    : `https://chromewebstore.google.com/detail/${STORE_EXTENSION_ID}`;
+}
+
 /** True when the error means the desktop app is not on this computer at all. */
 export function isAppMissing(error: string | undefined): boolean {
   return /not found|no such native application/i.test(error ?? "");
@@ -19,9 +31,7 @@ export function connectionProblem(
   }
   if (/forbidden/i.test(error ?? "")) {
     // Updating the app cannot help a copy whose ID came from its own folder.
-    if (extensionId && extensionId !== STORE_EXTENSION_ID && extensionId !== EDGE_STORE_EXTENSION_ID &&
-        extensionId !== UNPACKED_EXTENSION_ID &&
-        extensionId !== FIREFOX_EXTENSION_ID) {
+    if (needsStoreCopy(extensionId)) {
       return `The desktop app does not accept this copy of the extension (ID ${extensionId}). ` +
         "A store package loaded unpacked gets a new ID from its folder. " +
         "Install the extension from the Chrome Web Store (Chrome) or Microsoft Edge Add-ons (Edge).";

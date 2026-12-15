@@ -80,6 +80,7 @@ interface LeftInBrowser {
   fileName: string;
   reason: string;
   at: number;
+  action?: "site-access";
 }
 
 // Content scripts run alongside pages this extension does not trust, so they get only what they
@@ -458,8 +459,8 @@ function updateBadge(): void {
 }
 
 /** Remembers why a download stayed in the browser, for the popup, and says so when it should. */
-async function noteLeftInBrowser(fileName: string, reason: string, quiet: boolean): Promise<void> {
-  leftInBrowser = [{ fileName, reason, at: Date.now() }, ...leftInBrowser].slice(0, 5);
+async function noteLeftInBrowser(fileName: string, reason: string, quiet: boolean, action?: LeftInBrowser["action"]): Promise<void> {
+  leftInBrowser = [{ fileName, reason, at: Date.now(), action }, ...leftInBrowser].slice(0, 5);
   try { await chrome.storage.session.set({ [LEFT_IN_BROWSER_KEY]: leftInBrowser }); } catch { /* popup note only */ }
   if (!quiet) {
     notify("Left in your browser", `${fileName}: ${reason}`);
@@ -658,7 +659,7 @@ async function onDownloadCreated(item: chrome.downloads.DownloadItem, answer?: (
   // install without site access; Chrome and Edge grant it at install, but the user can withdraw it for a
   // site (or set it to "on click"), so every browser is asked (EXT.R5).
   if (!await canReadCookiesFor(item.url)) {
-    await noteLeftInBrowser(fileName, "The extension has no access to this site, so its sign-in could not be sent. Allow site access in the extension's Options.", false);
+    await noteLeftInBrowser(fileName, "The extension has no access to this site, so its sign-in could not be sent. Open Options → Site access to allow future downloads.", false, "site-access");
     return false;
   }
 

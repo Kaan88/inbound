@@ -4,7 +4,7 @@
 // place every second, keyed by place and job id, so focus and an open menu survive the poll.
 
 import { AskPanel } from "./ask-panel";
-import { connectionProblem, isAppMissing } from "./connection-problem";
+import { connectionProblem, extensionStoreUrl, isAppMissing, needsStoreCopy } from "./connection-problem";
 import { renderPopupRows, withoutCleared, type PopupListView } from "./popup-list";
 import { confirmDialog, dialogOpen } from "./ui/dialog";
 import { fillIcons, icon } from "./ui/icon";
@@ -36,7 +36,7 @@ interface Status {
   lastError?: string;
   pauseUntil?: number;
   settings?: Settings;
-  leftInBrowser?: Array<{ fileName: string; reason: string; at: number }>;
+  leftInBrowser?: Array<{ fileName: string; reason: string; at: number; action?: "site-access" }>;
   jobs?: JobSummary[];
   /** The desktop app is not installed here and a server is paired: the server is the only place. */
   localMissing?: boolean;
@@ -207,7 +207,16 @@ function renderNotices(): void {
           close.setAttribute("aria-label", `Hide the note about ${note.fileName}`);
           close.append(icon("close", 14));
           close.addEventListener("click", () => hideLeftNote(note.at));
-          item.append(reason, close);
+          item.append(reason);
+          if (note.action === "site-access") {
+            const access = document.createElement("button");
+            access.type = "button";
+            access.className = "btn notice-action";
+            access.textContent = "Site access";
+            access.addEventListener("click", () => void openOptions("site-access"));
+            item.append(access);
+          }
+          item.append(close);
           list.append(item);
         }
         wrap.append(list);
@@ -274,8 +283,13 @@ function unavailableView(): HTMLElement[] | null {
       { label: "Get the app", primary: true, run: () => void chrome.tabs.create({ url: GET_APP_URL }) });
   }
   if (/forbidden/i.test(error ?? "")) {
-    return emptyState("lock", "tint-danger", "Inbound doesn't accept this copy of the extension.", [connectionProblem(error)], undefined,
-      chrome.runtime.id);
+    const replace = needsStoreCopy(chrome.runtime.id);
+    return emptyState("lock", "tint-danger", replace ? "Inbound doesn't accept this copy of the extension." : "Inbound needs an update.",
+      [connectionProblem(error)], {
+        label: replace ? "Get the extension" : "Update the app",
+        primary: true,
+        run: () => void chrome.tabs.create({ url: replace ? extensionStoreUrl() : GET_APP_URL }),
+      });
   }
   return emptyState("plug", "tint-danger", "Can't reach Inbound on this PC.", [connectionProblem(error)],
     { label: "Try again", run: () => void refresh() });

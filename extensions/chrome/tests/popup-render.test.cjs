@@ -115,18 +115,57 @@ const statusWith = (overrides) => ({
   ...overrides,
 });
 
-async function openPopup(status) {
+async function openPopup(status, extensionId) {
   const page = installDom('popup.html', { handlers: {
     'dm.status': async () => status,
     'dm.jobs': async () => ({ ok: true, jobs: status.jobs.filter((job) => !(status.server && !status.server.connected && job.target === 'server')),
       groups: status.server ? [{ target: 'local', ok: status.connected }, { target: 'server', ok: status.server.connected }] : undefined }),
     'dm.askQueue': async () => ({ ok: true, items: [] }),
   } });
+  if (extensionId) page.window.chrome.runtime.id = extensionId;
   page.load('popup.ts');
   await page.ready();
   await flush(12);
   return page;
 }
+
+test('A34: a refused folder copy opens the store; a refused supported copy opens the app release', async () => {
+  const status = statusWith({ connected: false, lastError: 'Access to the native messaging host is forbidden.', server: null, jobs: [] });
+  for (const [id, label, url] of [
+    ['folder-id', 'Get the extension', 'https://chromewebstore.google.com/detail/olhbcdbjdnfoiinllnlpandggadfabfm'],
+    ['inbound-bridge@kaan88', 'Update the app', 'https://github.com/Kaan88/inbound/releases/latest'],
+  ]) {
+    const page = await openPopup(status, id);
+    try {
+      const opened = [];
+      page.window.chrome.tabs.create = async tab => opened.push(tab.url);
+      const button = page.document.querySelector('#emptyState button');
+      assert.equal(button.textContent, label);
+      button.click();
+      assert.deepEqual(opened, [url]);
+    } finally { page.restore(); }
+  }
+});
+
+test('A34: only a site-access note opens the permission page, without granting access', async () => {
+  const at = Date.now();
+  const page = await openPopup(statusWith({ leftInBrowser: [
+    { fileName: 'locked.zip', reason: 'No access.', at, action: 'site-access' },
+    { fileName: 'other.zip', reason: 'Sending is paused.', at: at - 1 },
+  ] }));
+  try {
+    const opened = [];
+    page.window.chrome.tabs.create = async tab => opened.push(tab.url);
+    page.window.chrome.permissions.request = () => assert.fail('requires a separate user choice');
+    page.document.querySelector('#notices .notice-action').click();
+    const buttons = page.document.querySelectorAll('.left-list .notice-action');
+    assert.equal(buttons.length, 1);
+    assert.match(buttons[0].closest('li').textContent, /locked\.zip/);
+    buttons[0].click();
+    await flush();
+    assert.deepEqual(opened, ['chrome-extension://test/options.html#site-access']);
+  } finally { page.restore(); }
+});
 
 test('U-EX-4: downloads going to a server that is down: a notice, "Not answering" in its group, and the status bar says so', async () => {
   const page = await openPopup(statusWith({ server: { ...data.server, connected: false, lastError: 'No answer.' }, automaticTarget: 'server' }));

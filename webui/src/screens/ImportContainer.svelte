@@ -2,6 +2,7 @@
   import Dialog from '../components/Dialog.svelte';
   import FolderField from '../components/FolderField.svelte';
   import { bytes } from '../lib/format';
+  import { requestJson } from '../lib/requestJson';
   import { containerAddSummary, containerChoice, containerEntryName } from '../lib/remote';
   import { store } from '../lib/store.svelte';
   import type { ContainerAddResult, ContainerPreview } from '../lib/types';
@@ -35,12 +36,11 @@
     step = 'reading';
     try {
       // The name goes in a header, not the address, so it stays out of the server's access logs.
-      const response = await fetch('/api/upload/container', {
-        method: 'POST', body: file, credentials: 'same-origin',
+      const body = await requestJson<{ ok: boolean; upload?: string; error?: string }>('/api/upload/container', "Couldn't upload the container file.", {
+        method: 'POST', body: file,
         headers: { 'Content-Type': 'application/octet-stream', 'X-File-Name': encodeURIComponent(file.name) },
       });
       // A reference to the uploaded file (upload:…), not its path on the server.
-      const body = (await response.json()) as { ok: boolean; upload?: string; error?: string };
       if (!body.ok || !body.upload) throw new Error(body.error ?? 'The upload failed.');
       const result = await store.raw<ContainerPreview>('remote.container.preview', { path: body.upload, fileName: file.name });
       const read = result.payload as ContainerPreview;

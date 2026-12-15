@@ -1,7 +1,7 @@
 <script lang="ts">
   import Dialog from './Dialog.svelte';
 
-  // A question with Cancel as the default: it comes first, so it has the focus and Enter on it does nothing.
+  // The action comes first, but Enter initially cancels.
   let { title, message, primary, danger = false, busy = false, onconfirm, onclose }: {
     title: string;
     message: string;
@@ -16,7 +16,7 @@
 <Dialog {title} {onclose}>
   <p class="text-[13px]">{message}</p>
   {#snippet footer()}
-    <button class="btn" onclick={onclose}>Cancel</button>
     <button class={danger ? 'btn-danger' : 'btn-primary'} disabled={busy} onclick={onconfirm}>{primary}</button>
+    <button class="btn" data-autofocus onclick={onclose}>Cancel</button>
   {/snippet}
 </Dialog>

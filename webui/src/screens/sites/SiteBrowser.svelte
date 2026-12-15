@@ -539,7 +539,8 @@
 
   // ---- Preview (SITES.13 #9): the first 2 MiB of a text or image file, in a dialog ----
 
-  let previewBox = $state<{ name: string; loading: boolean; result: SitePreview | null; error: string } | null>(null);
+  // Only the still-open request may publish its result. Keep its identity across assignment.
+  let previewBox = $state.raw<{ name: string; loading: boolean; result: SitePreview | null; error: string } | null>(null);
   async function openPreview(item: SiteItem, from: { id: string; folder: string } = { id: site.id, folder: path }) {
     const box = { name: item.name, loading: true, result: null as SitePreview | null, error: '' };
     previewBox = box;
@@ -684,11 +685,11 @@
 
   // ---- The menu: right click, long press, the "..." button and Shift+F10 (as My TorBox's list) ----
 
-  let menu = $state<{ x: number; y: number; items: MenuItem[]; label: string } | null>(null);
+  let menu = $state<{ x: number; y: number; items: MenuItem[]; label: string; back: HTMLElement | null } | null>(null);
   let menuOpenedAt = 0;
   const longPress = new LongPress();
 
-  function openMenu(row: Row | null, x: number, y: number) {
+  function openMenu(row: Row | null, x: number, y: number, back = row ? rowEl(row.key) : listEl ?? null) {
     if (row && !selected.has(row.key)) select(row);
     if (!row) { selected = new Set(); }
     menuOpenedAt = Date.now();
@@ -703,13 +704,14 @@
         });
       }
     });
-    menu = { x, y, items: entries, label: row ? `Actions for ${row.item.name}` : `Actions for ${path}` };
+    menu = { x, y, items: entries, label: row ? `Actions for ${row.item.name}` : `Actions for ${path}`, back };
   }
 
   function closeMenu() {
-    const key = focusKey;
+    const back = menu?.back;
     menu = null;
-    void tick().then(() => { if (key && !document.querySelector('[role="dialog"]')) rowEl(key)?.focus(); });
+    // ContextMenu closes before running the command. Dialog records the focused control on mount.
+    back?.focus({ preventScroll: true });
   }
 
   function contextmenu(row: Row | null, event: MouseEvent) {
@@ -721,7 +723,7 @@
   function moreButton(row: Row, event: MouseEvent) {
     event.stopPropagation();
     const box = (event.currentTarget as HTMLElement).getBoundingClientRect();
-    openMenu(row, box.left, box.bottom + 2);
+    openMenu(row, box.left, box.bottom + 2, event.currentTarget as HTMLElement);
   }
 
   function pointerdown(row: Row, event: PointerEvent) {
@@ -747,11 +749,14 @@
     // does not download, and Space on it does not toggle the row.
     if (onRowControl(event.target as HTMLElement | null)) return;
     const ctrl = event.ctrlKey || event.metaKey;
-    const current = shown.find((row) => row.key === focusKey) ?? null;
+    // focusKey is the roving tab stop, which can still point to a row when the list itself has focus.
+    const target = event.target as HTMLElement;
+    const key = target.closest<HTMLElement>('[role="option"]')?.dataset.rowKey;
+    const current = shown.find((row) => row.key === key) ?? null;
     if (event.key === 'ContextMenu' || (event.key === 'F10' && event.shiftKey)) {
       event.preventDefault();
-      const box = (rowEl(focusKey) ?? (event.currentTarget as HTMLElement)).getBoundingClientRect();
-      openMenu(current, box.left + 24, box.bottom);
+      const box = target.getBoundingClientRect();
+      openMenu(current, box.left + 24, box.bottom, target);
     } else if (event.key === 'ArrowDown') { event.preventDefault(); move(1, event.shiftKey); }
     else if (event.key === 'ArrowUp') { event.preventDefault(); move(-1, event.shiftKey); }
     else if (event.key === 'Home') { event.preventDefault(); move(-shown.length, event.shiftKey); }
@@ -960,7 +965,7 @@
           {#each shown as row (row.key)}
             {@const item = row.item}
             <!-- svelte-ignore a11y_click_events_have_key_events -->
-            <li role="option" aria-selected={selected.has(row.key)} tabindex={focusKey === row.key || (focusKey === null && row === shown[0]) ? 0 : -1}
+            <li role="option" data-row-key={row.key} aria-selected={selected.has(row.key)} tabindex={focusKey === row.key || (focusKey === null && row === shown[0]) ? 0 : -1}
               class="item-row flex items-center gap-2 px-3 py-1.5 {selected.has(row.key) ? 'bg-selected' : 'hover:bg-hover'}"
               onclick={(event) => rowClick(row, event)}
               ondblclick={(event) => { if (onRowControl(event.target as HTMLElement | null)) return; select(row); activate('doubleClick'); }}

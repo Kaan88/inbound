@@ -1,5 +1,6 @@
 <script lang="ts">
   import { fade } from 'svelte/transition';
+  import { prefersReducedMotion } from 'svelte/motion';
   import { noticeBoard as board, noticeWatchingSince as watchingSince, noticeTarget, type ArchiveNotice, type ArchivePasswordTarget } from '../lib/archives';
   import { store } from '../lib/store.svelte';
   import type { ArchiveSet } from '../lib/types';
@@ -39,7 +40,7 @@
 </script>
 
 {#if notice}
-  <div class="flex flex-wrap items-center gap-2 border-b border-divider bg-highlight px-3 py-1.5 text-[13px]" role="status" transition:fade={{ duration: 150 }}>
+  <div class="flex flex-wrap items-center gap-2 border-b border-divider bg-highlight px-3 py-1.5 text-[13px]" role="status" transition:fade={{ duration: prefersReducedMotion.current ? 0 : 150 }}>
     <Icon name={notice.kind === 'password' ? 'key' : 'archive'} size={16} class={notice.kind === 'password' ? 'text-icon-pause' : 'text-icon-media'} />
     <span class="min-w-0 flex-1">{notice.text}</span>
     <button class="btn py-0.5" onclick={act}>{notice.actionText}</button>

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, tick, untrack } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import ContextMenu, { type MenuItem } from '../../components/ContextMenu.svelte';
   import Icon from '../../components/Icon.svelte';
   import { copyText } from '../../lib/clipboard';
@@ -108,17 +108,24 @@
   function closeMenu() {
     const back = menu?.back;
     menu = null;
-    void tick().then(() => back?.focus());
+    // Restore before the command opens a dialog, never after it takes focus.
+    back?.focus({ preventScroll: true });
+  }
+
+  function pointerOpener(event: MouseEvent) {
+    return (event.target as Element).closest<HTMLElement>('button, input')
+      ?? (event.currentTarget as HTMLElement).querySelector<HTMLElement>('.row-menu');
   }
 
   function contextmenu(row: PaneRow | null, event: MouseEvent) {
     event.preventDefault();
     if (Date.now() - menuOpenedAt < 700) return; // the long press already opened it
-    openMenu(row, event.clientX, event.clientY, null);
+    openMenu(row, event.clientX, event.clientY, row ? pointerOpener(event) : null);
   }
 
   function pressed(row: PaneRow, event: PointerEvent) {
-    longPress.down(event.pointerType, event.clientX, event.clientY, () => openMenu(row, event.clientX, event.clientY, null));
+    const back = pointerOpener(event);
+    longPress.down(event.pointerType, event.clientX, event.clientY, () => openMenu(row, event.clientX, event.clientY, back));
   }
 
   function rowKey(row: PaneRow, event: KeyboardEvent) {

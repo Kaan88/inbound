@@ -3,6 +3,7 @@
 // read alike. Nothing here touches the page, so the tests call it directly.
 
 import { extractInputs } from './addview';
+import { requestJson } from './requestJson';
 import { isJobInput, lineState, magnetsIn, torrentsOffText, type TorrentLines } from './torrents';
 import { hideAddresses } from './remote';
 import type { ClassifyResult } from './types';
@@ -69,13 +70,9 @@ export function intakeStep(torrents: number, links: number, torrentsCanBeAdded: 
 
 /** Sends a .torrent file to the server (POST /api/upload/torrent); its reference, never its path there. */
 export async function uploadTorrent(file: Blob & { name: string }, send: typeof fetch = fetch): Promise<{ input: string; label: string }> {
-  const response = await send('/api/upload/torrent', { method: 'POST', body: file, credentials: 'same-origin', headers: { 'Content-Type': 'application/x-bittorrent' } });
-  let body: { ok?: boolean; upload?: string; error?: string };
-  try {
-    body = (await response.json()) as typeof body;
-  } catch {
-    throw new Error('The upload failed.');
-  }
+  const body = await requestJson<{ ok?: boolean; upload?: string; error?: string }>('/api/upload/torrent', "Couldn't upload the torrent file.", {
+    method: 'POST', body: file, headers: { 'Content-Type': 'application/x-bittorrent' },
+  }, send);
   if (!body.ok || !body.upload) throw new Error(body.error ?? 'The upload failed.');
   return { input: body.upload, label: file.name };
 }
