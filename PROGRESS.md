@@ -1,5 +1,15 @@
 # Progress - session handoff
 
+## 2026-12-15 — Live TorBox provider reads
+
+`dotnet test tests/DownloadManager.TorBox.LiveTests -c Release -p:RunLiveTests=true --filter Category=TorBoxLive`:
+initially 42 passed, 3 failed; reproduced all three. Updated stale service
+expectations for missing authorization (401 NO_AUTH), removed endpoints
+(404 ENDPOINT_NOT_FOUND) and a past-EOF request (416 with the reported
+length; also accept the earlier empty 206). The engine already handles both.
+Rerun: **45 passed in 41.8586 s**, including the retained archive checksum
+and link-refresh cases. No submit suite or installed real-account UI run.
+
 ## Owner direction, 2026-12-15
 
 Both WinUI and Uno retired; Android unpaused. Seven web and extension

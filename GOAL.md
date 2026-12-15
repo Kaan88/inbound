@@ -16,7 +16,8 @@ catalog through selected-file completion against a mock API. Both flows
 also passed through installed controls. Smart Add has explicit batch sizes
 and local per-link route choices. Installed QA confirmed a mock account
 replacement retires the previous web approval and leaves a local magnet
-local. Live TorBox acceptance still requires an opt-in test credential. Continue
+local. Live TorBox provider reads passed (45 cases); installed real-account
+workflows remain unverified. Continue
 closing visual differences and the flow matrix; acceptance is still open.
 Windows 11 checks cover list-only completed removal and explicit deletion
 of a disposable file. Research into migrating the remaining components

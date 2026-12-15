@@ -16,7 +16,8 @@ The paired loopback Server and mock-provider contracts now verify completed
 file hashes through Rust actions, including restart and revocation on Server.
 Installed Windows 11 checks also passed for pairing, revocation, mock
 provider selection/deletion, account replacement, paged review and local
-batch sizes. Live TorBox is open (29 live reads skipped: no process key).
+batch sizes. TorBoxLive read suite passed 45/45 on the real service;
+installed real-account desktop acceptance remains open.
 Queue palette, waiting-list selection and Remote files startup status:
 automated and installed fixture checks passed, including noncontiguous
 removal from the list while retaining all mock catalog entries.

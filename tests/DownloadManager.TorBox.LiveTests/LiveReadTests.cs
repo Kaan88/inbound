@@ -54,13 +54,14 @@ public sealed class LiveReadTests(ITestOutputHelper output)
     }
 
     [LiveFact]
-    public async Task NoKeyAtAllIsAnsweredWithNoEnvelope()
+    public async Task NoKeyAtAllReturnsUnauthorizedWithNoAuthCode()
     {
         var (status, body) = await LiveAccount.RawAsync("user/me", bearer: null);
         using (body)
         {
             Assert.Equal(HttpStatusCode.Unauthorized, status);
-            Assert.False(body!.RootElement.TryGetProperty("success", out _));
+            Assert.False(body!.RootElement.GetProperty("success").GetBoolean());
+            Assert.Equal("NO_AUTH", body.RootElement.GetProperty("error").GetString());
         }
     }
 
@@ -151,7 +152,8 @@ public sealed class LiveReadTests(ITestOutputHelper output)
             using (body)
             {
                 Assert.Equal(HttpStatusCode.NotFound, status);
-                Assert.False(body!.RootElement.TryGetProperty("error", out _), "It now has an envelope.");
+                Assert.False(body!.RootElement.GetProperty("success").GetBoolean());
+                Assert.Equal("ENDPOINT_NOT_FOUND", body.RootElement.GetProperty("error").GetString());
             }
         }
     }
@@ -380,13 +382,14 @@ public sealed class LiveReadTests(ITestOutputHelper output)
             Assert.NotNull(answer.Content.Headers.LastModified);
         }
 
-        // Past the end: a 206 with no range and no body, not a 416. Resuming a finished part file arrives here.
+        // The CDN now returns 416 at EOF. Older nodes returned an empty 206.
         using (var past = await LiveAccount.CdnAsync(link, $"bytes={target.File.Size}-"))
         {
-            Assert.Equal(HttpStatusCode.PartialContent, past.StatusCode);
+            Assert.Contains(past.StatusCode, new[] { HttpStatusCode.RequestedRangeNotSatisfiable, HttpStatusCode.PartialContent });
             Assert.Equal(false, past.Content.Headers.ContentRange?.HasRange);
             Assert.Equal(target.File.Size, past.Content.Headers.ContentRange?.Length);
-            Assert.Empty(await past.Content.ReadAsByteArrayAsync());
+            if (past.StatusCode == HttpStatusCode.PartialContent)
+                Assert.Empty(await past.Content.ReadAsByteArrayAsync());
         }
     }
 
