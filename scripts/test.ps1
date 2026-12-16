@@ -61,7 +61,9 @@ try {
 
     if ($env:OS -eq 'Windows_NT') {
         & (Join-Path $PSScriptRoot 'test-windows-package.ps1')
-        cargo test --locked --tests --manifest-path src\DownloadManager.Desktop.Rust\Cargo.toml
+        $testArgs = @("test", "--locked", "--tests", "--manifest-path", "src\DownloadManager.Desktop.Rust\Cargo.toml")
+        if ($Configuration -eq "Release") { $testArgs += "--release" }
+        & cargo @testArgs
         if ($LASTEXITCODE) { throw "Rust desktop tests failed." }
     }
     Write-Host "All tests passed."

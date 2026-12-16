@@ -2,6 +2,8 @@
 
 ## 2026-12-16 - Installed workflows and release review
 
+Packaging review follow-up: Release test runs now use the matching Cargo profile (951 passed in artifacts/rel83.log); VC runtime discovery checks vswhere and filters unparseable versions before sorting. The ZIP check additionally requires CLI, native host, server, torrent worker, 7-Zip and registration script. Both PowerShell versions passed the six fixture cases and the local ZIP passed the expanded validation. GitHub runners have not run this branch.
+
 Setup upgrade checked separately: reinstalled the verified WinUI build B5D7ED82 and ran the 53.5 MiB test Setup over it. Rust F38A504F launched with Retained.zip shown Completed, 168 B in Main, and the original file hash. WM_GETICON returned both small and large handles for Window Class and InboundFloatingProgress (setup82.png, installed82.png, class83.png). The same Setup SHA-256 529C2C794A9694535A4D529F194A6EFDFFD2AC61FD1375B9596D024244E8EC41 is in Downloads as InboundSetup-RustPreview-0.9.3-DA9E8472.exe. Code commits e395fbcc and da9e8472. cargo fmt --all --check and cargo check --locked --all-targets passed.
 
 Rust controls: archive password state, focus and repeat confirmations, torrent peer details and capability gating, update failure/restart handling, visible-only progress motion, and the waiting-count layout. Combined locked run: 951 passed, 3 ignored (artifacts/all82.log); separate 150% render: 55 passed, 1 ignored (scale82.log). Formatting corrected after the run. Strict all-target Clippy is red (clippy82.log, 80 diagnostics on the lib test target). Six synthetic ZIP checks passed under Windows PowerShell 5.1 and pwsh. Mismatched 99.98.97 refused before building.

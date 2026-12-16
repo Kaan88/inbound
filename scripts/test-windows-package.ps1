@@ -9,6 +9,8 @@ function Test-PackageCase([string]$case, [string]$expected) {
         $zip = [IO.Compression.ZipFile]::Open($path, [IO.Compression.ZipArchiveMode]::Update)
         try {
             $files = @('app/DownloadManager.Host.exe','app/DownloadManager.Desktop.WinUI.exe',
+                'app/DownloadManager.Cli.exe','app/DownloadManager.NativeHost.exe','app/DownloadManager.Server.exe',
+                'app/inbound-torrent.exe','app/tools/7-Zip/7z.exe','register-native-host.ps1',
                 'app/hostfxr.dll','app/coreclr.dll','app/app.ico','app/vcruntime140.dll',
                 'app/RUST-DESKTOP-NOTICES.md','app/THIRD-PARTY-NOTICES.md','apply-update.ps1','install.ps1')
             if ($case -eq 'legacy') { $files += 'app/DownloadManager.Desktop.WinUI.pri' }

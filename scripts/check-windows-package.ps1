@@ -17,6 +17,12 @@ try {
     }
     foreach ($requiredEntry in @(
         "app/DownloadManager.Host.exe",
+        "app/DownloadManager.Cli.exe",
+        "app/DownloadManager.NativeHost.exe",
+        "app/DownloadManager.Server.exe",
+        "app/inbound-torrent.exe",
+        "app/tools/7-Zip/7z.exe",
+        "register-native-host.ps1",
         "app/DownloadManager.Desktop.WinUI.exe",
         # The bundled runtimes: without them the update only runs on a PC that happens to have them.
         "app/hostfxr.dll",

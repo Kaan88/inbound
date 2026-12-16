@@ -59,12 +59,19 @@ function Assert-NoReparsePointInPath([string]$path) {
 function Resolve-RustVcRuntime {
     # Only the release x64 redistributable is eligible for app-local deployment.
     $vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
+    if (!(Test-Path -LiteralPath $vswhere -PathType Leaf)) {
+        throw "Visual Studio Installer's vswhere.exe is required to locate the VC runtime."
+    }
     $candidates = @(& $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 `
         -find 'VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT\vcruntime140.dll')
     if ($LASTEXITCODE -ne 0 -or !$candidates.Count) {
         throw "Rust desktop requires Visual Studio's x64 VC Redist vcruntime140.dll."
     }
-    $dll = Get-Item -LiteralPath $candidates | Sort-Object { [version]$_.Directory.Parent.Parent.Name } -Descending | Select-Object -First 1
+    $dll = Get-Item -LiteralPath $candidates | Where-Object {
+        $parsed = $null
+        [version]::TryParse($_.Directory.Parent.Parent.Name, [ref]$parsed)
+    } | Sort-Object { [version]$_.Directory.Parent.Parent.Name } -Descending | Select-Object -First 1
+    if (!$dll) { throw "No versioned x64 VC runtime was found." }
     Assert-NoReparsePointInPath $dll.FullName
     $signature = Get-AuthenticodeSignature -LiteralPath $dll.FullName
     if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch '(^|,\s*)O=Microsoft Corporation(,|$)') {
