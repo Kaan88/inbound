@@ -2,6 +2,8 @@
 
 ## 2026-12-16 - Installed grid and reverse-direction WebDAV
 
+Final preview FE9E6898 (installer SHA-256 C2C57768FD943A7AA728782C86D55137BA864F9D286BC4111D2B8FB8A8E6D21E) installed on Windows 11 at 150%. Verified installed UI hash against D7077139 before launch. Two-pane download of result77.txt (22 B) showed Same in both panes; upload of result73.txt (11 B) showed Newer on the server and Older here on the PC, without manual refresh. Both distinct SHA-256 pairs matched (`artifacts/desktop-parity/{download77,upload77,hashes77}.png`).
+
 In Windows 11 at 150%, installed 8eca6331 UI (2A6F03F5) showed Description before opening the Inspector, then F3 twice selected Archive39.zip and Ctrl+F archive01 / F3 selected Archive01.zip after reopen. All 40 HTTP hashes matched (first75/second75/filtered75/hashes75). WebDAV: both panes showed Same after download, Ctrl+F narrowed the remote listing, Escape restored it, and navigating through New folder and the QA root breadcrumb returned to both items (done74/filter74/folder74/root74/hash74).
 
 The reverse upload succeeded with matching bytes but left Local only (uploaded74/uploadhash74). `upload_refreshes_only_the_affected_visible_folder_once` failed before the fix. On observed upload completion, refresh the displayed target folder when idle, with no remote selection or open editor. Historical entries alone do not connect. Release UI D7077139 showed the new file and updated timestamp differences, with matching SHA-256 (upload76/uploadhash76). Locked suite 912 passed, 3 ignored.
