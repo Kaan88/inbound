@@ -44,7 +44,7 @@ $apache = Read-Notice (Join-Path (Split-Path $packages['winit v0.30.13'].manifes
 if (!$apache.Contains('END OF TERMS AND CONDITIONS')) { throw 'Missing Apache 2.0 text.' }
 $accessKit = @('accesskit v0.25.2', 'accesskit_consumer v0.39.3',
                'accesskit_windows v0.35.3', 'accesskit_winit v0.34.2')
-$revision = '1e060a6a6628e37201f7759f872ef1187f1c3d88'
+$revision = '32a974466330d69c79064b4c8ebde711559ae273'
 $toolkit = "git+https://github.com/Kaan88/markdown-shared-rs.git?rev=$revision#$revision"
 
 $lines = [Collections.Generic.List[string]]::new()

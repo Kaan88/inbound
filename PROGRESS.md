@@ -1,5 +1,11 @@
 # Progress - session handoff
 
+## 2026-12-16 - Comparison toolkit refresh (trial 107)
+
+Updated mdshared-app, mdshared-text and mdshared-ui from 1e060a6a to markdown-shared-rs main 32a974466330d69c79064b4c8ebde711559ae273. Only those three sources changed in Cargo.lock. The staged notices matched independent generation (140 dependencies). Release Rust 1,012 passed / 3 ignored; 150% render 55 passed / 1 ignored; strict Clippy, format, four Release tray tests and six package validation cases passed (artifacts/{rust107,scale107,clippy107,tray107}.log).
+
+Launched both staged 0.10.0 clients with fresh DOWNLOADMANAGER_INSTANCE and DOWNLOADMANAGER_DATA. Rust and WinUI both had responsive main windows while the test Host answered list, then the Host exited on shutdown. No installation or live tray run this time: VBoxManage and the prior VM were unavailable. No new CPU measurements. Private unsigned InboundSetup-Comparison-0.10.0-32A97446.exe matched the compiled Setup SHA-256 AD0A24A3EA0A508BAC880987BF065F8CB8FDC585AE74FEC50324D4304034B473 (artifacts/dual107.log).
+
 ## 2026-12-16 - Private Windows 0.10.0 comparison installer
 
 Build with scripts/build-installer.ps1 -Comparison (plus -TorrentWorker if needed). Uses the regular installation and data. Only the private installer adds comparison-winui; a standard update replaces it. The two clients share one Host. Rust remains the default for activation and update installs. WinUI has independent window signals, an isolated open-request folder and a local Exit. Its browser repair and firewall paths target the parent app folder (source checked, no live rule changes).

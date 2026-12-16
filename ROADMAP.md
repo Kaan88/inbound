@@ -1,5 +1,7 @@
 # Roadmap and executable work
 
+2026-12-16: Private comparison refresh with markdown-shared-rs 32a97446. The earlier CPU measurements apply to 1e060a6a.
+
 2026-12-16: Private comparison installer verified with both windows on one Host (PROGRESS, trial 106). Public builds remain Rust-only.
 
 2026-12-16: Windows 0.10.0 candidate preparation on the audit branch. Production signing and release are separate. See PROGRESS for local release checks.

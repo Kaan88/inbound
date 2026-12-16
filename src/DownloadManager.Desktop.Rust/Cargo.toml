@@ -7,9 +7,9 @@ publish = false
 [dependencies]
 base64 = "0.22"
 image = { version = "0.25.10", default-features = false, features = ["gif", "webp", "bmp"] }
-mdshared-app = { git = "https://github.com/Kaan88/markdown-shared-rs.git", rev = "1e060a6a6628e37201f7759f872ef1187f1c3d88" }
-mdshared-ui = { git = "https://github.com/Kaan88/markdown-shared-rs.git", rev = "1e060a6a6628e37201f7759f872ef1187f1c3d88", features = ["host", "a11y"] }
-mdshared-text = { git = "https://github.com/Kaan88/markdown-shared-rs.git", rev = "1e060a6a6628e37201f7759f872ef1187f1c3d88" }
+mdshared-app = { git = "https://github.com/Kaan88/markdown-shared-rs.git", rev = "32a974466330d69c79064b4c8ebde711559ae273" }
+mdshared-ui = { git = "https://github.com/Kaan88/markdown-shared-rs.git", rev = "32a974466330d69c79064b4c8ebde711559ae273", features = ["host", "a11y"] }
+mdshared-text = { git = "https://github.com/Kaan88/markdown-shared-rs.git", rev = "32a974466330d69c79064b4c8ebde711559ae273" }
 serde_json = "1"
 sha2 = "0.10"
 tokio = { version = "1", features = ["rt", "time", "sync", "macros", "io-util", "net", "process"] }
