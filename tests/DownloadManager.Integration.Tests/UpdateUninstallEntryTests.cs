@@ -123,7 +123,11 @@ public sealed class UpdateUninstallEntryTests : IDisposable
         var standIn = File.ReadAllBytes(Path.Combine(Environment.SystemDirectory, "where.exe"));
         var (package, resultPath) = BuildUpdate("# no registration in this test", standIn);
 
+        var metadata = Path.Combine(Install, "install.json");
+        File.WriteAllText(metadata, """{ "version": "0.5.2" }""", System.Text.Encoding.Unicode);
+        var original = File.ReadAllBytes(metadata);
         var result = RunUpdate(package, resultPath, "0.6.1", noStart: false);
+        Assert.Equal(original, File.ReadAllBytes(metadata));
 
         Assert.True(result.ExitCode == 1, result.Output);
         var outcome = File.ReadAllText(resultPath);
@@ -135,6 +139,22 @@ public sealed class UpdateUninstallEntryTests : IDisposable
         Assert.Equal(5, entry.GetValue("MinorVersion"));
         Assert.Equal(RegistryValueKind.DWord, entry.GetValueKind("MinorVersion"));
         Assert.Contains("0.5.2", File.ReadAllText(Path.Combine(Install, "install.json")));
+    }
+
+    [Fact]
+    public void Locked_metadata_staging_file_does_not_trigger_a_second_write_on_rollback()
+    {
+        var (package, resultPath) = BuildUpdate("# no registration");
+        var metadata = Path.Combine(Install, "install.json");
+        var original = File.ReadAllBytes(metadata);
+        using var locked = File.Open(metadata + ".tmp", FileMode.CreateNew, FileAccess.Write, FileShare.None);
+        var result = RunUpdate(package, resultPath, "0.6.1");
+        Assert.True(result.ExitCode == 1, result.Output);
+        var outcome = File.ReadAllText(resultPath);
+        Assert.Contains("install.json.tmp", outcome);
+        Assert.DoesNotContain("metadata rollback error", outcome);
+        Assert.Equal(original, File.ReadAllBytes(metadata));
+        Assert.Equal("old", File.ReadAllText(Path.Combine(Install, "app", "DownloadManager.Host.exe")));
     }
 
     [Fact]

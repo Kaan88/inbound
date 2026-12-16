@@ -130,7 +130,7 @@ public sealed class ScriptAuditTests
             @"WriteAllBytes\(""\$installedScript\.tmp"", \$rootScriptBackups\[\$installedScript\]\)\s+Move-Item -LiteralPath ""\$installedScript\.tmp"" -Destination \$installedScript -Force",
             script);
         Assert.Matches(
-            @"WriteAllText\(""\$metadataPath\.tmp"", \$metadataBackup, [^\n]+\s+Move-Item -LiteralPath ""\$metadataPath\.tmp"" -Destination \$metadataPath -Force",
+            @"WriteAllBytes\(""\$metadataPath\.tmp"", \$metadataBackup\)\s+Move-Item -LiteralPath ""\$metadataPath\.tmp"" -Destination \$metadataPath -Force",
             script);
     }
 

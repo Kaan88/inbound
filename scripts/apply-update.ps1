@@ -28,6 +28,7 @@ $extensionBackupDir = Join-Path $InstallRoot "extension-rollback"
 $newExtensionDir = Join-Path $InstallRoot "extension-new"
 $metadataPath = Join-Path $InstallRoot "install.json"
 $metadataBackup = $null
+$metadataMoveStarted = $false
 $rootScriptBackups = @{}
 $appSwapped = $false
 $extensionSwapped = $false
@@ -349,7 +350,7 @@ try {
         Remove-Directory $newExtensionDir
         Copy-Item -LiteralPath $packageExtension -Destination $newExtensionDir -Recurse -Force
     }
-    if (Test-Path $metadataPath) { $metadataBackup = Get-Content -LiteralPath $metadataPath -Raw }
+    if (Test-Path $metadataPath) { $metadataBackup = [IO.File]::ReadAllBytes($metadataPath) }
 
     # The previous rollback copy goes only now that this update's own is about to exist. The check
     # comes after it, right before the swap: deleting takes a moment, and a Host started meanwhile
@@ -402,6 +403,8 @@ try {
     }
     [System.IO.File]::WriteAllText("$metadataPath.tmp", ($metadata | ConvertTo-Json -Depth 3),
         (New-Object System.Text.UTF8Encoding($false)))
+    # Only the move can change the installed file. A staging failure leaves it intact.
+    $metadataMoveStarted = $true
     Move-Item -LiteralPath "$metadataPath.tmp" -Destination $metadataPath -Force
 
     # The version shown in Settings > Apps. A wrong number there is no reason to undo the update.
@@ -460,9 +463,9 @@ catch {
         }
         catch { $message = "$message; script rollback error: $($_.Exception.Message)" }
     }
-    if ($null -ne $metadataBackup) {
+    if ($metadataMoveStarted -and $null -ne $metadataBackup) {
         try {
-            [System.IO.File]::WriteAllText("$metadataPath.tmp", $metadataBackup, (New-Object System.Text.UTF8Encoding($false)))
+            [System.IO.File]::WriteAllBytes("$metadataPath.tmp", $metadataBackup)
             Move-Item -LiteralPath "$metadataPath.tmp" -Destination $metadataPath -Force
         }
         catch { $message = "$message; metadata rollback error: $($_.Exception.Message)" }

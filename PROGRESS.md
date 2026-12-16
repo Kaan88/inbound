@@ -1,5 +1,11 @@
 # Progress - session handoff
 
+## 2026-12-16 - Signed legacy upgrade and rollback (trials 86–88)
+
+Windows 11 VM, original WinUI 0.9.3 installer verified against release SHA-256 0C68E3F2047CEE07460041A535F625DAB575C2E1C6858E55BFE1BCA8177D6744. Trial 86 used the isolated signed trial 85 feed. The original UI checked and installed 0.9.3.1; the restarted Rust UI matched 3C64E4BBA8E0477ECEC40E23C7F1F35F32D02A59A614D18C2F691E850FAF75A9, both processes responded and Retained.zip stayed listed with a matching hash. Repeated from WinUI with install.json.tmp locked: trial 87 reported failed, restored WinUI B5D7ED82 and exact metadata, both processes responding and retained file hash correct. A redundant rollback write to the same locked path added a secondary error.
+
+The helper now snapshots bytes and skips restoration until the metadata move begins. Locked staging and UTF-16 restoration both failed before the fix (red87.log); 102 Windows integration checks passed after (green87.log). Trial 88 exercised the corrected helper directly with the earlier ZIP: only the original failure reported and UI, metadata and payload hashes matched. Captures under artifacts/desktop-parity: read86, result87, vm88result. No production credentials, feed change or publication.
+
 ## 2026-12-16 - Desktop keyboard and My TorBox Inspector
 
 G and I toggle the history and Inspector; Space acts on the focused single job. My TorBox uses the Inspector preference and releases destination focus while keeping search input isolated. Three focused tests passed (including 1200 DIP catalog width reclaimed), plus strict all-target Clippy. Live keyboard/visual verification pending.
