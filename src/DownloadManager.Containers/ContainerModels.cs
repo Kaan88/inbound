@@ -88,6 +88,8 @@ public sealed class ContainerImportResult
 
     public IReadOnlyList<ContainerProblem> Problems { get; }
 
+    public bool LinkLimitExceeded { get; internal init; }
+
     /// <summary>True when at least one link came out. Problems may still describe links that did not.</summary>
     public bool Succeeded => Links.Count > 0;
 
@@ -166,5 +168,8 @@ internal sealed class ContainerResultBuilder(ContainerFormat format, ContainerLi
     }
 
     public ContainerImportResult Build(string? formatVersion = null) =>
-        new(format, formatVersion, _packages.ToArray(), _links.ToArray(), _problems.ToArray());
+        new(format, formatVersion, _packages.ToArray(), _links.ToArray(), _problems.ToArray())
+        {
+            LinkLimitExceeded = _linkLimitReported,
+        };
 }

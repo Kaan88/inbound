@@ -104,6 +104,7 @@ public sealed class ContainerImportService : IDisposable
         {
             Format = read.Format == ContainerFormat.Unknown ? "unknown" : read.Format.ToString().ToLowerInvariant(),
             FormatVersion = read.FormatVersion,
+            LinkLimitExceeded = read.LinkLimitExceeded,
             CanSendToJd = extension is ".dlc" or ".ccf",
             Problems = read.Problems.Select(problem => problem.Message).ToList(),
         };

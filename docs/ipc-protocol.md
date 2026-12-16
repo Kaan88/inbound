@@ -1228,6 +1228,9 @@ device paths are refused before anything looks at them, because even asking whet
 sends this Windows account's credentials to the host it names. Files are limited to 16 MB and 5000 links. The
 reply has:
 
+- `linkLimitExceeded`: true if the reader stopped at the link limit with more input remaining.
+  A missing field on an older Host means the limit status is unknown. Check `problems` for other warnings.
+
 - `ok`, `error`. A damaged file gets `ok: false` and a reason in words.
 - `format` (`rsdf`, `ccf`, `dlc` or `unknown`), `formatVersion`.
 - `notSupported` with `canSendToJd`, see below.

@@ -1034,7 +1034,11 @@ impl Intake {
             } else {
                 String::new()
             };
-            let summary = if self.preview.is_none() && total == 0 {
+            let summary = if self.link_limit_exceeded && total > 0 {
+                format!(
+                    "Link limit reached. Only the first {total} links were read.{expiry} {name}"
+                )
+            } else if self.preview.is_none() && total == 0 {
                 format!("File: {name}")
             } else {
                 format!("Read {name} ({format}): {}.{expiry}", count(total, "link"))

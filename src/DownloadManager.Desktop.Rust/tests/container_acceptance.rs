@@ -62,6 +62,25 @@ impl Sheet {
 }
 
 #[test]
+fn container_limit_remains_visible_when_account_is_missing() {
+    let paint = |limited: bool| {
+        let mut s = Sheet::new();
+        s.intake.reply(
+            PREVIEW,
+            &json!({
+                "ok":true,"linkLimitExceeded":limited,"accountProblem":"No account",
+                "entries":[{"entryId":1,"displayName":"one.zip"}]
+            }),
+        );
+        let hits = s.render();
+        assert!(!hits.contains_key("intake.add"));
+        let end = hits["intake.read"].y as usize * 900 * 4;
+        s.bitmap.pixels[..end].to_vec()
+    };
+    assert!(paint(true) != paint(false));
+}
+
+#[test]
 fn large_container_has_three_distinct_group_states_and_reachable_tail() {
     let mut s = Sheet::new();
     let entries: Vec<_> = (0..5005)

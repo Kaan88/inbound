@@ -402,6 +402,8 @@ public sealed class RemoteContainerEntryDto
 
 public sealed class RemoteContainerPreviewResult
 {
+    /// <summary>The reader stopped at the link limit with more input remaining.</summary>
+    public bool LinkLimitExceeded { get; set; }
     public bool CanCombinePackages { get; set; }
     public bool Ok { get; set; }
     public string? Error { get; set; }

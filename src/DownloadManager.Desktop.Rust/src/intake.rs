@@ -492,6 +492,7 @@ pub struct Intake {
     favorites: Vec<String>,
     default_folder: String,
     package_count: usize,
+    link_limit_exceeded: bool,
     can_combine_packages: Option<bool>,
     // Remember the user's opt-out across fresh previews of this file.
     separate_packages: bool,
@@ -758,6 +759,7 @@ impl Intake {
             })
     }
     fn preview(&mut self, b: &Value) {
+        self.link_limit_exceeded = b["ok"] == true && b["linkLimitExceeded"] == true;
         self.send = b["canSendToJd"] == true && b["previewId"].is_null();
         if b["ok"] != true {
             self.notice = if b["notSupported"] == true {
@@ -1369,6 +1371,7 @@ impl Intake {
                 self.separate_packages = false;
             }
             self.path = lines[0].into();
+            self.link_limit_exceeded = false;
             self.can_combine_packages = None;
             self.grouping_locked = false;
             self.groups.clear();

@@ -429,6 +429,7 @@ public sealed partial class RuntimeServiceTests
                 rig.Remote.HosterLink("a.rar"), rig.Remote.HosterLink("b.rar"), rig.Remote.HosterLink("c.rar"))));
             Assert.True(preview.Ok, preview.Error);
             Assert.Equal(2, preview.Entries.Count);
+            Assert.True(preview.LinkLimitExceeded);
             Assert.Contains(preview.Problems, problem => problem.Contains("more than 2", StringComparison.Ordinal));
         }
 

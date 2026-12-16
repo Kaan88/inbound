@@ -702,6 +702,18 @@ fn managed_provider_only_and_default_provider_do_not_bypass_review() {
 }
 
 #[test]
+fn account_notice_does_not_hide_the_container_limit_and_reread_clears_it() {
+    let mut s = Intake::default();
+    let mut body = json!({"ok":true,"linkLimitExceeded":true,"accountProblem":"No account",
+        "entries":[{"entryId":1,"displayName":"one.zip"}]});
+    s.preview(&body);
+    assert!(s.link_limit_exceeded && s.notice.contains("Options"));
+    body["linkLimitExceeded"] = json!(false);
+    s.preview(&body);
+    assert!(!s.link_limit_exceeded);
+}
+
+#[test]
 fn managed_container_preview_reread_and_handoff_each_require_consent() {
     for ext in ["rsdf", "ccf", "dlc"] {
         let mut s = Intake::default();

@@ -165,6 +165,7 @@ public class RsdfReaderTests
         var result = ContainerReader.Read(Rsdf(links), "links.rsdf", new ContainerLimits { MaxLinks = 2 });
 
         Assert.Equal(2, result.Links.Count);
+        Assert.True(result.LinkLimitExceeded);
         Assert.Equal(ContainerProblemKind.TooManyEntries, Assert.Single(result.Problems).Kind);
     }
 
@@ -173,6 +174,7 @@ public class RsdfReaderTests
     {
         var result = ContainerReader.Read(Rsdf(UrlA, UrlB), "links.rsdf", new ContainerLimits { MaxLinks = 2 });
 
+        Assert.False(result.LinkLimitExceeded);
         Assert.Equal(2, result.Links.Count);
         Assert.Empty(result.Problems);
     }
