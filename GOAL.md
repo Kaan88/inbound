@@ -2,7 +2,7 @@
 
 ## Current objectives (2026-12-16)
 
-Use the toolkit's reusable live chart for scrolling transfer rates, keeping Host history and units in Inbound.
+Use the merged toolkit live chart (1e060a6a) for scrolling transfer rates. Keep Host history and units in Inbound and close the changing-rate CPU gap.
 
 Apply Save to category rules to browser defaults as well as manual intake.
 An explicit destination wins. Browser handoffs never inherit or change
