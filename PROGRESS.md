@@ -4,6 +4,8 @@
 
 Moved scrolling deadlines, interpolation, gap handling, sample positions and the dense line renderer to `mdshared_ui::live_chart` (Kaan88/markdown-shared-rs#404). Inbound retains its Host history, axes, colours and hover content. The 15 graph tests pass against the local toolkit checkout after fixing the pre-layout frame deadline. The follow-up (#405, fef9724b) corrects subpixel strokes, backdrop marks, damage clipping, work budgeting and invalid points; Neon cleared all five findings. Locked tests on that published revision: 897 passed, plus 55 render checks at 150% (one ignored). Notices generated for 140 dependencies. Toolkit main merges pending.
 
+Full history / changing rates, shared 500-job replay at 150%, three rounds, UI CPU ms per batch (median/worst): fef9724b 18.750/20.312 vs WinUI 12.500/15.625 (artifacts/desktop-parity/paired67.png). A local empty-block blending experiment measured 20.312/20.312 vs WinUI 15.625/18.750 (paired68.png); discarded. WinUI recorded zero global history replies in both runs while Rust recorded four or five per interval; these are whole-client workloads, not isolated renderer timings. CPU target remains open.
+
 ## 2026-12-16 - G34 name editors
 
 New folder suggests the first available numbered name among loaded entries.
