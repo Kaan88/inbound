@@ -19,6 +19,21 @@ public sealed class WorkerRepairTests(ITestOutputHelper output) : IDisposable
         catch (UnauthorizedAccessException) { }
     }
 
+    // remove acknowledges the request before libtorrent's disk thread necessarily closes its write handle.
+    private static async Task<byte[]> ReadAfterRemoveAsync(string path)
+    {
+        var elapsed = System.Diagnostics.Stopwatch.StartNew();
+        while (true)
+        {
+            try { return await File.ReadAllBytesAsync(path); }
+            catch (IOException ex) when (ex.HResult == unchecked((int)0x80070020) && elapsed.Elapsed < Long)
+            {
+                // ERROR_SHARING_VIOLATION only. Keep the normal read sharing and surface persistent locks.
+                await Task.Delay(50);
+            }
+        }
+    }
+
     [WorkerFact]
     public async Task ARepairChecksTheFinishedFileAndDownloadsItsDamagedPiecesAgain()
     {
@@ -76,7 +91,7 @@ public sealed class WorkerRepairTests(ITestOutputHelper output) : IDisposable
         // The finished file is whole again, under its own name, with no part file beside it.
         await worker.Process.SendAsync("pause", new JsonObject { ["id"] = "t" });
         await worker.Process.SendAsync("remove", new JsonObject { ["id"] = "t" });
-        Assert.Equal(payload, await File.ReadAllBytesAsync(Path.Combine(finished, "data.bin")));
+        Assert.Equal(payload, await ReadAfterRemoveAsync(Path.Combine(finished, "data.bin")));
         Assert.Equal(["data.bin"], Directory.GetFiles(finished).Select(Path.GetFileName));
     }
 
@@ -131,7 +146,7 @@ public sealed class WorkerRepairTests(ITestOutputHelper output) : IDisposable
         await worker.Process.SendAsync("addPeer", new JsonObject { ["id"] = "t", ["address"] = "127.0.0.1", ["port"] = port });
         await worker.WaitForAsync(e => e["event"]?.GetValue<string>() == "completed" && e["id"]?.GetValue<string>() == "t", Long, "completed", mark);
         await worker.Process.SendAsync("remove", new JsonObject { ["id"] = "t" });
-        Assert.Equal(payload, await File.ReadAllBytesAsync(Path.Combine(finished, "data.bin")));
+        Assert.Equal(payload, await ReadAfterRemoveAsync(Path.Combine(finished, "data.bin")));
     }
 
     [WorkerFact]

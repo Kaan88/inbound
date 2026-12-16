@@ -1,6 +1,34 @@
 {
   "versions": [
     {
+      "version": "0.10.0",
+      "date": "2026-12-16",
+      "sections": [
+        {
+          "title": "New",
+          "items": [
+            { "text": "The Windows download window has a new layout. Use the sidebar to switch views and the menu at the top left to find commands.", "tags": ["windows"] },
+            { "text": "Press I to show the Inspector, G to toggle the speed graph or P to open a separate progress window for the selected download.", "tags": ["windows"] },
+            { "text": "Select a completed download and choose Remove from list to keep its file. You have ten seconds to undo the removal.", "tags": ["windows"] },
+            { "text": "The Files tab lets you choose High, Normal, Low or Skip for each file in a torrent.", "tags": ["windows", "torrents"] }
+          ]
+        },
+        {
+          "title": "Fixes",
+          "items": [
+            { "text": "Remote files refreshes the open folder after an upload or download finishes.", "tags": ["windows"] },
+            { "text": "Browser downloads follow your category folder rules without changing the last folder you chose in Add.", "tags": ["windows"] }
+          ]
+        },
+        {
+          "title": "Upgrade notes",
+          "items": [
+            { "text": "Setup replaces the Windows download window. Existing downloads and settings stay in place.", "tags": ["windows"] }
+          ]
+        }
+      ]
+    },
+    {
       "version": "0.9.3",
       "date": "2026-12-12",
       "sections": [

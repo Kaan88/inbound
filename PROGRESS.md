@@ -1,5 +1,13 @@
 # Progress - session handoff
 
+## 2026-12-16 - Windows 0.10.0 production preparation
+
+Version, Setup, install and ZIP defaults, dated changelog and Firefox feed aligned. Desktop-only extension decision: reuse Mozilla-signed Firefox 0.7.2 with its published hash; no store submission or delivery of unreleased extension edits. Independent metadata review cleared staging. Keep this branch's Firefox feed change off main until its release asset exists.
+
+Release checks caught a provider wording violation and six init-only IPC properties on the meeting request and reply. The error now names TorBox directly; the wire names, constructors and revision check are unchanged. The persistence walk now excludes only unconditionally ignored properties from serialization checks; a new generated/reflection round-trip test ensures an injected source-cleanup confirmation cannot survive loading. The first build was retired. Extension 406/406, web 883/883, both type checks and six ZIP validation cases passed. See artifacts/{chrome102,web102,svelte102}.log.
+
+The worker-enabled run exposed two immediate reads racing open write handles and a tracker assertion after a fast pause/resume. The repair tests retry only Windows sharing violations after removal, bounded by the existing timeout, and still compare every byte. The tracker test waits for paused progress after the exact completed event, including progress received during the pieces query. Independent recheck cleared the event boundary. The base server WebSocket test now pins the worker absent; ServerTorrentTests covers worker capability separately. Test binaries run from Release output with rclone 1.76.0 and the shipped worker. Run Rust Host fixtures separately from integration tests because both use the Release Host output.
+
 ## 2026-12-16 - Live HTTP Inspector, history and free space (trial 97)
 
 Local preview Setup SHA-256 9BED225747BDAD2FDE8ABAD388CDD75C4DD2B5F6B7AFB5B6FC3975C0BF8B8389, UI 5B22E68B28635520DE4F4B539A37529C8151945E0696FE2AED91CD56F64EE587. The installed Firefox XPI matched the published 0.7.2 hash a57140bfc1659945edefd989ffa0bd687efe6d6f0585d59e42e3e8240e6880ab. This bundles the existing signed release; it does not distribute the four browser source changes since v0.9.3.

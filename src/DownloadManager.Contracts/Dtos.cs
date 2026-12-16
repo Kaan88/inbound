@@ -1,8 +1,18 @@
 namespace DownloadManager.Contracts;
 
 // A null Enabled queries the current Host session. Writes require its observed revision.
-public sealed record MeetingRequest(bool? Enabled = null, long? ExpectedRevision = null);
-public sealed record MeetingState(bool Ok, bool Enabled, long Revision, DateTimeOffset? UntilUtc);
+public sealed record MeetingRequest(bool? Enabled = null, long? ExpectedRevision = null)
+{
+    public bool? Enabled { get; set; } = Enabled;
+    public long? ExpectedRevision { get; set; } = ExpectedRevision;
+}
+public sealed record MeetingState(bool Ok, bool Enabled, long Revision, DateTimeOffset? UntilUtc)
+{
+    public bool Ok { get; set; } = Ok;
+    public bool Enabled { get; set; } = Enabled;
+    public long Revision { get; set; } = Revision;
+    public DateTimeOffset? UntilUtc { get; set; } = UntilUtc;
+}
 
 public sealed class FailureDto
 {

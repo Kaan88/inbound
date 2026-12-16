@@ -34,7 +34,10 @@ public sealed partial class HostGoldenFramesTests : IAsyncLifetime
     [Fact]
     public async Task AScriptedSessionSendsTheSameFrames()
     {
-        await using var host = await SandboxHost.StartAsync(_server.TorBox.ApiBase);
+        // The recorded session has no optional worker. Keep both hello frames deterministic
+        // even when the native suite is enabled; TorrentKillSwitchHostTests covers worker discovery.
+        await using var host = await SandboxHost.StartAsync(_server.TorBox.ApiBase, sandbox =>
+            sandbox.ExtraEnvironment[DownloadManager.Torrents.TorrentSetup.WorkerVariable] = Path.Combine(sandbox.Root, "absent-worker.exe"));
         // The setup's settings change announces packages after a debounce. Connecting after it keeps that frame out.
         await Task.Delay(Settle);
         var frames = new List<string>();

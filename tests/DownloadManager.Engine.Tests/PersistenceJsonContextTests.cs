@@ -293,6 +293,7 @@ public sealed class PersistenceJsonContextTests : IDisposable
             if (type.IsEnum) return;
             foreach (var property in type.GetProperties(BindingFlags.Public | BindingFlags.Instance))
             {
+                if (property.GetCustomAttribute<JsonIgnoreAttribute>()?.Condition == JsonIgnoreCondition.Always) continue;
                 var isInit = property.SetMethod?.ReturnParameter.GetRequiredCustomModifiers().Contains(typeof(System.Runtime.CompilerServices.IsExternalInit)) == true;
                 var required = property.GetCustomAttributes().Any(a => a.GetType().Name == "RequiredMemberAttribute");
                 var positional = type.GetConstructors().Any(c => c.GetParameters().Any(x => string.Equals(x.Name, property.Name, StringComparison.OrdinalIgnoreCase)));
@@ -303,6 +304,25 @@ public sealed class PersistenceJsonContextTests : IDisposable
 
         foreach (var type in Registered()) Walk(type);
         Assert.True(offenders.Count == 0, "Use { get; set; } for: " + string.Join(", ", offenders));
+    }
+
+    [Fact]
+    public void Submission_confirmation_is_never_saved_or_restored_from_disk()
+    {
+        var job = new DownloadManager.Core.Providers.RemoteJobRecord
+        {
+            Id = Guid.NewGuid(), Provider = "torbox", Kind = DownloadManager.Core.Providers.RemoteItemKind.Torrent,
+            ItemId = "item", ConfirmedSubmissionItem = "item"
+        };
+        foreach (var options in new[] { GeneratedOnly(), OldOptions() })
+        {
+            var text = JsonSerializer.Serialize(job, options);
+            Assert.DoesNotContain("confirmedSubmissionItem", text, StringComparison.OrdinalIgnoreCase);
+            var injected = text.Insert(1, "\"confirmedSubmissionItem\":\"item\",");
+            var loaded = JsonSerializer.Deserialize<DownloadManager.Core.Providers.RemoteJobRecord>(injected, options)!;
+            Assert.Equal("item", loaded.ItemId);
+            Assert.Null(loaded.ConfirmedSubmissionItem);
+        }
     }
 
     [Fact]

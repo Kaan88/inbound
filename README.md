@@ -2,7 +2,7 @@
 
 A download manager for Windows and Android, in four parts:
 
-- a Windows desktop app (Rust in this branch, WinUI 3 in release 0.9.3);
+- a Windows desktop app (Rust since 0.10.0);
 - a background service that owns the downloads and keeps them running from the notification area when the window is closed;
 - a browser extension for Chrome, Edge and Firefox that can send browser downloads to the app;
 - an Android app that downloads on the phone itself and can also control the app on a PC or an Inbound server.

@@ -234,13 +234,17 @@ public sealed class WorkerT3Tests(ITestOutputHelper output) : IDisposable
             ["id"] = "t", ["savePath"] = Path.Combine(_root, "get"),
             ["magnet"] = $"magnet:?xt=urn:btih:{hash}&tr={Uri.EscapeDataString(tracker.Url)}",
         });
-        await leecher.WaitForEventAsync("completed", "t", Long);
+        var completed = await leecher.WaitForEventAsync("completed", "t", Long);
+        var completedIndex = Array.IndexOf(leecher.Seen.ToArray(), completed);
+        Assert.True(completedIndex >= 0);
         Assert.True(tracker.Announces >= 1);
         // Every piece passed its hash check (the bytes are checked against the payload in WorkerTests).
         var pieces = await leecher.Process.SendAsync("pieces", new JsonObject { ["id"] = "t" });
         Assert.Equal((payload.Length + 64 * 1024 - 1) / (64 * 1024), pieces["have"]!.GetValue<int>());
 
         // The leecher pauses when done (seeding off); a paused torrent does not announce, so seed it.
+        // The pause can arrive during the pieces request. Include every event after completion.
+        await leecher.WaitForProgressAsync("t", r => r["state"]!.GetValue<string>() == "paused", Long, "paused", completedIndex + 1);
         var mark = leecher.Mark();
         await leecher.Process.SendAsync("seed", new JsonObject { ["id"] = "t", ["on"] = true });
         await leecher.WaitForProgressAsync("t", r => r["state"]!.GetValue<string>() == "seeding", Long, "seeding", mark);

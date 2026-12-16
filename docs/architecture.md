@@ -3,7 +3,7 @@
 ## Goals
 
 - A durable, headless-capable download engine that is testable without a UI.
-- A replaceable WinUI 3 frontend with no access to engine internals.
+- A replaceable Rust desktop frontend with no access to engine internals.
 - One authoritative per-user state owner.
 - Browser handoff that never loses a download on a transient failure.
 - Clear process and protocol boundaries that a future frontend or integration
@@ -13,7 +13,7 @@
 
 ```
 ┌──────────────────────────────┐        named pipe         ┌──────────────────────────┐
-│ DownloadManager.Host.exe     │◀─────────────────────────▶│ Desktop.WinUI (client)   │
+│ DownloadManager.Host.exe     │◀─────────────────────────▶│ Desktop.Rust (client)    │
 │  - engine + scheduler        │  JSON snapshot + events   │ Cli (client)             │
 │  - persistence (single writer)│                          │ NativeHost (client)      │
 │  - tray icon/menu            │                           └──────────────────────────┘
@@ -32,7 +32,7 @@
   only closes the UI, never the Host; Kill/Exit is explicit. By default closing
   the window also ends the window's process (PERF.5, "Closing the window ends
   it"); the tray, a second launch or the Start menu entry starts it again.
-- **Desktop.WinUI** is a client. It never touches the job store or engine. It
+- **Desktop.Rust** is a client. It never touches the job store or engine. It
   connects, gets a snapshot, subscribes to events, and reconnects on failure.
 - **NativeHost** is launched by Chrome per native-messaging connection. It
   validates/forwards frames, starts Host if needed, and exits when Chrome
@@ -251,5 +251,6 @@ A future frontend must be able to:
 4. issue add/pause/resume/cancel/reorder/settings commands;
 5. never need the job store or engine assemblies.
 
-The WinUI project is the only project that references Windows App SDK. Replacing
-it must not change Engine, Persistence, Contracts, or Host behavior.
+Windows Setup keeps the filename DownloadManager.Desktop.WinUI.exe for
+the Rust client so existing shortcuts and update helpers can launch it.
+The retired WinUI frontend is excluded from the Windows release build.

@@ -808,7 +808,7 @@ public sealed partial class RemoteJobCoordinator : IAsyncDisposable
             || request.Selection is not (null or RemoteSelectionMode.All) || request.FileIds is not null || request.FilePaths is not null
             || !PublicWebFile(request.Input) || string.IsNullOrEmpty(request.ExpectedWebAccount)
             || !_accounts.TryGetValue("torbox", out var box) || box.Entry.Account?.Revision != request.ExpectedWebAccount))
-            return (null, "Choose a public HTTP or HTTPS file link and approve sending it to TorBox.", null);
+            return (null, "Choose a public HTTP or HTTPS file link and select TorBox to send it.", null);
         if (UploadGone(request.Input) is { } gone) return (null, gone, null);
         var upload = ResolveUpload(request.Input);
         // An upload's reference names the coordinator's own file, so no roots apply to it, neither the caller's nor Roots.

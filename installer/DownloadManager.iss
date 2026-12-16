@@ -10,7 +10,7 @@
 ;   %LOCALAPPDATA%\Inbound Download Manager\   user data: jobs, settings, logs - kept on uninstall
 
 #ifndef AppVersion
-  #define AppVersion "0.9.3"
+  #define AppVersion "0.10.0"
 #endif
 #ifndef SourceRoot
   #define SourceRoot "..\artifacts"
