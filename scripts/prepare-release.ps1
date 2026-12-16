@@ -92,38 +92,7 @@ if ([IO.Path]::GetFileName($package) -cne "Inbound-$Version-windows-x64.zip") {
     throw "Update package filename must be Inbound-$Version-windows-x64.zip."
 }
 
-Add-Type -AssemblyName System.IO.Compression.FileSystem
-$archive = [System.IO.Compression.ZipFile]::OpenRead($package)
-try {
-    $entries = @($archive.Entries | ForEach-Object { $_.FullName.Replace('\', '/') })
-    foreach ($requiredEntry in @(
-        "app/DownloadManager.Host.exe",
-        "app/DownloadManager.Desktop.WinUI.exe",
-        # The bundled runtimes: without them the update only runs on a PC that happens to have them.
-        "app/hostfxr.dll",
-        "app/coreclr.dll",
-        "app/Microsoft.ui.xaml.dll",
-        "app/DownloadManager.Desktop.WinUI.pri",
-        "install.ps1",
-        "apply-update.ps1"
-    )) {
-        if ($entries -cnotcontains $requiredEntry) {
-            throw "Update ZIP is missing required entry '$requiredEntry'."
-        }
-    }
-
-    $installEntry = $archive.GetEntry("install.ps1")
-    $reader = [IO.StreamReader]::new($installEntry.Open())
-    try { $installScript = $reader.ReadToEnd() }
-    finally { $reader.Dispose() }
-    $versionPattern = '\[string\]\s*\$Version\s*=\s*"' + [regex]::Escape($Version) + '"'
-    if ($installScript -notmatch $versionPattern) {
-        throw "The packaged install.ps1 does not declare version $Version."
-    }
-}
-finally {
-    $archive.Dispose()
-}
+& (Join-Path $PSScriptRoot "check-windows-package.ps1") -Package $package -Version $Version
 
 $releaseRoot = Join-Path $root "artifacts\release"
 if (-not (Test-Path -LiteralPath $releaseRoot)) {

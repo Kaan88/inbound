@@ -2,7 +2,7 @@
 
 A download manager for Windows and Android, in four parts:
 
-- a WinUI 3 desktop app;
+- a Windows desktop app (Rust in this branch, WinUI 3 in release 0.9.3);
 - a background service that owns the downloads and keeps them running from the notification area when the window is closed;
 - a browser extension for Chrome, Edge and Firefox that can send browser downloads to the app;
 - an Android app that downloads on the phone itself and can also control the app on a PC or an Inbound server.
@@ -77,11 +77,11 @@ Prerequisites:
 - .NET SDK 10
 - Node.js 20+ (for the extension and the web UI)
 - Google Chrome, Microsoft Edge or Firefox (to try the extension)
-- Windows App SDK runtime (the installer can bootstrap/self-contain it)
+- Stable Rust (x64 MSVC), Visual Studio C++ tools, Windows SDK and the x64 VC redistributable
 - Docker (only to build the server image)
 
 ```powershell
-dotnet build DownloadManager.slnx -c Release
+.\scripts\build.ps1 -Configuration Release
 cd extensions\chrome; npm ci; npm run build; npm run build:firefox
 ```
 
@@ -111,7 +111,8 @@ src/
   DownloadManager.Runtime/         job orchestration, scheduling, dedupe
   DownloadManager.Host/            background host + tray + IPC
   DownloadManager.Tray/            notification-area library
-  DownloadManager.Desktop.WinUI/   WinUI 3 frontend
+  DownloadManager.Desktop.Rust/    Windows frontend
+  DownloadManager.Desktop.WinUI/   Retired frontend and shared C# sources
   DownloadManager.NativeHost/      browser native-messaging bridge
   DownloadManager.Cli/             headless control
   DownloadManager.Server/          headless server for Linux/Docker

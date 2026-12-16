@@ -6,6 +6,10 @@ Use the named scene as the visual baseline. **Missing** means no corresponding w
 
 ## Native verification checkpoint, 2026-12-15
 
+G27 partial, 2026-12-16: both same-version Setup replacement and ZIP helper swap from WinUI 0.9.3 to Rust passed in the QA VM; a forced post-swap failure restored the old executable and metadata. See PROGRESS for hashes. Signed update discovery, download, approval and automatic restart remain open.
+
+2026-12-16: G14/G20 installed evidence in PROGRESS (limit80, mixed79). G19/G27 use synthetic Host responses in swarm_acceptance and update_workflow; those tests do not run a live torrent worker or sign an update. See PROGRESS for the physical idle scheduling measurements and the paired changing-rate replay.
+
 2026-12-16: G05/G07 `tests/layout_acceptance.rs` and `desktop::search` cover wide Description, saved visibility, F3 wrap and no matches. G34/G35 `tests/navigation_acceptance.rs` covers error escape, overflow, two-pane comparison and hidden rows. WebDAV download, PC comparison refresh and hash evidence in PROGRESS. These groups remain partial.
 
 2026-12-16 follow-up: G15 `tests/catalog_acceptance.rs` checks paging,

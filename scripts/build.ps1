@@ -50,6 +50,12 @@ try {
         }
     }
 
+    if ($env:OS -eq 'Windows_NT') {
+        $cargoArgs = @("build", "--locked", "--manifest-path", "src\DownloadManager.Desktop.Rust\Cargo.toml")
+        if ($Configuration -eq "Release") { $cargoArgs += "--release" }
+        & cargo @cargoArgs
+        if ($LASTEXITCODE) { throw "Rust desktop build failed." }
+    }
     Write-Host "Build complete."
 }
 finally {

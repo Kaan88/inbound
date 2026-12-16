@@ -7,6 +7,14 @@ application, create a GitHub release, or upload files.
 
 ## Tools needed to build
 
+The Windows build uses stable Rust for x64 MSVC, Visual Studio C++ tools
+with the x64 VC redistributable, and the Windows SDK. Setup and the ZIP
+include the Rust desktop under the established `DownloadManager.Desktop.WinUI.exe`
+name used by the Host and shortcuts. The `-RustDesktop` switch selects
+separate preview paths and filenames. Both paths use Cargo.lock and ship
+the Rust dependency notices. Run `scripts/check-windows-package.ps1 -Package
+<zip> -Version <version>` to check the archive before signing.
+
 Build the native torrent worker first. `scripts/publish.ps1` (and so `package.ps1` and `build-installer.ps1`) stops before
 building anything when `artifacts\torrent-worker\win-x64\inbound-torrent.exe` is missing. Build it with
 `native\torrent-worker\build-windows.cmd` (see `native/torrent-worker/README.md` for what it needs),

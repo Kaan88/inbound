@@ -59,6 +59,11 @@ try {
         Pop-Location
     }
 
+    if ($env:OS -eq 'Windows_NT') {
+        & (Join-Path $PSScriptRoot 'test-windows-package.ps1')
+        cargo test --locked --tests --manifest-path src\DownloadManager.Desktop.Rust\Cargo.toml
+        if ($LASTEXITCODE) { throw "Rust desktop tests failed." }
+    }
     Write-Host "All tests passed."
 }
 finally {

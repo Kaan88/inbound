@@ -3,10 +3,9 @@ param(
     [ValidateSet("Debug", "Release")]
     [string]$Configuration = "Release",
     [string]$Output,
-    # Opt-in parity builds keep the established executable name used by
-    # the Host, browser, updater, shortcuts and torrent associations.
+    # Use the isolated preview output when no explicit path was supplied.
     [switch]$RustDesktop,
-    # Bundle the .NET runtime and the Windows App SDK so the app runs on a PC without them.
+    # Bundle the .NET runtime so the app runs on a PC without them.
     [switch]$SelfContained,
     # The native torrent worker (native\torrent-worker\build-windows.cmd), shipped next to the Host. Required.
     [string]$TorrentWorker,
@@ -98,7 +97,7 @@ Assert-NoReparsePointInPath $artifactsRoot
 Assert-NoReparsePointInPath $Output
 Assert-NoReparsePointInPath $extensionDestination
 Assert-NoReparsePointInPath $extension
-if ($RustDesktop) { $vcRuntime = Resolve-RustVcRuntime }
+$vcRuntime = Resolve-RustVcRuntime
 
 $resolvedOutput = $Output + [IO.Path]::DirectorySeparatorChar
 $outputProcesses = Get-CimInstance Win32_Process -ErrorAction Stop | Where-Object {
@@ -116,7 +115,7 @@ New-Item -ItemType Directory -Path $Output -Force | Out-Null
 
 function Publish-Project([string]$project, [string[]]$extraArgs = @()) {
     Write-Host "Publishing $project..."
-    $runtimeArgs = if ($SelfContained) { @("-r", "win-x64", "--self-contained", "-p:WindowsAppSDKSelfContained=true") } else { @("--no-self-contained") }
+    $runtimeArgs = if ($SelfContained) { @("-r", "win-x64", "--self-contained") } else { @("--no-self-contained") }
     # ReadyToRun needs a runtime identifier, so only a self-contained build can have it. Every program gets it: they share
     # one folder, and a later publish would otherwise put back the plain copy of a library they share.
     if ($ReadyToRun) {
@@ -174,72 +173,31 @@ if (-not $SelfContained) {
 # Workstation GC and no IIS web.config: the bridge runs beside the desktop app, not in a data centre or under IIS.
 Publish-Project (Join-Path $root "src\DownloadManager.Server\DownloadManager.Server.csproj") @("-p:ServerGarbageCollection=false", "-p:IsTransformWebConfigDisabled=true")
 
-if ($RustDesktop) {
-    Push-Location (Join-Path $root "src\DownloadManager.Desktop.Rust")
-    try {
-        $buildArgs = @("build", "--locked", "--bin", "inbound-desktop", "--message-format=json-render-diagnostics")
-        if ($Configuration -eq "Release") { $buildArgs += "--release" }
-        $binary = @(& cargo @buildArgs | ForEach-Object {
-            $message = $_ | ConvertFrom-Json
-            if ($message.reason -eq "compiler-artifact" -and $message.target.name -eq "inbound-desktop" -and $message.executable) {
-                $message.executable
-            }
-        })
-        if ($LASTEXITCODE -ne 0 -or $binary.Count -ne 1) { throw "Rust desktop build did not identify one executable." }
-        $window = Join-Path $Output "DownloadManager.Desktop.WinUI.exe"
-        Copy-Item -LiteralPath $binary[0] -Destination $window
-        if ((Get-FileHash -LiteralPath $binary[0]).Hash -ne (Get-FileHash -LiteralPath $window).Hash) {
-            throw "Rust desktop staging hash mismatch."
+# Keep the existing executable name for the Host, shortcuts and update helper.
+Push-Location (Join-Path $root "src\DownloadManager.Desktop.Rust")
+try {
+    $buildArgs = @("build", "--locked", "--bin", "inbound-desktop", "--message-format=json-render-diagnostics")
+    if ($Configuration -eq "Release") { $buildArgs += "--release" }
+    $binary = @(& cargo @buildArgs | ForEach-Object {
+        $message = $_ | ConvertFrom-Json
+        if ($message.reason -eq "compiler-artifact" -and $message.target.name -eq "inbound-desktop" -and $message.executable) {
+            $message.executable
         }
-        $stagedRuntime = Join-Path $Output "vcruntime140.dll"
-        Copy-Item -LiteralPath $vcRuntime.Path -Destination $stagedRuntime -Force
-        if ($vcRuntime.Hash -ne (Get-FileHash -LiteralPath $stagedRuntime).Hash) {
-            throw "Rust desktop VC runtime staging hash mismatch."
-        }
-        Copy-Item -LiteralPath (Join-Path $root "assets\app.ico") -Destination (Join-Path $Output "app.ico") -Force
+    })
+    if ($LASTEXITCODE -ne 0 -or $binary.Count -ne 1) { throw "Rust desktop build did not identify one executable." }
+    $window = Join-Path $Output "DownloadManager.Desktop.WinUI.exe"
+    Copy-Item -LiteralPath $binary[0] -Destination $window
+    if ((Get-FileHash -LiteralPath $binary[0]).Hash -ne (Get-FileHash -LiteralPath $window).Hash) {
+        throw "Rust desktop staging hash mismatch."
     }
-    finally { Pop-Location }
-} else {
-# WinUI's incremental XAML resource generation can keep a stale .xbf after a
-# markup change, which makes the published app fail at startup with
-# "XAML parsing failed". Clean this project before publishing it.
-$winuiProject = Join-Path $root "src\DownloadManager.Desktop.WinUI\DownloadManager.Desktop.WinUI.csproj"
-Write-Host "Cleaning WinUI intermediates..."
-$cleanArgs = @($winuiProject, "-c", $Configuration, "-p:Platform=x64")
-# A self-contained build keeps its intermediates in a folder of its own.
-if ($SelfContained) { $cleanArgs += @("-r", "win-x64") }
-& dotnet clean @cleanArgs | Out-Null
-if ($LASTEXITCODE -ne 0) { throw "WinUI clean failed." }
-Publish-Project $winuiProject @("-p:Platform=x64")
-
-# dotnet publish for this unpackaged WinUI project does not copy the generated
-# resource index, but the app cannot load MainWindow.xaml without it. Copy the
-# exact .pri produced by the matching build next to the published executable.
-$winuiBuildRoot = Join-Path $root "src\DownloadManager.Desktop.WinUI\bin\x64\$Configuration\net10.0-windows10.0.19041.0"
-$winuiPriDir = if ($SelfContained) { Join-Path $winuiBuildRoot "win-x64" } else { $winuiBuildRoot }
-$winuiPri = Join-Path $winuiPriDir "DownloadManager.Desktop.WinUI.pri"
-if (-not (Test-Path $winuiPri -PathType Leaf)) {
-    throw "WinUI resource index was not produced at expected path: $winuiPri"
-}
-Copy-Item $winuiPri (Join-Path $Output "DownloadManager.Desktop.WinUI.pri") -Force
-
-# WinUI's own strings come in about 85 languages; the app is English only. en-us is WinUI's last fallback and stays.
-$winuiStrings = @("Microsoft.ui.xaml.dll.mui", "Microsoft.UI.Xaml.Phone.dll.mui")
-Get-ChildItem -LiteralPath $Output -Directory | Where-Object { $_.Name -notin @("en-us", "tools", "Microsoft.UI.Xaml") } | ForEach-Object {
-    foreach ($name in $winuiStrings) {
-        $file = Join-Path $_.FullName $name
-        if (Test-Path -LiteralPath $file -PathType Leaf) { Remove-Item -LiteralPath $file -Force }
+    $stagedRuntime = Join-Path $Output "vcruntime140.dll"
+    Copy-Item -LiteralPath $vcRuntime.Path -Destination $stagedRuntime -Force
+    if ($vcRuntime.Hash -ne (Get-FileHash -LiteralPath $stagedRuntime).Hash) {
+        throw "Rust desktop VC runtime staging hash mismatch."
     }
-    if (-not (Get-ChildItem -LiteralPath $_.FullName -Force)) { Remove-Item -LiteralPath $_.FullName -Force }
+    Copy-Item -LiteralPath (Join-Path $root "assets\app.ico") -Destination (Join-Path $Output "app.ico") -Force
 }
-# Only a self-contained publish carries WinUI's files; otherwise the Windows App SDK runtime provides them.
-if ($SelfContained) {
-    foreach ($name in $winuiStrings) {
-        if (-not (Test-Path -LiteralPath (Join-Path $Output "en-us\$name") -PathType Leaf)) { throw "WinUI's English strings are missing: en-us\$name" }
-    }
-}
-
-}
+finally { Pop-Location }
 
 # The extension is built and staged beside the app for local testing (Load unpacked, Chrome for Testing). Setup and the
 # update package do not ship it: users get the store listings.
@@ -287,9 +245,10 @@ Copy-Item -LiteralPath $TorrentWorker (Join-Path $Output "inbound-torrent.exe") 
 
 # SITES.9: what others made that ships here, next to the programs (Help > About links it).
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot "..\THIRD-PARTY-NOTICES.md") (Join-Path $Output "THIRD-PARTY-NOTICES.md") -Force
-if ($RustDesktop) {
-    & (Join-Path $PSScriptRoot "rust-desktop-notices.ps1") -Output $Output
-}
+& (Join-Path $PSScriptRoot "rust-desktop-notices.ps1") -Output $Output
+# Help opens the common notices file. Include the complete Rust texts there too.
+$rustNotices = [IO.File]::ReadAllText((Join-Path $Output "RUST-DESKTOP-NOTICES.md"))
+[IO.File]::AppendAllText((Join-Path $Output "THIRD-PARTY-NOTICES.md"), "`n`n" + $rustNotices, [Text.UTF8Encoding]::new($false))
 
 $required = @(
     "THIRD-PARTY-NOTICES.md",
@@ -306,8 +265,7 @@ $required = @(
     "tools\7-Zip\7z.dll",
     "tools\7-Zip\License.txt"
 )
-if ($RustDesktop) { $required += @("vcruntime140.dll", "RUST-DESKTOP-NOTICES.md") }
-else { $required += "DownloadManager.Desktop.WinUI.pri" }
+$required += @("vcruntime140.dll", "RUST-DESKTOP-NOTICES.md")
 foreach ($file in $required) {
     if (-not (Test-Path (Join-Path $Output $file))) {
         throw "Published output is missing $file"

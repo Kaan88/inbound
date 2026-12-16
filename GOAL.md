@@ -14,10 +14,9 @@ and two-pane WebDAV navigation and refresh after upload and download.
 Continue live and visual acceptance for Options, Scheduler, Remote files,
 container intake, torrent controls and update flow.
 
-Retain the default expanded graph's production replay improvement while
-reducing the remaining UI-thread cost on full histories and changing rates.
-The steady HTTP in-process paint result does not establish end-to-end
-CPU parity. Keep variable rates and physical wakes open. Owner saw no
+Retain the full-history changing-rate CPU result in both client orders
+(paired70 and reverse70 in PROGRESS). Physical wake attribution still
+requires a kernel trace. Owner saw no
 tearing, flicker or stale values at 150% (display check 58).
 Keep colored navigation icons and row-start drag selection, with completed
 files draggable by icon or name and compact row density in Options.
@@ -58,7 +57,7 @@ remains open; owner saw no tearing), then carry the port through full visual and
 functional parity, filling any gaps against WinUI. Both WinUI and Uno are retired. Android is
 unpaused, with no new task assigned; latest release 0.1.5.
 All 92 desktop reference states now have synthetic comparisons and the
-opt-in Rust preview stages alongside the C# Host in both Setup and zip.
+Windows build stages Rust alongside the C# Host in both Setup and ZIP.
 An isolated Windows 11 install reached the Rust shell and completed a
 loopback download. The Rust controls have also driven a real authenticated
 loopback Server through queue recovery and completion, and the provider

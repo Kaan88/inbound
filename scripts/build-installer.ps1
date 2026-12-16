@@ -11,7 +11,7 @@ param(
 )
 
 # Builds artifacts\installer\InboundSetup-<Version>.exe: a per-user Inno Setup installer
-# with a self-contained app (bundles .NET and the Windows App SDK).
+# with the Rust desktop, app-local VC runtime and self-contained .NET services.
 $ErrorActionPreference = "Stop"
 $versionPattern = '^\d+(?:\.\d+){2,3}$'
 if ($Version -notmatch $versionPattern) {

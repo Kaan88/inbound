@@ -8,15 +8,15 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+if ($Version -notmatch '\A[0-9]+(?:\.[0-9]+){2,3}\z') { throw "Invalid package version." }
 $root = Split-Path -Parent $PSScriptRoot
 $workerArgs = @{}
+$props = [xml](Get-Content -LiteralPath (Join-Path $root "Directory.Build.props") -Raw)
+$versions = $props.SelectNodes('/Project/PropertyGroup/Version')
+if ($versions.Count -ne 1 -or $Version -cne $versions[0].InnerText.Trim()) {
+    throw "Package version must match Directory.Build.props."
+}
 if ($RustDesktop) {
-    if ($Version -notmatch '\A\d+(?:\.\d+){2,3}\z') { throw "Invalid Rust preview version." }
-    $props = [xml](Get-Content -LiteralPath (Join-Path $root "Directory.Build.props") -Raw)
-    $versions = $props.SelectNodes('/Project/PropertyGroup/Version')
-    if ($versions.Count -ne 1 -or $Version -cne $versions[0].InnerText.Trim()) {
-        throw "Rust preview version must match Directory.Build.props."
-    }
     $preview = Join-Path $root "artifacts\rust-preview\package"
     $packageRoot = Join-Path $preview "Inbound-RustPreview-$Version-windows-x64"
     # publish.ps1 validates all ancestors (including package) before writing.
@@ -35,7 +35,7 @@ if ($RustDesktop) {
 $packageFile = "$packageRoot.zip"
 
 # Self-contained like Setup: an update replaces the whole app folder, so it must not start
-# depending on a .NET or Windows App SDK runtime that Setup never asked the PC to have.
+# depending on a runtime that Setup never asked the PC to have.
 if ($TorrentWorker) { $workerArgs.TorrentWorker = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($TorrentWorker) }
 & (Join-Path $PSScriptRoot "publish.ps1") -Configuration Release -SelfContained @workerArgs
 
@@ -43,7 +43,11 @@ if (-not $RustDesktop -and (Test-Path $packageRoot)) { Remove-Item $packageRoot 
 New-Item -ItemType Directory -Path $packageRoot -Force:(!$RustDesktop) | Out-Null
 Copy-Item $appOut (Join-Path $packageRoot "app") -Recurse -Force
 $installText = Get-Content (Join-Path $PSScriptRoot "install.ps1") -Raw
-$installText = $installText.Replace('[string]$Version = "0.9.1"', "[string]`$Version = `"$Version`"")
+$versionDefault = [regex]'(?m)^(\s*\[string\]\$Version\s*=\s*")[0-9]+(?:\.[0-9]+){2,3}(",?\s*)$'
+if ($versionDefault.Matches($installText).Count -ne 1) {
+    throw "Expected one numeric Version default in install.ps1."
+}
+$installText = $versionDefault.Replace($installText, '${1}' + $Version + '${2}')
 Set-Content -Path (Join-Path $packageRoot "install.ps1") -Value $installText -Encoding UTF8
 Copy-Item (Join-Path $PSScriptRoot "repair.ps1") $packageRoot
 Copy-Item (Join-Path $PSScriptRoot "apply-update.ps1") $packageRoot
@@ -71,4 +75,5 @@ foreach ($doc in $packagedDocs) {
 
 if (-not $RustDesktop -and (Test-Path $packageFile)) { Remove-Item $packageFile -Force }
 Compress-Archive -Path (Join-Path $packageRoot "*") -DestinationPath $packageFile -CompressionLevel Optimal
+& (Join-Path $PSScriptRoot "check-windows-package.ps1") -Package $packageFile -Version $Version
 Write-Host "Package: $packageFile"

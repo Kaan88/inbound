@@ -12,8 +12,10 @@ licence text is. Inbound's own licence is in `LICENSE`.
 | libtorrent, by Arvid Norberg and contributors | 2.1.3 (2.1.2 in the Android APK) | BSD-3-Clause (with Zlib, BSL-1.0, APSL-2.0 and BSD-4-Clause parts) | built into `inbound-torrent` (the torrent worker) | https://github.com/arvidn/libtorrent/blob/v2.1.3/LICENSE |
 | Boost (the libtorrent dependencies: Asio, JSON and others) | as pinned by the vcpkg baseline in `native/torrent-worker` | Boost Software License 1.0 | built into `inbound-torrent` | https://www.boost.org/LICENSE_1_0.txt |
 | OpenSSL | as pinned by the vcpkg baseline in `native/torrent-worker` | Apache License 2.0 | built into `inbound-torrent` (encrypted torrent connections) | https://www.openssl.org/source/license.html |
-| .NET runtime and ASP.NET Core, by Microsoft and the .NET Foundation | 10.0 | MIT | every program (self-contained where it is published that way), the Docker base image | https://github.com/dotnet/runtime/blob/main/LICENSE.TXT |
-| Windows App SDK (WinUI 3), by Microsoft | 2.7.2 | MIT | the Windows window | https://github.com/microsoft/WindowsAppSDK/blob/main/LICENSE |
+| .NET runtime and ASP.NET Core, by Microsoft and the .NET Foundation | 10.0 | MIT | Host, Server and other .NET programs, the Docker base image | https://github.com/dotnet/runtime/blob/main/LICENSE.TXT |
+| Windows App SDK (WinUI 3), by Microsoft | 2.7.2 | MIT | Windows packages with the legacy WinUI frontend only | https://github.com/microsoft/WindowsAppSDK/blob/main/LICENSE |
+| Rust desktop dependencies | See the packaged dependency list | Individual licences in the list | Windows packages with the Rust frontend | [Rust desktop notices](RUST-DESKTOP-NOTICES.md) beside this file in Rust packages |
+| Microsoft Visual C++ Runtime | v14 x64 | Microsoft Visual Studio redistribution terms | Windows Rust desktop (`vcruntime140.dll`) | https://learn.microsoft.com/cpp/windows/redistributing-visual-cpp-files |
 | Uno Platform, with SkiaSharp and HarfBuzzSharp | Uno.Sdk 6.7.49 | Apache License 2.0 (Uno); MIT (SkiaSharp, HarfBuzzSharp); BSD-3-Clause (Skia) | the Linux window (AppImage) | https://github.com/unoplatform/uno/blob/master/License.md |
 | Tmds.DBus.Protocol, by Tom Deseyn | 0.95.2 | MIT | the Linux window and Host (tray, key store, desktop settings) | https://github.com/tmds/Tmds.DBus/blob/main/LICENSE |
 | Svelte, by the Svelte contributors | 5.59.2 | MIT | the web UI's script (`wwwroot`) | https://github.com/sveltejs/svelte/blob/main/LICENSE.md |
