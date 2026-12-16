@@ -117,8 +117,16 @@ public partial class App : Application
     internal static string TorrentQueueDirectory()
     {
         var isolated = Environment.GetEnvironmentVariable("DOWNLOADMANAGER_DATA");
-        return TorrentOpenRequests.QueueDirectory(string.IsNullOrWhiteSpace(isolated) ? AppFolders.DataRoot() : isolated);
+        var data = string.IsNullOrWhiteSpace(isolated) ? AppFolders.DataRoot() : isolated;
+        return TorrentOpenRequests.QueueDirectory(IsComparison ? Path.Combine(data, "comparison-winui") : data);
     }
+
+    internal static bool IsComparison =>
+#if INBOUND_COMPARISON
+        true;
+#else
+        false;
+#endif
 
     private static bool TryQueueTorrent(string input, bool fromDownload)
     {

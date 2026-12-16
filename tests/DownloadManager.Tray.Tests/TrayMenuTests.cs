@@ -71,6 +71,57 @@ public sealed class TrayMenuTests
     }
 
     [Fact]
+    public void ComparisonChoicesRequireBothSiblingFilesAndKeepRustAsDefault()
+    {
+        RunOnSta(() =>
+        {
+            var root = Directory.CreateTempSubdirectory();
+            try
+            {
+                var directory = root.CreateSubdirectory("comparison-winui").FullName;
+                var marker = Path.Combine(directory, "inbound-comparison.flag");
+                var executable = Path.Combine(directory, "DownloadManager.Desktop.WinUI.exe");
+                var calls = new List<string>();
+                var actions = new TrayActions(
+                    Open: () => calls.Add("rust"),
+                    OpenSettings: () => { }, PauseAll: () => { }, ResumeAll: () => { }, Exit: () => { },
+                    IntegrationStatus: () => "connected", ActiveCount: () => 0, UpdateText: () => null,
+                    InstallUpdate: () => { }, CheckForUpdates: () => { },
+                    Comparison: new TrayComparison(root.FullName, () => calls.Add("winui")));
+                using var tray = new TrayIconController(actions, SystemIcons.Application);
+                var menu = Field<ContextMenuStrip>(tray, "_menu");
+                var open = menu.Items.OfType<ToolStripMenuItem>().Single(i => i.Text == "Open Inbound Download Manager");
+                var winUi = menu.Items.OfType<ToolStripMenuItem>().Single(i => i.Text == "Open WinUI");
+
+                void CheckMenu(bool enabled)
+                {
+                    typeof(ContextMenuStrip).GetMethod("OnOpening", BindingFlags.NonPublic | BindingFlags.Instance)!
+                        .Invoke(menu, [new System.ComponentModel.CancelEventArgs()]);
+                    Assert.Equal(enabled, winUi.Available);
+                    Assert.Equal(enabled ? "Open Rust" : "Open Inbound Download Manager", open.Text);
+                    Assert.Equal(enabled ? executable : null, TrayComparison.FindWinUi(root.FullName));
+                }
+
+                CheckMenu(false);
+                File.WriteAllText(marker, "");
+                CheckMenu(false);
+                File.WriteAllText(executable, "");
+                CheckMenu(true);
+                Assert.True(open.Font.Bold);
+                open.PerformClick();
+                winUi.PerformClick();
+                Assert.Equal(["rust", "winui"], calls);
+                File.Delete(marker);
+                CheckMenu(false);
+            }
+            finally
+            {
+                root.Delete(recursive: true);
+            }
+        });
+    }
+
+    [Fact]
     public void AHostErrorLeavesTheMenuWorking()
     {
         RunOnSta(() =>

@@ -550,6 +550,10 @@ internal static class WindowInstance
     {
         var name = $"Local\\DownloadManager.UI.Show.{userKey}" +
             (update ? ".Update" : job is { } id ? $".Job.{id:D}" : package is { } pid ? $".Package.{pid:D}" : string.Empty);
+#if INBOUND_COMPARISON
+        // The private comparison client shares the Host pipe but owns independent window signals.
+        name += ".ComparisonWinUI";
+#endif
         return serverId is null || update || (job is null && package is null) ? name : name + ".Server." + serverId;
     }
 

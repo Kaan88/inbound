@@ -473,7 +473,7 @@ public sealed partial class MainWindow
         ToolTipService.SetToolTip(ServerSwitcher, help);
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(ServerSwitcher, name);
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetHelpText(ServerSwitcher, help);
-        Title = ServerSwitch.TitleFor(target);
+        Title = ServerSwitch.TitleFor(target) + (App.IsComparison ? " (WinUI)" : string.Empty);
         FillServerMenu(TasksServersItem.Items);
         _tasksServerNote = _connection.IsRemote && _graphConnected ? VersionStatus.ServerNote(_status?.HostVersion, ShownServerLatest) : null;
         UpdateServerBanner();

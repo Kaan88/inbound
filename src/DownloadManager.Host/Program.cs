@@ -293,7 +293,8 @@ internal static class Program
                 // new, downloads and installs; the automatic check and install stay the monitor's.
                 InstallUpdate: () => controller.OpenUi(UiPages.Updates),
                 CheckForUpdates: () => controller.OpenUi(UiPages.Updates),
-                SiteTransferCount: () => sites.Transfers.RunningCount());
+                SiteTransferCount: () => sites.Transfers.RunningCount(),
+                Comparison: new TrayComparison(AppContext.BaseDirectory, controller.OpenComparisonWinUi));
 
             var icon = LoadIcon();
             var tray = new TrayApplicationContext(trayActions, icon);

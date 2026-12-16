@@ -43,7 +43,12 @@ internal static class WebUiFirewall
     }
 
     /// <summary>The folder this app runs from; the web UI program must be inside it.</summary>
-    internal static string InstallDirectory() => AppContext.BaseDirectory;
+    internal static string InstallDirectory() =>
+#if INBOUND_COMPARISON
+        Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, ".."));
+#else
+        AppContext.BaseDirectory;
+#endif
 
     /// <summary>Why this program path can't be named in a rule, or null.</summary>
     internal static string? BridgePathProblem(string? path, string? installDirectory = null)

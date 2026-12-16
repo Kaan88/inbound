@@ -1,5 +1,13 @@
 # Progress - session handoff
 
+## 2026-12-16 - Private Windows 0.10.0 comparison installer
+
+Build with scripts/build-installer.ps1 -Comparison (plus -TorrentWorker if needed). Uses the regular installation and data. Only the private installer adds comparison-winui; a standard update replaces it. The two clients share one Host. Rust remains the default for activation and update installs. WinUI has independent window signals, an isolated open-request folder and a local Exit. Its browser repair and firewall paths target the parent app folder (source checked, no live rule changes).
+
+Installed in the Windows QA VM. Verified payload hashes, right-click Open Rust and Open WinUI, one responding window each, one Host, same process IDs after reselecting WinUI, same completed rows after adding plain.zip while both were open. Retained.zip and plain.zip matched their source hashes. See artifacts/desktop-parity/{install106,menu106b,syncdone106,compare106,repeat106}.png. Unsigned Setup SHA-256 405A68266398351C20CA9F23D916ABB918DFD8F73FBE155265985989FF4C7836. No publication.
+
+Tray 4 passed, Server 224 passed, native worker 126 passed, Engine 232 passed. Full integration run timed out after a golden-frame mismatch with the optional worker enabled. Pinned the recorded no-worker environment; focused golden/worker checks 3 passed. Rust Release 1,012 passed, 150% render 55 passed; formatting and strict Clippy passed. Public candidate still needs a clean full integration pass and matching Setup/ZIP binaries (independent rebuild hashes differed), final upgrade and release checks.
+
 ## 2026-12-16 - Windows 0.10.0 production preparation
 
 Version, Setup, install and ZIP defaults, dated changelog and Firefox feed aligned. Desktop-only extension decision: reuse Mozilla-signed Firefox 0.7.2 with its published hash; no store submission or delivery of unreleased extension edits. Independent metadata review cleared staging. Keep this branch's Firefox feed change off main until its release asset exists.

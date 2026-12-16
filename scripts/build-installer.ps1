@@ -1,4 +1,4 @@
-﻿[CmdletBinding()]
+[CmdletBinding()]
 param(
     [string]$Version = "0.10.0",
     [string]$Iscc,
@@ -7,7 +7,9 @@ param(
     # The native torrent worker, passed on to publish.ps1 (default: artifacts\torrent-worker\win-x64\inbound-torrent.exe).
     [string]$TorrentWorker,
     # Local preview only. Setup still uses the production AppId and install directory.
-    [switch]$RustDesktop
+    [switch]$RustDesktop,
+    # Private dual frontend installer, excluded from release outputs.
+    [switch]$Comparison
 )
 
 # Builds artifacts\installer\InboundSetup-<Version>.exe: a per-user Inno Setup installer
@@ -33,9 +35,10 @@ if ($Version -cne $sourceVersion) {
 }
 
 $artifactsRoot = [IO.Path]::GetFullPath((Join-Path $root "artifacts")).TrimEnd([IO.Path]::DirectorySeparatorChar, [IO.Path]::AltDirectorySeparatorChar)
-$sourceRoot = if ($RustDesktop) { Join-Path $artifactsRoot "rust-preview" } else { $artifactsRoot }
+if ($Comparison -and ($RustDesktop -or $NoFirefoxXpi)) { throw "Use Comparison alone with the signed Firefox payload." }
+$sourceRoot = if ($Comparison) { Join-Path $artifactsRoot "comparison" } elseif ($RustDesktop) { Join-Path $artifactsRoot "rust-preview" } else { $artifactsRoot }
 $appOut = Join-Path $sourceRoot "installer-app"
-$setupName = if ($RustDesktop) { "InboundSetup-RustPreview-$Version" } else { "InboundSetup-$Version" }
+$setupName = if ($Comparison) { "InboundSetup-Comparison-$Version" } elseif ($RustDesktop) { "InboundSetup-RustPreview-$Version" } else { "InboundSetup-$Version" }
 $setup = Join-Path $sourceRoot "installer\$setupName.exe"
 $artifactsPrefix = $artifactsRoot + [IO.Path]::DirectorySeparatorChar
 foreach ($target in @($appOut)) {
@@ -61,7 +64,7 @@ function Assert-NoReparsePointInPath([string]$path) {
 }
 Assert-NoReparsePointInPath $artifactsRoot
 Assert-NoReparsePointInPath $appOut
-if ($RustDesktop) {
+if ($RustDesktop -or $Comparison) {
     Assert-NoReparsePointInPath $setup
     if (Test-Path -LiteralPath $setup) { throw "Refusing to overwrite existing preview: $setup" }
 }
@@ -82,9 +85,25 @@ if ($TorrentWorker) { $workerArgs.TorrentWorker = $ExecutionContext.SessionState
 & (Join-Path $PSScriptRoot "publish.ps1") -Configuration Release -Output ([IO.Path]::GetFullPath($appOut)) -SelfContained @workerArgs
 if ($LASTEXITCODE -ne 0) { throw "Publish failed." }
 
+if ($Comparison) {
+    # Keep the legacy XAML resource index and the Windows App SDK out of the Rust/Host directory.
+    $legacy = Join-Path $appOut "comparison-winui"
+    if (Test-Path -LiteralPath $legacy) { throw "Unexpected comparison directory in standard payload." }
+    $project = Join-Path $root "src\DownloadManager.Desktop.WinUI\DownloadManager.Desktop.WinUI.csproj"
+    & dotnet publish $project -c Release -r win-x64 --self-contained -p:Platform=x64 -p:WindowsAppSDKSelfContained=true -p:InboundComparison=true -o $legacy
+    if ($LASTEXITCODE) { throw "Comparison WinUI publish failed." }
+    $pri = Join-Path (Split-Path $project) "bin\x64\Release\net10.0-windows10.0.19041.0\win-x64\DownloadManager.Desktop.WinUI.pri"
+    Copy-Item -LiteralPath $pri -Destination $legacy -Force
+    foreach ($name in @("DownloadManager.Desktop.WinUI.exe", "DownloadManager.Desktop.WinUI.pri", "Microsoft.UI.Xaml.dll")) {
+        if (!(Test-Path -LiteralPath (Join-Path $legacy $name) -PathType Leaf)) { throw "Missing comparison component: $name" }
+    }
+    Copy-Item (Join-Path $appOut "THIRD-PARTY-NOTICES.md") $legacy
+    [IO.File]::WriteAllText((Join-Path $legacy "inbound-comparison.flag"), $Version)
+}
+
 # EXT.S4: the signed Firefox add-on (scripts\sign-extension-firefox.ps1) for the extension version being built.
 $isccArgs = @("/DAppVersion=$Version", "/DSourceRoot=$sourceRoot")
-if ($RustDesktop) { $isccArgs += "/F$setupName" }
+if ($RustDesktop -or $Comparison) { $isccArgs += "/F$setupName" }
 if (-not $NoFirefoxXpi) {
     $extensionVersion = ([IO.File]::ReadAllText((Join-Path $root "extensions\chrome\package.json")) | ConvertFrom-Json).version
     $xpi = Join-Path $root "artifacts\firefox-addon\inbound-bridge-$extensionVersion-firefox.xpi"

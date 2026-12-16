@@ -3,6 +3,7 @@ using System.Drawing;
 using DownloadManager.Contracts;
 using DownloadManager.Runtime;
 using DownloadManager.Runtime.Ipc;
+using DownloadManager.Tray;
 
 namespace DownloadManager.Host;
 
@@ -26,6 +27,12 @@ public sealed class HostController : IHostPlatform
     public bool UiAvailable { get; private set; }
 
     public void OpenUi(string? page = null) => LaunchUi(page, null);
+
+    internal void OpenComparisonWinUi()
+    {
+        if (TrayComparison.FindWinUi(AppContext.BaseDirectory) is { } executable)
+            StartUi(executable, []);
+    }
 
     public void OpenDownload(Guid jobId) => LaunchUi(null, jobId);
 
@@ -125,14 +132,19 @@ public sealed class HostController : IHostPlatform
             return;
         }
 
+        // Each argument on its own, and a page only when the window knows it: the page can come from a client's
+        // host.openUi, and loose text would add arguments of its own (report 3, L2).
+        arguments ??= showJobId is { } shown ? [UiArguments.ShowJob, shown.ToString("D")] :
+            packageId is { } package ? ["--package", package.ToString("D")] :
+            jobId is { } id ? ["--job", id.ToString("D")] :
+            UiPages.Known(page) is { } known ? ["--page", known] : [];
+        StartUi(executable, arguments);
+    }
+
+    private void StartUi(string executable, IReadOnlyList<string> arguments)
+    {
         try
         {
-            // Each argument on its own, and a page only when the window knows it: the page can come from a client's
-            // host.openUi, and loose text would add arguments of its own (report 3, L2).
-            arguments ??= showJobId is { } shown ? [UiArguments.ShowJob, shown.ToString("D")] :
-                packageId is { } package ? ["--package", package.ToString("D")] :
-                jobId is { } id ? ["--job", id.ToString("D")] :
-                UiPages.Known(page) is { } known ? ["--page", known] : [];
             // The tray click gave the Host the foreground; pass it on so the window comes to the front (UI.B4).
             AllowSetForegroundWindow(-1);
             var start = new ProcessStartInfo

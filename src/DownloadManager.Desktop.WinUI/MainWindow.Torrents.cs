@@ -752,7 +752,7 @@ public sealed partial class MainWindow
     /// </summary>
     private void OpenArrivedFileChoice()
     {
-        var mayOpenDialog = !_askingFileChoice && AppWindow.IsVisible && !DialogGuard.IsOpen(Content?.XamlRoot);
+        var mayOpenDialog = !App.IsComparison && !_askingFileChoice && AppWindow.IsVisible && !DialogGuard.IsOpen(Content?.XamlRoot);
         var waiting = false;
         bool Open(Guid jobId)
         {

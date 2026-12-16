@@ -290,6 +290,11 @@ public sealed partial class MainWindow
                     break;
                 case UpdateCommand.Install:
                 case UpdateCommand.InstallAnyway:
+                    if (App.IsComparison)
+                    {
+                        flow.InstallThrew("Install updates from the Rust window. A standard update replaces this private comparison build.");
+                        break;
+                    }
                     // The install closes this window (and the dialog with it) while Inbound restarts; the Host's
                     // progress window, which it opens as the install starts, is what stays on screen then.
                     ReleaseProgressWindow();

@@ -1,5 +1,7 @@
 # Roadmap and executable work
 
+2026-12-16: Private comparison installer verified with both windows on one Host (PROGRESS, trial 106). Public builds remain Rust-only.
+
 2026-12-16: Windows 0.10.0 candidate preparation on the audit branch. Production signing and release are separate. See PROGRESS for local release checks.
 
 2026-12-16: Trial 97 verified the HTTP Inspector, shaded speed history and local free space in the installed preview with the signed Firefox 0.7.2 XPI. See PROGRESS for measurements and open release checks.

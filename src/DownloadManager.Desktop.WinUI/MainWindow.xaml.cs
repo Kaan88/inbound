@@ -83,6 +83,7 @@ public sealed partial class MainWindow : Window
         UiTrace.Write("MainWindow ctor begin");
         _uiState = UiStateStore.Load();
         InitializeComponent();
+        if (App.IsComparison) Title += " (WinUI)";
         UiTrace.Write("MainWindow InitializeComponent complete");
 #if HAS_UNO
         ScrollSidebarOnUno();
@@ -552,7 +553,7 @@ public sealed partial class MainWindow : Window
         UpdateSpeedTimer();
         TraceFirstList(snapshot.Jobs.Count);
         // UPD.N1: once per window start, after this PC's first snapshot.
-        if (!_connection.IsRemote && !_whatsNewDecided) MaybeOpenWhatsNewAtStart();
+        if (!App.IsComparison && !_connection.IsRemote && !_whatsNewDecided) MaybeOpenWhatsNewAtStart();
         UpdateExtensionHint(snapshot.Jobs.Any(job => ExtensionPromoRules.FromBrowser(job.Source)));
         UpdateServerNotice();
 
@@ -741,7 +742,7 @@ public sealed partial class MainWindow : Window
         // A package's last file can fail rather than finish: its package still gets its window, with the counts (U-WR-16).
         // A lone failure opens none, and nor does a cancel, which the user chose.
         var finishes = changeType == "completed" || (changeType == "failed" && PackageOf(job.Id) is not null);
-        if (finishes && RemoteDataRules.WindowOpensCompletion(_connection.IsRemote, job.Source, job.ShowCompletionDialog,
+        if (!App.IsComparison && finishes && RemoteDataRules.WindowOpensCompletion(_connection.IsRemote, job.Source, job.ShowCompletionDialog,
                 (_connection.IsRemote ? LocalSettings : _settings)?.ShowCompletionDialog == true, job.QuietWindows) &&
             (!_connection.IsRemote || _remoteCompletions.Finished(job.Id)))
         {
@@ -2595,7 +2596,7 @@ public sealed partial class MainWindow : Window
     {
         try
         {
-            await _local.ShutdownAsync();
+            if (!App.IsComparison) await _local.ShutdownAsync();
         }
         catch (Exception)
         {

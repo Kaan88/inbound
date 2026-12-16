@@ -18,7 +18,7 @@ public sealed partial class MainWindow
     {
         if (_repairing) return;
         const string title = "Repair browser integration";
-        var plan = ShellWords.RepairPlan(AppContext.BaseDirectory,
+        var plan = ShellWords.RepairPlan(WebUiFirewall.InstallDirectory(),
             Environment.GetEnvironmentVariable("DOWNLOADMANAGER_DATA"),
             Environment.GetEnvironmentVariable("DOWNLOADMANAGER_INSTANCE"),
             File.Exists);

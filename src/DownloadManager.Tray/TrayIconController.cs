@@ -15,7 +15,19 @@ public sealed record TrayActions(
     Func<string?> UpdateText,
     Action InstallUpdate,
     Action CheckForUpdates,
-    Func<int>? SiteTransferCount = null);
+    Func<int>? SiteTransferCount = null,
+    TrayComparison? Comparison = null);
+
+public sealed record TrayComparison(string HostDirectory, Action OpenWinUi)
+{
+    public static string? FindWinUi(string hostDirectory)
+    {
+        var directory = Path.Combine(hostDirectory, "comparison-winui");
+        var executable = Path.Combine(directory, "DownloadManager.Desktop.WinUI.exe");
+        return File.Exists(Path.Combine(directory, "inbound-comparison.flag")) && File.Exists(executable)
+            ? executable : null;
+    }
+}
 
 /// <summary>The tray's words for what runs: downloads, and site transfers (SITES.4).</summary>
 public static class TrayText
@@ -91,6 +103,16 @@ public sealed class TrayIconController : IDisposable
         var open = new ToolStripMenuItem("Open Inbound Download Manager", null, (_, _) => _actions.Open());
         open.Font = new Font(open.Font, FontStyle.Bold);
         _menu.Items.Add(open);
+        if (actions.Comparison is { } choice)
+        {
+            var comparison = new ToolStripMenuItem("Open WinUI", null, (_, _) => choice.OpenWinUi()) { Available = false };
+            _menu.Items.Add(comparison);
+            _menu.Opening += (_, _) =>
+            {
+                comparison.Available = TrayComparison.FindWinUi(choice.HostDirectory) is not null;
+                open.Text = comparison.Available ? "Open Rust" : "Open Inbound Download Manager";
+            };
+        }
 
         _pauseItem = new ToolStripMenuItem("Stop All", null, (_, _) => _actions.PauseAll());
         _resumeItem = new ToolStripMenuItem("Resume All", null, (_, _) => _actions.ResumeAll());
