@@ -1152,6 +1152,21 @@ impl Desktop {
         } else {
             match event {
                 Event::Key(k) if k.name == Some(KeyName::Escape) => self.command(cancel),
+                Event::Key(k)
+                    if page == Provider
+                        && self.screens.provider.page_shortcuts()
+                        && !k.repeat
+                        && !k.mods.ctrl
+                        && !k.mods.alt
+                        && !k.mods.shift
+                        && matches!(k.name, Some(KeyName::Char('i' | 'g'))) =>
+                {
+                    self.command(if k.name == Some(KeyName::Char('i')) {
+                        "inspector"
+                    } else {
+                        "speed"
+                    });
+                }
                 Event::Key(k) if page == Provider && k.name == Some(KeyName::F(5)) => {
                     self.command("provider.refresh")
                 }

@@ -1,5 +1,9 @@
 # Progress - session handoff
 
+## 2026-12-16 - Desktop keyboard and My TorBox Inspector
+
+G and I toggle the history and Inspector; Space acts on the focused single job. My TorBox uses the Inspector preference and releases destination focus while keeping search input isolated. Three focused tests passed (including 1200 DIP catalog width reclaimed), plus strict all-target Clippy. Live keyboard/visual verification pending.
+
 ## 2026-12-16 - Strict lint and signed update trial 85
 
 All-target locked Clippy with -D warnings and rustfmt passed after correcting 80 source/test-module and eight integration-test diagnostics. Two function-scoped exceptions retain the standalone keyboard and unit-error input APIs. Locked tests: 951 passed; 150% render: 55 passed, one ignored (artifacts/all85.log, scale85.log).

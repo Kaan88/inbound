@@ -1921,7 +1921,7 @@ impl Desktop {
                         }
                     } else if !id.is_empty() && !id.starts_with("sort:") && !id.starts_with("list:")
                     {
-                        self.notice = "This action is unavailable in the feasibility build.".into();
+                        self.notice = "This action is unavailable in the current view.".into();
                     }
                 }
             }
@@ -2672,6 +2672,7 @@ impl Desktop {
         }
         let dialog_area = Rect::new(bounds.x, bounds.y + 46., bounds.w, (bounds.h - 74.).max(0.));
         self.updates.motion = None;
+        self.screens.provider.set_detail_hidden(self.hide_inspector);
         self.screens
             .draw(p, dialog_area, workspace, self.dark, &mut hits);
         if self.notice_modal()
@@ -3747,6 +3748,15 @@ impl host::App for Desktop {
                         );
                         self.sync_row_focus();
                         self.details();
+                    }
+                    Some(KeyName::Space)
+                        if !key.repeat
+                            && self.list_focus
+                            && !key.mods.ctrl
+                            && !key.mods.alt
+                            && !key.mods.shift =>
+                    {
+                        self.row_space()
                     }
                     Some(KeyName::Enter)
                         if !key.repeat && self.list_focus && !key.mods.ctrl && !key.mods.alt =>

@@ -176,6 +176,46 @@ impl Desktop {
         }
     }
 
+    pub(in crate::desktop) fn row_space(&mut self) {
+        if self.list.package.is_some() || self.list.focused_torrent_file().is_some() {
+            self.primary_row();
+            return;
+        }
+        if !self.online || self.list.selected.len() != 1 || !self.list.provider_selected.is_empty()
+        {
+            return;
+        }
+        let Some(id) = self
+            .list
+            .focus
+            .as_ref()
+            .filter(|id| self.list.selected.contains(*id))
+        else {
+            return;
+        };
+        let Some(job) = self.visible().iter().find(|j| j["id"] == *id) else {
+            return;
+        };
+        if job["state"] == "queued" {
+            if self.supports("settings")
+                && super::super::queue_menu::waiting_note(&self.settings, job).is_some()
+            {
+                self.command("inspector.queue");
+            } else {
+                self.primary_row();
+            }
+        } else if job["canPause"] == true {
+            self.command("stop");
+        } else if job["canResume"] == true {
+            self.command("resume");
+        } else if job["state"] == "completed" && self.shell_file_allowed(job, false) {
+            self.command("inspector.folder");
+        } else {
+            self.hide_inspector = false;
+            self.details();
+        }
+    }
+
     fn shortcut(&mut self, ch: char, mods: Mods) -> bool {
         match (ch, mods.shift) {
             ('m', false) => {
@@ -227,6 +267,16 @@ impl Desktop {
         }
         if self.searching || self.file_search {
             return false;
+        }
+        if !mods.shift && !mods.ctrl && matches!(name, KeyName::Char('g' | 'i')) {
+            if !repeat {
+                self.command(if name == KeyName::Char('g') {
+                    "speed"
+                } else {
+                    "inspector"
+                });
+            }
+            return true;
         }
         if self.online
             && matches!(self.active.as_str(), "all" | "extractions")
@@ -334,6 +384,8 @@ impl Desktop {
                 if row(&self.key_focus) {
                     if name == KeyName::Enter {
                         self.primary_row();
+                    } else if !mods.shift && self.list_focus {
+                        self.row_space();
                     }
                 } else {
                     self.activate(&self.key_focus.clone(), mods);

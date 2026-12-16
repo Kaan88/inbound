@@ -236,6 +236,7 @@ impl ScrollBar {
 
 #[derive(Default)]
 pub struct Provider {
+    detail_hidden: bool,
     page: bool,
     hosters: bool,
     tab: usize,
@@ -313,6 +314,15 @@ impl Provider {
     }
     pub fn take_added(&mut self) -> Option<Added> {
         self.added.take()
+    }
+    pub(crate) fn set_detail_hidden(&mut self, hidden: bool) {
+        if hidden && self.focus == Some(DEST) && self.page && !self.modal() {
+            self.focus = None;
+        }
+        self.detail_hidden = hidden;
+    }
+    pub(crate) fn page_shortcuts(&self) -> bool {
+        self.page && !self.modal() && self.focus.is_none()
     }
     pub fn showing_hosters(&self) -> bool {
         self.hosters

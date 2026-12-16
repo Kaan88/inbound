@@ -662,6 +662,39 @@ fn item(id: &str) -> Value {
                  {"fileId":"3","relativePath":null,"selectable":false},
                  {"fileId":"4","relativePath":"infected","infected":true,"selectable":false}]})
 }
+#[cfg(windows)]
+#[test]
+fn hidden_catalog_detail_reclaims_width_and_releases_destination_focus() {
+    use mdshared_text::Bitmap;
+    use mdshared_ui::gfx::{Gfx, Painter};
+    let mut p = catalog(&[]);
+    let mut bitmap = Bitmap::new(1200, 800);
+    let mut gfx = Gfx::new();
+    let mut width = |p: &mut Provider| {
+        p.draw(
+            &mut Painter::new(&mut bitmap, &mut gfx, 1.),
+            Rect::new(0., 0., 1200., 800.),
+            true,
+            &mut |_, _| {},
+        );
+        p.header.unwrap().w
+    };
+    let docked = width(&mut p);
+    p.focus = Some(DEST);
+    assert!(!p.page_shortcuts());
+    p.set_detail_hidden(true);
+    assert!(p.page_shortcuts());
+    assert!(width(&mut p) > docked + 300.);
+    assert!(p.tree_rect.is_none());
+    assert!(!p.editor_enabled(DEST));
+    p.set_detail_hidden(false);
+    assert_eq!(width(&mut p), docked);
+    p.focus = Some(QUERY);
+    p.set_detail_hidden(true);
+    assert!(!p.page_shortcuts());
+    assert_eq!(p.focus, Some(QUERY));
+}
+
 fn catalog(jobs: &[Value]) -> Provider {
     let mut p = Provider::default();
     p.open("torbox",&json!({"hostKind":"linux","capabilities":["remote","remoteRemovalGuard"],"settings":{"defaultDownloadDirectory":"/files","defaultQueueId":4}}),jobs);

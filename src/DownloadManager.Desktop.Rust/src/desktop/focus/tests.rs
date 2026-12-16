@@ -13,6 +13,58 @@ fn shell(ids: &[&str]) -> Desktop {
 }
 
 #[test]
+fn graph_and_inspector_shortcuts_respect_text_focus_modifiers_and_repeats() {
+    let mut ui = shell(&["speed", "inspector"]);
+    for ch in ['g', 'i'] {
+        let key = KeyName::Char(ch);
+        ui.searching = true;
+        assert!(!ui.focus_key(key.clone(), Mods::default(), false));
+        ui.searching = false;
+        ui.file_search = true;
+        assert!(!ui.focus_key(key.clone(), Mods::default(), false));
+        ui.file_search = false;
+        for mods in [
+            Mods {
+                ctrl: true,
+                ..Default::default()
+            },
+            Mods {
+                alt: true,
+                ..Default::default()
+            },
+            Mods {
+                shift: true,
+                ..Default::default()
+            },
+        ] {
+            ui.focus_key(key.clone(), mods, false);
+        }
+        ui.focus_key(key.clone(), Mods::default(), true);
+        assert!(!ui.hide_inspector && !ui.graph);
+        assert!(ui.focus_key(key.clone(), Mods::default(), false));
+        assert_eq!((ui.graph, ui.hide_inspector), (ch == 'g', ch == 'i'));
+        assert!(ui.focus_key(key, Mods::default(), false));
+    }
+}
+
+#[test]
+fn space_reveals_stopped_row_details_only_for_the_live_single_selection() {
+    let mut ui = shell(&["row:a"]);
+    ui.list_focus = true;
+    ui.key_focus = "row:a".into();
+    ui.jobs = vec![json!({"id":"a","state":"failed"})];
+    ui.list.focus = Some("a".into());
+    ui.hide_inspector = true;
+    assert!(ui.focus_key(KeyName::Space, Mods::default(), false));
+    assert!(ui.hide_inspector);
+    ui.list.selected.insert("a".into());
+    assert!(ui.focus_key(KeyName::Space, Mods::default(), true));
+    assert!(ui.hide_inspector);
+    assert!(ui.focus_key(KeyName::Space, Mods::default(), false));
+    assert!(!ui.hide_inspector);
+}
+
+#[test]
 fn tab_and_enter_reach_archive_notice_without_a_download_selected() {
     let mut ui = shell(&[
         "menu",

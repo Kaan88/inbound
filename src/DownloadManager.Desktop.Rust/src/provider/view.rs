@@ -943,6 +943,10 @@ impl Provider {
         if !note.is_empty() {
             c.label(rect(x, b.bottom() - 30., w, 25.), note, c.ink)
         }
+        if self.detail_hidden {
+            self.table(c, rect(x, y, w, h), free);
+            return;
+        }
         let detail = 360f32.min(w * 0.54).max(268.);
         let table = rect(x, y, w - detail - 12., h);
         self.table(c, table, free);
