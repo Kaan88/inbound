@@ -2,7 +2,7 @@
 
 ## Current objectives (2026-12-16)
 
-Keep changing-rate CPU within the paired WinUI budget with the merged toolkit live chart (1e060a6a). Verify workflow and visual parity on the installed Rust preview. Compare the grouped menu, contextual strip, torrent file priority picker and Inspector against usability-preview.html and live Host data.
+Keep changing-rate CPU within the paired WinUI budget with the merged toolkit live chart (1e060a6a). Verify workflow and visual parity on the installed Rust preview. Keep the grouped menu, contextual strip, torrent file priority picker and live HTTP Inspector aligned with usability-preview.html. Verify free space against the local default destination without idle polling.
 
 Apply Save to category rules to browser defaults as well as manual intake.
 An explicit destination wins. Browser handoffs never inherit or change

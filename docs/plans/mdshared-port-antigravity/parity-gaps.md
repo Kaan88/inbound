@@ -6,6 +6,8 @@ Use the named scene as the visual baseline. **Missing** means no corresponding w
 
 ## Native verification checkpoint, 2026-12-15
 
+G06/G17 partial, 2026-12-16: trial 97 compared the installed HTTP Inspector, speed history and free space against the approved redesign and Windows. See PROGRESS and artifacts/compare97.png for the different viewport sizes and long-path scrolling.
+
 G19 partial, 2026-12-16: the Windows QA Host reported High and Normal after priority picker edits on a local test torrent. No live swarm was exercised. Trials 89–92 also checked the grouped menu, removal countdown, live HTTP speed tooltip and keyboard shortcuts; see PROGRESS for comparison limits.
 
 G27 partial, 2026-12-16: both same-version Setup replacement and ZIP helper swap from WinUI 0.9.3 to Rust passed in the QA VM; a forced post-swap failure restored the old executable and metadata. See PROGRESS for hashes. Trials 85–88 subsequently exercised a signed local update, restart and rollback with a disposable trust key. Production signing and release approval remain separate.

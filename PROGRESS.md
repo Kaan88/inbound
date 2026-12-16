@@ -1,5 +1,17 @@
 # Progress - session handoff
 
+## 2026-12-16 - Live HTTP Inspector, history and free space (trial 97)
+
+Local preview Setup SHA-256 9BED225747BDAD2FDE8ABAD388CDD75C4DD2B5F6B7AFB5B6FC3975C0BF8B8389, UI 5B22E68B28635520DE4F4B539A37529C8151945E0696FE2AED91CD56F64EE587. The installed Firefox XPI matched the published 0.7.2 hash a57140bfc1659945edefd989ffa0bd687efe6d6f0585d59e42e3e8240e6880ab. This bundles the existing signed release; it does not distribute the four browser source changes since v0.9.3.
+
+In the isolated Windows VM, a real loopback 8 MiB transfer showed 73.4%, 5.88 MB of 8 MB, 256.0 KB/s and 8 s left in the light Inspector. The dark capture showed 84.4%, 6.75 MB and 4 s left. Both showed one open connection and a shaded speed history. The footer read C: 45.7 GB free; Windows reported 45.6546 GiB. It samples the local default destination at connect, settings change and completion, with no idle timer. Managed, UNC and unavailable results stay blank. All eight completed files matched by SHA-256; torrent priorities remained High/Normal. Captures: artifacts/desktop-parity/{http97,detail97,minute97,checked97}.png and artifacts/compare97.png. With the drawer expanded at 1922×1205 the long destination wraps and Inspector actions require scrolling; Pause and Pop out remain visible on the strip.
+
+Follow-up: 10/10 completed jobs matched source hashes (check99). At 2400×1500, 150%, artifacts/compare98.png places the approved redesign beside a live 192 KB/s HTTP transfer. Pause and Pop out fit side by side. Native tabs, secondary commands, title bar, row styling and rail differ. The drawer retained 30 min on restart and switched to 1 min (reopen99, period100).
+
+The initial paired97 benchmark rejected folders.space. Replay now answers only for its synthetic default folder. Paired98, WinUI first, 500 rows, five changing rates, full history, three rounds of ten batches each at 144 DPI: active CPU ms/update median/worst Rust process 17.188/17.188, UI 15.625/15.625; WinUI process 60.938/87.500, UI 15.625/18.750. UI Mcycles Rust 58.380/61.352, WinUI 57.145/63.683. Median UI time tied; median cycles slightly higher. No reverse-order run for this build. Capture: artifacts/desktop-parity/paired98.png.
+
+1,012 passed, 3 ignored (artifacts/all97.log); 150% render 55 passed, 1 ignored. Formatting and strict all-target Clippy passed. Independent review found no blocking functional regression in this display diff. Production acceptance remains separate: visual and live account flows, release identity and extension delivery, candidate CI, signed update/rollback and final approval.
+
 ## 2026-12-16 - Installed redesign preview (trial 95)
 
 Setup C6C634B0D5064BFEB306C8BA3FBC7D19EA15D9F9539AF343805197CBE0DDD664 (local Rust preview, no Firefox XPI) installed UI C3C00A90932E7795312623CF28A1528CFBE53B2BA95E2279CB0A8B4BD99F57A3. The VM reported 7/7 completed jobs with matching hashes and High/Normal priorities before and after opening the picker, moving focus with Down and dismissing via an outside click on Add. No Add opened on that dismissal. Clicking a heading and disabled Repair left the grouped menu open. Captures in artifacts/desktop-parity: installed95, verified95, focus95, outside95, recheck95, group95, inert95.

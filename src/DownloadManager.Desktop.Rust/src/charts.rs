@@ -2,6 +2,7 @@
 //! and keeps a separate scale per visible time window.
 
 use mdshared_ui::gfx::{Face, Painter, Path, Rect, Rgb};
+use mdshared_ui::live_chart::Plot;
 use std::time::Duration;
 
 fn accent(dark: bool) -> Rgb {
@@ -114,6 +115,57 @@ fn sample_at(plot: Rect, count: usize, x: f32) -> Option<usize> {
     Some(((count - 1) as f64 * f64::from(ratio)).round() as usize)
 }
 
+/// Fill below the download trace, using the same oldest-first samples as draw_line.
+pub(crate) fn fill_download(p: &mut Painter<'_>, plot: Plot, values: &[f64], ink: Rgb) {
+    fill_samples(p, plot, values.iter().copied(), ink);
+}
+
+fn fill_samples(
+    p: &mut Painter<'_>,
+    plot: Plot,
+    values: impl ExactSizeIterator<Item = f64>,
+    ink: Rgb,
+) {
+    let count = values.len();
+    if count < 2 || plot.intervals == 0 {
+        return;
+    }
+    let bottom = plot.area.bottom();
+    let mut area = Path::new();
+    let mut previous = None;
+    let mut open = false;
+    let mut has_area = false;
+    // Start only on a connected pair. Close each run at its own baseline
+    // before a gap, keeping isolated measurements and flat zero runs clear.
+    for (i, value) in values.enumerate() {
+        let point = plot.point(count - 1 - i, value);
+        if let Some((x, y)) = previous {
+            if let Some((next_x, next_y)) = point {
+                if !open && (y < bottom || next_y < bottom) {
+                    area = area.move_to(x, bottom).line_to(x, y);
+                    open = true;
+                    has_area = true;
+                }
+                if open {
+                    area = area.line_to(next_x, next_y);
+                }
+            } else if open {
+                area = area.line_to(x, bottom).close();
+                open = false;
+            }
+        }
+        previous = point;
+    }
+    if open && let Some((x, _)) = previous {
+        area = area.line_to(x, bottom).close();
+    }
+    if has_area {
+        let clip = p.clip(plot.area);
+        p.fill_path(&area, ink, 0.12);
+        p.restore(clip);
+    }
+}
+
 /// Paint one-second (download, upload) pairs in bytes/s, oldest first.
 /// `hover` is the pointer's absolute logical x in the same space as `rect`.
 /// A nonpositive ceiling auto-fits. Compact mode is the 48×14 down sparkline.
@@ -220,6 +272,18 @@ pub fn speed_history(
     };
     let inset = (plot.h / 2.0).min(if compact { 2.0 } else { 1.0 });
     let y = |v: f64| plot.bottom() - inset - (positive(v) / top) as f32 * (plot.h - 2.0 * inset);
+    // HTTP Inspector charts are compact too. Leave the 14 DIP status and
+    // 31 DIP package sparklines stroke-only. Batch all runs into one fill.
+    if !compact || rect.h >= 32.0 {
+        let geometry = Plot {
+            area: Rect::new(plot.x, plot.y + inset, plot.w, plot.h - 2.0 * inset),
+            intervals: samples.len().saturating_sub(1),
+            offset: 0.0,
+            min: 0.0,
+            max: top,
+        };
+        fill_samples(p, geometry, samples.iter().map(|s| s.0), down);
+    }
     let dot =
         |p: &mut Painter<'_>, i, v, c| p.rbox(Rect::new(x(i) - 2.5, y(v) - 2.5, 5.0, 5.0), 2.5, c);
     for upload in [false, true] {
@@ -480,6 +544,52 @@ pub fn pieces(p: &mut Painter<'_>, rect: Rect, have: &[bool], cell_px: f32, dark
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scrolling_fill_tracks_fractional_offset_and_clips_both_edges() {
+        let mut gfx = mdshared_ui::gfx::Gfx::new();
+        let mut bmp = mdshared_text::Bitmap::new(120, 50);
+        let mut p = Painter::new(&mut bmp, &mut gfx, 1.);
+        let plot = Plot {
+            area: Rect::new(20., 5., 80., 40.),
+            intervals: 4,
+            offset: 0.5,
+            min: 0.,
+            max: 10.,
+        };
+        p.fill(Rect::new(0., 0., 120., 50.), [0; 3]);
+        fill_download(&mut p, plot, &[8., 8., f64::NAN, 8., 8., 8.], [255; 3]);
+        let tinted = |x: usize| bmp.pixels[(30 * 120 + x) * 4] > 0;
+        assert!(tinted(21) && tinted(29) && tinted(71) && tinted(99));
+        assert!(!tinted(19) && !tinted(31) && !tinted(69) && !tinted(101));
+    }
+
+    #[test]
+    fn inspector_tints_only_connected_downloads_and_leaves_sparklines_clear() {
+        let mut gfx = mdshared_ui::gfx::Gfx::new();
+        let gap = f64::NAN;
+        let samples = [8., 8., gap, 8., gap, gap, 8., 8.].map(|v| (v, 9.));
+        for (height, compact, filled) in [
+            (14, true, false),
+            (31, true, false),
+            (40, true, true),
+            (44, false, true),
+        ] {
+            let mut bmp = mdshared_text::Bitmap::new(140, height);
+            let mut p = Painter::new(&mut bmp, &mut gfx, 1.);
+            let rect = Rect::new(0., 0., 140., height as f32);
+            p.fill(rect, [0; 3]);
+            speed(&mut p, rect, &samples, 10., None, compact, true);
+            let blue = |x: usize| bmp.pixels[(height as usize * 3 / 4 * 140 + x) * 4];
+            for x in [10, 130] {
+                assert_eq!(blue(x) > 0, filled);
+                assert!(blue(x) < 60);
+            }
+            for x in [40, 60, 100] {
+                assert_eq!(blue(x), 0);
+            }
+        }
+    }
 
     #[test]
     fn scale_tracks_both_directions_and_delays_each_drop() {

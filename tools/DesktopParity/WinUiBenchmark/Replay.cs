@@ -117,6 +117,12 @@ sealed class Replay : IDisposable
                     MessageTypes.JobConnections => IpcMessage.Create(MessageTypes.JobConnectionsResult,
                         Array.Empty<ConnectionTelemetryDto>(), request.Id),
                     MessageTypes.JobsQuery => IpcMessage.Create(MessageTypes.JobsSnapshot, snapshot, request.Id),
+                    MessageTypes.FolderSpace when request.GetPayload<FolderSpaceRequest>().Paths is [var folder]
+                        && folder == snapshot.Settings.DefaultDownloadDirectory =>
+                        IpcMessage.Create(MessageTypes.FolderSpaceResult, new FolderSpaceResult
+                        {
+                            Ok = true, Folders = [new() { Path = folder, FreeBytes = 64L << 30, TotalBytes = 256L << 30 }]
+                        }, request.Id),
                     MessageTypes.HostStatus => IpcMessage.Create(MessageTypes.HostStatusResult, snapshot.Status, request.Id),
                     MessageTypes.SettingsGet => IpcMessage.Create(MessageTypes.SettingsResult,
                         new SettingsResult { Ok = true, Settings = snapshot.Settings }, request.Id),

@@ -1,6 +1,7 @@
 mod completion;
 mod damage;
 mod focus;
+mod footer;
 mod graph;
 mod lifecycle;
 mod limit;
@@ -65,6 +66,7 @@ pub struct Desktop {
     hello: Value,
     settings: Value,
     host_status: Value,
+    disk: footer::Space,
     limit: Option<(String, crate::settings_model::SettingsModel)>,
     meeting: Option<limit::Meeting>,
     meeting_start: Option<String>,
@@ -920,6 +922,7 @@ impl Desktop {
                 self.pairing_ended = self.managed.remote();
             }
             Update::Offline => {
+                self.disk = Default::default();
                 self.pairing_ended = false;
                 self.inspector.torrent_controls = None;
                 // Keep checkpoint ranges and historical samples, but retire
@@ -1054,6 +1057,8 @@ impl Desktop {
                 self.offline_version.clear();
                 self.disconnected = false;
                 self.online = true;
+                self.disk = Default::default();
+                self.measure_footer();
                 self.reconnect_options();
                 self.refresh();
                 if self.client.is_some() {
@@ -1119,6 +1124,11 @@ impl Desktop {
                                     &self.settings,
                                 );
                             }
+                            if job["state"] == "completed"
+                                && pos.is_none_or(|i| self.jobs[i]["state"] != "completed")
+                            {
+                                self.measure_footer();
+                            }
                             if payload["eventType"] == "removed" {
                                 if let Some(i) = pos {
                                     self.jobs.remove(i);
@@ -1156,6 +1166,7 @@ impl Desktop {
                                 self.groups(&payload["downloadGroups"]);
                             }
                             self.settings = payload.take();
+                            self.measure_footer();
                         }
                         Some("remote.changed") => {
                             // The slow and event pipes can deliver replies out of
@@ -1198,6 +1209,9 @@ impl Desktop {
                 self.refresh();
             }
             Update::Reply(mut msg) => {
+                if self.disk.receive(&msg) {
+                    return;
+                }
                 let Some((kind, job)) = msg["replyTo"]
                     .as_str()
                     .and_then(|id| self.take_pending_reply(id))
@@ -2313,6 +2327,7 @@ impl Desktop {
             .filter_map(|q| q["id"].as_i64())
             .collect();
         let shell = Shell {
+            free_space: self.disk.label(&self.settings, self.managed.remote()),
             running_queues: &running_queues,
             queue: toolbar_queue.as_ref().map(|bar| {
                 (

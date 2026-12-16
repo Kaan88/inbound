@@ -989,7 +989,7 @@ fn bytes(value: f64) -> String {
     format_bytes(value, false)
 }
 
-fn format_bytes(mut value: f64, rate: bool) -> String {
+pub(crate) fn format_bytes(mut value: f64, rate: bool) -> String {
     value = value.trunc();
     if value < 1024. {
         return format!("{value} B");

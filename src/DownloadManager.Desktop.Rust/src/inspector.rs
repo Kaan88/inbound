@@ -631,6 +631,21 @@ impl Dock<'_, '_> {
         let fg = if id.is_empty() { mix(bg, fg, 0.42) } else { fg };
         if title.is_empty() {
             self.action_icon("inspector.delete", r.cx(), r.cy(), fg);
+        } else if matches!(id, "inspector.stop" | "inspector.float") && r.h == 30. {
+            let x = r.cx() - self.p.measure(Ui, 12., title) / 2.;
+            if id == "inspector.stop" {
+                self.action_icon(id, x - 9., r.cy(), fg);
+            } else {
+                self.p
+                    .icon("M2 3H14V13H2ZM8 8H14V13H8Z", 14., x - 9., r.cy(), fg);
+            }
+            self.text(
+                Rect::new(x + 9., r.y, r.right() - x - 9., r.h),
+                Ui,
+                12.,
+                title,
+                fg,
+            );
         } else if id == "inspector.properties" {
             // The small text-only control has a 1 DIP border and 9 DIP inset.
             self.text(
@@ -891,6 +906,28 @@ impl Dock<'_, '_> {
             }
             self.target(cell, &format!("inspector.tab:{i}"));
             x = cell.right() + gap;
+        }
+    }
+    fn fact(&mut self, r: Rect, key: &str, value: &str) -> f32 {
+        let value = if value.is_empty() { "—" } else { value };
+        let row = Rect::new(r.x, r.y + 4., r.w, 16.);
+        self.text(row, Ui, 12., key, self.muted);
+        let width = (r.w - 56.).max(1.);
+        if self.p.measure(Ui, 12., value) <= width {
+            self.right(row, Ui, value, self.ink);
+            r.y + 24.
+        } else {
+            r.y + 8.
+                + self.p.paragraph_wrapped(
+                    Ui,
+                    12.,
+                    r.x + 56.,
+                    row.y,
+                    width,
+                    value,
+                    self.ink,
+                    mdshared_ui::gfx::Wrap::Anywhere,
+                )
         }
     }
     fn prop(&mut self, r: Rect, key: &str, value: &str, face: Face) -> f32 {
@@ -1195,6 +1232,14 @@ pub fn draw(
             &format!("{done} of {count} files complete"),
             d.muted,
         );
+    } else if !tor && status == "downloading" && state.tab == 0 {
+        d.text(
+            Rect::new(x + left, subtitle_y + text_offset, w - left - 73., 16.),
+            Ui,
+            12.,
+            "HTTP download",
+            d.muted,
+        );
     } else {
         let prefix = format!(
             "{} · {} · ",
@@ -1403,10 +1448,11 @@ fn metrics(
 
 fn graph(d: &mut Dock<'_, '_>, r: Rect, s: &Inspector, job: &Value, package: bool) -> f32 {
     let tor = !package && job["torrent"].is_object();
+    let live_http = !package && !tor && job["state"] == "downloading";
     let h = if package {
         81.
-    } else if !tor && job["state"] == "downloading" {
-        118.
+    } else if live_http {
+        116.
     } else {
         85.
     };
@@ -1420,44 +1466,52 @@ fn graph(d: &mut Dock<'_, '_>, r: Rect, s: &Inspector, job: &Value, package: boo
     {
         return r.y + h + 11.;
     }
-    d.p.frame(card, 8., d.card, d.line);
-    let caption = r.y + 9.;
-    let caption = if !tor && !package {
-        (caption * d.p.scale + d.p.scale.fract()).ceil() * d.p.px()
+    if live_http {
+        d.p.fill(Rect::new(r.x, r.y + 95., r.w, 1.), d.line);
     } else {
-        caption
-    };
-    d.text(
-        Rect::new(r.x + 9., caption, r.w - 18., 16.),
-        Ui,
-        12.,
-        if package {
-            "Speed"
-        } else if tor {
-            "60s Swarm Speed"
+        d.p.frame(card, 8., d.card, d.line);
+        let caption = r.y + 9.;
+        let caption = if !tor && !package {
+            (caption * d.p.scale + d.p.scale.fract()).ceil() * d.p.px()
         } else {
-            "Transfer speed · 60 s"
-        },
-        d.muted,
-    );
-    if tor {
+            caption
+        };
         d.text(
-            Rect::new(r.right() - 114., r.y + 9., 61., 16.),
+            Rect::new(r.x + 9., caption, r.w - 18., 16.),
             Ui,
             12.,
-            "↓ Down",
-            d.active,
+            if package {
+                "Speed"
+            } else if tor {
+                "60s Swarm Speed"
+            } else {
+                "Transfer speed · 60 s"
+            },
+            d.muted,
         );
-        d.text(
-            Rect::new(r.right() - 46., r.y + 9., 38., 16.),
-            Ui,
-            12.,
-            "↑ Up",
-            if d.dark { [240, 163, 94] } else { [179, 92, 0] },
-        );
+        if tor {
+            d.text(
+                Rect::new(r.right() - 114., r.y + 9., 61., 16.),
+                Ui,
+                12.,
+                "↓ Down",
+                d.active,
+            );
+            d.text(
+                Rect::new(r.right() - 46., r.y + 9., 38., 16.),
+                Ui,
+                12.,
+                "↑ Up",
+                if d.dark { [240, 163, 94] } else { [179, 92, 0] },
+            );
+        }
     }
     let (samples, interval) = s.history_window(job);
-    let chart = Rect::new(r.x + 9., r.y + 29., r.w - 18., h - 41.);
+    let chart = if live_http {
+        Rect::new(r.x, r.y + 4., r.w, 91.)
+    } else {
+        Rect::new(r.x + 9., r.y + 29., r.w - 18., h - 41.)
+    };
     if samples.is_empty() {
         d.center(chart, Ui, 12., "No speed history", d.muted)
     } else {
@@ -1481,7 +1535,7 @@ fn graph(d: &mut Dock<'_, '_>, r: Rect, s: &Inspector, job: &Value, package: boo
                 h: chart.h - 9.,
                 ..chart
             }
-        } else if !tor {
+        } else if !tor && !live_http {
             Rect {
                 h: chart.h - 4.,
                 ..chart
@@ -1535,6 +1589,30 @@ fn segment_bar(d: &mut Dock<'_, '_>, r: Rect, segments: &[Value], job: &Value) {
 // Includes the ring, speed, received bytes and ETA. The desktop uses the
 // same extent to invalidate progress without repainting the history plot.
 pub(crate) const HTTP_PROGRESS_HEIGHT: f32 = 100.;
+
+fn transfer_size(j: &Value) -> String {
+    let received = &j["receivedBytes"];
+    let total = &j["totalBytes"];
+    match (received.is_number(), num(total) > 0.) {
+        (true, true) => format!("{} of {}", size(received), size(total)),
+        (true, false) => format!("{} received", size(received)),
+        (false, true) => format!("{} total", size(total)),
+        _ => "—".into(),
+    }
+}
+
+fn connection_hint(count: usize, j: &Value) -> String {
+    let resume = match j["resumeSupported"].as_bool() {
+        Some(true) => "resume supported",
+        Some(false) => "resume not supported",
+        None => "resume unknown",
+    };
+    match count {
+        0 => label(resume),
+        1 => format!("1 segment · {resume}"),
+        _ => format!("{count} segments · {resume}"),
+    }
+}
 
 fn overview(
     d: &mut Dock<'_, '_>,
@@ -1605,29 +1683,40 @@ fn overview(
             ],
         );
     } else if status == "downloading" {
-        let ring = Rect::new(r.x, r.y, 88., 88.);
+        let ring = Rect::new(r.x, r.y, 80., 80.);
+        d.p.ring(ring.cx(), ring.cy(), 35., 6., d.line, 1.);
         if let Some(fraction) = progress(j) {
-            crate::charts::ring(d.p, ring, fraction, tone, d.dark);
+            d.p.arc(
+                ring.cx(),
+                ring.cy(),
+                35.,
+                6.,
+                0.,
+                fraction.clamp(0., 1.) as f32,
+                tone,
+                1.,
+            );
+            d.center(
+                ring,
+                Semibold,
+                18.,
+                &format!("{}%", downloading_percent(fraction)),
+                d.ink,
+            );
         } else {
-            d.p.ring(ring.cx(), ring.cy(), 36., 6., d.line, 1.);
-            d.center(ring, Semibold, 14., "—", d.muted);
+            d.center(ring, Semibold, 18., "—", d.muted);
         }
-        let line = |offset, h| Rect::new(r.x + 100., r.y + offset, r.w - 100., h);
-        d.text(line(5., 17.), Semibold, 12., "Downloading", tone);
-        d.text(line(24., 27.), Semibold, 19., &rate, d.ink);
-        let total = size(&j["totalBytes"]);
-        let received = size(&j["receivedBytes"]);
-        let bytes = if total == "-" {
-            format!("{received} received")
-        } else {
-            format!("{received} of {total}")
-        };
-        d.text(line(52., 16.), Ui, 12., &bytes, d.muted);
-        if time.1 != "-" {
-            d.text(
-                line(69., 16.),
+        let line = |offset, h| Rect::new(r.x + 95., r.y + offset, r.w - 95., h);
+        d.text(line(9., 16.), Ui, 12., "Downloading", tone);
+        d.text(line(28., 24.), Semibold, 18., &rate, d.ink);
+        d.text(line(55., 16.), Ui, 12., &transfer_size(j), d.muted);
+        // ETA changes with progress. Keep this heading above the history damage boundary.
+        let heading = Rect::new(r.x, r.y + 82., r.w, 16.);
+        d.text(heading, Semibold, 13., "Transfer speed", d.ink);
+        if time.1 != "—" {
+            d.right(
+                Rect::new(r.x + 100., heading.y, r.w - 100., heading.h),
                 Ui,
-                12.,
                 &format!("{} left", time.1),
                 d.muted,
             );
@@ -1724,42 +1813,39 @@ fn overview(
         control_note(d, r, reason)
     } else {
         let seg = s.rows("segments");
-        let label_y = (r.y * d.p.scale + d.p.scale.fract()).ceil() * d.p.px();
-        d.text(
-            Rect::new(r.x, label_y, r.w, 16.),
-            Ui,
-            12.,
-            if live_http { "Connections" } else { "Segments" },
-            d.muted,
-        );
         if live_http {
-            let active = s.active_connections(j);
-            d.right(
-                Rect::new(r.x, label_y, r.w, 16.),
+            let heading = Rect::new(r.x, r.y, r.w, 16.);
+            d.text(heading, Semibold, 12.5, "Connections", d.ink);
+            if j["activeConnections"].is_u64() || !s.rows("connections").is_empty() {
+                d.right(
+                    heading,
+                    Ui,
+                    &format!("{} open", s.active_connections(j)),
+                    d.muted,
+                );
+            }
+            segment_bar(d, Rect::new(r.x, r.y + 23., r.w, 9.), seg, j);
+            d.text(
+                Rect::new(r.x, r.y + 40., r.w, 16.),
                 Ui,
-                &format!("{active} open"),
-                d.ink,
+                12.,
+                &connection_hint(seg.len(), j),
+                d.muted,
             );
-        }
-        segment_bar(d, Rect::new(r.x, r.y + 27., r.w, 10.), seg, j);
-        r.y += 48.;
-        if let Some(name) = s.queue_name.as_deref() {
-            r.y = d.prop(r, "Queue", name, Ui);
-        }
-        r.y = d.prop(r, "Origin", &origin_line(j, s.active_connections(j)), Ui);
-        r.y = d.prop(r, "Saved to", string(&j["destinationDirectory"]), Mono);
-        r.y = d.prop(
-            r,
-            "Resume",
-            match j["resumeSupported"].as_bool() {
-                Some(true) => "Supported",
-                Some(false) => "Not supported",
-                None => "Unknown",
-            },
-            Ui,
-        ) + 6.;
-        if live_http {
-            let width = (r.w - 8.) / 2.;
+            r.y += 70.;
+            d.p.fill(Rect::new(r.x, r.y, r.w, 1.), d.line);
+            r.y += 10.;
+            for (key, value) in [
+                ("Queue", s.queue_name.as_deref().unwrap_or("—")),
+                ("Source", origin(j)),
+                ("Save to", string(&j["destinationDirectory"])),
+            ] {
+                r.y = d.fact(r, key, value);
+            }
+            r.y += 9.;
+            d.p.fill(Rect::new(r.x, r.y, r.w, 1.), d.line);
+            r.y += 15.;
+            let width = (r.w - 6.) / 2.;
             let float = cfg!(windows) && !s.float_disabled;
             let pause = j["canPause"] == true;
             if pause {
@@ -1784,6 +1870,32 @@ fn overview(
             }
             return d.http_actions(r, j, false, &["inspector.stop", "inspector.resume"], false);
         }
+        let label_y = (r.y * d.p.scale + d.p.scale.fract()).ceil() * d.p.px();
+        d.text(
+            Rect::new(r.x, label_y, r.w, 16.),
+            Ui,
+            12.,
+            "Segments",
+            d.muted,
+        );
+        segment_bar(d, Rect::new(r.x, r.y + 27., r.w, 10.), seg, j);
+        r.y += 48.;
+        if let Some(name) = s.queue_name.as_deref() {
+            r.y = d.prop(r, "Queue", name, Ui);
+        }
+        r.y = d.prop(r, "Origin", &origin_line(j, s.active_connections(j)), Ui);
+        r.y = d.prop(r, "Saved to", string(&j["destinationDirectory"]), Mono);
+        r.y = d.prop(
+            r,
+            "Resume",
+            match j["resumeSupported"].as_bool() {
+                Some(true) => "Supported",
+                Some(false) => "Not supported",
+                None => "Unknown",
+            },
+            Ui,
+        ) + 6.;
+
         d.http_actions(r, j, failed, &handled, primary_taken)
     }
 }
@@ -3465,6 +3577,37 @@ mod tests {
     }
 
     #[test]
+    fn live_rate_and_eta_stay_above_history() {
+        for scale in [1., 1.5] {
+            let render = |rate, eta| {
+                let mut state = Inspector::default();
+                let mut bmp =
+                    mdshared_text::Bitmap::new((316. * scale) as u32, (670. * scale) as u32);
+                let mut boundary = 0.;
+                draw(
+                    &mut Painter::new(&mut bmp, &mut mdshared_ui::gfx::Gfx::new(), scale),
+                    Rect::new(0., 0., 316., 670.),
+                    &mut state,
+                    &json!({"id":"one","state":"downloading","bytesPerSecond":rate,"estimatedRemaining":eta}),
+                    true,
+                    &mut |r, id| {
+                        if id == "inspector.tab:0" {
+                            boundary = r.bottom() + 12. + HTTP_PROGRESS_HEIGHT;
+                        }
+                    },
+                );
+                assert_eq!(state.history_card.unwrap().1.y, boundary);
+                (bmp, boundary)
+            };
+            let (before, boundary) = render(123, "00:01:00");
+            let (after, _) = render(345, "00:02:00");
+            let start = (boundary * scale).ceil() as usize * before.width as usize * 4;
+            assert!(before.pixels[..start] != after.pixels[..start]);
+            assert!(before.pixels[start..] == after.pixels[start..]);
+        }
+    }
+
+    #[test]
     fn inspector_history_pointer_updates_only_the_speed_card() {
         for scale in [1., 1.5] {
             let mut state = Inspector {
@@ -3550,6 +3693,19 @@ mod tests {
         state.connections = json!([]);
         assert!(state.rows("connections").is_empty());
         assert_eq!(state.rows("segments").len(), 1);
+    }
+
+    #[test]
+    fn live_metadata_uses_checkpoint_count_and_handles_unknown_totals() {
+        let j = json!({"receivedBytes": 25, "requestedConnections": 8, "resumeSupported": false});
+        assert_eq!(transfer_size(&j), "25 B received");
+        assert_eq!(transfer_size(&Value::Null), "—");
+        assert_eq!(connection_hint(1, &j), "1 segment · resume not supported");
+        assert_eq!(
+            connection_hint(3, &json!({"resumeSupported": true})),
+            "3 segments · resume supported"
+        );
+        assert!(!connection_hint(0, &j).contains("segment"));
     }
 
     #[test]
@@ -3665,8 +3821,8 @@ mod tests {
         assert!(delete.y > pause.bottom());
         let wide = render(440., 550., false);
         assert!(wide["inspector.delete"].y > wide["inspector.stop"].bottom());
-        let clipped = render(420., 450., true);
-        assert_eq!(clipped["inspector.stop"].bottom(), 496.);
+        let clipped = render(420., pause.cy() - 46., true);
+        assert_eq!(clipped["inspector.stop"].bottom(), pause.cy());
         assert!(!clipped.contains_key("inspector.delete"));
         let (track, thumb) = state.scrollbar().expect("clipped actions need a scrollbar");
         state.drag_scrollbar(track.bottom() - thumb.h);
@@ -3674,7 +3830,7 @@ mod tests {
         let mut revealed = false;
         draw(
             &mut Painter::new(&mut bitmap, &mut gfx, 1.),
-            Rect::new(0., 46., 420., 450.),
+            Rect::new(0., 46., 420., pause.cy() - 46.),
             &mut state,
             &j,
             true,

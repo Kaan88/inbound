@@ -474,6 +474,17 @@ fn footer_keeps_totals_on_left_and_rates_before_connection_and_update() {
             };
             let (bmp, _, hits) = render(Rect::new(0., 0., w, 720.), scale, &shell);
             let rate = hits.iter().find(|(_, id)| id == "speed").unwrap().0;
+            let with_space = Shell {
+                free_space: "D: 12.3 GB free",
+                ..shell
+            };
+            let (_, _, space_hits) = render(Rect::new(0., 0., w, 720.), scale, &with_space);
+            let measured = space_hits.iter().find(|(_, id)| id == "speed").unwrap().0;
+            if w >= 1280. {
+                assert!(measured.right() + 75. < rate.right());
+            } else {
+                assert_eq!(measured.x, rate.x);
+            }
             let update = hits.iter().find(|(_, id)| id == "update").unwrap().0;
             assert!(
                 rate.x > w * 0.4 && rate.right() < update.x - 50.,

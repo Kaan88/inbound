@@ -58,6 +58,7 @@ pub struct Shell<'a> {
     pub running_queues: &'a [i64],
     pub remotes: &'a [Remote<'a>],
     pub selected: usize,
+    pub free_space: &'a str,
     pub download: &'a str,
     pub upload: &'a str,
     /// Download/upload rates in common units, oldest first.
@@ -1249,6 +1250,18 @@ impl Chrome<'_, '_> {
                     .text(Ui, 11.5, end + 10., cy, s.connection, ink, w - 9.);
             }
             end -= 10.;
+        }
+        if !s.free_space.is_empty() && r.w >= 930. {
+            let w = self.p.measure(Ui, 11.5, s.free_space);
+            if end - x > w + 620. {
+                end -= w;
+                self.p
+                    .text(Ui, 11.5, end, cy, s.free_space, self.muted, w + 1.);
+                end -= 10.;
+                self.p
+                    .fill(Rect::new(end, cy - 7., self.p.px(), 14.), self.line);
+                end -= 10.;
+            }
         }
         let rates = [("↓", s.download, self.accent), ("↑", s.upload, self.upload)];
         let mut labels = Vec::new();

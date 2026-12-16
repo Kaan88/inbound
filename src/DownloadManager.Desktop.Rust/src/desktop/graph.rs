@@ -528,7 +528,20 @@ impl Graph {
         let upload = self.upload_figure(up);
         let figures = if upload.is_some() { 4 } else { 3 };
         let columns = if rows == 3. { 2 } else { figures };
-        let w = (panel.w - if narrow { 12. } else { 246. }) / columns as f32;
+        let title = !collapsed && (panel.w >= 900. || (narrow && panel.w >= 360.));
+        if title {
+            p.text(
+                Ui,
+                12.,
+                panel.x + 34.,
+                panel.y + 16.,
+                "Transfer speed",
+                text,
+                104.,
+            );
+        }
+        let indent = if title && !narrow { 108. } else { 0. };
+        let w = (panel.w - indent - if narrow { 12. } else { 246. }) / columns as f32;
         for (i, (name, value, color)) in [
             ("↓ Now", current, accent),
             ("Average", average, text),
@@ -539,7 +552,7 @@ impl Graph {
         .take(figures)
         .enumerate()
         {
-            let x = panel.x + if narrow { 6. } else { 32. } + (i % columns) as f32 * w;
+            let x = panel.x + indent + if narrow { 6. } else { 32. } + (i % columns) as f32 * w;
             let y = panel.y + 5. + if narrow { 24. } else { 0. } + (i / columns) as f32 * 24.;
             p.text_center(
                 Ui,
@@ -644,13 +657,12 @@ impl Graph {
         let wave_bottom = (plot.bottom() + 3.).min(chart.bottom());
         let wave_bounds = Rect::new(plot.x, wave_top, plot.w, (wave_bottom - wave_top).max(0.));
         // Keep coincident idle lines blue even after a positive upload sample.
-        let mut values = Vec::with_capacity(series.len());
+        let values: Vec<_> = series.iter().map(|&(down, _)| down).collect();
+        crate::charts::fill_download(p, trace, &values, accent);
         if self.live_upload.is_some() {
-            values.extend(series.iter().map(|&(_, up)| up));
+            let values: Vec<_> = series.iter().map(|&(_, up)| up).collect();
             draw_line(p, wave_bounds, trace, &values, 1.6, orange);
-            values.clear();
         }
-        values.extend(series.iter().map(|&(down, _)| down));
         draw_line(p, wave_bounds, trace, &values, 2., accent);
         p.restore(chart_clip);
         let hover = self.pointer.map(|(px, _)| {
