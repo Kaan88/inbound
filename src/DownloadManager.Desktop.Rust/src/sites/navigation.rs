@@ -32,6 +32,7 @@ struct Here {
 #[derive(PartialEq)]
 struct Press {
     modal: bool,
+    filters: compare::Filters,
     listing: Listing,
     remote_ready: bool,
     here_revision: u64,
@@ -104,6 +105,7 @@ impl Sites {
     fn press_anchor(&self) -> Press {
         Press {
             modal: self.modal(),
+            filters: self.filters,
             listing: self.listing_anchor(),
             remote_ready: self.remote.ready,
             here_revision: self.nav.here_revision,
@@ -182,9 +184,12 @@ impl Sites {
         };
     }
 
+    pub(in crate::sites) fn listing_ready(&self) -> bool {
+        self.remote.ready && self.nav.trouble.is_none()
+    }
+
     pub(in crate::sites) fn linked_column(&self) -> bool {
-        !text(&self.site, "localFolder").trim().is_empty()
-            && !(self.two && (self.has_second() || self.local.ready && !self.local.path.is_empty()))
+        !self.two && !text(&self.site, "localFolder").trim().is_empty()
     }
 
     pub(in crate::sites) fn navigation_loaded(&mut self, body: &Value) {
@@ -716,6 +721,32 @@ mod tests {
         s.remote.ready = true;
         s.navigation_loaded(&body);
         s
+    }
+
+    #[test]
+    fn comparison_hints_stay_with_the_linked_listing() {
+        let mut s = loaded(json!([{"name":"sub","isFolder":true,"here":"olderHere"}]));
+        let before = s.press_anchor();
+        s.filter_action("filter:diff");
+        assert!(s.press_anchor() != before);
+        assert_eq!(s.navigation_rows().remote.len(), 1);
+        s.remote.ready = false;
+        assert_eq!(s.navigation_rows().buttons()[1].1, "Diff only (0)");
+        s.remote.ready = true;
+        s.two = true;
+        s.remote.picked.insert(0);
+        assert!(!s.linked_column());
+        // Keep selected rows visible until comparison can safely prune them.
+        assert_eq!(s.navigation_rows().remote, [(0, "")]);
+        assert!(s.remote.picked.contains(&0));
+        s.local.ready = true;
+        s.local.items.push(json!({"name":"root","isFolder":true}));
+        s.filter_action("filter:newer");
+        assert_eq!(s.navigation_rows().local.len(), 1);
+        s.expanded = true;
+        let before = s.press_anchor();
+        s.filter_action("tab:done");
+        assert!(s.press_anchor() != before);
     }
 
     #[test]

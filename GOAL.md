@@ -10,7 +10,7 @@ manual folder history.
 
 Installed checks cover list-only partial removal and rail/graph restart,
 proxy draft reversion, Scheduler limit persistence, filtered/unfiltered F3
-and two-pane WebDAV navigation and download refresh.
+and two-pane WebDAV navigation and refresh after upload and download.
 Continue live and visual acceptance for Options, Scheduler, Remote files,
 container intake, torrent controls and update flow.
 

@@ -1,5 +1,11 @@
 # Progress - session handoff
 
+## 2026-12-16 - Remote files review follow-up
+
+After FE9E6898: isolate linked-folder hints, retain selected rows during reload, keep managed roots accessible, include older folders in Diff only and invalidate presses on tab/filter changes. Locked tests: 914 passed; 150% renders: 55 passed. The truncated-list pixel test failed with the badge guard removed and passed after restoration. Managed roots and press identity are unit-tested; consumed pointer release cleanup was reviewed in source, not reproduced live.
+
+Windows 11 installed UI ACB75C58, installer SHA-256 4E9643AF597F371355430C77EEDC91960E03A8119A08D71CC14B9C9EE5196B7B. WebDAV remote-only Diff showed the older folder and missing file (2), Newer showed 0, two-pane Diff showed 1, and inside the folder Newer showed inside.txt (1) with Older here opposite Newer. Captures: artifacts/desktop-parity/{linked78,newer78,two78,child78}.png. Host publish failed NETSDK1047 during concurrent Host fixture build; publishing separately passed.
+
 ## 2026-12-16 - Installed grid and reverse-direction WebDAV
 
 Final preview FE9E6898 (installer SHA-256 C2C57768FD943A7AA728782C86D55137BA864F9D286BC4111D2B8FB8A8E6D21E) installed on Windows 11 at 150%. Verified installed UI hash against D7077139 before launch. Two-pane download of result77.txt (22 B) showed Same in both panes; upload of result73.txt (11 B) showed Newer on the server and Older here on the PC, without manual refresh. Both distinct SHA-256 pairs matched (`artifacts/desktop-parity/{download77,upload77,hashes77}.png`).

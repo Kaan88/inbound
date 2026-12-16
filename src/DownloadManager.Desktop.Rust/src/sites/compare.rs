@@ -29,7 +29,7 @@ impl Tab {
     }
 }
 
-#[derive(Default)]
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Filters {
     filter: Filter,
     tab: Tab,
@@ -168,14 +168,16 @@ impl Comparison {
     }
 }
 
-fn visible(pane: &mut Pane, statuses: &[Status], filter: Filter, local: bool) -> Rows {
+fn visible(pane: &mut Pane, statuses: &[Status], filter: Filter, local: bool, prune: bool) -> Rows {
     // A new listing can change the comparison on the opposite side too.
-    pane.picked
-        .retain(|&i| statuses.get(i).is_some_and(|s| s.matches(filter)));
+    if prune {
+        pane.picked
+            .retain(|&i| statuses.get(i).is_some_and(|s| s.matches(filter)));
+    }
     statuses
         .iter()
         .enumerate()
-        .filter(|(_, s)| s.matches(filter))
+        .filter(|(i, s)| s.matches(filter) || (!prune && pane.picked.contains(i)))
         .map(|(i, s)| (i, s.label(local)))
         .collect()
 }
@@ -231,7 +233,11 @@ impl Sites {
         let mut local = vec![Status::Unknown; self.local.items.len()];
         let mut remote = vec![Status::Unknown; self.remote.items.len()];
         let mut pullable = Vec::new();
-        if self.two && self.local.ready && !self.local.path.is_empty() && self.remote.ready {
+        let ready = self.listing_ready();
+        let roots =
+            self.two && !self.has_second() && self.local.ready && self.local.path.is_empty();
+        let paired = self.two && self.local.ready && !self.local.path.is_empty() && ready;
+        if paired {
             // A missing name on an incomplete page is not proof of absence.
             if self.remote.total <= remote.len() {
                 local.fill(Status::Only);
@@ -271,27 +277,34 @@ impl Sites {
                     .map(|(&state, v)| state == Status::RemoteNewer && leaf(name(v)))
                     .collect();
             }
-        } else if !(self.two && self.has_second()) {
+        } else if !self.two && ready {
             // Host hints describe the linked folder, not a different folder picked later.
             for (s, v) in remote.iter_mut().zip(&self.remote.items) {
                 *s = match text(v, "here") {
                     "olderHere" if !folder(v) => Status::RemoteNewer,
                     "notHere" => Status::Only,
-                    "different" | "someOfIt" => Status::Different,
+                    "olderHere" | "different" | "someOfIt" => Status::Different,
                     "same" => Status::Same,
                     "folderHere" => Status::Folder,
                     _ => Status::Unknown,
                 };
             }
         }
+        let left = if roots { Filter::All } else { filter };
         let count = |f| remote.iter().filter(|s| s.matches(f)).count();
         Comparison {
             filter,
             pullable,
             diff: format!("Diff only ({})", count(Filter::Diff)),
             newer: format!("Newer on server ({})", count(Filter::Newer)),
-            local: visible(&mut self.local, &local, filter, true),
-            remote: visible(&mut self.remote, &remote, filter, false),
+            local: visible(&mut self.local, &local, left, true, paired || roots),
+            remote: visible(
+                &mut self.remote,
+                &remote,
+                filter,
+                false,
+                paired || !self.two && ready,
+            ),
         }
     }
 }

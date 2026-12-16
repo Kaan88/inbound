@@ -142,6 +142,32 @@ fn open_two_pane_remote(
 }
 
 #[test]
+fn truncated_pc_listing_does_not_show_linked_folder_badges() {
+    let paint = |hint: &str| {
+        let mut s = open_two_pane_remote(
+            &managed_hello(),
+            &[sftp_site("nas", "Home NAS", "/pub", "/elsewhere")],
+            "nas",
+            "/pub",
+            vec![json!({"name":"file.txt","here":hint,"size":10})],
+            1,
+            vec![],
+            true,
+        );
+        let mut bitmap = Bitmap::new(WIDE.w as u32, WIDE.h as u32);
+        let mut gfx = Gfx::new();
+        let mut painter = Painter::new(&mut bitmap, &mut gfx, 1.);
+        let mut seen = false;
+        s.draw(&mut painter, WIDE, true, &mut |_, id| {
+            seen |= id == "sites.pick:0"
+        });
+        assert!(seen);
+        bitmap.pixels
+    };
+    assert!(paint("olderHere") == paint("same"));
+}
+
+#[test]
 fn breadcrumbs_overflow_scroll_unicode_ancestors_and_current_segment_inert() {
     let deep = "/ş/ş/猫/archive/releases/2026/december/final";
     let site = sftp_site("nas", "Home NAS", deep, "/work");

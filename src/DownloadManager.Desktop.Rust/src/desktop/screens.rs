@@ -1137,6 +1137,9 @@ impl Desktop {
             ),
         };
         if handled {
+            if page == Sites && matches!(event, Event::Release { .. }) {
+                self.pressed = None;
+            }
             if page == Options
                 && let Some(action) = self.screens.options.take_action()
             {

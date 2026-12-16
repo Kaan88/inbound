@@ -2662,7 +2662,7 @@ impl Ui<'_, '_> {
                     "Not on PC" => "Right only",
                     _ => status,
                 }
-            } else if status.is_empty() {
+            } else if linked && status.is_empty() {
                 here(v)
             } else if self.host.is_some() && status == "Not on PC" {
                 "Not on Host"
