@@ -15,8 +15,9 @@ Continue live and visual acceptance for Options, Scheduler, Remote files,
 container intake, torrent controls and update flow.
 
 Retain the full-history changing-rate CPU result in both client orders
-(paired70 and reverse70 in PROGRESS). Physical wake attribution still
-requires a kernel trace. Owner saw no
+(paired70 and reverse70 in PROGRESS). The physical kernel trace found
+zero desktop dispatches directly after idle exits; causation is unproven.
+Owner saw no
 tearing, flicker or stale values at 150% (display check 58).
 Keep colored navigation icons and row-start drag selection, with completed
 files draggable by icon or name and compact row density in Options.
@@ -52,8 +53,8 @@ Keep malformed numbered links out of submissions without losing valid
 neighbors. Never let a modified key accept a destructive confirmation.
 
 Seven web and extension fixes landed on the audit branch (`3b1239ee`).
-Finish Alternative B Rust desktop feasibility (physical wake attribution
-remains open; owner saw no tearing), then carry the port through full visual and
+Finish Alternative B Rust desktop feasibility (idle-exit correlation
+measured; owner saw no tearing), then carry the port through full visual and
 functional parity, filling any gaps against WinUI. Both WinUI and Uno are retired. Android is
 unpaused, with no new task assigned; latest release 0.1.5.
 All 92 desktop reference states now have synthetic comparisons and the

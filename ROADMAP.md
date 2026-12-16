@@ -1,5 +1,7 @@
 # Roadmap and executable work
 
+2026-12-16 F0.2: physical ETW sample complete for the isolated empty profile (see PROGRESS). Zero desktop first dispatches following recorded idle exits. Separate Host: five correlated dispatches. This does not establish which process caused a wake.
+
 2026-12-16: Windows packaging now targets Rust in the audit branch. Retain separate preview output paths. Before release verify the upgrade and rollback, finish live and visual acceptance, and repeat independent review. No tag or publication authorized by this checkpoint.
 
 2026-12-16: G34/G35 review follow-up: linked-folder badges, difference filters, managed root visibility and stale pointer releases. See PROGRESS for test scope. Full Remote files acceptance remains open.

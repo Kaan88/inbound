@@ -1,5 +1,16 @@
 # Progress - session handoff
 
+## 2026-12-16 - Physical idle trace, installed payload F38A504F
+
+Ran the Setup staging binaries on the physical PC with a disposable empty profile. Rejected the first Power recording (152,487 events lost). The second elevated WPR recording used only ProcessThread, CSwitch, ReadyThread, IdleStates and Power: 36.786 s, zero lost events. Confirmed both process identities and UI thread mapping. Split each stable interval into three consecutive ~5 s windows, excluding transitions. No raw ETLs retained; both recorder sessions stopped and both test processes exited.
+
+| State | Main UI dispatches | Other desktop dispatches | Host dispatches | Host first after idle exit |
+| --- | --- | --- | --- | --- |
+| Visible, 15.003 s | 0/0/0 | 0/0/0 | 32/0/15 | 0/0/1 |
+| Minimized, 15.013 s | 0/0/0 | 1/0/0 | 7/0/0 | 4/0/0 |
+
+TraceEvent 3.1.21 counted 5,734,651 system-wide idle exits (power task e43445e0-0903-48c3-b878-ff0fccebdd04, opcodes 57/58; 5,734,629 paired). xperf actual C-state report counted 5,734,657 active intervals. Counted the first switch from idle thread 0 on that logical CPU within 1 ms of exit with a ReadyThread for the incoming thread within 1 ms of dispatch. No desktop matches. Host median/worst per five seconds: visible 0/1, minimized 0/4. These are temporal associations on a busy machine, not causal attribution, independent runs, or a guarantee of zero wakes.
+
 ## 2026-12-16 - Installed workflows and release review
 
 Packaging review follow-up: Release test runs now use the matching Cargo profile (951 passed in artifacts/rel83.log); VC runtime discovery checks vswhere and filters unparseable versions before sorting. The ZIP check additionally requires CLI, native host, server, torrent worker, 7-Zip and registration script. Both PowerShell versions passed the six fixture cases and the local ZIP passed the expanded validation. GitHub runners have not run this branch.
