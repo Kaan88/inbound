@@ -1,5 +1,7 @@
 # Roadmap and executable work
 
+2026-12-16: G05/G07/G34/G35 partial: responsive Description, F3, two-pane navigation and PC refresh after WebDAV download. See PROGRESS for paired captures and installed-Host results. Full visual acceptance and release review remain open.
+
 2026-12-16: shared scrolling graph merged in toolkit #404 and #405. Inbound pinned to 1e060a6a; locked dependency resolution, notices and all seven final toolkit post-merge checks passed (run 49690574758). Changing-rate UI CPU passed two paired VM runs in opposite orders (PROGRESS, replay 70); physical wake attribution remains open.
 
 2026-12-16: browser category routing verified through installed NativeHost

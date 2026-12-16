@@ -191,16 +191,18 @@ fn join(path: &str, n: &str) -> String {
 }
 fn endpoint(v: &Value) -> String {
     let host = match text(v, "kind") {
-        "webdav" => text(v, "url"),
-        "s3" => text(v, "endpoint"),
-        _ => text(v, "host"),
+        "webdav" => text(v, "url").to_owned(),
+        "s3" => text(v, "endpoint").to_owned(),
+        _ if num(v, "port") > 0 && !text(v, "host").is_empty() => {
+            format!("{}:{}", text(v, "host"), num(v, "port"))
+        }
+        _ => text(v, "host").to_owned(),
     };
     format!(
-        "{}  ·  {}  {}:{}  {}",
+        "{}  ·  {}  {}  {}",
         name(v),
         text(v, "kind"),
         host,
-        num(v, "port"),
         text(v, "user")
     )
 }
@@ -1198,7 +1200,13 @@ impl Sites {
         let site = self.id().to_owned();
         let path = self.remote.path.clone();
         match id{
-            "refresh"=>self.refresh(),
+            "refresh"=>{
+                self.refresh();
+                if self.two && !self.has_second() && self.local.ready {
+                    let path=self.local.path.clone();
+                    if self.local_allowed(){self.read_local(&path)}else{self.host_browse(&path)}
+                }
+            },
             "forgetCertificate" if self.can_forget_certificate()=>self.ask_forget_certificate(),
             "remove"=>self.ask("Forget this remote?",vec![endpoint(&self.site),"This cancels transfers to and from this remote and removes its credentials. Remote files stay in place.".into()],"Forget",if self.site["unsaved"]==true{"sites.close"}else{"sites.remove"},json!({"id":site,"expectedRevision":self.site["revision"]})),
             "keep" if self.site["unsaved"]==true=>{let n=name(&self.site).to_owned();self.single(Dialog::Keep,"name","Remote name",&n)}

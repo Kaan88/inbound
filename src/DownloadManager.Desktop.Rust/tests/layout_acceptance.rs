@@ -11,12 +11,21 @@ fn render(list: &mut List, jobs: &[Value]) -> HashMap<String, Rect> {
 }
 
 fn render_pixels(list: &mut List, jobs: &[Value]) -> (HashMap<String, Rect>, Bitmap) {
-    let mut bitmap = Bitmap::new(1400, 420);
+    render_sized(list, jobs, 1400., 420.)
+}
+
+fn render_sized(
+    list: &mut List,
+    jobs: &[Value],
+    w: f32,
+    h: f32,
+) -> (HashMap<String, Rect>, Bitmap) {
+    let mut bitmap = Bitmap::new(w.ceil() as u32, h.ceil() as u32);
     let mut gfx = Gfx::new();
     let mut hits = HashMap::new();
     list::draw(
         &mut Painter::new(&mut bitmap, &mut gfx, 1.),
-        Rect::new(0., 0., 1400., 420.),
+        Rect::new(0., 0., w, h),
         list,
         jobs,
         true,
@@ -180,5 +189,109 @@ fn live_resort_keeps_ctrl_selection_and_shift_anchor_by_id() {
     assert_eq!(
         list.selected,
         HashSet::from(["b".into(), "c".into(), "d".into()])
+    );
+}
+
+#[test]
+fn wide_default_shows_description_without_overflow_while_preserving_narrow_and_user_layouts() {
+    let jobs: Vec<_> = (0..20)
+        .map(|i| {
+            json!({
+                "id": format!("j{i}"),
+                "fileName": format!("archive-{i:02}.tar.zst"),
+                "state": "completed",
+                "totalBytes": 1_048_576,
+                "receivedBytes": 1_048_576,
+                "description": "dumps.wikimedia.org · 8 of 8 connections"
+            })
+        })
+        .collect();
+    let col_width = |hits: &HashMap<String, Rect>, key: &str| {
+        hits[&format!("sort:{key}")].w + hits[&format!("list:resize:{key}")].w
+    };
+    let pixel_rgb = |bmp: &Bitmap, x: usize, y: usize| -> [u8; 3] {
+        let i = (y * bmp.width as usize + x) * 4;
+        [bmp.pixels[i + 2], bmp.pixels[i + 1], bmp.pixels[i]]
+    };
+
+    // 1600 DIP window with expanded rail (202) and docked HTTP inspector (376) -> 1022 DIP list.
+    let mut list = List::default();
+    let (wide, bmp) = render_sized(&mut list, &jobs[..3], 1022., 420.);
+    assert!(wide.contains_key("sort:q"));
+    assert!(wide.contains_key("sort:desc"));
+    assert_eq!(col_width(&wide, "desc"), 210.);
+    assert!(!wide.contains_key("list:thumb-x"));
+    assert_eq!(pixel_rgb(&bmp, 12, 10), [0x26, 0x26, 0x26]);
+    assert_eq!(pixel_rgb(&bmp, 12, 28), [0x38, 0x38, 0x38]);
+    assert_eq!(pixel_rgb(&bmp, 12, 300), [0x18, 0x18, 0x18]);
+
+    // With vertical scrolling active at 1022 DIP, Description still fits without horizontal scroll.
+    let (wide_vscroll, _) = render_sized(&mut list, &jobs, 1022., 420.);
+    assert!(wide_vscroll.contains_key("sort:desc"));
+    assert!(wide_vscroll.contains_key("list:thumb-y"));
+    assert!(!wide_vscroll.contains_key("list:thumb-x"));
+
+    // Narrow 1440x900 with inspector open (892.8 DIP) keeps compact columns through Queue only.
+    let (narrow, _) = render_sized(&mut list, &jobs[..3], 892.8, 420.);
+    assert!(narrow.contains_key("sort:q"));
+    assert!(!narrow.contains_key("sort:desc"));
+    assert!(!narrow.contains_key("list:thumb-x"));
+
+    let has_desc = |list: &mut List, w: f32| {
+        render_sized(list, &jobs[..3], w, 420.)
+            .0
+            .contains_key("sort:desc")
+    };
+
+    // Explicit hide at 1022 DIP persists across reopen at both 1022 and 1400 DIP.
+    render_sized(&mut list, &jobs[..3], 1022., 420.);
+    list.toggle_column("desc");
+    let hidden_bytes = serde_json::to_vec(&list.layout()).unwrap();
+    let mut reopened_hidden = List::default();
+    assert!(reopened_hidden.restore_layout(&serde_json::from_slice(&hidden_bytes).unwrap()));
+    assert!(!has_desc(&mut reopened_hidden, 1022.));
+    assert!(!has_desc(&mut reopened_hidden, 1400.));
+
+    // Explicit show at narrow width persists across reopen at narrow and wide widths.
+    let mut shown_list = List::default();
+    render_sized(&mut shown_list, &jobs[..3], 892.8, 420.);
+    shown_list.toggle_column("desc");
+    let shown_bytes = serde_json::to_vec(&shown_list.layout()).unwrap();
+    let mut reopened_shown = List::default();
+    assert!(reopened_shown.restore_layout(&serde_json::from_slice(&shown_bytes).unwrap()));
+    assert!(has_desc(&mut reopened_shown, 892.8));
+    assert!(has_desc(&mut reopened_shown, 1022.));
+
+    // Resetting columns restores responsive wide-on / narrow-off behavior.
+    reopened_shown.reset_columns();
+    assert!(!has_desc(&mut reopened_shown, 892.8));
+    assert!(has_desc(&mut reopened_shown, 1022.));
+
+    // High-contrast mapping keeps page, header, and inline card fills on c.window.
+    let action_job = [json!({
+        "id": "expired",
+        "fileName": "expired.zip",
+        "state": "failed",
+        "failure": {"kind": "expiredUrl"},
+        "description": "Signed URL expired"
+    })];
+    let mut hc = List::default();
+    hc.contrast = Some(mdshared_ui::tokens::SystemColors {
+        window: [1, 2, 3],
+        window_text: [250, 251, 252],
+        highlight: [10, 20, 30],
+        highlight_text: [240, 241, 242],
+        hot_light: [200, 210, 220],
+        gray_text: [180, 181, 182],
+        button_face: [4, 5, 6],
+        button_text: [245, 246, 247],
+    });
+    let (hc_hits, hc_bmp) = render_sized(&mut hc, &action_job, 1022., 200.);
+    let refresh = hc_hits["refreshUrl:expired"];
+    assert_eq!(pixel_rgb(&hc_bmp, 12, 10), [1, 2, 3]);
+    assert_eq!(pixel_rgb(&hc_bmp, 12, 150), [1, 2, 3]);
+    assert_eq!(
+        pixel_rgb(&hc_bmp, refresh.x as usize + 2, refresh.y as usize + 2),
+        [1, 2, 3]
     );
 }

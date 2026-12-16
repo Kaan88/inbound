@@ -211,13 +211,10 @@ fn local_trust_reviews() {
             "sites-tls",
         ),
     ] {
-        let mut ui = panes(false);
-        if remote == "oracle" {
-            ui.command("sites.refresh");
-        } else {
-            ui.command("sites.open:notes");
-            ui.broadcast("sites.listResult", local_remotes());
-        }
+        // Fail the initial browse; Refresh would also enumerate a real PC folder.
+        let mut ui = local_workspace();
+        ui.command(&format!("nav:remote:{remote}"));
+        ui.broadcast("sites.listResult", local_remotes());
         ui.broadcast("sites.browseResult", json!({"ok":false,"problem":problem}));
         canvas.draw(&mut ui);
         ui.broadcast(reply, body);

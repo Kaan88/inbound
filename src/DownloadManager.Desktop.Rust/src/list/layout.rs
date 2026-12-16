@@ -32,7 +32,10 @@ impl List {
             self.scroll_x = 0.;
             self.end_marquee();
         }
-        if self.sort.is_some_and(|key| !self.visible(key)) {
+        if self
+            .sort
+            .is_some_and(|key| !self.visible(key) && !(key == "desc" && self.auto_desc()))
+        {
             self.sort = None;
             self.descending = false;
         }
@@ -124,8 +127,12 @@ impl List {
         open.sort_unstable();
         let mut sorts = self.sorts;
         sorts[self.sort_view] = (self.sort, self.descending);
-        json!({"version":2,"widths":self.widths,"toggles":toggles,
-            "sorts":sorts,"expanded":expanded,"torrents":open})
+        let mut saved = json!({"version":2,"widths":self.widths,"toggles":toggles,
+            "sorts":sorts,"expanded":expanded,"torrents":open});
+        if let Some(show) = self.desc_override {
+            saved["description"] = json!(show);
+        }
+        saved
     }
 
     /// Validate the whole document before replacing any view's preferences.
@@ -135,6 +142,7 @@ impl List {
         };
         self.widths = layout.widths;
         self.toggles = layout.toggles;
+        self.desc_override = layout.desc_override;
         self.expanded = layout.expanded;
         self.inline.open = layout.inline.open;
         self.inline.cache_clear();
@@ -198,6 +206,16 @@ impl List {
                 layout.sorts[i] = sort(&pair[0], &pair[1])?;
             }
             layout.inline.open = expansion(&saved["torrents"])?;
+        }
+        if let Some(desc) = saved.get("description") {
+            if count == 2 || layout.toggles[0].contains("desc") {
+                return None;
+            }
+            layout.desc_override = Some(desc.as_bool()?);
+        } else if layout.toggles[0].remove("desc") {
+            // Legacy layouts encoded Description in view 0 toggles:
+            // v1 defaulted Description on (toggle = hide); v2 defaulted it off (toggle = show).
+            layout.desc_override = Some(count != 2);
         }
         layout.expanded = expansion(&saved["expanded"])?;
         Some(layout)
@@ -307,6 +325,101 @@ mod tests {
             *corrupt.pointer_mut(path).unwrap() = bad;
             assert!(!restored.restore_layout(&corrupt));
             assert_eq!(restored.layout(), saved);
+        }
+    }
+
+    #[test]
+    fn description_default_tracks_width_and_preserves_overrides_and_legacy_layouts() {
+        let mut list = List::default();
+        assert!(!list.visible("desc"));
+        list.viewport.w = 892.8;
+        assert!(!list.visible("desc"));
+        list.viewport.w = 1022.;
+        assert!(list.visible("desc"));
+        assert!(list.activate("sort:desc", &[], false, false));
+        assert_eq!((list.sort, list.descending), (Some("desc"), false));
+
+        // Sort on auto-managed Description survives pre-draw restore and narrow widths.
+        let saved_auto = list.layout();
+        assert!(saved_auto.get("description").is_none());
+        let mut reopened = List::default();
+        assert!(reopened.restore_layout(&saved_auto));
+        reopened.reconcile(&[]);
+        assert_eq!(reopened.sort, Some("desc"));
+        reopened.viewport.w = 892.8;
+        reopened.reconcile(&[]);
+        assert!(!reopened.visible("desc"));
+        assert_eq!(reopened.sort, Some("desc"));
+        reopened.viewport.w = 1022.;
+        assert!(reopened.visible("desc"));
+
+        // Explicitly hiding Description at a wide viewport persists and clears Description sort.
+        reopened.toggle_column("desc");
+        assert!(!reopened.visible("desc"));
+        assert_eq!(reopened.sort, None);
+        let saved_hidden = reopened.layout();
+        assert_eq!(saved_hidden["description"], json!(false));
+        let mut hidden = List::default();
+        assert!(hidden.restore_layout(&saved_hidden));
+        hidden.viewport.w = 1400.;
+        assert!(!hidden.visible("desc"));
+        hidden.viewport.w = 892.8;
+        assert!(!hidden.visible("desc"));
+
+        // Explicitly showing Description at a narrow viewport persists at narrow and wide widths.
+        let mut narrow = List::default();
+        narrow.viewport.w = 892.8;
+        narrow.toggle_column("desc");
+        assert!(narrow.visible("desc"));
+        let saved_shown = narrow.layout();
+        assert_eq!(saved_shown["description"], json!(true));
+        let mut shown = List::default();
+        assert!(shown.restore_layout(&saved_shown));
+        shown.viewport.w = 892.8;
+        assert!(shown.visible("desc"));
+        shown.viewport.w = 1400.;
+        assert!(shown.visible("desc"));
+
+        // Reset restores responsive behavior in view 0 only.
+        shown.torrents = true;
+        shown.reset_columns();
+        shown.torrents = false;
+        shown.viewport.w = 892.8;
+        assert!(shown.visible("desc"));
+        shown.reset_columns();
+        assert!(!shown.visible("desc"));
+        shown.viewport.w = 1022.;
+        assert!(shown.visible("desc"));
+
+        // Legacy v1 toggle hid Description; legacy v2 toggle showed Description.
+        let legacy_v1 = json!({"version":1,"widths":[{},{}],"toggles":[["desc"],[]],
+            "sort":null,"descending":false,"expanded":[]});
+        let mut from_v1 = List::default();
+        assert!(from_v1.restore_layout(&legacy_v1));
+        from_v1.viewport.w = 1400.;
+        assert!(!from_v1.visible("desc"));
+
+        let legacy_v2 = json!({"version":2,"widths":[{},{},{}],"toggles":[["desc"],[],[]],
+            "sorts":[[null,false],[null,false],[null,false]],"expanded":[],"torrents":[]});
+        let mut from_v2 = List::default();
+        assert!(from_v2.restore_layout(&legacy_v2));
+        from_v2.viewport.w = 892.8;
+        assert!(from_v2.visible("desc"));
+
+        // Corrupt description fields are rejected transactionally.
+        for bad in [
+            json!({"version":2,"widths":[{},{},{}],"toggles":[[],[],[]],
+                "sorts":[[null,false],[null,false],[null,false]],"expanded":[],"torrents":[],
+                "description":"yes"}),
+            json!({"version":2,"widths":[{},{},{}],"toggles":[["desc"],[],[]],
+                "sorts":[[null,false],[null,false],[null,false]],"expanded":[],"torrents":[],
+                "description":false}),
+            json!({"version":1,"widths":[{},{}],"toggles":[[],[]],
+                "sort":null,"descending":false,"expanded":[],"description":true}),
+        ] {
+            let before = from_v2.layout();
+            assert!(!from_v2.restore_layout(&bad));
+            assert_eq!(from_v2.layout(), before);
         }
     }
 }

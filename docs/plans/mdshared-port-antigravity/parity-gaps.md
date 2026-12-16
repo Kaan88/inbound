@@ -6,6 +6,8 @@ Use the named scene as the visual baseline. **Missing** means no corresponding w
 
 ## Native verification checkpoint, 2026-12-15
 
+2026-12-16: G05/G07 `tests/layout_acceptance.rs` and `desktop::search` cover wide Description, saved visibility, F3 wrap and no matches. G34/G35 `tests/navigation_acceptance.rs` covers error escape, overflow, two-pane comparison and hidden rows. WebDAV download, PC comparison refresh and hash evidence in PROGRESS. These groups remain partial.
+
 2026-12-16 follow-up: G15 `tests/catalog_acceptance.rs` checks paging,
 On list badge identity, package targets, nested selection and Added/Back.
 G20 `tests/archive_acceptance.rs` and `src/archive.rs` cover standalone

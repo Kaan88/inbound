@@ -65,6 +65,10 @@ pub const COLUMNS: [Column; 17] = [
 ];
 
 const COMPACT: &[&str] = &["icon", "name", "size", "status", "eta", "rate", "q"];
+// COMPACT (780) + Description (210) + 1 DIP edge + vertical scrollbar track (14):
+// shows Description by default at wide desktop widths (e.g. 1600 DIP with Inspector)
+// without overflowing when a vertical scrollbar appears, while keeping narrower layouts compact.
+const WIDE_DESC_WIDTH: f32 = 991. + TRACK;
 const WAITING: &[&str] = &["icon", "name", "size", "status", "eta", "rate", "desc"];
 const TORRENT: &[&str] = &[
     "icon", "name", "size", "status", "seeds", "peers", "up", "ratio", "eta", "rate",
@@ -109,9 +113,11 @@ pub struct List {
     pub seed_hours: f64,
     anchor: Option<String>,
     toggles: [HashSet<&'static str>; 3],
+    desc_override: Option<bool>,
     widths: [HashMap<&'static str, f32>; 3],
     marquee: Option<marquee::Marquee>,
     scrollbar_widths: scroll::Widths,
+    bounds_width: f32,
     viewport: Rect,
     max_x: f32,
     max_y: f32,
@@ -145,9 +151,27 @@ impl List {
         }
     }
 
+    pub(super) fn auto_desc(&self) -> bool {
+        self.view() == 0 && self.desc_override.is_none()
+    }
+
+    fn wide_desc_default(&self) -> bool {
+        let width = if self.bounds_width > 0. {
+            self.bounds_width
+        } else {
+            self.viewport.w
+        };
+        width >= WIDE_DESC_WIDTH
+    }
+
     pub fn visible(&self, key: &str) -> bool {
         if key == "ext" && self.show_extraction {
             return true;
+        }
+        if key == "desc" && self.view() == 0 {
+            return self
+                .desc_override
+                .unwrap_or_else(|| self.wide_desc_default());
         }
         let defaults = if self.torrents {
             TORRENT
@@ -162,9 +186,15 @@ impl List {
     pub fn toggle_column(&mut self, key: &str) {
         if let Some(c) = COLUMNS.iter().skip(2).find(|c| c.key == key) {
             let view = self.view();
-            let toggles = &mut self.toggles[view];
-            if !toggles.remove(key) {
-                toggles.insert(c.key);
+            if view == 0 && c.key == "desc" {
+                let show = !self.visible("desc");
+                self.toggles[0].remove("desc");
+                self.desc_override = Some(show);
+            } else {
+                let toggles = &mut self.toggles[view];
+                if !toggles.remove(key) {
+                    toggles.insert(c.key);
+                }
             }
             self.check_sort();
         }
@@ -174,6 +204,9 @@ impl List {
         let view = self.view();
         self.toggles[view].clear();
         self.widths[view].clear();
+        if view == 0 {
+            self.desc_override = None;
+        }
         self.check_sort();
         self.scroll_x = 0.;
     }
@@ -1578,14 +1611,14 @@ pub fn draw(
     let color = |d, l| match contrast {
         None => rgb(if dark { d } else { l }),
         Some(c) => match d {
-            0x191a1c | 0x222326 | 0x2a2c30 => c.window,
+            0x181818 | 0x262626 | 0x292929 => c.window,
             0x2b3d51 => c.highlight,
             _ => c.window_text,
         },
     };
-    let muted = color(0xb1b5bf, 0x545d69);
-    let ink = color(0xededf0, 0x202228);
-    let line = color(0x34373d, 0xdcdcdc);
+    let muted = color(0xa3a3a3, 0x545d69);
+    let ink = color(0xe6e6e6, 0x202228);
+    let line = color(0x383838, 0xdcdcdc);
     let accent = color(0x4fa9fa, 0x116dc3);
     let purple = color(0xba9bf8, 0x7446b7);
     let done = color(0x76d5ac, 0x137451);
@@ -1593,7 +1626,8 @@ pub fn draw(
         return;
     }
     let clip = p.clip(bounds);
-    p.fill(bounds, color(0x191a1c, 0xffffff));
+    p.fill(bounds, color(0x181818, 0xffffff));
+    list.bounds_width = bounds.w;
     let columns: Vec<_> = COLUMNS.iter().filter(|c| list.visible(c.key)).collect();
     let min_width = columns.iter().map(|c| list.base_width(c)).sum::<f32>();
     let count = list.provider_rows().count();
@@ -1625,7 +1659,7 @@ pub fn draw(
             w: bounds.w,
             ..header
         },
-        color(0x222326, 0xf7f8fa),
+        color(0x262626, 0xf7f8fa),
     );
     let hclip = p.clip(header);
     let header_cy = line_center(p, Face::Semibold, 12., bounds.y + HEADER / 2. + 5.);
@@ -2031,7 +2065,7 @@ pub fn draw(
                     };
                     let w = p.measure(Face::Ui, 11., title) + 16.;
                     let button = Rect::new(left + width - w, button_cy - 10., w, 20.);
-                    p.frame(button, 4., color(0x2a2c30, 0xffffff), line);
+                    p.frame(button, 4., color(0x292929, 0xffffff), line);
                     p.text_center(Face::Ui, 11., button, title, button_ink);
                     if !list.stale_remote {
                         button_hit(view, button, hit, &format!("archive.details:{set}"));
@@ -2061,7 +2095,7 @@ pub fn draw(
                     let baseline = if button_cy < r.cy() { 4. } else { 4.5 };
                     cy = line_center(p, face, size, button_cy + baseline);
                     let button = Rect::new(x, button_cy - 10., w, 20.);
-                    p.frame(button, 4., color(0x2a2c30, 0xffffff), line);
+                    p.frame(button, 4., color(0x292929, 0xffffff), line);
                     if icon_only {
                         p.icon(
                             match action {
@@ -2626,7 +2660,7 @@ mod tests {
             let bg_unselected = pixel_at(&unselected, 700, sample_y);
             let bg_hovered = pixel_at(&hovered, 700, sample_y);
             let bg_selected = pixel_at(&selected, 700, sample_y);
-            assert_eq!(bg_unselected, bgra(0x191a1c), "{action_id} unselected bg");
+            assert_eq!(bg_unselected, bgra(0x181818), "{action_id} unselected bg");
             assert_eq!(bg_selected, bgra(0x2b3d51), "{action_id} selected bg");
             assert_ne!(
                 bg_hovered, bg_unselected,
@@ -2652,7 +2686,7 @@ mod tests {
                 let mut reference = Bitmap::new(bounds.w as u32, bounds.h as u32);
                 {
                     let mut p = Painter::new(&mut reference, &mut gfx, 1.);
-                    p.fill(bounds, rgb(0x191a1c));
+                    p.fill(bounds, rgb(0x181818));
                     let bg_rect = Rect::new(0., row_y + 1., bounds.w, ROW - 1.);
                     match mode {
                         1 => p.fill_a(bg_rect, rgb(0xffffff), 0.04),
@@ -2671,7 +2705,7 @@ mod tests {
                         let spans = [Span::new(0..shown.len(), RunStyle::default().italic())];
                         let block = BlockText::new(
                             &shown,
-                            BlockStyle::new(ROW_TEXT_SIZE, rgb(0xededf0), rgb(0x4fa9fa)),
+                            BlockStyle::new(ROW_TEXT_SIZE, rgb(0xe6e6e6), rgb(0x4fa9fa)),
                         )
                         .spans(&spans);
                         let layout =
@@ -2686,13 +2720,13 @@ mod tests {
                             left,
                             cy,
                             name,
-                            rgb(0xededf0),
+                            rgb(0xe6e6e6),
                             width,
                         );
                     }
                     if action_id == "row:j1" {
                         let icon = Rect::new(1.5, row_y + 1., 30., ROW);
-                        p.text_center(ROW_TEXT_FACE, ROW_TEXT_SIZE, icon, "📄", rgb(0xededf0));
+                        p.text_center(ROW_TEXT_FACE, ROW_TEXT_SIZE, icon, "📄", rgb(0xe6e6e6));
                     }
                 }
                 assert_eq!(

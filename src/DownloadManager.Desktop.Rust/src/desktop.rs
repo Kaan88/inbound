@@ -3566,11 +3566,7 @@ impl host::App for Desktop {
         };
         cx.set_dark(self.dark);
         if self.contrast.is_none() {
-            pal.title = if self.dark {
-                [33, 35, 40]
-            } else {
-                [247, 248, 250]
-            };
+            pal.title = if self.dark { [32; 3] } else { [247, 248, 250] };
             pal.pane = pal.title;
             pal.bar = pal.title;
         }

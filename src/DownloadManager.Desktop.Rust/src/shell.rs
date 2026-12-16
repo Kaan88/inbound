@@ -265,13 +265,13 @@ pub fn draw_with_rail(
         p,
         s: state,
         hit,
-        win: state.color(0x212328, 0xf7f8fa),
-        card: state.color(0x2a2c30, 0xffffff),
-        field: state.color(0x191b1f, 0xfefeff),
-        line: state.color(0x393b40, 0xdcdcdc),
-        text: state.color(0xededf0, 0x202228),
+        win: state.color(0x202020, 0xf7f8fa),
+        card: state.color(0x292929, 0xffffff),
+        field: state.color(0x1d1d1d, 0xfefeff),
+        line: state.color(0x383838, 0xdcdcdc),
+        text: state.color(0xe6e6e6, 0x202228),
         muted: state.ink(Tone::Muted),
-        hover: state.color(0x35383e, 0xe6e6e6),
+        hover: state.color(0x353535, 0xe6e6e6),
         accent: state.color(0x79c4ff, 0x0965b8),
         upload: state.color(0xf0a35e, 0xb35c00),
     };
@@ -324,7 +324,7 @@ pub fn draw_with_rail(
             bottom,
         ));
     }
-    ui.p.fill(body, state.color(0x191a1c, 0xffffff));
+    ui.p.fill(body, state.color(0x181818, 0xffffff));
     ui.p.restore(clip);
     body
 }

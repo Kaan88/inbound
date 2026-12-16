@@ -656,6 +656,31 @@ impl Sites {
         )
     }
     pub(super) fn update_transfers(&mut self, b: &Value) {
+        // Enumerate only the pane the user already opened, never a path
+        // supplied by a transfer notification. Leave active selections alone.
+        // Managed folders use explicit Refresh, not a queued background command.
+        if self.visible
+            && self.two
+            && self.local_allowed()
+            && !self.has_second()
+            && self.local.ready
+            && self.local.picked.is_empty()
+            && !self.modal()
+            && !self.local_pending()
+            && !self.id().is_empty()
+            && rows(b, "transfers").iter().any(|t| {
+                t["state"] == "done"
+                    && t["direction"] == "download"
+                    && t["siteId"] == self.id()
+                    && local_navigation::same(text(t, "localFolder"), &self.local.path)
+                    && !self
+                        .transfers
+                        .iter()
+                        .any(|old| old["id"] == t["id"] && old["state"] == "done")
+            })
+        {
+            self.read_local(&self.local.path.clone());
+        }
         self.transfers = rows(b, "transfers").to_vec();
         if !self.transfers.iter().any(|t| t["id"] == self.detail) {
             self.detail.clear();

@@ -120,6 +120,34 @@ fn listing() -> Sites {
 }
 
 #[test]
+fn download_completion_refreshes_the_displayed_folder_once_and_refresh_reads_both_panes() {
+    let mut s = listing();
+    let path = env!("CARGO_MANIFEST_DIR");
+    s.two = true;
+    s.prefill_local(&json!({"path":path}));
+    let normalized = format!("{}/", path.replace('\\', "/").to_lowercase());
+    let done = json!({"transfers":[{"id":"x","siteId":"a","direction":"download","state":"done","localFolder":normalized}]});
+    s.reply("sites.transfer.changed", &done);
+    assert!(s.local_rx.is_some());
+    s.local_rx = None;
+    s.prefill_local(&json!({"path":path}));
+    s.reply("sites.transfer.changed", &done);
+    assert!(s.local_rx.is_none());
+    assert_eq!(s.action("sites.refresh").unwrap().0, "sites.browse");
+    assert!(s.local_rx.is_some());
+}
+
+#[test]
+fn webdav_review_keeps_the_url_port_once() {
+    let label = endpoint(
+        &json!({"name":"QA","kind":"webdav","url":"http://localhost:18772/","port":18772}),
+    );
+    assert_eq!(label.matches(":18772").count(), 1);
+    assert!(label.contains("http://localhost:18772/"));
+    assert!(endpoint(&server()).contains("nas.example:22"));
+}
+
+#[test]
 fn returning_home_retires_local_delete_actions() {
     let mut s = listing();
     s.two = true;

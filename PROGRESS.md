@@ -1,5 +1,11 @@
 # Progress - session handoff
 
+## 2026-12-16 - Wide grid and Remote files
+
+`cargo test --locked --tests` 911 passed, 3 ignored; 150% render 55 passed, 1 ignored. `tests/layout_acceptance.rs` checks automatic Description at 1022 DIP, narrower defaults, explicit overrides, reset and high contrast. Compared both 2400×1500 main-http captures (`artifacts/compare74.png`): list #181818, side surfaces #202020 and cards #292929 now match. Queue remains visible; row pitch, column widths, rail order and Inspector still differ.
+
+`tests/navigation_acceptance.rs` covers breadcrumb overflow, recovery on failed browse, transfer drawer clearance, hidden rows and remote comparisons. Reproduced two-remote Diff filtering by stale local hints, then verified the fix. Local WebDAV on the isolated VM: prior installed UI showed Completed but still said Not on PC even after Refresh (hash72/stale72/fresh72). Release UI F4630ACF with installed Host showed the port once, copied result73.txt, and displayed Same in both panes without Refresh (trial73d/copied73/hash73, matching SHA-256). Review added normalized Windows path handling and switched the synthetic trust tests to initial browse to avoid reading the fixture path. Managed local folders require manual Refresh.
+
 ## 2026-12-16 - Changing-rate replay 70 and Find Next
 
 Free PC, isolated Windows 11 VM, 144 DPI, 2400×1500, `--full-history --vary-rate`, 500 rows, 30 batches/150 events per client per run. Same locked release D1473949, three rounds each, UI CPU ms per batch (median/worst):

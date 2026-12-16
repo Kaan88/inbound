@@ -396,11 +396,11 @@ pub fn draw_with_counts(
     }
     let mut state = summary(jobs, list);
     let color = |d, l| rgb(if dark { d } else { l });
-    let bg = color(0x222326, 0xf7f8fa);
-    let line = color(0x393b40, 0xdcdcdc);
-    let ink = color(0xededf0, 0x202228);
-    let muted = color(0xb1b5bf, 0x545d69);
-    let card = color(0x2a2c30, 0xffffff);
+    let bg = color(0x262626, 0xf7f8fa);
+    let line = color(0x383838, 0xdcdcdc);
+    let ink = color(0xe6e6e6, 0x202228);
+    let muted = color(0xa3a3a3, 0x545d69);
+    let card = color(0x292929, 0xffffff);
     let left = bounds.x + 10.;
     let right = bounds.right() - 10.;
     let room = bounds.w - 20.;

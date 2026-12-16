@@ -271,7 +271,7 @@ impl Sites {
                     .map(|(&state, v)| state == Status::RemoteNewer && leaf(name(v)))
                     .collect();
             }
-        } else {
+        } else if !(self.two && self.has_second()) {
             // Host hints describe the linked folder, not a different folder picked later.
             for (s, v) in remote.iter_mut().zip(&self.remote.items) {
                 *s = match text(v, "here") {

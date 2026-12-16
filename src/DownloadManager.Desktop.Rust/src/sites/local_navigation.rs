@@ -53,7 +53,7 @@ fn full_path(path: &str) -> bool {
     }
 }
 
-fn same(a: &str, b: &str) -> bool {
+pub(super) fn same(a: &str, b: &str) -> bool {
     let key = |s: &str| {
         s.trim_end_matches(['/', '\\'])
             .replace('/', "\\")
