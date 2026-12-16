@@ -375,7 +375,9 @@ fn rail_vectors_have_distinct_colors_and_fit_their_slots() {
             .take(body.h as usize)
             .flat_map(|row| {
                 row[..body.x as usize * 4]
-                    .chunks_exact(4)
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
                     .flat_map(|p| [p[2], p[1], p[0]])
             })
             .collect();

@@ -683,6 +683,22 @@ impl Graph {
     }
 }
 
+impl super::Desktop {
+    pub(super) fn refresh_history(&mut self) {
+        if self.online
+            && self.client.is_some()
+            && !self
+                .pending
+                .values()
+                .any(|(k, j)| k == "speed.history" && j.is_none())
+        {
+            let (kind, body) = self.chart.request();
+            self.graph_refresh = false;
+            self.send(kind, body, false);
+        }
+    }
+}
+
 #[cfg(test)]
 #[path = "graph_render_tests.rs"]
 mod graph_render_tests;
@@ -1050,20 +1066,5 @@ mod tests {
         assert!(series[0].0.is_nan());
         assert_eq!(series[1].0, 1.); // carried exiting sample at age = 3600
         assert_eq!(series[3601].0, 3601.); // incoming sample at age = 0
-    }
-}
-impl super::Desktop {
-    pub(super) fn refresh_history(&mut self) {
-        if self.online
-            && self.client.is_some()
-            && !self
-                .pending
-                .values()
-                .any(|(k, j)| k == "speed.history" && j.is_none())
-        {
-            let (kind, body) = self.chart.request();
-            self.graph_refresh = false;
-            self.send(kind, body, false);
-        }
     }
 }

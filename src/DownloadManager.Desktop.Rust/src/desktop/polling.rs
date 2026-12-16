@@ -91,8 +91,10 @@ impl Desktop {
 
 #[test]
 fn silent_active_transfers_keep_sampling_but_idle_only_backfills_once() {
-    let mut ui = Desktop::default();
-    ui.online = true;
+    let mut ui = Desktop {
+        online: true,
+        ..Default::default()
+    };
     ui.jobs.push(json!({"state":"downloading"}));
     assert!(ui.history_due());
     ui.jobs[0] = json!({"state":"completed","torrent":{"seeding":true}});
@@ -113,8 +115,10 @@ fn silent_active_transfers_keep_sampling_but_idle_only_backfills_once() {
 
 #[test]
 fn hidden_statistics_pause_and_resume_without_duplicate_reads() {
-    let mut ui = Desktop::default();
-    ui.online = true;
+    let mut ui = Desktop {
+        online: true,
+        ..Default::default()
+    };
     ui.command("statistics");
     assert!(!ui.stats_due(false, true));
     assert!(ui.stats_due(true, false));

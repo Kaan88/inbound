@@ -913,7 +913,7 @@ unsafe extern "system" fn wnd_proc(
                 unsafe {
                     SetCapture(WinHwnd(hwnd));
                 }
-            } else if dip_y >= 0.0 && dip_y < HEADER_DIP {
+            } else if (0.0..HEADER_DIP).contains(&dip_y) {
                 state.pressed.set(None);
                 let screen = screen_lparam(hwnd, lparam);
                 // SAFETY: Releases any mouse capture and initiates native header drag.

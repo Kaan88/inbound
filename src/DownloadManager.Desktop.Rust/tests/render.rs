@@ -116,7 +116,9 @@ impl Canvas {
         let rgb: Vec<u8> = self
             .bitmap
             .pixels
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .flat_map(|p| [p[2], p[1], p[0]])
             .collect();
         let mut writer = encoder.write_header().unwrap();
@@ -713,8 +715,10 @@ fn main_torrent_renders_swarm_changes() {
     canvas.draw(&mut ui);
     assert!(
         before
-            .chunks_exact(4)
-            .zip(canvas.bitmap.pixels.chunks_exact(4))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(canvas.bitmap.pixels.as_chunks::<4>().0.iter())
             .filter(|(a, b)| a[..3] != b[..3])
             .count()
             > 50,

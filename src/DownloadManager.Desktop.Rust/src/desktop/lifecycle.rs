@@ -81,7 +81,7 @@ impl Desktop {
             let intent = payload::parse(&args).map_err(std::io::Error::other)?;
             let root = activation::root()?;
             let events = activation::events::Events::acquire()?;
-            let _ = activation::events::ensure_host();
+            activation::events::ensure_host();
             if !events.owner() {
                 let code = match intent {
                     Intent::Show => 0,
@@ -583,8 +583,10 @@ fn scheduler_exit_only_follows_discard_of_the_window_prompt() {
 
 #[cfg(test)]
 fn scheduler_draft() -> Desktop {
-    let mut ui = Desktop::default();
-    ui.online = true;
+    let mut ui = Desktop {
+        online: true,
+        ..Default::default()
+    };
     ui.screens.queues.open(
         "scheduler",
         &json!({"capabilities":["settings","queueIdentity","settingsCompareAndSwap"]}),

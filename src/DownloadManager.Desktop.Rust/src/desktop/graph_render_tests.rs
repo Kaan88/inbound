@@ -35,7 +35,9 @@ fn orange(image: &Bitmap, region: Rect) -> bool {
     (region.y as usize..region.bottom() as usize).any(|y| {
         let row = y * image.width as usize;
         image.pixels[4 * (row + region.x as usize)..4 * (row + region.right() as usize)]
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .any(|pixel| pixel[2].saturating_sub(pixel[1]) > 30)
     })
 }
@@ -45,7 +47,9 @@ fn blue(image: &Bitmap, region: Rect) -> bool {
     (region.y as usize..region.bottom() as usize).any(|y| {
         let row = y * image.width as usize;
         image.pixels[4 * (row + region.x as usize)..4 * (row + region.right() as usize)]
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .any(|pixel| pixel[0].saturating_sub(pixel[2]) > 40)
     })
 }

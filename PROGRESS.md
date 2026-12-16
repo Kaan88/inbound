@@ -1,5 +1,13 @@
 # Progress - session handoff
 
+## 2026-12-16 - Strict lint and signed update trial 85
+
+All-target locked Clippy with -D warnings and rustfmt passed after correcting 80 source/test-module and eight integration-test diagnostics. Two function-scoped exceptions retain the standalone keyboard and unit-error input APIs. Locked tests: 951 passed; 150% render: 55 passed, one ignored (artifacts/all85.log, scale85.log).
+
+Installed Windows 11 trial: queued private two-file torrent QA85, 48 KB. The Inspector rejected nonnumeric input; readback through the Host CLI confirmed 512 KB/s, sequential on and priorities High/Normal (tor85verified, tor85verifiedcli). Priority click still cycled; no peer traffic tested.
+
+Built an isolated copy of f7035d40 as 0.9.3.1; the repository version is unchanged. Signed a 75,200,820-byte ZIP (SHA-256 D7F46A9A0DE8098D8F7FCF5272977256197221A3BDFB6D6C1702EC27576FC0CF) with UpdateSigner and a disposable key, deleted the private key, and served on guest loopback. A malformed initial settings fixture fell back to defaults; reran in a fresh profile. Installed Rust 0.9.3 rejected a changed manifest version with signature invalid. Try again with valid manifest, Download, Ready to install and Install now led to automatic relaunch, both processes responding, CLI upToDate 0.9.3.1, and exact packaged UI hash 3C64E4BBA8E0477ECEC40E23C7F1F35F32D02A59A614D18C2F691E850FAF75A9. Local server logged interrupted writes during ranged download; resulting hash matched. Captures: artifacts/desktop-parity/{bad85,good85,download85,restart85,digest85}.png. No production signing or publication.
+
 ## 2026-12-16 - Physical idle trace, installed payload F38A504F
 
 Ran the Setup staging binaries on the physical PC with a disposable empty profile. Rejected the first Power recording (152,487 events lost). The second elevated WPR recording used only ProcessThread, CSwitch, ReadyThread, IdleStates and Power: 36.786 s, zero lost events. Confirmed both process identities and UI thread mapping. Split each stable interval into three consecutive ~5 s windows, excluding transitions. No raw ETLs retained; both recorder sessions stopped and both test processes exited.

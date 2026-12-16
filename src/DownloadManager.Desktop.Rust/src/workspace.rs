@@ -155,7 +155,7 @@ fn card_layout(body: Rect, lines: usize) -> (Rect, Rect) {
         width,
         height,
     );
-    let w = (width - 24.).clamp(0., 191.640625);
+    let w = (width - 24.).clamp(0., 191.64063);
     let button = Rect::new(body.cx() - w / 2., card.bottom() - 42., w, 30.);
     (card, button)
 }
@@ -254,8 +254,8 @@ mod tests {
         let (card, add) = card_layout(Rect::new(196., 82., 1404., 890.), 2);
         assert_eq!((card.x, card.y, card.w, card.h), (678., 440.5, 440., 173.));
         // Browser layout rounds the centered button to a 1/64 CSS pixel.
-        assert!((add.x - 802.171875).abs() < 1. / 64.);
-        assert_eq!((add.y, add.w, add.h), (571.5, 191.640625, 30.));
+        assert!((add.x - 802.1719).abs() < 1. / 64.);
+        assert_eq!((add.y, add.w, add.h), (571.5, 191.64063, 30.));
     }
 
     #[test]
@@ -266,7 +266,7 @@ mod tests {
         assert!(banner_buttons(bar, "rejected").0.is_none());
         assert_eq!(
             (edit.unwrap().x, local.x, local.y),
-            (1377.28125, 1476.640625, 54.)
+            (1377.2813, 1476.6406, 54.)
         );
         let (_, edit, retry) = banner_buttons(bar, "disconnected");
         assert!(edit.is_none());

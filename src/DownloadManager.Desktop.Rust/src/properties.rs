@@ -666,8 +666,8 @@ impl Properties {
             FIELD => {
                 self.field.on_timer(cx, &mut self.input, self.rect, name);
             }
-            _ => return,
-        };
+            _ => (),
+        }
     }
 
     fn focus<M: 'static>(&mut self, cx: &mut Cx<'_, M>, id: String) {

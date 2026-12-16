@@ -2784,10 +2784,11 @@ impl Form<'_, '_> {
         if w > 340. {
             self.w = 110.;
         }
+        let scheme = self.state.scheme().to_owned();
         self.select(
             "proxy.scheme",
             "Type",
-            &self.state.scheme().to_owned(),
+            &scheme,
             &[
                 ("http", "HTTP"),
                 ("https", "HTTPS"),

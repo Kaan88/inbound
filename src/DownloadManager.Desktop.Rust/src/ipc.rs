@@ -55,11 +55,11 @@ pub fn local_pipe() -> io::Result<String> {
     let var = |k| std::env::var(k).map_err(|_| io::ErrorKind::NotFound);
     let mut name = format!("{}\\{}", var("USERDOMAIN")?, var("USERNAME")?);
     if let (Ok(instance), Ok(data)) = (var("DOWNLOADMANAGER_INSTANCE"), var("DOWNLOADMANAGER_DATA"))
+        && !instance.trim().is_empty()
+        && !data.trim().is_empty()
     {
-        if !instance.trim().is_empty() && !data.trim().is_empty() {
-            name.push_str("\nInstance:");
-            name.push_str(instance.trim());
-        }
+        name.push_str("\nInstance:");
+        name.push_str(instance.trim());
     }
     let hash = Sha256::digest(name.as_bytes());
     Ok(format!(

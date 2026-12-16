@@ -113,8 +113,8 @@ impl Local {
         };
         let tag = if done {
             "On list · done".into()
-        } else if total > 0 {
-            format!("On list · {}%", (received * 100 / total).min(99))
+        } else if let Some(percent) = (received * 100).checked_div(total) {
+            format!("On list · {}%", percent.min(99))
         } else {
             "On list".into()
         };

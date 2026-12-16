@@ -116,13 +116,12 @@ pub(super) fn normalize(settings: &mut Value, saved: &Value) -> Result<(), &'sta
         let old = list(&saved["schedules"])
             .iter()
             .find(|old| old["id"] == s["id"]);
-        if !allow_system {
-            if ["exitWhenDone", "shutdownWhenDone"]
+        if !allow_system
+            && ["exitWhenDone", "shutdownWhenDone"]
                 .iter()
                 .any(|&key| s[key] == true && old.is_none_or(|previous| previous[key] != true))
-            {
-                return Err("Allow computer actions before enabling exit or shutdown.");
-            }
+        {
+            return Err("Allow computer actions before enabling exit or shutdown.");
         }
         if !valid_name(&s["name"]) {
             return Err("Schedule name: 1–80 characters.");

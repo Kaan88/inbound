@@ -138,9 +138,7 @@ impl Row {
         self.input_route()
     }
     fn input_route(&self) -> Option<(&'static str, &'static str)> {
-        if self.problem.is_none() {
-            return None;
-        }
+        self.problem?;
         match crate::intake::route(&self.url)? {
             "torrent-add"
                 if self
@@ -443,7 +441,7 @@ fn basic(user: &str, password: &str) -> String {
     let mut out = String::from("Basic ");
     let mut bits = 0u16;
     let mut count = 0;
-    for byte in user.bytes().chain([b':']).chain(password.bytes()) {
+    for byte in user.bytes().chain(*b":").chain(password.bytes()) {
         bits = (bits << 8) | u16::from(byte);
         count += 8;
         while count >= 6 {

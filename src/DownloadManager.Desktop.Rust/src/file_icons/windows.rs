@@ -149,7 +149,12 @@ fn raster(icon: windows_sys::Win32::UI::WindowsAndMessaging::HICON) -> Option<Ve
                 if pass == 0 {
                     rgba.copy_from_slice(src)
                 } else {
-                    for (dst, white) in rgba.chunks_exact_mut(4).zip(src.chunks_exact(4)) {
+                    for (dst, white) in rgba
+                        .as_chunks_mut::<4>()
+                        .0
+                        .iter_mut()
+                        .zip(src.as_chunks::<4>().0.iter())
+                    {
                         let a = 255 - white[1].saturating_sub(dst[1]);
                         dst.swap(0, 2);
                         dst[3] = a;
@@ -180,8 +185,8 @@ fn shell_returns_distinct_folder_and_document_with_transparency() {
         unsafe { CoUninitialize() }
         assert_ne!(folder, file);
         for icon in [folder, file] {
-            assert!(icon.chunks_exact(4).any(|px| px[3] == 0));
-            assert!(icon.chunks_exact(4).any(|px| px[3] > 240));
+            assert!(icon.as_chunks::<4>().0.iter().any(|px| px[3] == 0));
+            assert!(icon.as_chunks::<4>().0.iter().any(|px| px[3] > 240));
         }
     })
     .join()

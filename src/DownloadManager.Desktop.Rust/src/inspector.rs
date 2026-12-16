@@ -1024,7 +1024,18 @@ pub fn draw(
     let body = d.p.clip(d.view);
     let r = Rect::new(x, top + 12. - state.scroll.max(0.), w, d.view.h - 24.);
     let end = if let Some(summary) = summary {
-        package_body(&mut d, r, state, job, &kids, summary, count, &mut edit)
+        package_body(
+            &mut d,
+            r,
+            state,
+            PackageView {
+                group: job,
+                kids: &kids,
+                summary,
+                count,
+            },
+            &mut edit,
+        )
     } else if state.tab == 0 {
         overview(&mut d, r, state, job, status, tone)
     } else if tor && state.tab == 5 {
@@ -2382,10 +2393,13 @@ fn piece_map(d: &mut Dock<'_, '_>, mut r: Rect, s: &Inspector, j: &Value) -> f32
                 if start >= count || end < start {
                     continue;
                 }
-                for i in start * cols / count..=end.min(count - 1) * cols / count {
+                let first = start * cols / count;
+                let last = end.min(count - 1) * cols / count;
+                for (offset, cell) in have[first..=last].iter_mut().enumerate() {
+                    let i = first + offset;
                     let lo = (i * count).div_ceil(cols).max(start);
                     let hi = ((i + 1) * count).div_ceil(cols).min(end.saturating_add(1));
-                    have[i] += hi.saturating_sub(lo);
+                    *cell += hi.saturating_sub(lo);
                 }
             }
         }
@@ -2584,16 +2598,26 @@ fn volume_progress(d: &mut Dock<'_, '_>, r: Rect, file: &Value, segments: &[Valu
     }
 }
 
+struct PackageView<'a> {
+    group: &'a Value,
+    kids: &'a [&'a Value],
+    summary: crate::list::group::Summary,
+    count: usize,
+}
+
 fn package_body(
     d: &mut Dock<'_, '_>,
     mut r: Rect,
     s: &Inspector,
-    group: &Value,
-    kids: &[&Value],
-    summary: crate::list::group::Summary,
-    count: usize,
+    pkg: PackageView<'_>,
     edit: &mut Edit,
 ) -> f32 {
+    let PackageView {
+        group,
+        kids,
+        summary,
+        count,
+    } = pkg;
     let bottom = r.y + r.h;
     let done = summary.completed;
     let received = summary.received as f64;

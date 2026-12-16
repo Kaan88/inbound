@@ -339,12 +339,12 @@ impl Events {
 
 impl Owner {
     fn join(&mut self) -> io::Result<()> {
-        if let Some(worker) = self.worker.take() {
-            if worker.thread().id() != thread::current().id() {
-                return worker
-                    .join()
-                    .map_err(|_| io::Error::other("Activation worker panicked"))?;
-            }
+        if let Some(worker) = self.worker.take()
+            && worker.thread().id() != thread::current().id()
+        {
+            return worker
+                .join()
+                .map_err(|_| io::Error::other("Activation worker panicked"))?;
         }
         Ok(())
     }

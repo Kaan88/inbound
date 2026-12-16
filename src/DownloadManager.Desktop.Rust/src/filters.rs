@@ -191,7 +191,7 @@ fn local_view(job: &Value, state: &str, active: &str) -> bool {
             let id = job["categoryId"]
                 .as_str()
                 .unwrap_or_else(|| inferred_category(text(job, "fileName")));
-            id.eq_ignore_ascii_case(&active[4..]) || job["categoryName"] == &active[4..]
+            id.eq_ignore_ascii_case(&active[4..]) || job["categoryName"] == active[4..]
         }
         _ => false,
     }

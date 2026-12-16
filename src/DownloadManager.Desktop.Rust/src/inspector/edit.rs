@@ -624,6 +624,207 @@ impl Edit {
     }
 }
 
+impl Inspector {
+    pub fn filtering_files(&self) -> bool {
+        self.tab == 1 && self.edit.page == Some(Page::Files) && self.edit.focus.is_some()
+    }
+    fn on_edit_tab(&self) -> bool {
+        matches!(
+            (self.edit.page, self.tab),
+            (Some(Page::Package | Page::Files), 1)
+                | (Some(Page::Http), 2)
+                | (Some(Page::Torrent), 5)
+        )
+    }
+    /// Returns a command directly for a click; local focus/choice changes return None.
+    pub fn edit_action(&mut self, id: &str) -> Option<(String, Value)> {
+        if !self.on_edit_tab() {
+            self.edit = Edit::default();
+            return None;
+        }
+        if self.edit.page == Some(Page::Torrent) {
+            let reason = torrent_controls_reason(self.torrent_controls);
+            self.edit.can_limit = reason.is_none();
+            if let Some(msg) = reason {
+                self.edit.focus(None);
+                self.edit.alert(msg);
+                return None;
+            }
+        }
+        self.edit.action(id)
+    }
+    /// Drain after edit_event. The caller owns and sends the returned payload once.
+    pub fn take_request(&mut self) -> Option<(String, Value)> {
+        let action = self.edit.queued.take()?;
+        self.edit_action(action)
+    }
+    pub fn edit_caret(&self) -> Option<Rect> {
+        self.on_edit_tab().then_some(self.edit.caret).flatten()
+    }
+    /// Route only correlated replies to writes issued by this editor.
+    pub fn edit_reply(&mut self, kind: &str, body: &Value) {
+        if !self.on_edit_tab() {
+            self.edit = Edit::default();
+            return;
+        }
+        if matches!(self.edit.pending, Some(Pending::Torrent))
+            && (kind == "error" || body["ok"] != true)
+            && [body["message"].as_str(), body["error"].as_str()]
+                .into_iter()
+                .flatten()
+                .any(|s| s.trim().starts_with("Unknown message type"))
+        {
+            self.torrent_controls = Some(false);
+            self.edit.can_limit = false;
+            self.edit.pending = None;
+            self.edit.alert(OLDER_HOST);
+            return;
+        }
+        if matches!(kind, "torrent.optionsResult" | "torrent.setOptions")
+            && matches!(self.edit.pending, Some(Pending::Torrent))
+            && body["ok"] == true
+            && body["options"]["jobId"] == self.edit.id.as_str()
+        {
+            self.options = body.clone();
+        }
+        self.edit.reply(kind, body)
+    }
+    pub fn edit_timer<M: 'static>(&mut self, cx: &mut Cx<'_, M>, name: &str) {
+        if self.on_edit_tab()
+            && let Some(i) = self.edit.focus
+        {
+            let e = &mut self.edit.inputs[i];
+            let area = e.area(cx.scale());
+            e.input.on_timer(cx, &mut e.text, area, name);
+        }
+    }
+    pub fn edit_event<M: 'static>(&mut self, cx: &mut Cx<'_, M>, event: &Event) -> bool {
+        if !self.on_edit_tab() {
+            if self.edit.page.is_some() {
+                self.edit = Edit::default()
+            }
+            return false;
+        }
+        if self.edit.page == Some(Page::Torrent) && self.torrent_controls != Some(true) {
+            self.edit.can_limit = false;
+            if self.edit.focus.is_some() {
+                cx.cancel_ime_composition();
+                cx.set_ime_focus(None);
+                self.edit.focus(None);
+                cx.request_redraw_all();
+            }
+            return false;
+        }
+        let edit = &mut self.edit;
+        if edit.pending.is_some() {
+            return false;
+        }
+        if let Event::Press { x, y, .. } = event
+            && !edit.viewport.contains(*x, *y)
+            && !edit.inputs.iter().any(|e| e.input.menu_open())
+        {
+            if edit.focus.is_some() {
+                cx.cancel_ime_composition();
+                cx.set_ime_focus(None);
+                edit.focus(None);
+                cx.request_redraw_all();
+            }
+            return false;
+        }
+        if let Some(i) = edit.focus {
+            cx.set_ime_focus(Some(edit.caret.unwrap_or(Rect::new(0., 0., -1., -1.))));
+            if let Event::Key(key) = event
+                && !edit.inputs[i].input.menu_open()
+                && edit.inputs[i].text.preedit().is_none()
+            {
+                match key.name.as_ref() {
+                    Some(KeyName::Enter | KeyName::Escape | KeyName::Tab | KeyName::F(6))
+                        if edit.page == Some(Page::Files) =>
+                    {
+                        edit.focus(None);
+                        cx.set_ime_focus(None);
+                        cx.request_redraw_all();
+                        return !matches!(key.name, Some(KeyName::Tab | KeyName::F(6)));
+                    }
+                    Some(KeyName::Enter) => {
+                        if !key.repeat {
+                            edit.queued = Some(if edit.page == Some(Page::Package) {
+                                SAVE
+                            } else {
+                                APPLY
+                            })
+                        }
+                        cx.request_redraw_all();
+                        return true;
+                    }
+                    Some(KeyName::Escape) => {
+                        cx.cancel_ime_composition();
+                        cx.set_ime_focus(None);
+                        *edit = Edit::default();
+                        cx.request_redraw_all();
+                        return true;
+                    }
+                    Some(KeyName::Tab) => {
+                        let len = edit.inputs.len();
+                        let next = (1..=len)
+                            .map(|step| {
+                                if key.mods.shift {
+                                    (i + len - step) % len
+                                } else {
+                                    (i + step) % len
+                                }
+                            })
+                            .find(|&n| edit.inputs[n].enabled);
+                        edit.focus(next);
+                        if let Some(n) = next {
+                            edit.inputs[n].text.select_all()
+                        }
+                        cx.request_redraw_all();
+                        return true;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let len = edit.inputs.len();
+        for offset in 0..len {
+            let i = (edit.focus.unwrap_or(0) + offset) % len;
+            let e = &mut edit.inputs[i];
+            if !e.enabled {
+                continue;
+            }
+            let area = e.area(cx.scale());
+            let outcome = e
+                .input
+                .on_event(cx, &mut e.text, area, edit.focus == Some(i), event);
+            if outcome == FieldOutcome::Focus {
+                if edit.focus.is_some() && edit.focus != Some(i) {
+                    cx.cancel_ime_composition();
+                }
+                edit.focus(Some(i));
+                cx.request_redraw_all();
+            } else if outcome == FieldOutcome::Edited {
+                if edit.page == Some(Page::Files) {
+                    self.filter = e.text.text().to_owned();
+                    self.scroll = 0.;
+                }
+                edit.notice = "";
+                cx.request_redraw_all();
+            }
+            if outcome.taken() {
+                return true;
+            }
+        }
+        if matches!(event, Event::Press { .. }) && edit.focus.is_some() {
+            cx.cancel_ime_composition();
+            cx.set_ime_focus(None);
+            edit.focus(None);
+            cx.request_redraw_all();
+        }
+        edit.focus.is_some() && matches!(event, Event::Key(_) | Event::Text(_))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -908,206 +1109,5 @@ mod tests {
         s.edit.inputs[0].text.insert("z");
         s.tab = 0;
         assert!(s.edit_action(SAVE).is_none() && s.edit.inputs.is_empty());
-    }
-}
-
-impl Inspector {
-    pub fn filtering_files(&self) -> bool {
-        self.tab == 1 && self.edit.page == Some(Page::Files) && self.edit.focus.is_some()
-    }
-    fn on_edit_tab(&self) -> bool {
-        matches!(
-            (self.edit.page, self.tab),
-            (Some(Page::Package | Page::Files), 1)
-                | (Some(Page::Http), 2)
-                | (Some(Page::Torrent), 5)
-        )
-    }
-    /// Returns a command directly for a click; local focus/choice changes return None.
-    pub fn edit_action(&mut self, id: &str) -> Option<(String, Value)> {
-        if !self.on_edit_tab() {
-            self.edit = Edit::default();
-            return None;
-        }
-        if self.edit.page == Some(Page::Torrent) {
-            let reason = torrent_controls_reason(self.torrent_controls);
-            self.edit.can_limit = reason.is_none();
-            if let Some(msg) = reason {
-                self.edit.focus(None);
-                self.edit.alert(msg);
-                return None;
-            }
-        }
-        self.edit.action(id)
-    }
-    /// Drain after edit_event. The caller owns and sends the returned payload once.
-    pub fn take_request(&mut self) -> Option<(String, Value)> {
-        let action = self.edit.queued.take()?;
-        self.edit_action(action)
-    }
-    pub fn edit_caret(&self) -> Option<Rect> {
-        self.on_edit_tab().then_some(self.edit.caret).flatten()
-    }
-    /// Route only correlated replies to writes issued by this editor.
-    pub fn edit_reply(&mut self, kind: &str, body: &Value) {
-        if !self.on_edit_tab() {
-            self.edit = Edit::default();
-            return;
-        }
-        if matches!(self.edit.pending, Some(Pending::Torrent))
-            && (kind == "error" || body["ok"] != true)
-            && [body["message"].as_str(), body["error"].as_str()]
-                .into_iter()
-                .flatten()
-                .any(|s| s.trim().starts_with("Unknown message type"))
-        {
-            self.torrent_controls = Some(false);
-            self.edit.can_limit = false;
-            self.edit.pending = None;
-            self.edit.alert(OLDER_HOST);
-            return;
-        }
-        if matches!(kind, "torrent.optionsResult" | "torrent.setOptions")
-            && matches!(self.edit.pending, Some(Pending::Torrent))
-            && body["ok"] == true
-            && body["options"]["jobId"] == self.edit.id.as_str()
-        {
-            self.options = body.clone();
-        }
-        self.edit.reply(kind, body)
-    }
-    pub fn edit_timer<M: 'static>(&mut self, cx: &mut Cx<'_, M>, name: &str) {
-        if self.on_edit_tab()
-            && let Some(i) = self.edit.focus
-        {
-            let e = &mut self.edit.inputs[i];
-            let area = e.area(cx.scale());
-            e.input.on_timer(cx, &mut e.text, area, name);
-        }
-    }
-    pub fn edit_event<M: 'static>(&mut self, cx: &mut Cx<'_, M>, event: &Event) -> bool {
-        if !self.on_edit_tab() {
-            if self.edit.page.is_some() {
-                self.edit = Edit::default()
-            }
-            return false;
-        }
-        if self.edit.page == Some(Page::Torrent) && self.torrent_controls != Some(true) {
-            self.edit.can_limit = false;
-            if self.edit.focus.is_some() {
-                cx.cancel_ime_composition();
-                cx.set_ime_focus(None);
-                self.edit.focus(None);
-                cx.request_redraw_all();
-            }
-            return false;
-        }
-        let edit = &mut self.edit;
-        if edit.pending.is_some() {
-            return false;
-        }
-        if let Event::Press { x, y, .. } = event
-            && !edit.viewport.contains(*x, *y)
-            && !edit.inputs.iter().any(|e| e.input.menu_open())
-        {
-            if edit.focus.is_some() {
-                cx.cancel_ime_composition();
-                cx.set_ime_focus(None);
-                edit.focus(None);
-                cx.request_redraw_all();
-            }
-            return false;
-        }
-        if let Some(i) = edit.focus {
-            cx.set_ime_focus(Some(edit.caret.unwrap_or(Rect::new(0., 0., -1., -1.))));
-            if let Event::Key(key) = event
-                && !edit.inputs[i].input.menu_open()
-                && edit.inputs[i].text.preedit().is_none()
-            {
-                match key.name.as_ref() {
-                    Some(KeyName::Enter | KeyName::Escape | KeyName::Tab | KeyName::F(6))
-                        if edit.page == Some(Page::Files) =>
-                    {
-                        edit.focus(None);
-                        cx.set_ime_focus(None);
-                        cx.request_redraw_all();
-                        return !matches!(key.name, Some(KeyName::Tab | KeyName::F(6)));
-                    }
-                    Some(KeyName::Enter) => {
-                        if !key.repeat {
-                            edit.queued = Some(if edit.page == Some(Page::Package) {
-                                SAVE
-                            } else {
-                                APPLY
-                            })
-                        }
-                        cx.request_redraw_all();
-                        return true;
-                    }
-                    Some(KeyName::Escape) => {
-                        cx.cancel_ime_composition();
-                        cx.set_ime_focus(None);
-                        *edit = Edit::default();
-                        cx.request_redraw_all();
-                        return true;
-                    }
-                    Some(KeyName::Tab) => {
-                        let len = edit.inputs.len();
-                        let next = (1..=len)
-                            .map(|step| {
-                                if key.mods.shift {
-                                    (i + len - step) % len
-                                } else {
-                                    (i + step) % len
-                                }
-                            })
-                            .find(|&n| edit.inputs[n].enabled);
-                        edit.focus(next);
-                        if let Some(n) = next {
-                            edit.inputs[n].text.select_all()
-                        }
-                        cx.request_redraw_all();
-                        return true;
-                    }
-                    _ => {}
-                }
-            }
-        }
-        let len = edit.inputs.len();
-        for offset in 0..len {
-            let i = (edit.focus.unwrap_or(0) + offset) % len;
-            let e = &mut edit.inputs[i];
-            if !e.enabled {
-                continue;
-            }
-            let area = e.area(cx.scale());
-            let outcome = e
-                .input
-                .on_event(cx, &mut e.text, area, edit.focus == Some(i), event);
-            if outcome == FieldOutcome::Focus {
-                if edit.focus.is_some() && edit.focus != Some(i) {
-                    cx.cancel_ime_composition();
-                }
-                edit.focus(Some(i));
-                cx.request_redraw_all();
-            } else if outcome == FieldOutcome::Edited {
-                if edit.page == Some(Page::Files) {
-                    self.filter = e.text.text().to_owned();
-                    self.scroll = 0.;
-                }
-                edit.notice = "";
-                cx.request_redraw_all();
-            }
-            if outcome.taken() {
-                return true;
-            }
-        }
-        if matches!(event, Event::Press { .. }) && edit.focus.is_some() {
-            cx.cancel_ime_composition();
-            cx.set_ime_focus(None);
-            edit.focus(None);
-            cx.request_redraw_all();
-        }
-        edit.focus.is_some() && matches!(event, Event::Key(_) | Event::Text(_))
     }
 }

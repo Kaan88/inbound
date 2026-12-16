@@ -247,13 +247,15 @@ impl Desktop {
 
 #[test]
 fn rail_filters_only_members_and_expires_with_the_queue_generation() {
-    let mut ui = Desktop::default();
-    ui.settings = json!({"queues":[{"id":7,"name":"Archive","generation":"e503282d-962b-4d24-901a-0ee1fdf6e4f0"}]});
-    ui.jobs = vec![
-        json!({"id":"a","queueId":7,"isQueued":false}),
-        json!({"id":"b","isQueued":true,"queueId":7}),
-        json!({"id":"c","isQueued":true,"queueId":3}),
-    ];
+    let mut ui = Desktop {
+        settings: json!({"queues":[{"id":7,"name":"Archive","generation":"e503282d-962b-4d24-901a-0ee1fdf6e4f0"}]}),
+        jobs: vec![
+            json!({"id":"a","queueId":7,"isQueued":false}),
+            json!({"id":"b","isQueued":true,"queueId":7}),
+            json!({"id":"c","isQueued":true,"queueId":3}),
+        ],
+        ..Default::default()
+    };
     ui.refresh();
     ui.filter(&ui.rail_queues[0].1.clone());
     assert_eq!(ui.visible(), &ui.jobs[1..2]);
@@ -265,13 +267,15 @@ fn rail_filters_only_members_and_expires_with_the_queue_generation() {
 
 #[test]
 fn toolbar_dispatch_is_bound_to_the_displayed_queue_and_live_state() {
-    let mut ui = Desktop::default();
-    ui.online = true;
-    ui.hello = json!({"capabilities":["settings","settingsCompareAndSwap","queueIdentity"]});
-    ui.settings = json!({"defaultQueueId":0,"queues":[
-        {"name":"Same","generation":"e503282d-962b-4d24-901a-0ee1fdf6e4f0","id":7,"isRunning":true},
-        {"name":"Same","generation":"e503282d-962b-4d24-901a-0ee1fdf6e4f1","id":0,"isRunning":false}
-    ]});
+    let mut ui = Desktop {
+        online: true,
+        hello: json!({"capabilities":["settings","settingsCompareAndSwap","queueIdentity"]}),
+        settings: json!({"defaultQueueId":0,"queues":[
+            {"name":"Same","generation":"e503282d-962b-4d24-901a-0ee1fdf6e4f0","id":7,"isRunning":true},
+            {"name":"Same","generation":"e503282d-962b-4d24-901a-0ee1fdf6e4f1","id":0,"isRunning":false}
+        ]}),
+        ..Default::default()
+    };
     let default = ui.toolbar_queue().unwrap();
     let entries = ui.rail_queues();
     assert_ne!(entries[0].2, entries[1].2);
@@ -306,9 +310,11 @@ fn toolbar_dispatch_is_bound_to_the_displayed_queue_and_live_state() {
 
 #[test]
 fn queue_commands_require_verifiable_membership_and_priority_skips_finished() {
-    let mut ui = Desktop::default();
-    ui.hello = json!({"capabilities":["jobs","queueConditionalMove","queueIdentity"]});
-    ui.settings = json!({"queues":[{"id":1,"generation":"e503282d-962b-4d24-901a-0ee1fdf6e4f0"}]});
+    let mut ui = Desktop {
+        hello: json!({"capabilities":["jobs","queueConditionalMove","queueIdentity"]}),
+        settings: json!({"queues":[{"id":1,"generation":"e503282d-962b-4d24-901a-0ee1fdf6e4f0"}]}),
+        ..Default::default()
+    };
     let mut jobs = [
         json!({"id":"a","state":"completed","isQueued":false}),
         json!({"id":"b","state":"paused","isQueued":true,"queueId":1}),

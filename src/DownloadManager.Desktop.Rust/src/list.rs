@@ -2213,8 +2213,10 @@ mod tests {
 
     #[test]
     fn missing_package_member_does_not_report_false_completion() {
-        let mut list = List::default();
-        list.groups = vec![json!({"id":"p","jobIds":["a","b","gone","a",""]})];
+        let list = List {
+            groups: vec![json!({"id":"p","jobIds":["a","b","gone","a",""]})],
+            ..Default::default()
+        };
         let jobs = ["a", "b"]
             .map(|id| json!({"id":id,"state":"completed","receivedBytes":1,"totalBytes":1}));
         let row = &list.packages(&jobs)[0].summary;
@@ -2590,7 +2592,8 @@ mod tests {
         // Displayed row geometry at 1x for bounds 960x300 (no scrollbars):
         // icon=[0.5, 30.5], name starts at 30.5 and absorbs spare width.
         // (action_id, activate_action, row_y, extra_indent, baseline_delta, is_side, filename)
-        let rows: [(&str, Option<&str>, f32, f32, f32, bool, &str); 6] = [
+        type RowSpec<'a> = (&'a str, Option<&'a str>, f32, f32, f32, bool, &'a str);
+        let rows: [RowSpec<'_>; 6] = [
             ("provider:p1", None, 28., 0., 5.5, true, "remote-pack.mkv"),
             (
                 "row:j1",

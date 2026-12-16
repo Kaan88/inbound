@@ -666,140 +666,6 @@ mod shell {
 use shell::run as shell_recycle;
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    struct Fixture(PathBuf);
-
-    impl Fixture {
-        fn new() -> Self {
-            let root = std::env::temp_dir().join(format!("inbound-local-{}", uuid::Uuid::new_v4()));
-            fs::create_dir(&root).unwrap();
-            Self(root)
-        }
-
-        fn selection(&self, names: &[&str]) -> Selection {
-            Selection {
-                site: Value::Null,
-                parent: self.0.clone(),
-                rows: names.iter().map(|n| {
-                    let path = self.0.join(n);
-                    json!({"name":n,"path":path,"isFolder":path.is_dir(),"localId":stamp(&path)})
-                }).collect(),
-            }
-        }
-    }
-
-    impl Drop for Fixture {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
-
-    #[test]
-    fn sink_rejects_permanent_unreviewed_replaced_or_unconfirmed_items() {
-        use windows::core::HRESULT;
-        let dir = Fixture::new();
-        let path = dir.0.join("one");
-        fs::write(&path, b"1").unwrap();
-        let plan = Plan::prepare(dir.selection(&["one"]), Mode::Recycle).unwrap();
-        let fresh = || shell::Progress::new(&plan).unwrap();
-        assert!(fresh().before(0, path.clone()).is_err());
-        assert!(fresh().before(0x80, dir.0.join("unknown")).is_err());
-        let mut accepted = fresh();
-        accepted.before(0x80, path.clone()).unwrap();
-        accepted
-            .after(0x280, path.clone(), HRESULT(0x270008), true)
-            .unwrap();
-        for (flags, hr, bin) in [
-            (0, 0, true),
-            (0x80, -1, true),
-            (0x80, 0, false),
-            (0x280, 0x270008, false),
-            (0x280, 1, true),
-        ] {
-            let mut sink = fresh();
-            sink.before(0x80, path.clone()).unwrap();
-            assert!(sink.after(flags, path.clone(), HRESULT(hr), bin).is_err());
-        }
-        fs::rename(&path, dir.0.join("previous")).unwrap();
-        fs::write(&path, b"2").unwrap();
-        assert!(fresh().before(0x80, path.clone()).is_err());
-        assert_eq!(fs::read(path).unwrap(), b"2");
-    }
-
-    #[test]
-    fn locked_second_item_reports_partial_permanent_deletion() {
-        let dir = Fixture::new();
-        for n in ["first", "locked"] {
-            fs::write(dir.0.join(n), b"fixture").unwrap();
-        }
-        let plan = Plan::prepare(dir.selection(&["first", "locked"]), Mode::Permanent).unwrap();
-        let _lock = open(&dir.0.join("locked"), FILE_READ_DATA, FILE_SHARE_READ).unwrap();
-        let msg = plan.execute(|_| panic!()).unwrap_err();
-        assert!(msg.contains("already deleted"));
-        assert!(!dir.0.join("first").exists());
-        assert!(dir.0.join("locked").exists());
-    }
-
-    #[test]
-    fn recycle_failure_never_falls_back_and_same_size_replacement_is_stale() {
-        let dir = Fixture::new();
-        let path = dir.0.join("one");
-        fs::write(&path, b"1").unwrap();
-        let plan = Plan::prepare(dir.selection(&["one"]), Mode::Recycle).unwrap();
-        assert_eq!(
-            plan.execute(|_| Err("bin unavailable")),
-            Err("bin unavailable")
-        );
-        assert_eq!(fs::read(&path).unwrap(), b"1");
-        fs::rename(&path, dir.0.join("old")).unwrap();
-        fs::write(&path, b"2").unwrap();
-        assert_eq!(
-            plan.execute(|_| panic!("stale selection reached shell")),
-            Err(STALE)
-        );
-        assert_eq!(fs::read(&path).unwrap(), b"2");
-    }
-
-    #[test]
-    fn whole_tree_preflight_then_permanent_only_inside_reviewed_selection() {
-        let dir = Fixture::new();
-        let folder = dir.0.join("folder");
-        fs::create_dir(&folder).unwrap();
-        fs::write(folder.join("one"), b"1").unwrap();
-        fs::write(dir.0.join("first"), b"2").unwrap();
-        fs::write(dir.0.join("keep"), b"3").unwrap();
-        let prepare =
-            || Plan::prepare(dir.selection(&["first", "folder"]), Mode::Permanent).unwrap();
-        let stale = prepare();
-        fs::write(folder.join("two"), b"4").unwrap();
-        assert!(stale.execute(|_| panic!()).is_err());
-        assert!(dir.0.join("first").exists());
-        prepare().execute(|_| panic!()).unwrap();
-        assert!(!folder.exists() && !dir.0.join("first").exists());
-        assert_eq!(fs::read(dir.0.join("keep")).unwrap(), b"3");
-    }
-
-    #[test]
-    fn refuse_forged_path_traversal_and_reparse_descendant() {
-        let dir = Fixture::new();
-        let folder = dir.0.join("folder");
-        fs::create_dir(&folder).unwrap();
-        fs::write(dir.0.join("keep"), b"3").unwrap();
-        let mut forged = dir.selection(&["folder"]);
-        forged.rows[0]["path"] = json!(dir.0.join("keep"));
-        assert!(Plan::prepare(forged, Mode::Recycle).is_err());
-        let mut traversal = dir.selection(&["folder"]);
-        traversal.rows[0]["name"] = json!("..");
-        assert!(Plan::prepare(traversal, Mode::Permanent).is_err());
-        if std::os::windows::fs::symlink_file(dir.0.join("keep"), folder.join("link")).is_ok() {
-            assert!(Plan::prepare(dir.selection(&["folder"]), Mode::Permanent).is_err());
-        }
-    }
-}
-
-#[cfg(test)]
 fn shell_recycle(_: &Plan) -> Check<()> {
     Err("Real Recycle Bin disabled in tests.")
 }
@@ -945,5 +811,139 @@ impl Sites {
             Err(_) => self.notice = "Local operation interrupted. Refresh This PC.".into(),
         }
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Fixture(PathBuf);
+
+    impl Fixture {
+        fn new() -> Self {
+            let root = std::env::temp_dir().join(format!("inbound-local-{}", uuid::Uuid::new_v4()));
+            fs::create_dir(&root).unwrap();
+            Self(root)
+        }
+
+        fn selection(&self, names: &[&str]) -> Selection {
+            Selection {
+                site: Value::Null,
+                parent: self.0.clone(),
+                rows: names.iter().map(|n| {
+                    let path = self.0.join(n);
+                    json!({"name":n,"path":path,"isFolder":path.is_dir(),"localId":stamp(&path)})
+                }).collect(),
+            }
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn sink_rejects_permanent_unreviewed_replaced_or_unconfirmed_items() {
+        use windows::core::HRESULT;
+        let dir = Fixture::new();
+        let path = dir.0.join("one");
+        fs::write(&path, b"1").unwrap();
+        let plan = Plan::prepare(dir.selection(&["one"]), Mode::Recycle).unwrap();
+        let fresh = || shell::Progress::new(&plan).unwrap();
+        assert!(fresh().before(0, path.clone()).is_err());
+        assert!(fresh().before(0x80, dir.0.join("unknown")).is_err());
+        let mut accepted = fresh();
+        accepted.before(0x80, path.clone()).unwrap();
+        accepted
+            .after(0x280, path.clone(), HRESULT(0x270008), true)
+            .unwrap();
+        for (flags, hr, bin) in [
+            (0, 0, true),
+            (0x80, -1, true),
+            (0x80, 0, false),
+            (0x280, 0x270008, false),
+            (0x280, 1, true),
+        ] {
+            let mut sink = fresh();
+            sink.before(0x80, path.clone()).unwrap();
+            assert!(sink.after(flags, path.clone(), HRESULT(hr), bin).is_err());
+        }
+        fs::rename(&path, dir.0.join("previous")).unwrap();
+        fs::write(&path, b"2").unwrap();
+        assert!(fresh().before(0x80, path.clone()).is_err());
+        assert_eq!(fs::read(path).unwrap(), b"2");
+    }
+
+    #[test]
+    fn locked_second_item_reports_partial_permanent_deletion() {
+        let dir = Fixture::new();
+        for n in ["first", "locked"] {
+            fs::write(dir.0.join(n), b"fixture").unwrap();
+        }
+        let plan = Plan::prepare(dir.selection(&["first", "locked"]), Mode::Permanent).unwrap();
+        let _lock = open(&dir.0.join("locked"), FILE_READ_DATA, FILE_SHARE_READ).unwrap();
+        let msg = plan.execute(|_| panic!()).unwrap_err();
+        assert!(msg.contains("already deleted"));
+        assert!(!dir.0.join("first").exists());
+        assert!(dir.0.join("locked").exists());
+    }
+
+    #[test]
+    fn recycle_failure_never_falls_back_and_same_size_replacement_is_stale() {
+        let dir = Fixture::new();
+        let path = dir.0.join("one");
+        fs::write(&path, b"1").unwrap();
+        let plan = Plan::prepare(dir.selection(&["one"]), Mode::Recycle).unwrap();
+        assert_eq!(
+            plan.execute(|_| Err("bin unavailable")),
+            Err("bin unavailable")
+        );
+        assert_eq!(fs::read(&path).unwrap(), b"1");
+        fs::rename(&path, dir.0.join("old")).unwrap();
+        fs::write(&path, b"2").unwrap();
+        assert_eq!(
+            plan.execute(|_| panic!("stale selection reached shell")),
+            Err(STALE)
+        );
+        assert_eq!(fs::read(&path).unwrap(), b"2");
+    }
+
+    #[test]
+    fn whole_tree_preflight_then_permanent_only_inside_reviewed_selection() {
+        let dir = Fixture::new();
+        let folder = dir.0.join("folder");
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("one"), b"1").unwrap();
+        fs::write(dir.0.join("first"), b"2").unwrap();
+        fs::write(dir.0.join("keep"), b"3").unwrap();
+        let prepare =
+            || Plan::prepare(dir.selection(&["first", "folder"]), Mode::Permanent).unwrap();
+        let stale = prepare();
+        fs::write(folder.join("two"), b"4").unwrap();
+        assert!(stale.execute(|_| panic!()).is_err());
+        assert!(dir.0.join("first").exists());
+        prepare().execute(|_| panic!()).unwrap();
+        assert!(!folder.exists() && !dir.0.join("first").exists());
+        assert_eq!(fs::read(dir.0.join("keep")).unwrap(), b"3");
+    }
+
+    #[test]
+    fn refuse_forged_path_traversal_and_reparse_descendant() {
+        let dir = Fixture::new();
+        let folder = dir.0.join("folder");
+        fs::create_dir(&folder).unwrap();
+        fs::write(dir.0.join("keep"), b"3").unwrap();
+        let mut forged = dir.selection(&["folder"]);
+        forged.rows[0]["path"] = json!(dir.0.join("keep"));
+        assert!(Plan::prepare(forged, Mode::Recycle).is_err());
+        let mut traversal = dir.selection(&["folder"]);
+        traversal.rows[0]["name"] = json!("..");
+        assert!(Plan::prepare(traversal, Mode::Permanent).is_err());
+        if std::os::windows::fs::symlink_file(dir.0.join("keep"), folder.join("link")).is_ok() {
+            assert!(Plan::prepare(dir.selection(&["folder"]), Mode::Permanent).is_err());
+        }
     }
 }

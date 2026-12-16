@@ -315,9 +315,11 @@ mod tests {
 
     #[test]
     fn newer_uses_instants_and_slack_and_drops_hidden_selections() {
-        let mut s = Sites::default();
-        s.site = json!({"id":"fixture"});
-        s.two = true;
+        let mut s = Sites {
+            site: json!({"id":"fixture"}),
+            two: true,
+            ..Default::default()
+        };
         s.local.ready = true;
         s.local.path = "/fixture".into();
         s.remote.ready = true;
@@ -405,8 +407,10 @@ mod tests {
 
     #[test]
     fn partial_listings_do_not_prove_a_file_is_missing() {
-        let mut s = Sites::default();
-        s.two = true;
+        let mut s = Sites {
+            two: true,
+            ..Default::default()
+        };
         s.local.path = "/fixture".into();
         s.local.ready = true;
         s.remote.ready = true;

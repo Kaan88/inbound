@@ -30,7 +30,9 @@ fn finishing_while_inspecting_a_child_returns_to_its_updated_package_details() {
         );
         bitmap
             .pixels
-            .chunks_exact(1600 * 4)
+            .as_chunks::<6400>()
+            .0
+            .iter()
             .take(900)
             .skip(166)
             .flat_map(|row| row[1200 * 4..].iter().copied())

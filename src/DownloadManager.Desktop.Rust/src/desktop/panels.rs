@@ -112,12 +112,15 @@ impl Desktop {
             }
             return true;
         }
-        let kind = match msg["type"].as_str() {
-            Some(
-                k @ ("archive.extractResult" | "archive.actionResult" | "folders.browseResult"),
-            ) => k,
-            _ => "error",
-        };
+        let kind = msg["type"]
+            .as_str()
+            .filter(|k| {
+                matches!(
+                    *k,
+                    "archive.extractResult" | "archive.actionResult" | "folders.browseResult"
+                )
+            })
+            .unwrap_or("error");
         self.archive.reply(kind, &msg["payload"]);
         if kind == "archive.extractResult"
             && msg["payload"]["ok"] == true
@@ -329,7 +332,7 @@ impl Desktop {
                 if let Some(set) = self
                     .jobs
                     .iter()
-                    .find(|j| j["id"] == &id[9..])
+                    .find(|j| j["id"] == id[9..])
                     .and_then(|j| j["archive"]["id"].as_str())
                 {
                     self.archive.action(&format!("archive.inline:{set}"))
@@ -475,16 +478,18 @@ impl Desktop {
 
 #[test]
 fn repair_tab_defaults_to_cancel_and_skips_backdrop_and_hidden_panel() {
-    let mut ui = Desktop::default();
-    ui.hits = [
-        "browser.cancel",
-        "browser.body",
-        "browser.confirm",
-        "browser.cancel",
-        "docker.skip",
-    ]
-    .map(|id| (Rect::new(0., 0., 80., 28.), id.into()))
-    .into();
+    let mut ui = Desktop {
+        hits: [
+            "browser.cancel",
+            "browser.body",
+            "browser.confirm",
+            "browser.cancel",
+            "docker.skip",
+        ]
+        .map(|id| (Rect::new(0., 0., 80., 28.), id.into()))
+        .into(),
+        ..Default::default()
+    };
     for (reverse, expected) in [
         (false, "browser.cancel"),
         (true, "browser.confirm"),
@@ -519,9 +524,11 @@ fn info_keys_ignore_repeat_and_stale_links_then_scroll_and_close() {
 
 #[test]
 fn update_badge_press_then_escape_does_not_restore_list_delete_focus() {
-    let mut ui = Desktop::default();
-    ui.online = true;
-    ui.hello = json!({"hostKind":"windows","hostVersion":"0.9.3","capabilities":["updater"]});
+    let mut ui = Desktop {
+        online: true,
+        hello: json!({"hostKind":"windows","hostVersion":"0.9.3","capabilities":["updater"]}),
+        ..Default::default()
+    };
     ui.set_shell_focus("row:previous");
     let badge = Rect::new(810., 566., 80., 24.);
     let shell = vec![
@@ -544,9 +551,11 @@ fn update_badge_press_then_escape_does_not_restore_list_delete_focus() {
 #[test]
 fn update_escape_restores_only_the_opener_present_on_the_next_shell_frame() {
     for (opener, expected) in [("menu", "menu"), ("row:gone", ""), ("update.close", "")] {
-        let mut ui = Desktop::default();
-        ui.online = true;
-        ui.hello = json!({"hostKind":"windows","hostVersion":"0.9.3","capabilities":["updater"]});
+        let mut ui = Desktop {
+            online: true,
+            hello: json!({"hostKind":"windows","hostVersion":"0.9.3","capabilities":["updater"]}),
+            ..Default::default()
+        };
         ui.set_shell_focus(opener);
         ui.command("update");
         assert!(ui.updates.visible());

@@ -151,487 +151,6 @@ fn can_drag(hello: &Value, job: &Value) -> bool {
         && job["finalFilePath"].as_str().is_some_and(|s| !s.is_empty())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn provider_change_retires_older_snapshot_before_either_view_consumes_it() {
-        let mut ui = Desktop::default();
-        let new_job = json!({"id":"fresh","provider":"torbox","state":"queued"});
-        ui.apply(Update::Ready {
-            hello: json!({}),
-            snapshot: json!({"jobs":[],"settings":{}}),
-        });
-        let list = |id: &str, jobs: Value| {
-            Update::Reply(json!({
-                "type":"remote.listResult","replyTo":id,"payload":{"ok":true,"jobs":jobs}
-            }))
-        };
-        ui.pending
-            .insert("old".into(), ("remote.list".into(), None));
-        ui.apply(Update::Events(vec![
-            json!({"type":"remote.changed","payload":{
-                "change":"added","job":new_job
-            }}),
-        ]));
-        ui.pending
-            .insert("fresh".into(), ("remote.list".into(), None));
-        ui.apply(list("fresh", json!([new_job])));
-        ui.apply(list("old", json!([])));
-        assert_eq!(ui.provider, vec![new_job]);
-    }
-
-    #[test]
-    fn drag_from_download_cells_selects_rows_but_preserves_name_drag_and_clicks() {
-        let mut ui = Desktop::default();
-        ui.apply(Update::Ready {
-            hello: json!({"hostKind":"windows","capabilities":["fileDrag"]}),
-            snapshot: json!({"jobs":(0..12).map(|i|json!({"id":i.to_string(),"fileName":format!("Test{i}.bin"),"state":"completed","finalFilePath":"C:/Test.bin"})).collect::<Vec<_>>(),"settings":{}}),
-        });
-        let mut gfx = mdshared_ui::gfx::Gfx::new();
-        let mut image = mdshared_text::Bitmap::new(2100, 1080);
-        let bounds = Rect::new(0., 0., 1400., 720.);
-        for dense in [false, true] {
-            ui.list.dense = dense;
-            ui.list.clear();
-            ui.draw(&mut Painter::new(&mut image, &mut gfx, 1.5), bounds);
-            let cell = |id: &str| ui.hits.iter().find(|(_, k)| k == id).unwrap().0;
-            let (name, status) = (cell("sort:name").cx(), cell("sort:status").cx());
-            let rows: Vec<_> = ui
-                .hits
-                .iter()
-                .filter(|(_, id)| id.starts_with("row:"))
-                .cloned()
-                .collect();
-            let start = rows[1].0.cy();
-            let end = rows[7].0.cy();
-            ui.pressed = Some(ui.target(name, start));
-            assert_eq!(ui.pressed.as_ref(), Some(&rows[1].1));
-            ui.press_origin = (name, start);
-            ui.press_ctrl = false;
-            assert!(!ui.start_row_selection(name, end));
-            ui.press_origin = (status, start);
-            assert!(!ui.start_row_selection(status + 3., start));
-            assert!(ui.start_row_selection(status + 55., end));
-            ui.list.update_marquee(status + 55., end, &ui.jobs);
-            assert_eq!(ui.list.selected.len(), 7);
-            for (_, id) in &rows[1..8] {
-                assert!(ui.list.selected.contains(&id[4..]));
-            }
-            ui.list.end_marquee();
-            ui.pressed = Some(rows[10].1.clone());
-            ui.press_origin = (name, rows[10].0.cy());
-            ui.press_ctrl = true;
-            assert!(ui.start_row_selection(status, rows[9].0.cy()));
-            ui.list.update_marquee(status, rows[9].0.cy(), &ui.jobs);
-            assert_eq!(ui.list.selected.len(), 9);
-            ui.list.end_marquee();
-        }
-    }
-    #[test]
-    fn local_theme_tracks_settings_and_ignores_remote_themes() {
-        let mut ui = Desktop::default();
-        ui.apply(Update::Ready {
-            hello: json!({}),
-            snapshot: json!({"settings":{"theme":"Dark"},"jobs":[]}),
-        });
-        assert!(ui.dark);
-        let push = |theme: &str| {
-            Update::Events(vec![
-                json!({"type":"settings.changed","payload":{"theme":theme}}),
-            ])
-        };
-        ui.apply(push("Light"));
-        assert!(!ui.dark);
-        ui.managed_seed_for_test();
-        ui.activate_host(Some("unavailable"));
-        ui.apply(push("Dark"));
-        assert!(!ui.dark);
-    }
-    #[test]
-    fn stationary_drag_tracks_wheel_scroll() {
-        let mut ui = Desktop::default();
-        ui.apply(Update::Ready {
-            hello: json!({}),
-            snapshot: json!({"jobs":(0..40).map(|i|json!({"id":i.to_string(),"fileName":format!("Test{i}.bin")})).collect::<Vec<_>>(),"settings":{}}),
-        });
-        let mut gfx = mdshared_ui::gfx::Gfx::new();
-        let mut image = mdshared_text::Bitmap::new(1200, 720);
-        ui.draw(
-            &mut Painter::new(&mut image, &mut gfx, 1.),
-            Rect::new(0., 0., 1200., 720.),
-        );
-        let start = ui
-            .hits
-            .iter()
-            .find(|(_, k)| k.starts_with("row:"))
-            .unwrap()
-            .0;
-        let y = start.cy() + list::ROW * 2.;
-        assert!(ui.list.begin_marquee(start.cx(), start.cy(), false));
-        ui.move_selection(start.cx(), y);
-        assert_eq!(ui.list.selected.len(), 3);
-        ui.list.scroll(0., list::ROW * 2.);
-        ui.move_selection(start.cx(), y);
-        assert_eq!(ui.list.selected.len(), 5);
-    }
-
-    #[test]
-    fn graph_damage_at_fractional_dpi_matches_full_scene() {
-        let mut ui = Desktop::default();
-        ui.apply(Update::Ready {
-            hello: json!({}),
-            snapshot: json!({"jobs":[],"settings":{}}),
-        });
-        ui.command("speed");
-        ui.command("graph:60");
-        let mut gfx = mdshared_ui::gfx::Gfx::new();
-        let mut image = mdshared_text::Bitmap::new(1500, 1080);
-        let bounds = Rect::new(0., 0., 1000., 720.);
-        ui.draw(&mut Painter::new(&mut image, &mut gfx, 1.5), bounds);
-        let damage = ui.history_bounds.unwrap().inset(-2.);
-        let old = image.pixels.clone();
-        assert!(ui.chart.reply(
-            "speed.historyResult",
-            &json!({
-                "start":"2026-12-15T12:00:00Z","intervalSeconds":10,
-                "bytesPerSecond":[128,256,128,256,384,512,512]
-            })
-        ));
-        let mut p = Painter::new(&mut image, &mut gfx, 1.5);
-        p.clip(damage);
-        ui.draw(&mut p, bounds);
-        assert!(image.pixels != old);
-        let mut full = mdshared_text::Bitmap::new(1500, 1080);
-        ui.draw(&mut Painter::new(&mut full, &mut gfx, 1.5), bounds);
-        assert_eq!(
-            image
-                .pixels
-                .iter()
-                .zip(&full.pixels)
-                .filter(|(a, b)| a != b)
-                .count(),
-            0
-        );
-    }
-
-    #[test]
-    fn graph_summary_keeps_periods_and_gives_back_list_space() {
-        let mut ui = Desktop::default();
-        ui.apply(Update::Ready {
-            hello: json!({}),
-            snapshot: json!({"jobs":[],"settings":{}}),
-        });
-        let mut bitmap = mdshared_text::Bitmap::new(1000, 720);
-        let mut gfx = mdshared_ui::gfx::Gfx::new();
-        let mut draw = |ui: &mut Desktop| {
-            ui.draw(
-                &mut Painter::new(&mut bitmap, &mut gfx, 1.),
-                Rect::new(0., 0., 1000., 720.),
-            );
-            ui.hits
-                .iter()
-                .find(|(_, id)| id == "graph:300")
-                .map(|(r, _)| r.y)
-        };
-        ui.command("speed");
-        let expanded = draw(&mut ui).unwrap();
-        let toggle = ui
-            .hits
-            .iter()
-            .find(|(_, id)| id == "graph:summary")
-            .unwrap()
-            .0;
-        assert_eq!(ui.target(toggle.cx(), toggle.cy()), "graph:summary");
-        ui.command("graph:summary");
-        assert!(draw(&mut ui).unwrap() > expanded + 50.);
-        assert!(ui.history_bounds.is_none());
-        assert!(!ui.history_due());
-        ui.command("graph:300");
-        ui.command("graph:summary");
-        assert!(
-            ui.history_due(),
-            "expansion requests fresh history even at idle"
-        );
-        assert_eq!(draw(&mut ui), Some(expanded));
-        ui.command("speed");
-        assert_eq!(draw(&mut ui), None);
-    }
-    #[test]
-    fn bulk_disconnect_keeps_confirmed_failures_and_never_replays() {
-        let mut ui = Desktop::default();
-        ui.online = true;
-        ui.bulk_failure("busy.bin", "Queue stopped.");
-        ui.pending
-            .insert("sent".into(), ("job.pause".into(), Some("2".into())));
-        ui.bulk_pending.insert("sent".into(), "sent.bin".into());
-        ui.bulk
-            .push_back(("job.pause", json!("3"), "waiting.bin".into()));
-        ui.apply(Update::Offline);
-        ui.apply(Update::Ready {
-            hello: json!({}),
-            snapshot: json!({"jobs":[],"settings":{}}),
-        });
-        assert!(ui.notice.contains("busy.bin: Queue stopped."));
-        assert!(ui.notice.contains("sent.bin: Outcome unconfirmed."));
-        assert!(ui.notice.contains("waiting.bin: Not sent."));
-        assert!(ui.notice.starts_with("3 actions"));
-        assert!(ui.bulk.is_empty() && ui.bulk_pending.is_empty() && ui.pending.is_empty());
-    }
-
-    #[test]
-    fn bulk_unconfirmed_unsent_and_refused_keep_the_correct_names() {
-        let mut ui = Desktop::default();
-        ui.online = true;
-        for id in ["unexpected", "busy"] {
-            ui.pending
-                .insert(id.into(), ("job.resume".into(), Some(id.into())));
-            ui.bulk_pending.insert(id.into(), format!("{id}.zip"));
-        }
-        ui.apply(Update::Reply(
-            json!({"type":"host.actionResult","replyTo":"unexpected","payload":{"ok":true}}),
-        ));
-        ui.apply(Update::Reply(json!({"type":"job.actionResult","replyTo":"busy","payload":{"ok":false,"error":"Queue stopped."}})));
-        assert!(ui.notice.contains("unexpected.zip: Outcome unconfirmed."));
-        assert!(ui.notice.contains("busy.zip: Queue stopped."));
-        ui.bulk
-            .push_back(("job.resume", json!("offline"), "offline.zip".into()));
-        ui.pump_bulk();
-        assert!(ui.notice.contains("offline.zip: Not sent."));
-        assert!(!ui.notice.contains("busy.zip"));
-        assert!(ui.bulk_pending.is_empty());
-    }
-
-    #[test]
-    fn bulk_replies_count_refusals_once_even_out_of_order() {
-        let mut ui = Desktop::default();
-        ui.online = true;
-        for id in ["one", "two", "three"] {
-            ui.pending
-                .insert(id.into(), ("job.pause".into(), Some(id.into())));
-            ui.bulk_pending.insert(id.into(), format!("{id}.bin"));
-        }
-        let reply = |id: &str, ok: bool| {
-            Update::Reply(json!({"type":"job.actionResult","replyTo":id,"payload":{"ok":ok}}))
-        };
-        ui.apply(reply("two", false));
-        ui.apply(reply("two", false));
-        ui.apply(reply("one", true));
-        assert_eq!(ui.refused, 1);
-        assert_eq!(ui.bulk_pending.len(), 1);
-        ui.apply(reply("three", true));
-        assert!(
-            ui.notice.starts_with("1 action was refused"),
-            "{}",
-            ui.notice
-        );
-        assert!(ui.bulk_pending.is_empty());
-        assert!(ui.notice.contains("two.bin"));
-        assert!(!ui.notice.contains("one.bin"));
-        assert!(ui.bulk_details.is_empty());
-        assert_eq!(ui.refused, 0);
-    }
-
-    #[test]
-    fn remote_activity_before_opening_sites_uses_the_latest_snapshot() {
-        let mut ui = Desktop::default();
-        for pushed in [false, true] {
-            ui.apply(Update::Ready {
-                hello: json!({"capabilities":["sites"]}),
-                snapshot: json!({"jobs":[],"settings":{}}),
-            });
-            assert!(ui.screens.sites.footer_status().is_empty());
-            ui.pending
-                .insert("boot".into(), ("sites.transfer.list".into(), None));
-            ui.startup_transfers = Some("boot".into());
-            assert!(!ui.pending_write());
-            if pushed {
-                ui.broadcast(
-                    "sites.transfer.changed",
-                    json!({"transfers":[{"state":"failed"}]}),
-                );
-            }
-            ui.apply(Update::Reply(json!({"type":"sites.transfer.listResult","replyTo":"boot",
-                "payload":{"transfers":[{"state":"waiting"},{"state":"paused","waitsForSchedule":true}]}})));
-            assert_eq!(
-                ui.screens.sites.footer_status(),
-                if pushed {
-                    "Remote files · 1 failed"
-                } else {
-                    "Remote files · 2 waiting"
-                }
-            );
-            ui.apply(Update::Offline);
-        }
-    }
-    #[cfg(windows)]
-    #[test]
-    fn disconnected_rows_drop_action_targets_but_keep_selection() {
-        let mut ui = Desktop::default();
-        ui.apply(Update::Ready {
-            hello: json!({}),
-            snapshot: json!({"jobs":[{"id":"failed","state":"failed","fileName":"a.zip",
-                "failure":{"kind":"expiredUrl"}}],"settings":{}}),
-        });
-        let mut bitmap = mdshared_text::Bitmap::new(1600, 1000);
-        let mut gfx = mdshared_ui::gfx::Gfx::new();
-        for online in [true, false] {
-            if !online {
-                ui.apply(Update::Offline);
-            }
-            ui.draw(
-                &mut Painter::new(&mut bitmap, &mut gfx, 1.),
-                Rect::new(0., 0., 1600., 1000.),
-            );
-            let has = |target: &str| ui.hits.iter().any(|(_, id)| id == target);
-            assert!(has("row:failed"));
-            assert_eq!(has("refreshUrl:failed"), online);
-        }
-    }
-
-    #[test]
-    fn inspector_scroll_press_retires_list_delete_focus() {
-        for thumb in [true, false] {
-            let mut d = Desktop::default();
-            d.set_shell_focus("row:previous");
-            d.pane = Rect::new(200., 0., 400., 400.);
-            d.inspector.scroll_view = d.pane;
-            d.inspector.max_scroll = 1200.;
-            let (track, handle) = d.inspector.scrollbar().unwrap();
-            let y = if thumb {
-                handle.cy()
-            } else {
-                track.bottom() - 5.
-            };
-            assert!(d.press_inspector_scroll(track.cx(), y));
-            assert!(!d.list_focus);
-            assert_eq!(d.key_focus, "inspector.tab:0");
-            assert_eq!(d.pressed.is_some(), thumb);
-            assert_eq!(d.inspector.scroll > 0., !thumb);
-        }
-    }
-    #[test]
-    fn inline_reads_share_inspector_request_and_do_not_follow_focus() {
-        for inspector_first in [true, false] {
-            let mut ui = Desktop::default();
-            ui.apply(Update::Ready {
-                hello: json!({"capabilities":["torrents"]}),
-                snapshot: json!({"jobs":[
-                    {"id":"t","torrent":{"hasMetadata":true,"fileCount":2}},
-                    {"id":"other","torrent":{"hasMetadata":true,"fileCount":2}}
-                ]}),
-            });
-            ui.select("t");
-            ui.command("torrent-expand:t");
-            assert_eq!(ui.list.torrent_reads(&ui.jobs), ["t"]);
-            ui.pending
-                .insert("read".into(), ("torrent.files".into(), Some("t".into())));
-            ui.request_files("t", !inspector_first);
-            ui.request_files("t", inspector_first);
-            assert_eq!(ui.pending.len(), 1);
-            assert!(ui.file_reads["read"].inline && ui.file_reads["read"].inspector);
-            if inspector_first {
-                ui.select("other");
-            }
-            ui.apply(Update::Reply(json!({
-                "type":"torrent.filesResult","replyTo":"read",
-                "payload":{"ok":true,"files":[{"index":4,"path":"four"}]}
-            })));
-            assert!(ui.file_reads.is_empty());
-            assert_eq!(ui.inspector.files["ok"] == true, !inspector_first);
-            ui.command("torrent-file:t:4");
-            assert_eq!(ui.list.focused_torrent_file(), Some("t"));
-            assert!(ui.list_focus);
-            ui.open_torrent_files();
-            assert_eq!(ui.inspector.tab, 1);
-            ui.apply(Update::Offline);
-            assert_eq!(ui.list.torrent_reads(&ui.jobs), ["t"]);
-        }
-    }
-    #[test]
-    fn file_choice_before_read_reply_discards_pre_edit_snapshot() {
-        let mut ui = Desktop::default();
-        ui.apply(Update::Ready {
-            hello: json!({"capabilities":["torrents"]}),
-            snapshot: json!({"jobs":[{"id":"t","torrent":{"hasMetadata":true,"fileCount":2}}]}),
-        });
-        ui.select("t");
-        ui.command("torrent-expand:t");
-        assert_eq!(ui.list.torrent_reads(&ui.jobs), ["t"]);
-        ui.pending
-            .insert("read".into(), ("torrent.files".into(), Some("t".into())));
-        ui.request_files("t", true);
-        ui.request_files("t", false);
-        ui.pending
-            .insert("edit".into(), ("torrent.setFiles".into(), Some("t".into())));
-        ui.apply(Update::Reply(json!({
-            "type":"torrent.actionResult","replyTo":"edit","payload":{"ok":true}
-        })));
-        ui.apply(Update::Reply(json!({
-            "type":"torrent.filesResult","replyTo":"read",
-            "payload":{"ok":true,"files":[{"index":4,"wanted":false}]}
-        })));
-        assert!(ui.inspector.files.is_null());
-        assert_eq!(ui.list.torrent_reads(&ui.jobs), ["t"]);
-    }
-
-    #[test]
-    fn drag_refuses_missing_capability_torrent_and_reused_archive_path() {
-        let hello = json!({"hostKind":"windows","capabilities":["fileDrag"]});
-        let mut job = json!({"state":"completed","finalFilePath":"C:\\downloads\\data.zip"});
-        assert!(can_drag(&hello, &job));
-        assert!(!can_drag(&json!({"hostKind":"windows"}), &job));
-        job["torrent"] = json!({});
-        assert!(!can_drag(&hello, &job));
-        job["torrent"] = Value::Null;
-        job["fileRemovedAfterExtraction"] = json!(true);
-        assert!(!can_drag(&hello, &job));
-    }
-    #[test]
-    fn snapshot_reconnect_keeps_rows_until_ready_but_cancels_confirmation() {
-        let mut ui = Desktop::default();
-        ui.apply(Update::Ready {
-            hello: json!({}),
-            snapshot: json!({"jobs":[{"id":"a"},{"id":"b"}]}),
-        });
-        ui.select("a");
-        ui.activate(
-            "row:b",
-            Mods {
-                ctrl: true,
-                ..Default::default()
-            },
-        );
-        ui.activate("inspector.delete", Mods::default());
-        assert_eq!(ui.removal, vec![json!({"id":"b"})]);
-        ui.apply(Update::Offline);
-        assert!(!ui.overlay.visible() && ui.removal.is_empty());
-        assert_eq!(ui.visible().len(), 2);
-        ui.apply(Update::Ready {
-            hello: json!({}),
-            snapshot: json!({"jobs":[{"id":"c"}]}),
-        });
-        assert_eq!(ui.visible(), &[json!({"id":"c"})]);
-        assert!(ui.list.focus.is_none() && ui.list.selected.is_empty());
-    }
-    #[test]
-    fn changed_target_invalidates_confirmed_file_deletion() {
-        let mut ui = Desktop::default();
-        ui.apply(Update::Ready {
-            hello: json!({}),
-            snapshot: json!({"jobs":[{"id":"a","finalFilePath":"old"}]}),
-        });
-        ui.select("a");
-        ui.activate("delete", Mods::default());
-        ui.apply(Update::Events(vec![
-            json!({"type":"job.event","payload":{"job":{"id":"a","finalFilePath":"new"}}}),
-        ]));
-        ui.activate("confirm.deleteFiles", Mods::default());
-        assert!(ui.notice.contains("Selection changed"));
-        assert!(ui.removal.is_empty());
-    }
-}
-
 fn hide_live_metrics(job: &mut Value) {
     for key in ["bytesPerSecond", "estimatedRemaining", "activeConnections"] {
         if let Some(value) = job.get_mut(key) {
@@ -904,10 +423,9 @@ impl Desktop {
             .package
             .as_ref()
             .and_then(|id| self.list.groups.iter().find(|g| g["id"] == *id))
+            && let Some(id) = group["jobIds"][0].as_str()
         {
-            if let Some(id) = group["jobIds"][0].as_str() {
-                self.inspector.selected_file = id.to_owned();
-            }
+            self.inspector.selected_file = id.to_owned();
         }
     }
     fn apply_local_theme(&mut self, settings: &Value) {
@@ -1202,7 +720,7 @@ impl Desktop {
                             job["archive"] = set.clone();
                             self.list
                                 .extraction
-                                .insert(id.into(), crate::archive::label(set).into());
+                                .insert(id.into(), crate::archive::label(set));
                         }
                     }
                 }
@@ -1321,8 +839,13 @@ impl Desktop {
             }
             return;
         }
-        if let Some((sheet, input)) = self.add.as_ref().and_then(|add| add.handoff(id)) {
-            self.intake(sheet, &input.to_owned());
+        if let Some((sheet, input)) = self
+            .add
+            .as_ref()
+            .and_then(|add| add.handoff(id))
+            .map(|(sheet, input)| (sheet, input.to_owned()))
+        {
+            self.intake(sheet, &input);
             return;
         }
         if id == "add.cancel" {
@@ -2828,7 +2351,7 @@ impl Desktop {
                 };
                 // Animate only explicit open/fold changes. Changing window size
                 // starts a fresh track so it cannot leave stale hit regions.
-                let height = anim.as_deref_mut().map_or(target, |a| {
+                let height = anim.map_or(target, |a| {
                     a.value(
                         ("speed-drawer", rest.w.to_bits(), rest.h.to_bits()),
                         target,
@@ -3339,10 +2862,9 @@ impl host::App for Desktop {
         if matches!(
             event,
             winit::event::WindowEvent::Resized(_) | winit::event::WindowEvent::Focused(_)
-        ) {
-            if let Some(f) = &mut self.floating {
-                f.visibility(cx.hidden() || cx.window().is_minimized() == Some(true));
-            }
+        ) && let Some(f) = &mut self.floating
+        {
+            f.visibility(cx.hidden() || cx.window().is_minimized() == Some(true));
         }
     }
     fn message(&mut self, cx: &mut Cx<'_, Update>, update: Update) {
@@ -4237,5 +3759,492 @@ impl host::App for Desktop {
             _ => return,
         }
         cx.request_redraw_all();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn provider_change_retires_older_snapshot_before_either_view_consumes_it() {
+        let mut ui = Desktop::default();
+        let new_job = json!({"id":"fresh","provider":"torbox","state":"queued"});
+        ui.apply(Update::Ready {
+            hello: json!({}),
+            snapshot: json!({"jobs":[],"settings":{}}),
+        });
+        let list = |id: &str, jobs: Value| {
+            Update::Reply(json!({
+                "type":"remote.listResult","replyTo":id,"payload":{"ok":true,"jobs":jobs}
+            }))
+        };
+        ui.pending
+            .insert("old".into(), ("remote.list".into(), None));
+        ui.apply(Update::Events(vec![
+            json!({"type":"remote.changed","payload":{
+                "change":"added","job":new_job
+            }}),
+        ]));
+        ui.pending
+            .insert("fresh".into(), ("remote.list".into(), None));
+        ui.apply(list("fresh", json!([new_job])));
+        ui.apply(list("old", json!([])));
+        assert_eq!(ui.provider, vec![new_job]);
+    }
+
+    #[test]
+    fn drag_from_download_cells_selects_rows_but_preserves_name_drag_and_clicks() {
+        let mut ui = Desktop::default();
+        ui.apply(Update::Ready {
+            hello: json!({"hostKind":"windows","capabilities":["fileDrag"]}),
+            snapshot: json!({"jobs":(0..12).map(|i|json!({"id":i.to_string(),"fileName":format!("Test{i}.bin"),"state":"completed","finalFilePath":"C:/Test.bin"})).collect::<Vec<_>>(),"settings":{}}),
+        });
+        let mut gfx = mdshared_ui::gfx::Gfx::new();
+        let mut image = mdshared_text::Bitmap::new(2100, 1080);
+        let bounds = Rect::new(0., 0., 1400., 720.);
+        for dense in [false, true] {
+            ui.list.dense = dense;
+            ui.list.clear();
+            ui.draw(&mut Painter::new(&mut image, &mut gfx, 1.5), bounds);
+            let cell = |id: &str| ui.hits.iter().find(|(_, k)| k == id).unwrap().0;
+            let (name, status) = (cell("sort:name").cx(), cell("sort:status").cx());
+            let rows: Vec<_> = ui
+                .hits
+                .iter()
+                .filter(|(_, id)| id.starts_with("row:"))
+                .cloned()
+                .collect();
+            let start = rows[1].0.cy();
+            let end = rows[7].0.cy();
+            ui.pressed = Some(ui.target(name, start));
+            assert_eq!(ui.pressed.as_ref(), Some(&rows[1].1));
+            ui.press_origin = (name, start);
+            ui.press_ctrl = false;
+            assert!(!ui.start_row_selection(name, end));
+            ui.press_origin = (status, start);
+            assert!(!ui.start_row_selection(status + 3., start));
+            assert!(ui.start_row_selection(status + 55., end));
+            ui.list.update_marquee(status + 55., end, &ui.jobs);
+            assert_eq!(ui.list.selected.len(), 7);
+            for (_, id) in &rows[1..8] {
+                assert!(ui.list.selected.contains(&id[4..]));
+            }
+            ui.list.end_marquee();
+            ui.pressed = Some(rows[10].1.clone());
+            ui.press_origin = (name, rows[10].0.cy());
+            ui.press_ctrl = true;
+            assert!(ui.start_row_selection(status, rows[9].0.cy()));
+            ui.list.update_marquee(status, rows[9].0.cy(), &ui.jobs);
+            assert_eq!(ui.list.selected.len(), 9);
+            ui.list.end_marquee();
+        }
+    }
+    #[test]
+    fn local_theme_tracks_settings_and_ignores_remote_themes() {
+        let mut ui = Desktop::default();
+        ui.apply(Update::Ready {
+            hello: json!({}),
+            snapshot: json!({"settings":{"theme":"Dark"},"jobs":[]}),
+        });
+        assert!(ui.dark);
+        let push = |theme: &str| {
+            Update::Events(vec![
+                json!({"type":"settings.changed","payload":{"theme":theme}}),
+            ])
+        };
+        ui.apply(push("Light"));
+        assert!(!ui.dark);
+        ui.managed_seed_for_test();
+        ui.activate_host(Some("unavailable"));
+        ui.apply(push("Dark"));
+        assert!(!ui.dark);
+    }
+    #[test]
+    fn stationary_drag_tracks_wheel_scroll() {
+        let mut ui = Desktop::default();
+        ui.apply(Update::Ready {
+            hello: json!({}),
+            snapshot: json!({"jobs":(0..40).map(|i|json!({"id":i.to_string(),"fileName":format!("Test{i}.bin")})).collect::<Vec<_>>(),"settings":{}}),
+        });
+        let mut gfx = mdshared_ui::gfx::Gfx::new();
+        let mut image = mdshared_text::Bitmap::new(1200, 720);
+        ui.draw(
+            &mut Painter::new(&mut image, &mut gfx, 1.),
+            Rect::new(0., 0., 1200., 720.),
+        );
+        let start = ui
+            .hits
+            .iter()
+            .find(|(_, k)| k.starts_with("row:"))
+            .unwrap()
+            .0;
+        let y = start.cy() + list::ROW * 2.;
+        assert!(ui.list.begin_marquee(start.cx(), start.cy(), false));
+        ui.move_selection(start.cx(), y);
+        assert_eq!(ui.list.selected.len(), 3);
+        ui.list.scroll(0., list::ROW * 2.);
+        ui.move_selection(start.cx(), y);
+        assert_eq!(ui.list.selected.len(), 5);
+    }
+
+    #[test]
+    fn graph_damage_at_fractional_dpi_matches_full_scene() {
+        let mut ui = Desktop::default();
+        ui.apply(Update::Ready {
+            hello: json!({}),
+            snapshot: json!({"jobs":[],"settings":{}}),
+        });
+        ui.command("speed");
+        ui.command("graph:60");
+        let mut gfx = mdshared_ui::gfx::Gfx::new();
+        let mut image = mdshared_text::Bitmap::new(1500, 1080);
+        let bounds = Rect::new(0., 0., 1000., 720.);
+        ui.draw(&mut Painter::new(&mut image, &mut gfx, 1.5), bounds);
+        let damage = ui.history_bounds.unwrap().inset(-2.);
+        let old = image.pixels.clone();
+        assert!(ui.chart.reply(
+            "speed.historyResult",
+            &json!({
+                "start":"2026-12-15T12:00:00Z","intervalSeconds":10,
+                "bytesPerSecond":[128,256,128,256,384,512,512]
+            })
+        ));
+        let mut p = Painter::new(&mut image, &mut gfx, 1.5);
+        p.clip(damage);
+        ui.draw(&mut p, bounds);
+        assert!(image.pixels != old);
+        let mut full = mdshared_text::Bitmap::new(1500, 1080);
+        ui.draw(&mut Painter::new(&mut full, &mut gfx, 1.5), bounds);
+        assert_eq!(
+            image
+                .pixels
+                .iter()
+                .zip(&full.pixels)
+                .filter(|(a, b)| a != b)
+                .count(),
+            0
+        );
+    }
+
+    #[test]
+    fn graph_summary_keeps_periods_and_gives_back_list_space() {
+        let mut ui = Desktop::default();
+        ui.apply(Update::Ready {
+            hello: json!({}),
+            snapshot: json!({"jobs":[],"settings":{}}),
+        });
+        let mut bitmap = mdshared_text::Bitmap::new(1000, 720);
+        let mut gfx = mdshared_ui::gfx::Gfx::new();
+        let mut draw = |ui: &mut Desktop| {
+            ui.draw(
+                &mut Painter::new(&mut bitmap, &mut gfx, 1.),
+                Rect::new(0., 0., 1000., 720.),
+            );
+            ui.hits
+                .iter()
+                .find(|(_, id)| id == "graph:300")
+                .map(|(r, _)| r.y)
+        };
+        ui.command("speed");
+        let expanded = draw(&mut ui).unwrap();
+        let toggle = ui
+            .hits
+            .iter()
+            .find(|(_, id)| id == "graph:summary")
+            .unwrap()
+            .0;
+        assert_eq!(ui.target(toggle.cx(), toggle.cy()), "graph:summary");
+        ui.command("graph:summary");
+        assert!(draw(&mut ui).unwrap() > expanded + 50.);
+        assert!(ui.history_bounds.is_none());
+        assert!(!ui.history_due());
+        ui.command("graph:300");
+        ui.command("graph:summary");
+        assert!(
+            ui.history_due(),
+            "expansion requests fresh history even at idle"
+        );
+        assert_eq!(draw(&mut ui), Some(expanded));
+        ui.command("speed");
+        assert_eq!(draw(&mut ui), None);
+    }
+    #[test]
+    fn bulk_disconnect_keeps_confirmed_failures_and_never_replays() {
+        let mut ui = Desktop {
+            online: true,
+            ..Default::default()
+        };
+        ui.bulk_failure("busy.bin", "Queue stopped.");
+        ui.pending
+            .insert("sent".into(), ("job.pause".into(), Some("2".into())));
+        ui.bulk_pending.insert("sent".into(), "sent.bin".into());
+        ui.bulk
+            .push_back(("job.pause", json!("3"), "waiting.bin".into()));
+        ui.apply(Update::Offline);
+        ui.apply(Update::Ready {
+            hello: json!({}),
+            snapshot: json!({"jobs":[],"settings":{}}),
+        });
+        assert!(ui.notice.contains("busy.bin: Queue stopped."));
+        assert!(ui.notice.contains("sent.bin: Outcome unconfirmed."));
+        assert!(ui.notice.contains("waiting.bin: Not sent."));
+        assert!(ui.notice.starts_with("3 actions"));
+        assert!(ui.bulk.is_empty() && ui.bulk_pending.is_empty() && ui.pending.is_empty());
+    }
+
+    #[test]
+    fn bulk_unconfirmed_unsent_and_refused_keep_the_correct_names() {
+        let mut ui = Desktop {
+            online: true,
+            ..Default::default()
+        };
+        for id in ["unexpected", "busy"] {
+            ui.pending
+                .insert(id.into(), ("job.resume".into(), Some(id.into())));
+            ui.bulk_pending.insert(id.into(), format!("{id}.zip"));
+        }
+        ui.apply(Update::Reply(
+            json!({"type":"host.actionResult","replyTo":"unexpected","payload":{"ok":true}}),
+        ));
+        ui.apply(Update::Reply(json!({"type":"job.actionResult","replyTo":"busy","payload":{"ok":false,"error":"Queue stopped."}})));
+        assert!(ui.notice.contains("unexpected.zip: Outcome unconfirmed."));
+        assert!(ui.notice.contains("busy.zip: Queue stopped."));
+        ui.bulk
+            .push_back(("job.resume", json!("offline"), "offline.zip".into()));
+        ui.pump_bulk();
+        assert!(ui.notice.contains("offline.zip: Not sent."));
+        assert!(!ui.notice.contains("busy.zip"));
+        assert!(ui.bulk_pending.is_empty());
+    }
+
+    #[test]
+    fn bulk_replies_count_refusals_once_even_out_of_order() {
+        let mut ui = Desktop {
+            online: true,
+            ..Default::default()
+        };
+        for id in ["one", "two", "three"] {
+            ui.pending
+                .insert(id.into(), ("job.pause".into(), Some(id.into())));
+            ui.bulk_pending.insert(id.into(), format!("{id}.bin"));
+        }
+        let reply = |id: &str, ok: bool| {
+            Update::Reply(json!({"type":"job.actionResult","replyTo":id,"payload":{"ok":ok}}))
+        };
+        ui.apply(reply("two", false));
+        ui.apply(reply("two", false));
+        ui.apply(reply("one", true));
+        assert_eq!(ui.refused, 1);
+        assert_eq!(ui.bulk_pending.len(), 1);
+        ui.apply(reply("three", true));
+        assert!(
+            ui.notice.starts_with("1 action was refused"),
+            "{}",
+            ui.notice
+        );
+        assert!(ui.bulk_pending.is_empty());
+        assert!(ui.notice.contains("two.bin"));
+        assert!(!ui.notice.contains("one.bin"));
+        assert!(ui.bulk_details.is_empty());
+        assert_eq!(ui.refused, 0);
+    }
+
+    #[test]
+    fn remote_activity_before_opening_sites_uses_the_latest_snapshot() {
+        let mut ui = Desktop::default();
+        for pushed in [false, true] {
+            ui.apply(Update::Ready {
+                hello: json!({"capabilities":["sites"]}),
+                snapshot: json!({"jobs":[],"settings":{}}),
+            });
+            assert!(ui.screens.sites.footer_status().is_empty());
+            ui.pending
+                .insert("boot".into(), ("sites.transfer.list".into(), None));
+            ui.startup_transfers = Some("boot".into());
+            assert!(!ui.pending_write());
+            if pushed {
+                ui.broadcast(
+                    "sites.transfer.changed",
+                    json!({"transfers":[{"state":"failed"}]}),
+                );
+            }
+            ui.apply(Update::Reply(json!({"type":"sites.transfer.listResult","replyTo":"boot",
+                "payload":{"transfers":[{"state":"waiting"},{"state":"paused","waitsForSchedule":true}]}})));
+            assert_eq!(
+                ui.screens.sites.footer_status(),
+                if pushed {
+                    "Remote files · 1 failed"
+                } else {
+                    "Remote files · 2 waiting"
+                }
+            );
+            ui.apply(Update::Offline);
+        }
+    }
+    #[cfg(windows)]
+    #[test]
+    fn disconnected_rows_drop_action_targets_but_keep_selection() {
+        let mut ui = Desktop::default();
+        ui.apply(Update::Ready {
+            hello: json!({}),
+            snapshot: json!({"jobs":[{"id":"failed","state":"failed","fileName":"a.zip",
+                "failure":{"kind":"expiredUrl"}}],"settings":{}}),
+        });
+        let mut bitmap = mdshared_text::Bitmap::new(1600, 1000);
+        let mut gfx = mdshared_ui::gfx::Gfx::new();
+        for online in [true, false] {
+            if !online {
+                ui.apply(Update::Offline);
+            }
+            ui.draw(
+                &mut Painter::new(&mut bitmap, &mut gfx, 1.),
+                Rect::new(0., 0., 1600., 1000.),
+            );
+            let has = |target: &str| ui.hits.iter().any(|(_, id)| id == target);
+            assert!(has("row:failed"));
+            assert_eq!(has("refreshUrl:failed"), online);
+        }
+    }
+
+    #[test]
+    fn inspector_scroll_press_retires_list_delete_focus() {
+        for thumb in [true, false] {
+            let mut d = Desktop::default();
+            d.set_shell_focus("row:previous");
+            d.pane = Rect::new(200., 0., 400., 400.);
+            d.inspector.scroll_view = d.pane;
+            d.inspector.max_scroll = 1200.;
+            let (track, handle) = d.inspector.scrollbar().unwrap();
+            let y = if thumb {
+                handle.cy()
+            } else {
+                track.bottom() - 5.
+            };
+            assert!(d.press_inspector_scroll(track.cx(), y));
+            assert!(!d.list_focus);
+            assert_eq!(d.key_focus, "inspector.tab:0");
+            assert_eq!(d.pressed.is_some(), thumb);
+            assert_eq!(d.inspector.scroll > 0., !thumb);
+        }
+    }
+    #[test]
+    fn inline_reads_share_inspector_request_and_do_not_follow_focus() {
+        for inspector_first in [true, false] {
+            let mut ui = Desktop::default();
+            ui.apply(Update::Ready {
+                hello: json!({"capabilities":["torrents"]}),
+                snapshot: json!({"jobs":[
+                    {"id":"t","torrent":{"hasMetadata":true,"fileCount":2}},
+                    {"id":"other","torrent":{"hasMetadata":true,"fileCount":2}}
+                ]}),
+            });
+            ui.select("t");
+            ui.command("torrent-expand:t");
+            assert_eq!(ui.list.torrent_reads(&ui.jobs), ["t"]);
+            ui.pending
+                .insert("read".into(), ("torrent.files".into(), Some("t".into())));
+            ui.request_files("t", !inspector_first);
+            ui.request_files("t", inspector_first);
+            assert_eq!(ui.pending.len(), 1);
+            assert!(ui.file_reads["read"].inline && ui.file_reads["read"].inspector);
+            if inspector_first {
+                ui.select("other");
+            }
+            ui.apply(Update::Reply(json!({
+                "type":"torrent.filesResult","replyTo":"read",
+                "payload":{"ok":true,"files":[{"index":4,"path":"four"}]}
+            })));
+            assert!(ui.file_reads.is_empty());
+            assert_eq!(ui.inspector.files["ok"] == true, !inspector_first);
+            ui.command("torrent-file:t:4");
+            assert_eq!(ui.list.focused_torrent_file(), Some("t"));
+            assert!(ui.list_focus);
+            ui.open_torrent_files();
+            assert_eq!(ui.inspector.tab, 1);
+            ui.apply(Update::Offline);
+            assert_eq!(ui.list.torrent_reads(&ui.jobs), ["t"]);
+        }
+    }
+    #[test]
+    fn file_choice_before_read_reply_discards_pre_edit_snapshot() {
+        let mut ui = Desktop::default();
+        ui.apply(Update::Ready {
+            hello: json!({"capabilities":["torrents"]}),
+            snapshot: json!({"jobs":[{"id":"t","torrent":{"hasMetadata":true,"fileCount":2}}]}),
+        });
+        ui.select("t");
+        ui.command("torrent-expand:t");
+        assert_eq!(ui.list.torrent_reads(&ui.jobs), ["t"]);
+        ui.pending
+            .insert("read".into(), ("torrent.files".into(), Some("t".into())));
+        ui.request_files("t", true);
+        ui.request_files("t", false);
+        ui.pending
+            .insert("edit".into(), ("torrent.setFiles".into(), Some("t".into())));
+        ui.apply(Update::Reply(json!({
+            "type":"torrent.actionResult","replyTo":"edit","payload":{"ok":true}
+        })));
+        ui.apply(Update::Reply(json!({
+            "type":"torrent.filesResult","replyTo":"read",
+            "payload":{"ok":true,"files":[{"index":4,"wanted":false}]}
+        })));
+        assert!(ui.inspector.files.is_null());
+        assert_eq!(ui.list.torrent_reads(&ui.jobs), ["t"]);
+    }
+
+    #[test]
+    fn drag_refuses_missing_capability_torrent_and_reused_archive_path() {
+        let hello = json!({"hostKind":"windows","capabilities":["fileDrag"]});
+        let mut job = json!({"state":"completed","finalFilePath":"C:\\downloads\\data.zip"});
+        assert!(can_drag(&hello, &job));
+        assert!(!can_drag(&json!({"hostKind":"windows"}), &job));
+        job["torrent"] = json!({});
+        assert!(!can_drag(&hello, &job));
+        job["torrent"] = Value::Null;
+        job["fileRemovedAfterExtraction"] = json!(true);
+        assert!(!can_drag(&hello, &job));
+    }
+    #[test]
+    fn snapshot_reconnect_keeps_rows_until_ready_but_cancels_confirmation() {
+        let mut ui = Desktop::default();
+        ui.apply(Update::Ready {
+            hello: json!({}),
+            snapshot: json!({"jobs":[{"id":"a"},{"id":"b"}]}),
+        });
+        ui.select("a");
+        ui.activate(
+            "row:b",
+            Mods {
+                ctrl: true,
+                ..Default::default()
+            },
+        );
+        ui.activate("inspector.delete", Mods::default());
+        assert_eq!(ui.removal, vec![json!({"id":"b"})]);
+        ui.apply(Update::Offline);
+        assert!(!ui.overlay.visible() && ui.removal.is_empty());
+        assert_eq!(ui.visible().len(), 2);
+        ui.apply(Update::Ready {
+            hello: json!({}),
+            snapshot: json!({"jobs":[{"id":"c"}]}),
+        });
+        assert_eq!(ui.visible(), &[json!({"id":"c"})]);
+        assert!(ui.list.focus.is_none() && ui.list.selected.is_empty());
+    }
+    #[test]
+    fn changed_target_invalidates_confirmed_file_deletion() {
+        let mut ui = Desktop::default();
+        ui.apply(Update::Ready {
+            hello: json!({}),
+            snapshot: json!({"jobs":[{"id":"a","finalFilePath":"old"}]}),
+        });
+        ui.select("a");
+        ui.activate("delete", Mods::default());
+        ui.apply(Update::Events(vec![
+            json!({"type":"job.event","payload":{"job":{"id":"a","finalFilePath":"new"}}}),
+        ]));
+        ui.activate("confirm.deleteFiles", Mods::default());
+        assert!(ui.notice.contains("Selection changed"));
+        assert!(ui.removal.is_empty());
     }
 }

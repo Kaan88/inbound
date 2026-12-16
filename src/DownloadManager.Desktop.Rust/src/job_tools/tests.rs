@@ -163,15 +163,18 @@ fn category_report_pages_snapshot_names_and_stops_on_unknown_result() {
         t.action("jt.next");
         t.action("jt.choice:5");
         t.action("jt.apply").unwrap();
-        for i in 0..jobs.len() {
+        for (i, job) in jobs.iter().enumerate() {
             if i > 0 {
-                assert_eq!(t.take_request().unwrap().1["jobId"], jobs[i]["id"]);
+                assert_eq!(t.take_request().unwrap().1["jobId"], job["id"]);
             }
             if interrupted && i == 7 {
                 t.reply("protocol.error", &json!({"error":"private"}));
                 break;
             }
-            t.reply("job.actionResult", &json!({"ok":i==1,"error":"private","job":{"id":jobs[i]["id"],"fileName":"private"}}));
+            t.reply(
+                "job.actionResult",
+                &json!({"ok":i==1,"error":"private","job":{"id":job["id"],"fileName":"private"}}),
+            );
         }
         assert!(t.blocked);
         assert_eq!(t.start, 0);

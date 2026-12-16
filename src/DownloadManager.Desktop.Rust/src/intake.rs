@@ -1142,6 +1142,7 @@ impl Intake {
     /// Revalidate against the same connection's live jobs immediately before sending.
     /// True means send directly, never through the desktop.file upload bridge.
     /// On Err, deliver a correlated error and do not send anything.
+    #[allow(clippy::result_unit_err)]
     pub fn resolve_job_input(
         &self,
         jobs: &[Value],

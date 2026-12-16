@@ -703,6 +703,182 @@ impl Sites {
     }
 }
 
+impl Ui<'_, '_> {
+    pub(super) fn navigation(&mut self, s: &mut Sites, b: Rect) {
+        let path = r(b.x + 44., b.y + 50., b.w - 88., 27.);
+        let fw = (path.w * 0.35).clamp(68., 175.).min(path.w);
+        let field = r(path.right() - fw, path.y, fw, path.h);
+        let area = r(path.x, path.y, path.w - fw - 5., path.h);
+        let filter_enabled = self.active && s.remote.ready;
+        let crumbs_enabled = self.active
+            && (s.remote.ready || s.nav.trouble.is_some())
+            && s.remote.path.starts_with('/');
+        let path_enabled = self.active && (s.remote.ready || s.nav.trouble.is_some());
+        let anchor = s.listing_anchor();
+        if s.nav
+            .drawn
+            .as_ref()
+            .is_none_or(|old| old.path != anchor.path || old.endpoint != anchor.endpoint)
+        {
+            s.nav.bar = PathBar::new()
+                .with_separator(Separator::Arrow)
+                .with_overflow(Overflow::Scroll)
+                .with_segments(segments(&s.remote.path, name(&s.site)));
+        }
+        s.nav.drawn = Some(anchor);
+        let layout = s.nav.bar.layout_mut(self.p, area);
+        draw_pathbar(
+            self.p,
+            &self.pal,
+            &layout,
+            &mut s.nav.bar,
+            DrawLook {
+                disabled: !crumbs_enabled,
+                ..Default::default()
+            },
+            false,
+        );
+        let segment_count = s.nav.bar.segments().len();
+        if crumbs_enabled {
+            for part in layout.visible_segments() {
+                if part.index + 1 < segment_count && part.rect.w > 0. && part.rect.h > 0. {
+                    self.hit(part.rect, &format!("crumb:{}", part.index));
+                }
+            }
+            if let Some(rect) = layout.scroll_left_rect()
+                && rect.w > 0.
+                && rect.h > 0.
+            {
+                self.hit(rect, "crumb:left");
+            }
+            if let Some(rect) = layout.scroll_right_rect()
+                && rect.w > 0.
+                && rect.h > 0.
+            {
+                self.hit(rect, "crumb:right");
+            }
+        }
+        if path_enabled {
+            let empty = layout.empty_rect();
+            if empty.w > 0. && empty.h > 0. {
+                self.hit(empty, "path");
+            }
+        }
+        s.nav.layout = Some(layout);
+        let e = s
+            .nav
+            .filter
+            .get_or_insert_with(|| Editor::new("filter", "Filter", ""));
+        let focused = filter_enabled && s.nav.focused;
+        let saved_active = self.active;
+        self.active = filter_enabled;
+        if let Some(caret) = self.editor(e, field, focused) {
+            s.caret = Some(caret);
+        }
+        self.active = saved_active;
+        if !focused && e.field.text().is_empty() {
+            self.label(field.inset(4.), "Filter · Ctrl+F", self.pal.muted);
+        }
+        let top = b.y + 114. + s.pane_grid(false).header_extra();
+        let avail = (b.bottom() - 2. - top).max(0.);
+        if let Some((kind, req)) = &s.pending
+            && kind == "sites.browse"
+        {
+            if avail > 0. {
+                let band = r(b.x + 3., top, b.w - 6., 33_f32.min(avail));
+                let clip = self.p.clip(band);
+                self.p.fill(band, self.pal.pane);
+                let target = text(req, "path");
+                let label = if target.is_empty() {
+                    "Loading…".to_owned()
+                } else {
+                    format!("Loading {target}…")
+                };
+                self.label(band.inset(4.), &label, self.pal.muted);
+                self.p.restore(clip);
+            }
+            return;
+        }
+        if let Some(t) = &s.nav.trouble
+            && avail > 0.
+        {
+            let band = r(b.x + 3., top, b.w - 6., 66_f32.min(avail));
+            let clip = self.p.clip(band);
+            self.p.fill(band, self.pal.pane);
+            let retry = t
+                .due
+                .map(|_| format!("Retrying in {}s · ", delay(t.tries).as_secs()))
+                .unwrap_or_default();
+            let message = format!("{retry}{}", t.message);
+            let fix_label = s.fix_label(&t.problem);
+            if band.h >= 42. {
+                let compact = band.h < 60.;
+                let label_h = if compact { 18. } else { 29. };
+                let btn_y = band.y + if compact { 19. } else { 31. };
+                self.label(
+                    r(band.x + 4., band.y, band.w - 8., label_h),
+                    &message,
+                    self.pal.warn,
+                );
+                let btn_h = (band.bottom() - 2. - btn_y).clamp(0., 27.);
+                if btn_h >= 16. {
+                    let retry_w = (band.w - 12.).clamp(0., 82.);
+                    if retry_w > 0. {
+                        self.btn(
+                            r(band.x + 6., btn_y, retry_w, btn_h),
+                            "retryBrowse",
+                            "Retry now",
+                            false,
+                        );
+                    }
+                    if let Some(label) = fix_label {
+                        let fix_w = (band.w - 100.).clamp(0., 125.);
+                        if fix_w > 0. {
+                            self.btn(
+                                r(band.x + 94., btn_y, fix_w, btn_h),
+                                "fixBrowse",
+                                label,
+                                false,
+                            );
+                        }
+                    }
+                }
+            } else if band.h >= 20. {
+                let btn_h = (band.h - 4.).clamp(16., 27.);
+                let btn_y = band.y + (band.h - btn_h) * 0.5;
+                let retry_w = (band.w - 12.).clamp(0., 82.);
+                let mut msg_x = band.x + 6.;
+                if retry_w > 0. {
+                    self.btn(
+                        r(band.x + 6., btn_y, retry_w, btn_h),
+                        "retryBrowse",
+                        "Retry now",
+                        false,
+                    );
+                    msg_x = band.x + 6. + retry_w + 6.;
+                }
+                if let Some(label) = fix_label {
+                    let fix_w = (band.right() - 6. - msg_x).clamp(0., 125.);
+                    if fix_w > 0. {
+                        self.btn(r(msg_x, btn_y, fix_w, btn_h), "fixBrowse", label, false);
+                        msg_x += fix_w + 6.;
+                    }
+                }
+                if band.right() - 4. - msg_x > 24. {
+                    self.label(
+                        r(msg_x, band.y, band.right() - 4. - msg_x, band.h),
+                        &message,
+                        self.pal.warn,
+                    );
+                }
+            } else {
+                self.label(band.inset(2.), &message, self.pal.warn);
+            }
+            self.p.restore(clip);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1027,181 +1203,5 @@ mod tests {
         assert!(s.navigation_action("lpick:1"));
         assert!(s.navigation_action("ldir:2"));
         assert!(s.navigation_action("leftDir:2"));
-    }
-}
-
-impl Ui<'_, '_> {
-    pub(super) fn navigation(&mut self, s: &mut Sites, b: Rect) {
-        let path = r(b.x + 44., b.y + 50., b.w - 88., 27.);
-        let fw = (path.w * 0.35).clamp(68., 175.).min(path.w);
-        let field = r(path.right() - fw, path.y, fw, path.h);
-        let area = r(path.x, path.y, path.w - fw - 5., path.h);
-        let filter_enabled = self.active && s.remote.ready;
-        let crumbs_enabled = self.active
-            && (s.remote.ready || s.nav.trouble.is_some())
-            && s.remote.path.starts_with('/');
-        let path_enabled = self.active && (s.remote.ready || s.nav.trouble.is_some());
-        let anchor = s.listing_anchor();
-        if s.nav
-            .drawn
-            .as_ref()
-            .is_none_or(|old| old.path != anchor.path || old.endpoint != anchor.endpoint)
-        {
-            s.nav.bar = PathBar::new()
-                .with_separator(Separator::Arrow)
-                .with_overflow(Overflow::Scroll)
-                .with_segments(segments(&s.remote.path, name(&s.site)));
-        }
-        s.nav.drawn = Some(anchor);
-        let layout = s.nav.bar.layout_mut(self.p, area);
-        draw_pathbar(
-            self.p,
-            &self.pal,
-            &layout,
-            &mut s.nav.bar,
-            DrawLook {
-                disabled: !crumbs_enabled,
-                ..Default::default()
-            },
-            false,
-        );
-        let segment_count = s.nav.bar.segments().len();
-        if crumbs_enabled {
-            for part in layout.visible_segments() {
-                if part.index + 1 < segment_count && part.rect.w > 0. && part.rect.h > 0. {
-                    self.hit(part.rect, &format!("crumb:{}", part.index));
-                }
-            }
-            if let Some(rect) = layout.scroll_left_rect()
-                && rect.w > 0.
-                && rect.h > 0.
-            {
-                self.hit(rect, "crumb:left");
-            }
-            if let Some(rect) = layout.scroll_right_rect()
-                && rect.w > 0.
-                && rect.h > 0.
-            {
-                self.hit(rect, "crumb:right");
-            }
-        }
-        if path_enabled {
-            let empty = layout.empty_rect();
-            if empty.w > 0. && empty.h > 0. {
-                self.hit(empty, "path");
-            }
-        }
-        s.nav.layout = Some(layout);
-        let e = s
-            .nav
-            .filter
-            .get_or_insert_with(|| Editor::new("filter", "Filter", ""));
-        let focused = filter_enabled && s.nav.focused;
-        let saved_active = self.active;
-        self.active = filter_enabled;
-        if let Some(caret) = self.editor(e, field, focused) {
-            s.caret = Some(caret);
-        }
-        self.active = saved_active;
-        if !focused && e.field.text().is_empty() {
-            self.label(field.inset(4.), "Filter · Ctrl+F", self.pal.muted);
-        }
-        let top = b.y + 114. + s.pane_grid(false).header_extra();
-        let avail = (b.bottom() - 2. - top).max(0.);
-        if let Some((kind, req)) = &s.pending
-            && kind == "sites.browse"
-        {
-            if avail > 0. {
-                let band = r(b.x + 3., top, b.w - 6., 33_f32.min(avail));
-                let clip = self.p.clip(band);
-                self.p.fill(band, self.pal.pane);
-                let target = text(req, "path");
-                let label = if target.is_empty() {
-                    "Loading…".to_owned()
-                } else {
-                    format!("Loading {target}…")
-                };
-                self.label(band.inset(4.), &label, self.pal.muted);
-                self.p.restore(clip);
-            }
-            return;
-        }
-        if let Some(t) = &s.nav.trouble
-            && avail > 0.
-        {
-            let band = r(b.x + 3., top, b.w - 6., 66_f32.min(avail));
-            let clip = self.p.clip(band);
-            self.p.fill(band, self.pal.pane);
-            let retry = t
-                .due
-                .map(|_| format!("Retrying in {}s · ", delay(t.tries).as_secs()))
-                .unwrap_or_default();
-            let message = format!("{retry}{}", t.message);
-            let fix_label = s.fix_label(&t.problem);
-            if band.h >= 42. {
-                let compact = band.h < 60.;
-                let label_h = if compact { 18. } else { 29. };
-                let btn_y = band.y + if compact { 19. } else { 31. };
-                self.label(
-                    r(band.x + 4., band.y, band.w - 8., label_h),
-                    &message,
-                    self.pal.warn,
-                );
-                let btn_h = (band.bottom() - 2. - btn_y).clamp(0., 27.);
-                if btn_h >= 16. {
-                    let retry_w = (band.w - 12.).clamp(0., 82.);
-                    if retry_w > 0. {
-                        self.btn(
-                            r(band.x + 6., btn_y, retry_w, btn_h),
-                            "retryBrowse",
-                            "Retry now",
-                            false,
-                        );
-                    }
-                    if let Some(label) = fix_label {
-                        let fix_w = (band.w - 100.).clamp(0., 125.);
-                        if fix_w > 0. {
-                            self.btn(
-                                r(band.x + 94., btn_y, fix_w, btn_h),
-                                "fixBrowse",
-                                label,
-                                false,
-                            );
-                        }
-                    }
-                }
-            } else if band.h >= 20. {
-                let btn_h = (band.h - 4.).clamp(16., 27.);
-                let btn_y = band.y + (band.h - btn_h) * 0.5;
-                let retry_w = (band.w - 12.).clamp(0., 82.);
-                let mut msg_x = band.x + 6.;
-                if retry_w > 0. {
-                    self.btn(
-                        r(band.x + 6., btn_y, retry_w, btn_h),
-                        "retryBrowse",
-                        "Retry now",
-                        false,
-                    );
-                    msg_x = band.x + 6. + retry_w + 6.;
-                }
-                if let Some(label) = fix_label {
-                    let fix_w = (band.right() - 6. - msg_x).clamp(0., 125.);
-                    if fix_w > 0. {
-                        self.btn(r(msg_x, btn_y, fix_w, btn_h), "fixBrowse", label, false);
-                        msg_x += fix_w + 6.;
-                    }
-                }
-                if band.right() - 4. - msg_x > 24. {
-                    self.label(
-                        r(msg_x, band.y, band.right() - 4. - msg_x, band.h),
-                        &message,
-                        self.pal.warn,
-                    );
-                }
-            } else {
-                self.label(band.inset(2.), &message, self.pal.warn);
-            }
-            self.p.restore(clip);
-        }
     }
 }

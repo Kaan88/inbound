@@ -271,20 +271,22 @@ impl Desktop {
 
 #[test]
 fn pane_cycle_skips_hidden_inspector_and_targets_current_row() {
-    let mut ui = Desktop::default();
-    ui.hits = [
-        "menu",
-        "add",
-        "nav:all",
-        "sort:name",
-        "row:a",
-        "row:b",
-        "speed",
-    ]
-    .map(|key| (Rect::default(), key.into()))
-    .into();
+    let mut ui = Desktop {
+        hits: [
+            "menu",
+            "add",
+            "nav:all",
+            "sort:name",
+            "row:a",
+            "row:b",
+            "speed",
+        ]
+        .map(|key| (Rect::default(), key.into()))
+        .into(),
+        list_focus: true,
+        ..Default::default()
+    };
     ui.list.focus = Some("b".into());
-    ui.list_focus = true;
     ui.cycle_focus(false, false);
     assert_eq!(ui.key_focus, "speed");
     ui.cycle_focus(false, false);

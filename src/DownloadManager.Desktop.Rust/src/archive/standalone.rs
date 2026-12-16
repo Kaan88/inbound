@@ -205,6 +205,7 @@ impl Archive {
 
     /// Keyboard navigation and safe record actions for standalone extraction rows.
     /// Never modifies job selection or emits file-deleting commands.
+    #[allow(clippy::too_many_arguments)]
     pub fn standalone_key(
         &mut self,
         key_focus: &mut String,
@@ -483,8 +484,10 @@ mod tests {
 
     #[test]
     fn standalone_arrows_and_paging_follow_filtered_records_and_reveal() {
-        let mut a = Archive::default();
-        a.record_page_size = 2;
+        let mut a = Archive {
+            record_page_size: 2,
+            ..Default::default()
+        };
         a.update(&[
             set("s1", "alpha.zip", "completed"),
             set("s2", "beta.zip", "failed"),
@@ -704,8 +707,10 @@ mod tests {
 
     #[test]
     fn standalone_pager_keeps_enabled_focus_and_ignores_linked_details_and_stale_targets() {
-        let mut a = Archive::default();
-        a.record_page_size = 2;
+        let mut a = Archive {
+            record_page_size: 2,
+            ..Default::default()
+        };
         a.update(&[
             set("s1", "one.zip", "completed"),
             set("s2", "two.zip", "completed"),

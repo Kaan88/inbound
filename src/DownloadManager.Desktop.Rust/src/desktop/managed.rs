@@ -290,9 +290,9 @@ impl Desktop {
             .iter()
             .find(|s| s["id"] == body["id"])
             .cloned();
-        if !body["id"].is_null() && row.is_none() {
-            self.managed.ui.reply("error", &Value::Null);
-        } else if kind == "server.switch" && self.server_switch_blocked() {
+        if (!body["id"].is_null() && row.is_none())
+            || (kind == "server.switch" && self.server_switch_blocked())
+        {
             self.managed.ui.reply("error", &Value::Null);
         } else if kind == "server.switch" {
             self.switch(row);
@@ -472,9 +472,11 @@ fn cancel_folder_browse_retires_both_requests_and_ignores_late_results() {
 
 #[test]
 fn shell_file_actions_require_a_local_host_and_a_retained_file() {
-    let mut ui = Desktop::default();
-    ui.online = true;
-    ui.hello = json!({"hostKind":"windows"});
+    let mut ui = Desktop {
+        online: true,
+        hello: json!({"hostKind":"windows"}),
+        ..Default::default()
+    };
     let mut job = json!({"state":"downloading"});
     assert!(ui.shell_file_allowed(&job, false));
     assert!(!ui.shell_file_allowed(&job, true));

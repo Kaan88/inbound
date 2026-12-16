@@ -44,11 +44,7 @@ fn draw_route_card(
     let pal = ui.pal;
     let good = if dark { [118, 213, 172] } else { [19, 116, 81] };
     let enabled = option.enabled && !ui.busy && !action.is_empty();
-    let fill = if option.cached {
-        pal.pane
-    } else if option.pressed {
-        pal.pane
-    } else if enabled {
+    let fill = if option.cached || option.pressed || enabled {
         pal.pane
     } else {
         pal.field

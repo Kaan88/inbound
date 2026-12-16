@@ -350,13 +350,13 @@ impl Desktop {
 
     fn issue(&mut self, page: Page, req: Request) {
         // Both direct actions and asynchronous save continuations end here.
-        if page == Options {
-            if let Some(dense) = self.screens.options.applied_density.take() {
-                let first = self.list.scroll_y / self.list.row_height();
-                self.list.dense = dense;
-                self.list.scroll_y = first * self.list.row_height();
-                self.save_view();
-            }
+        if page == Options
+            && let Some(dense) = self.screens.options.applied_density.take()
+        {
+            let first = self.list.scroll_y / self.list.row_height();
+            self.list.dense = dense;
+            self.list.scroll_y = first * self.list.row_height();
+            self.save_view();
         }
         if page == Tools
             && let Some(source) = self.screens.tools.take_review()
@@ -963,7 +963,7 @@ impl Desktop {
                 (Properties, request)
             }
             _ if id.starts_with("refreshUrl:") => {
-                let Some(job) = self.jobs.iter().find(|j| j["id"] == &id[11..]) else {
+                let Some(job) = self.jobs.iter().find(|j| j["id"] == id[11..]) else {
                     return true;
                 };
                 (
@@ -1180,12 +1180,14 @@ fn file_input(kind: &str, body: &Value) -> bool {
 
 #[test]
 fn redownload_review_rechecks_the_original_link_before_opening_add() {
-    let mut d = Desktop::default();
-    d.online = true;
-    d.active = "all".into();
-    d.hello = json!({"capabilities":["jobs","remote"],"hostKind":"windows"});
-    d.provider_configured = Some(true);
-    d.settings = json!({});
+    let mut d = Desktop {
+        online: true,
+        active: "all".into(),
+        hello: json!({"capabilities":["jobs","remote"],"hostKind":"windows"}),
+        provider_configured: Some(true),
+        settings: json!({}),
+        ..Default::default()
+    };
     d.jobs.push(
         json!({"id":"a","url":"https://example.org/test.zip","state":"completed",
         "destinationDirectory":"C:/original","fileName":"test.zip"}),
@@ -1205,8 +1207,10 @@ fn redownload_review_rechecks_the_original_link_before_opening_add() {
 
 #[test]
 fn stale_selection_commands_cannot_open_over_a_pending_write() {
-    let mut ui = Desktop::default();
-    ui.online = true;
+    let mut ui = Desktop {
+        online: true,
+        ..Default::default()
+    };
     ui.pending
         .insert("pending".into(), ("job.update".into(), None));
     for command in [

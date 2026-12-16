@@ -609,9 +609,11 @@ fn managed_burst_counts_a_settled_package_once_and_limits_dialogs_per_minute() {
 
 #[test]
 fn automatic_finish_obeys_host_policy_and_single_member_identity() {
-    let mut ui = Desktop::default();
-    ui.online = true;
-    ui.settings = json!({"showCompletionDialog":true});
+    let mut ui = Desktop {
+        online: true,
+        settings: json!({"showCompletionDialog":true}),
+        ..Default::default()
+    };
     for job in [
         json!({"id":"a","state":"downloading"}),
         json!({"id":"a","state":"failed"}),
@@ -637,15 +639,17 @@ fn automatic_finish_obeys_host_policy_and_single_member_identity() {
 
 #[test]
 fn package_requires_every_member_settled_and_uses_last_success_preference() {
-    let mut ui = Desktop::default();
-    ui.online = true;
-    ui.settings = json!({"showCompletionDialog":true});
+    let mut ui = Desktop {
+        online: true,
+        settings: json!({"showCompletionDialog":true}),
+        jobs: vec![
+            json!({"id":"a","state":"completed","completedAt":"2026-12-15T10:00:00Z"}),
+            json!({"id":"b","state":"completed","completedAt":"2026-12-15T11:00:00Z","showCompletionDialog":false}),
+        ],
+        ..Default::default()
+    };
     ui.list.groups =
         vec![json!({"id":"p","jobIds":["a","b","c"],"completedAt":"2026-12-15T11:00:00Z"})];
-    ui.jobs = vec![
-        json!({"id":"a","state":"completed","completedAt":"2026-12-15T10:00:00Z"}),
-        json!({"id":"b","state":"completed","completedAt":"2026-12-15T11:00:00Z","showCompletionDialog":false}),
-    ];
     assert!(!ui.activate_finish("a", false));
     assert!(ui.activate_finish("p", true));
     assert!(!ui.screens.covers_inspector());
@@ -671,12 +675,14 @@ fn package_requires_every_member_settled_and_uses_last_success_preference() {
 
 #[test]
 fn missing_package_member_can_arrive_late_but_cannot_extend_deadline() {
-    let mut ui = Desktop::default();
-    ui.online = true;
-    ui.settings = json!({"showCompletionDialog":true});
+    let mut ui = Desktop {
+        online: true,
+        settings: json!({"showCompletionDialog":true}),
+        jobs: vec![json!({"id":"a","state":"completed"})],
+        ..Default::default()
+    };
     ui.list.groups =
         vec![json!({"id":"p","jobIds":["a","b"],"completedAt":"2026-12-15T11:00:00Z"})];
-    ui.jobs = vec![json!({"id":"a","state":"completed"})];
     let before = Instant::now();
     assert!(ui.activate_finish("p", true));
     let expires = ui.finishes.packages["p"].expires;
@@ -697,11 +703,13 @@ fn missing_package_member_can_arrive_late_but_cannot_extend_deadline() {
 
 #[test]
 fn package_quiet_period_restarts_on_join_and_rechecks_state_without_another_launch() {
-    let mut ui = Desktop::default();
-    ui.online = true;
-    ui.settings = json!({"showCompletionDialog":true});
+    let mut ui = Desktop {
+        online: true,
+        settings: json!({"showCompletionDialog":true}),
+        jobs: vec![json!({"id":"a","state":"completed"})],
+        ..Default::default()
+    };
     ui.list.groups = vec![json!({"id":"p","jobIds":["a"]})];
-    ui.jobs = vec![json!({"id":"a","state":"completed"})];
     let before = Instant::now();
     assert!(!ui.activate_finish("a", false));
     assert!(ui.finishes.packages["p"].due >= before + Duration::from_secs(10));

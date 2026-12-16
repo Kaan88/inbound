@@ -94,7 +94,6 @@ fn sftp_site(id: &str, name: &str, path: &str, local_folder: &str) -> Value {
 }
 
 fn open_two_pane_remote(
-    hello: &Value,
     sites: &[Value],
     target_id: &str,
     path: &str,
@@ -105,7 +104,7 @@ fn open_two_pane_remote(
 ) -> Sites {
     let mut s = Sites::default();
     let cmd = s
-        .open(&format!("remote:{target_id}"), hello, sites)
+        .open(&format!("remote:{target_id}"), &managed_hello(), sites)
         .unwrap();
     assert_eq!(cmd.0, "sites.list");
     s.reply("sites.listResult", &json!({"sites": sites}));
@@ -145,7 +144,6 @@ fn open_two_pane_remote(
 fn truncated_pc_listing_does_not_show_linked_folder_badges() {
     let paint = |hint: &str| {
         let mut s = open_two_pane_remote(
-            &managed_hello(),
             &[sftp_site("nas", "Home NAS", "/pub", "/elsewhere")],
             "nas",
             "/pub",
@@ -172,7 +170,6 @@ fn breadcrumbs_overflow_scroll_unicode_ancestors_and_current_segment_inert() {
     let deep = "/ş/ş/猫/archive/releases/2026/december/final";
     let site = sftp_site("nas", "Home NAS", deep, "/work");
     let mut s = open_two_pane_remote(
-        &managed_hello(),
         std::slice::from_ref(&site),
         "nas",
         deep,
@@ -254,7 +251,6 @@ fn breadcrumbs_overflow_scroll_unicode_ancestors_and_current_segment_inert() {
 fn trouble_band_stays_clipped_with_transfers_drawer_and_allows_escape_via_up_and_crumbs() {
     let site = sftp_site("nas", "Home NAS", "/pub", "/work");
     let mut s = open_two_pane_remote(
-        &managed_hello(),
         std::slice::from_ref(&site),
         "nas",
         "/pub",
@@ -386,7 +382,6 @@ fn two_pane_filters_and_second_remote_gate_hidden_rows_and_g34_conflict_review()
     let left = sftp_site("left", "MiniPC", "/mirror", "");
     let sites = [right.clone(), left.clone()];
     let mut s = open_two_pane_remote(
-        &managed_hello(),
         &sites,
         "right",
         "/pub",

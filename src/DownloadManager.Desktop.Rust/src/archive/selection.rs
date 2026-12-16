@@ -330,10 +330,10 @@ impl Archive {
                 return Err("The selection changed. Select the archive downloads again.");
             }
             let job = job.unwrap();
-            if let Some(s) = set {
-                if sets.insert(text(s, "id")) {
-                    single_set = Some(s);
-                }
+            if let Some(s) = set
+                && sets.insert(text(s, "id"))
+            {
+                single_set = Some(s);
             }
             selected_jobs.push((id.to_owned(), job, set));
         }

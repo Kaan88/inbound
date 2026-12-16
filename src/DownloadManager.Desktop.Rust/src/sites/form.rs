@@ -668,8 +668,10 @@ impl Sites {
 
 #[test]
 fn dialog_menu_expires_on_blur_or_page_change() {
-    let mut s = Sites::default();
-    s.visible = true;
+    let mut s = Sites {
+        visible: true,
+        ..Default::default()
+    };
     s.single(Dialog::Form, "host", "Host", "example.org");
     let mut gfx = mdshared_ui::gfx::Gfx::new();
     for blur in [false, true] {

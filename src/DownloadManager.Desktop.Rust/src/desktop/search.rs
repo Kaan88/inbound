@@ -314,8 +314,10 @@ mod tests {
 
     #[test]
     fn find_next_without_filter_uses_live_rows_and_reopens_empty_search() {
-        let mut ui = Desktop::default();
-        ui.jobs = vec![json!({"id":"b"}), json!({"id":"a"})];
+        let mut ui = Desktop {
+            jobs: vec![json!({"id":"b"}), json!({"id":"a"})],
+            ..Default::default()
+        };
         ui.search("no matches");
         let mut bitmap = mdshared_text::Bitmap::new(1600, 1000);
         let mut gfx = mdshared_ui::gfx::Gfx::new();
@@ -335,12 +337,14 @@ mod tests {
 
     #[test]
     fn find_wraps_both_ways_in_display_order() {
-        let mut ui = Desktop::default();
-        ui.jobs = vec![
-            json!({"id":"b","fileName":"match-b"}),
-            json!({"id":"x","fileName":"other"}),
-            json!({"id":"a","fileName":"match-a"}),
-        ];
+        let mut ui = Desktop {
+            jobs: vec![
+                json!({"id":"b","fileName":"match-b"}),
+                json!({"id":"x","fileName":"other"}),
+                json!({"id":"a","fileName":"match-a"}),
+            ],
+            ..Default::default()
+        };
         ui.search("match");
         ui.list.sort = Some("name");
         for (reverse, id) in [(true, "b"), (false, "a"), (true, "b"), (true, "a")] {

@@ -1,14 +1,15 @@
 use super::*;
 
 fn shell(ids: &[&str]) -> Desktop {
-    let mut ui = Desktop::default();
-    ui.online = true;
-    ui.active = "all".into();
-    ui.hits = ids
-        .iter()
-        .map(|id| (Rect::default(), (*id).into()))
-        .collect();
-    ui
+    Desktop {
+        online: true,
+        active: "all".into(),
+        hits: ids
+            .iter()
+            .map(|id| (Rect::default(), (*id).into()))
+            .collect(),
+        ..Default::default()
+    }
 }
 
 #[test]

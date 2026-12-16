@@ -95,6 +95,16 @@ struct PaneGrid {
     parent: bool,
 }
 
+struct PaneView<'a> {
+    grid: PaneGrid,
+    local: bool,
+    second: bool,
+    star: Option<bool>,
+    linked: bool,
+    title: &'a str,
+    visible: &'a [(usize, &'a str)],
+}
+
 impl PaneGrid {
     fn header_extra(&self) -> f32 {
         if self.pc { 4. } else { 0. }
@@ -1957,13 +1967,15 @@ impl Ui<'_, '_> {
             let grid = s.pane_grid(true);
             self.pane(
                 &mut s.local,
-                grid,
-                true,
-                second,
-                local_star,
-                false,
-                if picker { "" } else { &heading },
-                &comparison.local,
+                PaneView {
+                    grid,
+                    local: true,
+                    second,
+                    star: local_star,
+                    linked: false,
+                    title: if picker { "" } else { &heading },
+                    visible: &comparison.local,
+                },
             );
             if picker {
                 let select = r(
@@ -2116,13 +2128,15 @@ impl Ui<'_, '_> {
         let linked = s.linked_column();
         self.pane(
             &mut s.remote,
-            grid,
-            false,
-            second,
-            Some(star),
-            linked,
-            if wide { "" } else { &title },
-            &comparison.remote,
+            PaneView {
+                grid,
+                local: false,
+                second,
+                star: Some(star),
+                linked,
+                title: if wide { "" } else { &title },
+                visible: &comparison.remote,
+            },
         );
         s.draw_drop_rows(&comparison.remote);
         s.draw_gesture_rows(&comparison);
@@ -2319,17 +2333,16 @@ impl Ui<'_, '_> {
         self.p.rbox(r(x, cy - 3., 12., 9.), 1., self.pal.folder);
         self.p.rbox(r(x, cy - 2., 12., 7.), 1., [255, 201, 91]);
     }
-    fn pane(
-        &mut self,
-        pane: &mut Pane,
-        grid: PaneGrid,
-        local: bool,
-        second: bool,
-        star: Option<bool>,
-        linked: bool,
-        title: &str,
-        visible: &[(usize, &str)],
-    ) {
+    fn pane(&mut self, pane: &mut Pane, view: PaneView<'_>) {
+        let PaneView {
+            grid,
+            local,
+            second,
+            star,
+            linked,
+            title,
+            visible,
+        } = view;
         let pal = self.pal;
         let b = grid.card;
         let region = grid.region();

@@ -50,168 +50,6 @@ fn path(input: &str, encoded: bool) -> Option<String> {
     Some(result)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn browser() -> Sites {
-        let mut s = Sites {
-            visible: true,
-            two: true,
-            site: json!({"kind":"sftp","id":"a","host":"[fe80::1]","port":2222,
-                "user":"a@b","password":"never","name":"NAS"}),
-            hello: json!({"capabilities":["sites","folderPicker"],"hostKind":"windows"}),
-            ..Default::default()
-        };
-        s.remote.ready = true;
-        s.remote.path = "/my files".into();
-        s.remote.items = vec![json!({"name":"a#b"}), json!({"name":"ç%"})];
-        s
-    }
-
-    #[test]
-    fn copy_remote_folder_and_selection_round_trip_without_passwords() {
-        let mut s = browser();
-        assert_eq!(s.copy_lines("copyPath").unwrap(), "/my files");
-        assert_eq!(
-            s.copy_lines("copyAddress").unwrap(),
-            "sftp://a%40b@[fe80::1]:2222/my%20files"
-        );
-        s.remote.picked.extend([0, 1]);
-        assert!(!s.can_address_action("pasteAddress"));
-        assert_eq!(
-            s.copy_lines("copyPath").unwrap(),
-            "/my files/a#b\n/my files/ç%"
-        );
-        let lines = s.copy_lines("copyAddress").unwrap();
-        assert_eq!(
-            lines,
-            "sftp://a%40b@[fe80::1]:2222/my%20files/a%23b\r\nsftp://a%40b@[fe80::1]:2222/my%20files/%C3%A7%25"
-        );
-        assert_eq!(pasted_path(&s.site, &lines).unwrap(), "/my files/a#b");
-        assert_eq!(
-            pasted_path(&s.site, lines.lines().last().unwrap()).unwrap(),
-            "/my files/ç%"
-        );
-        s.remote.picked.insert(2);
-        assert!(s.copy_lines("copyPath").is_none());
-        s.remote.items.push(json!({"name":"broken\nline"}));
-        assert!(s.copy_lines("copyAddress").is_none());
-    }
-
-    #[test]
-    fn paste_checks_effective_port_dav_root_and_decoded_segments() {
-        let site = json!({"kind":"webdav","url":"https://server:8443/my%20dav/","user":"me"});
-        let address = Address::of(&site).unwrap();
-        assert_eq!(address.format("/"), "https://me@server:8443/my%20dav");
-        assert_eq!(
-            address.parse("HTTPS://SERVER:8443/my%20dav/docs").unwrap(),
-            "/docs"
-        );
-        for input in [
-            "https://server/my%20dav/docs",
-            "http://server:8443/my%20dav",
-            "https://other:8443/my%20dav",
-            "https://server:8443/my%20dav2/docs",
-            "https://server:8443/my%20dav/%2e%2e",
-            "https://server:8443/my%20dav/a%2fb",
-            "https://server:8443/my%20dav/%0a",
-            "https://server:8443/my%20dav/%ff",
-            "/../docs",
-            "//other/docs",
-            "/bad\\path",
-            "relative",
-        ] {
-            assert!(pasted_path(&site, input).is_none(), "{input}");
-        }
-        assert_eq!(
-            pasted_path(&site, "\n \"/my%20files/\" ").unwrap(),
-            "/my%20files"
-        );
-        for (tls, scheme, port) in [
-            ("none", "ftp", 21),
-            ("explicit", "ftps", 21),
-            ("implicit", "ftps", 990),
-        ] {
-            let ftp =
-                Address::of(&json!({"kind":"ftp","host":"nas","tls":tls,"port":port})).unwrap();
-            assert_eq!(ftp.format("/"), format!("{scheme}://nas/"));
-            assert_eq!(
-                ftp.parse(&format!("{scheme}://nas:{port}/x")).unwrap(),
-                "/x"
-            );
-        }
-    }
-
-    #[test]
-    fn cloud_addresses_use_the_site_name_or_endpoint_without_embedded_credentials() {
-        let drive = Address::of(&json!({"kind":"drive","name":"My Drive"})).unwrap();
-        assert_eq!(drive.format("/photos"), "drive://My Drive/photos");
-        assert_eq!(drive.parse("drive://My Drive/photos").unwrap(), "/photos");
-        let s3 = Address::of(&json!({"kind":"s3","endpoint":"https://user:secret@store.example/"}))
-            .unwrap();
-        assert_eq!(s3.format("/bucket"), "s3://store.example/bucket");
-    }
-
-    #[test]
-    fn paste_only_browses_the_reviewed_path_on_explicit_submit() {
-        let mut s = browser();
-        s.hello["managed"] = json!(true);
-        assert!(s.can_address_action("pasteAddress"));
-        s.review_address(Some("sftp://[fe80::1]/wrong-port"));
-        assert!(!s.modal());
-        s.review_address(Some("/media"));
-        assert!(s.next_command().is_none());
-        assert_eq!(s.value("pastedPath"), "/media");
-        assert!(!s.can_address_action("copyPath"));
-        assert!(s.action("sites.cancel").is_none());
-        assert!(s.next_command().is_none());
-        s.review_address(Some("/media"));
-        s.set_field("pastedPath", "/../bad");
-        assert!(s.action("sites.submit").is_none());
-        assert!(s.modal());
-        s.set_field("pastedPath", "/edited");
-        let (kind, body) = s.action("sites.submit").unwrap();
-        assert_eq!(kind, "sites.browse");
-        assert_eq!(body["path"], "/edited");
-        assert_eq!(body["id"], "a");
-    }
-
-    #[test]
-    fn paste_review_expires_on_endpoint_change() {
-        let mut s = browser();
-        s.review_address(Some("/docs"));
-        s.site["host"] = json!("other");
-        assert!(s.action("sites.submit").is_none());
-        assert!(!s.modal());
-        assert!(s.queue.is_empty());
-    }
-
-    #[test]
-    fn local_paths_use_displayed_folder_and_never_a_managed_or_second_pane() {
-        let mut s = browser();
-        let folder = if cfg!(windows) { r"C:\Files" } else { "/Files" };
-        s.local.path = folder.into();
-        s.local.ready = true;
-        assert!(s.can_address_action("localCopyPath"));
-        assert_eq!(s.copy_lines("localCopyPath").unwrap(), folder);
-        s.local.items = vec![json!({"name":"file","path":"/unrelated"})];
-        s.local.picked.insert(0);
-        assert_eq!(
-            s.copy_lines("localCopyPath").unwrap(),
-            Path::new(folder).join("file").to_str().unwrap()
-        );
-        s.hello["managed"] = json!(true);
-        assert!(!s.can_address_action("localCopyPath"));
-        assert!(s.can_address_action("copyAddress"));
-        s.hello["managed"] = json!(false);
-        s.second.site = json!({"id":"b"});
-        assert!(!s.can_address_action("localCopyPath"));
-        s.hello["capabilities"] = json!([]);
-        assert!(!s.can_address_action("copyAddress"));
-    }
-}
-
 fn escaped_path(path: &str) -> String {
     path.split('/').map(escape).collect::<Vec<_>>().join("/")
 }
@@ -540,5 +378,167 @@ impl Sites {
             self.notice = "Enter a folder path starting with /.".into();
         }
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn browser() -> Sites {
+        let mut s = Sites {
+            visible: true,
+            two: true,
+            site: json!({"kind":"sftp","id":"a","host":"[fe80::1]","port":2222,
+                "user":"a@b","password":"never","name":"NAS"}),
+            hello: json!({"capabilities":["sites","folderPicker"],"hostKind":"windows"}),
+            ..Default::default()
+        };
+        s.remote.ready = true;
+        s.remote.path = "/my files".into();
+        s.remote.items = vec![json!({"name":"a#b"}), json!({"name":"ç%"})];
+        s
+    }
+
+    #[test]
+    fn copy_remote_folder_and_selection_round_trip_without_passwords() {
+        let mut s = browser();
+        assert_eq!(s.copy_lines("copyPath").unwrap(), "/my files");
+        assert_eq!(
+            s.copy_lines("copyAddress").unwrap(),
+            "sftp://a%40b@[fe80::1]:2222/my%20files"
+        );
+        s.remote.picked.extend([0, 1]);
+        assert!(!s.can_address_action("pasteAddress"));
+        assert_eq!(
+            s.copy_lines("copyPath").unwrap(),
+            "/my files/a#b\n/my files/ç%"
+        );
+        let lines = s.copy_lines("copyAddress").unwrap();
+        assert_eq!(
+            lines,
+            "sftp://a%40b@[fe80::1]:2222/my%20files/a%23b\r\nsftp://a%40b@[fe80::1]:2222/my%20files/%C3%A7%25"
+        );
+        assert_eq!(pasted_path(&s.site, &lines).unwrap(), "/my files/a#b");
+        assert_eq!(
+            pasted_path(&s.site, lines.lines().last().unwrap()).unwrap(),
+            "/my files/ç%"
+        );
+        s.remote.picked.insert(2);
+        assert!(s.copy_lines("copyPath").is_none());
+        s.remote.items.push(json!({"name":"broken\nline"}));
+        assert!(s.copy_lines("copyAddress").is_none());
+    }
+
+    #[test]
+    fn paste_checks_effective_port_dav_root_and_decoded_segments() {
+        let site = json!({"kind":"webdav","url":"https://server:8443/my%20dav/","user":"me"});
+        let address = Address::of(&site).unwrap();
+        assert_eq!(address.format("/"), "https://me@server:8443/my%20dav");
+        assert_eq!(
+            address.parse("HTTPS://SERVER:8443/my%20dav/docs").unwrap(),
+            "/docs"
+        );
+        for input in [
+            "https://server/my%20dav/docs",
+            "http://server:8443/my%20dav",
+            "https://other:8443/my%20dav",
+            "https://server:8443/my%20dav2/docs",
+            "https://server:8443/my%20dav/%2e%2e",
+            "https://server:8443/my%20dav/a%2fb",
+            "https://server:8443/my%20dav/%0a",
+            "https://server:8443/my%20dav/%ff",
+            "/../docs",
+            "//other/docs",
+            "/bad\\path",
+            "relative",
+        ] {
+            assert!(pasted_path(&site, input).is_none(), "{input}");
+        }
+        assert_eq!(
+            pasted_path(&site, "\n \"/my%20files/\" ").unwrap(),
+            "/my%20files"
+        );
+        for (tls, scheme, port) in [
+            ("none", "ftp", 21),
+            ("explicit", "ftps", 21),
+            ("implicit", "ftps", 990),
+        ] {
+            let ftp =
+                Address::of(&json!({"kind":"ftp","host":"nas","tls":tls,"port":port})).unwrap();
+            assert_eq!(ftp.format("/"), format!("{scheme}://nas/"));
+            assert_eq!(
+                ftp.parse(&format!("{scheme}://nas:{port}/x")).unwrap(),
+                "/x"
+            );
+        }
+    }
+
+    #[test]
+    fn cloud_addresses_use_the_site_name_or_endpoint_without_embedded_credentials() {
+        let drive = Address::of(&json!({"kind":"drive","name":"My Drive"})).unwrap();
+        assert_eq!(drive.format("/photos"), "drive://My Drive/photos");
+        assert_eq!(drive.parse("drive://My Drive/photos").unwrap(), "/photos");
+        let s3 = Address::of(&json!({"kind":"s3","endpoint":"https://user:secret@store.example/"}))
+            .unwrap();
+        assert_eq!(s3.format("/bucket"), "s3://store.example/bucket");
+    }
+
+    #[test]
+    fn paste_only_browses_the_reviewed_path_on_explicit_submit() {
+        let mut s = browser();
+        s.hello["managed"] = json!(true);
+        assert!(s.can_address_action("pasteAddress"));
+        s.review_address(Some("sftp://[fe80::1]/wrong-port"));
+        assert!(!s.modal());
+        s.review_address(Some("/media"));
+        assert!(s.next_command().is_none());
+        assert_eq!(s.value("pastedPath"), "/media");
+        assert!(!s.can_address_action("copyPath"));
+        assert!(s.action("sites.cancel").is_none());
+        assert!(s.next_command().is_none());
+        s.review_address(Some("/media"));
+        s.set_field("pastedPath", "/../bad");
+        assert!(s.action("sites.submit").is_none());
+        assert!(s.modal());
+        s.set_field("pastedPath", "/edited");
+        let (kind, body) = s.action("sites.submit").unwrap();
+        assert_eq!(kind, "sites.browse");
+        assert_eq!(body["path"], "/edited");
+        assert_eq!(body["id"], "a");
+    }
+
+    #[test]
+    fn paste_review_expires_on_endpoint_change() {
+        let mut s = browser();
+        s.review_address(Some("/docs"));
+        s.site["host"] = json!("other");
+        assert!(s.action("sites.submit").is_none());
+        assert!(!s.modal());
+        assert!(s.queue.is_empty());
+    }
+
+    #[test]
+    fn local_paths_use_displayed_folder_and_never_a_managed_or_second_pane() {
+        let mut s = browser();
+        let folder = if cfg!(windows) { r"C:\Files" } else { "/Files" };
+        s.local.path = folder.into();
+        s.local.ready = true;
+        assert!(s.can_address_action("localCopyPath"));
+        assert_eq!(s.copy_lines("localCopyPath").unwrap(), folder);
+        s.local.items = vec![json!({"name":"file","path":"/unrelated"})];
+        s.local.picked.insert(0);
+        assert_eq!(
+            s.copy_lines("localCopyPath").unwrap(),
+            Path::new(folder).join("file").to_str().unwrap()
+        );
+        s.hello["managed"] = json!(true);
+        assert!(!s.can_address_action("localCopyPath"));
+        assert!(s.can_address_action("copyAddress"));
+        s.hello["managed"] = json!(false);
+        s.second.site = json!({"id":"b"});
+        assert!(!s.can_address_action("localCopyPath"));
+        s.hello["capabilities"] = json!([]);
+        assert!(!s.can_address_action("copyAddress"));
     }
 }

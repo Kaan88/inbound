@@ -191,7 +191,9 @@ fn desktop_repaints_piece_controls_on_same_job_events() {
         );
         bitmap
             .pixels
-            .chunks_exact(6400)
+            .as_chunks::<6400>()
+            .0
+            .iter()
             .skip(140)
             .take(360)
             .flat_map(|row| row[4800..].iter().copied())
@@ -502,7 +504,9 @@ fn desktop_repaints_recheck_pending_and_themes_render_all_torrent_tabs() {
         );
         bitmap
             .pixels
-            .chunks_exact(6400)
+            .as_chunks::<6400>()
+            .0
+            .iter()
             .skip(140)
             .take(400)
             .flat_map(|row| row[4800..].iter().copied())

@@ -172,9 +172,11 @@ fn inverse_preserves_implicit_positions_and_requires_the_promoted_order() {
 
 #[test]
 fn only_the_correlated_successful_queue_reply_offers_undo() {
-    let mut ui = Desktop::default();
-    ui.online = true;
-    ui.next_pending = Some(("order".into(), json!({"restoreIndex":-1})));
+    let mut ui = Desktop {
+        online: true,
+        next_pending: Some(("order".into(), json!({"restoreIndex":-1}))),
+        ..Default::default()
+    };
     for id in ["other", "order"] {
         ui.pending.insert(id.into(), ("queue.action".into(), None));
         ui.apply(Update::Reply(json!({"type":"settings.result","replyTo":id,
@@ -187,9 +189,11 @@ fn only_the_correlated_successful_queue_reply_offers_undo() {
 
 #[test]
 fn undo_or_an_obscuring_notice_discards_cleanup_without_sending() {
-    let mut ui = Desktop::default();
-    ui.online = true;
-    ui.hello = json!({"capabilities":["removeSelectionGuard"]});
+    let mut ui = Desktop {
+        online: true,
+        hello: json!({"capabilities":["removeSelectionGuard"]}),
+        ..Default::default()
+    };
     for cancel in [true, false] {
         ui.offer_cleanup(vec![json!({"id":"finished","state":"completed"})]);
         assert!(ui.undo.is_some() && ui.pending.is_empty());
