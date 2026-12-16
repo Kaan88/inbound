@@ -48,6 +48,18 @@ impl Progress {
         }
     }
 
+    fn apply_event(&mut self, v: &Value) {
+        let next = Self::from_host(v);
+        let version = if !next.version.is_empty()
+            || matches!(next.stage.as_str(), "" | "checking" | "uptodate")
+        {
+            next.version
+        } else {
+            std::mem::take(&mut self.version)
+        };
+        *self = Self { version, ..next };
+    }
+
     fn message(&self) -> (&'static str, String, &str) {
         let name = if self.version.is_empty() {
             "Inbound".into()
@@ -76,10 +88,19 @@ impl Progress {
                 format!("Installing {name}…"),
                 "Inbound will restart to finish installation.",
             ),
+            "restarting" => (
+                "Installing the update",
+                "Restarting to finish installing the update…".into(),
+                "The update helper is replacing the application files.",
+            ),
             "failed" => (
                 "Update failed",
                 format!("{name} couldn't be updated."),
-                &self.error,
+                if self.error.is_empty() {
+                    "The current application remains available."
+                } else {
+                    &self.error
+                },
             ),
             "postponed" => (
                 "Update postponed",
@@ -115,10 +136,82 @@ pub struct Updates {
     busy: bool,
     stay_paused: bool,
     error: String,
+    notes_error: String,
     detail: String,
     retry: bool,
     scroll: f32,
     animation: Option<Instant>,
+    pub(crate) motion: Option<Rect>,
+}
+
+const MAX_NOTE_LINES: usize = 40;
+const MAX_NOTE_TEXT_LEN: usize = 400;
+const MAX_NOTE_TAGS: usize = 12;
+
+fn sanitize_note_text(raw: &str) -> Option<String> {
+    let mut out = String::with_capacity(raw.len());
+    for c in raw.chars() {
+        if matches!(
+            c,
+            '\u{00AD}'
+                | '\u{061C}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{202A}'..='\u{202E}'
+                | '\u{2060}'..='\u{2069}'
+                | '\u{FEFF}'
+        ) {
+            continue;
+        }
+        if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') {
+            out.push(' ');
+        } else {
+            out.push(c);
+        }
+    }
+    let trimmed = out.trim();
+    if trimmed.is_empty() || trimmed.chars().count() > MAX_NOTE_TEXT_LEN {
+        None
+    } else {
+        Some(trimmed.to_owned())
+    }
+}
+
+fn sanitize_notes(raw: &Value) -> Vec<Value> {
+    let Some(items) = raw.as_array() else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for entry in items {
+        if out.len() == MAX_NOTE_LINES {
+            break;
+        }
+        let Some(raw_text) = entry["text"].as_str() else {
+            continue;
+        };
+        let Some(clean) = sanitize_note_text(raw_text) else {
+            continue;
+        };
+        let mut tags = Vec::new();
+        if let Some(raw_tags) = entry["tags"].as_array() {
+            if raw_tags.len() > MAX_NOTE_TAGS {
+                continue;
+            }
+            let mut valid = true;
+            for tag in raw_tags {
+                if let Some(name) = tag.as_str() {
+                    tags.push(Value::String(name.to_owned()));
+                } else {
+                    valid = false;
+                    break;
+                }
+            }
+            if !valid {
+                continue;
+            }
+        }
+        out.push(json!({"text": clean, "tags": tags}));
+    }
+    out
 }
 
 fn text<'a>(v: &'a Value, key: &str) -> &'a str {
@@ -177,6 +270,25 @@ fn animation_phase(start: Option<Instant>, reduced: bool) -> f32 {
 }
 
 impl Updates {
+    pub(crate) fn disconnect(&mut self) {
+        let restarting = self.shown
+            && if self.observing {
+                matches!(
+                    self.host_progress.stage.as_str(),
+                    "installing" | "restarting"
+                )
+            } else {
+                self.step == Step::Restarting
+            };
+        *self = Self::default();
+        if restarting {
+            self.shown = true;
+            self.observing = true;
+            self.animation = Some(Instant::now());
+            self.host_progress.stage = "restarting".into();
+        }
+    }
+
     pub fn visible(&self) -> bool {
         self.shown
     }
@@ -201,19 +313,18 @@ impl Updates {
         self.step = step;
         self.scroll = 0.;
         self.error.clear();
+        self.notes_error.clear();
         self.detail.clear();
         self.retry = false;
+        if matches!(step, Step::Idle | Step::Restarting) {
+            self.busy = false;
+        }
         self.animation = Some(Instant::now());
     }
 
-    fn fail(&mut self, step: Step, error: &str, detail: &str, retry: bool) {
+    fn fail(&mut self, step: Step, error: &str, fallback: &str, detail: &str, retry: bool) {
         self.enter(step);
-        self.error = if error.is_empty() {
-            "Inbound didn't answer."
-        } else {
-            error
-        }
-        .into();
+        self.error = if error.is_empty() { fallback } else { error }.into();
         self.detail = detail.into();
         self.retry = retry;
     }
@@ -227,8 +338,13 @@ impl Updates {
     }
 
     fn show(&mut self, hello: &Value) -> bool {
+        let was_shown = self.shown;
+        let was_observing = self.observing;
         self.shown = true;
         self.observing = false;
+        if !was_shown || was_observing {
+            self.scroll = 0.;
+        }
         if hello["hostKind"] != "windows"
             || !hello["capabilities"]
                 .as_array()
@@ -246,9 +362,22 @@ impl Updates {
     /// `--page update-progress` attaches even before the first progress push.
     /// Keep any in-flight manual operation separate, including its reply guards.
     pub fn open_progress(&mut self, hello: &Value) {
-        // A tray activation must not replace a committed install with a
-        // dismissible observer or hide its eventual result.
-        if self.step == Step::Installing {
+        // A tray activation must not replace a committed install or an already
+        // open manual update workflow with a dismissible observer.
+        if self.step == Step::Installing
+            || (self.shown
+                && !self.observing
+                && matches!(
+                    self.step,
+                    Step::Checking
+                        | Step::Available
+                        | Step::Downloading
+                        | Step::DownloadFailed
+                        | Step::Ready
+                        | Step::InstallFailed
+                        | Step::Restarting
+                ))
+        {
             return;
         }
         if self.show(hello) {
@@ -281,6 +410,9 @@ impl Updates {
         if self.observing {
             self.observing = false;
             self.shown = false;
+            if self.host_progress.stage == "restarting" {
+                self.host_progress = Progress::default();
+            }
         } else if self.step != Step::Installing {
             self.shown = false;
             if !matches!(self.step, Step::Downloading | Step::Checking) {
@@ -336,20 +468,17 @@ impl Updates {
             }
             "update.notes" if self.has_notes_link() => {
                 #[cfg(windows)]
-                {
+                if let Some(url) = self.release_notes_url() {
                     use windows::{
                         Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL},
                         core::{HSTRING, w},
                     };
-                    let tag = self.version.trim_start_matches(['v', 'V']);
-                    let url = HSTRING::from(format!(
-                        "https://github.com/Kaan88/inbound/releases/tag/v{tag}"
-                    ));
+                    let url = HSTRING::from(url);
                     // Only a validated numeric release tag can reach this fixed HTTPS origin.
                     let result =
                         unsafe { ShellExecuteW(None, w!("open"), &url, None, None, SW_SHOWNORMAL) };
                     if result.0 as usize <= 32 {
-                        self.error = "Couldn't open the release notes.".into();
+                        self.notes_error = "Couldn't open the release notes.".into();
                     }
                 }
             }
@@ -393,7 +522,7 @@ impl Updates {
                     .len()
                     .max(status["activeDownloads"].as_u64().unwrap_or(0) as usize);
                 self.busy = false;
-                self.progress(&body["updateProgress"]);
+                self.progress(&body["updateProgress"], true);
             }
             "job.event" => {
                 let job = &body["job"];
@@ -412,13 +541,22 @@ impl Updates {
                 }
             }
             "settings.changed" => self.settings(body),
-            "remote.account.result" => {
+            "remote.account.result" | "accounts.snapshot" => {
                 if let Some(accounts) = body["accounts"].as_array() {
-                    self.providers = accounts
-                        .iter()
-                        .filter(|a| a["hasKey"] == true && a["keyUnreadable"] != true)
-                        .map(|a| text(a, "provider").to_ascii_lowercase())
-                        .collect();
+                    if kind == "accounts.snapshot" {
+                        self.providers.clear();
+                    }
+                    for a in accounts {
+                        let id = text(a, "provider").to_ascii_lowercase();
+                        if id.is_empty() {
+                            continue;
+                        }
+                        if a["hasKey"] == true && a["keyUnreadable"] != true {
+                            self.providers.insert(id);
+                        } else {
+                            self.providers.remove(&id);
+                        }
+                    }
                 }
             }
             "update.latest" => {
@@ -432,13 +570,24 @@ impl Updates {
                     self.changed();
                 }
             }
-            "update.progress" => self.progress(body),
+            "update.progress" => self.progress(body, false),
             "update.checkResult" | "update.check" if self.step == Step::Checking => {
-                self.checked(body)
+                self.checked(body, kind == "update.check")
             }
             "update.downloadResult" | "update.download" if self.step == Step::Downloading => {
                 if body["ok"] != true {
-                    self.fail(Step::DownloadFailed,text(body,"error"),"Nothing was changed. Try again now, or later from Help > Check for Updates.",true);
+                    let fallback = if kind == "update.download" {
+                        "Inbound didn't answer."
+                    } else {
+                        "The download failed."
+                    };
+                    self.fail(
+                        Step::DownloadFailed,
+                        text(body, "error"),
+                        fallback,
+                        "Nothing was changed. Try again now, or later from Help > Check for Updates.",
+                        true,
+                    );
                 } else if body["size"].as_u64() != Some(self.size)
                     || !text(body, "sha256").eq_ignore_ascii_case(&self.hash)
                     || version(&self.latest) != version(&self.version)
@@ -460,29 +609,50 @@ impl Updates {
                     self.enter(Step::Ready);
                     self.busy = true;
                 } else {
+                    let fallback = if kind == "update.install" {
+                        "Inbound didn't answer."
+                    } else {
+                        "The update could not be installed."
+                    };
                     self.fail(
                         Step::InstallFailed,
                         error,
-                        "You can try again from Help > Check for Updates.",
+                        fallback,
+                        "Inbound wasn't changed. You can try again from Help > Check for Updates.",
                         !matches!(status, "busy" | "notInstalled")
                             && version(&self.latest) == version(&self.version),
                     );
                 }
             }
             "disconnected" => {
-                self.host_progress = Progress::default();
-                self.observing = false;
                 self.badge.clear();
                 self.providers.clear();
-                if self.shown {
-                    self.fail(
-                        Step::CheckFailed,
-                        "Connection lost.",
-                        "Reconnect and check the installed version before trying again.",
-                        false,
-                    );
+                self.active.clear();
+                self.active_count = 0;
+                self.busy = false;
+                if self.shown && !self.observing && self.step == Step::Restarting {
+                    self.host_progress = Progress::default();
+                } else if self.shown && self.observing && self.host_progress.stage == "installing" {
+                    let version = std::mem::take(&mut self.host_progress.version);
+                    self.host_progress = Progress {
+                        stage: "restarting".into(),
+                        version,
+                        ..Progress::default()
+                    };
                 } else {
-                    self.enter(Step::Idle);
+                    self.host_progress = Progress::default();
+                    self.observing = false;
+                    if self.shown {
+                        self.fail(
+                            Step::CheckFailed,
+                            "Connection lost.",
+                            "Connection lost.",
+                            "Reconnect and check the installed version before trying again.",
+                            false,
+                        );
+                    } else {
+                        self.enter(Step::Idle);
+                    }
                 }
             }
             _ => {}
@@ -496,14 +666,26 @@ impl Updates {
         self.fail(
             Step::CheckFailed,
             "The update changed.",
+            "The update changed.",
             "Check again before installing.",
             true,
         );
     }
 
-    fn checked(&mut self, v: &Value) {
+    fn checked(&mut self, v: &Value, no_answer: bool) {
         if version(text(v, "installedVersion")).is_some() {
             self.installed = display(text(v, "installedVersion"));
+        }
+        if no_answer {
+            self.fail(
+                Step::CheckFailed,
+                text(v, "error"),
+                "Inbound didn't answer.",
+                "Inbound's background part didn't answer. Try again in a moment.",
+                true,
+            );
+            self.refresh_badge();
+            return;
         }
         let status = text(v, "status");
         let available = text(v, "availableVersion");
@@ -511,7 +693,11 @@ impl Updates {
             "notInstalled" => self.enter(Step::Unavailable),
             "upToDate" if v["ok"] == true => {
                 self.enter(Step::Current);
-                self.latest = available.into();
+                self.latest = if available.is_empty() {
+                    self.installed.clone()
+                } else {
+                    available.into()
+                };
             }
             "updateAvailable" if v["ok"] == true => {
                 self.size = v["size"].as_u64().unwrap_or(0);
@@ -522,45 +708,61 @@ impl Updates {
                     || !self.hash.bytes().all(|b| b.is_ascii_hexdigit())
                 {
                     self.changed();
-                    return;
+                } else {
+                    self.version = available.into();
+                    self.latest = self.version.clone();
+                    self.notes = sanitize_notes(&v["notes"]);
+                    self.enter(Step::Available);
                 }
-                self.version = available.into();
-                self.latest = self.version.clone();
-                self.notes = v["notes"].as_array().cloned().unwrap_or_default();
-                self.enter(Step::Available);
             }
-            "notConfigured" => self.fail(
-                Step::CheckFailed,
-                "This copy of Inbound has no place set to get updates from.",
-                "To get updates, install Inbound with Setup.",
-                false,
-            ),
+            "notConfigured" => {
+                self.latest.clear();
+                self.fail(
+                    Step::CheckFailed,
+                    "This copy of Inbound has no place set to get updates from.",
+                    "This copy of Inbound has no place set to get updates from.",
+                    "To get updates, install Inbound with Setup.",
+                    false,
+                );
+            }
             _ => {
                 let error = text(v, "error");
                 let lower = error.to_ascii_lowercase();
-                let hint = if error.starts_with("Update manifest returned HTTP") {
-                    "The update server had a problem. Try again later."
+                let (fallback, hint) = if error.starts_with("Update manifest returned HTTP") {
+                    (
+                        "The update server answered with an error.",
+                        "The update server had a problem. Try again later.",
+                    )
                 } else if lower.contains("signature")
                     || lower.contains("too large")
                     || error.contains("HTTPS")
                 {
-                    "Inbound couldn't verify the update information, so nothing was changed. Try again later; if this keeps happening, install the latest Inbound with Setup."
-                } else if error.is_empty() {
-                    "Inbound's background part didn't answer. Try again in a moment."
+                    (
+                        "The update information couldn't be verified.",
+                        "Inbound couldn't verify the update information, so nothing was changed. Try again later; if this keeps happening, install the latest Inbound with Setup.",
+                    )
                 } else {
-                    "Check your internet connection, then try again."
+                    (
+                        "The update check failed.",
+                        "Check your internet connection, then try again.",
+                    )
                 };
-                self.fail(Step::CheckFailed, error, hint, true);
+                self.fail(Step::CheckFailed, error, fallback, hint, true);
             }
         }
         self.refresh_badge();
     }
 
-    fn progress(&mut self, v: &Value) {
+    fn progress(&mut self, v: &Value, snapshot: bool) {
         // A snapshot with no progress also supersedes any earlier observation.
-        self.host_progress = Progress::from_host(v);
+        if snapshot {
+            self.host_progress = Progress::from_host(v);
+        } else {
+            self.host_progress.apply_event(v);
+        }
+        let v_str = text(v, "version");
         if self.step != Step::Downloading
-            || v["version"].is_string() && version(text(v, "version")) != version(&self.version)
+            || (!v_str.is_empty() && version(v_str) != version(&self.version))
         {
             return;
         }
@@ -578,14 +780,25 @@ impl Updates {
     }
 
     fn has_notes_link(&self) -> bool {
-        matches!(
-            self.step,
-            Step::Available
-                | Step::Downloading
-                | Step::DownloadFailed
-                | Step::Ready
-                | Step::InstallFailed
-        )
+        version(&self.version).is_some()
+            && matches!(
+                self.step,
+                Step::Available
+                    | Step::Downloading
+                    | Step::DownloadFailed
+                    | Step::Ready
+                    | Step::InstallFailed
+            )
+    }
+
+    fn release_notes_url(&self) -> Option<String> {
+        let tag = display(&self.version);
+        if tag.is_empty() || version(&self.version).is_none() {
+            return None;
+        }
+        Some(format!(
+            "https://github.com/Kaan88/inbound/releases/tag/v{tag}"
+        ))
     }
 
     fn notes(&self) -> (Vec<&str>, String) {
@@ -736,7 +949,7 @@ impl Updates {
             ),
             Step::Installing => (
                 "Installing the update",
-                format!("Starting the install of {name}."),
+                format!("Starting the install of {name}…"),
                 "This can take a minute or two.",
             ),
             Step::Restarting => (
@@ -878,20 +1091,46 @@ impl Updates {
         if progress.is_some() {
             y += 22.;
             if download {
-                let label = if total == 0 {
-                    bytes(received)
+                let label = if total > 0 {
+                    Some(format!(
+                        "{} of {}",
+                        bytes(received.min(total)),
+                        bytes(total)
+                    ))
+                } else if received > 0 || self.observing {
+                    Some(format!("{} downloaded", bytes(received)))
                 } else {
-                    format!("{} of {}", bytes(received.min(total)), bytes(total))
+                    None
                 };
-                rows.push(Line {
-                    x: 0.,
-                    y: y + 8.,
-                    face: Ui,
-                    size: 12.,
-                    ink: muted,
-                    label,
-                });
-                y += 28.;
+                if let Some(label) = label {
+                    if self.observing && total > 0 {
+                        let pct =
+                            (received.min(total) as f64 * 100. / total as f64).clamp(0., 100.);
+                        let formatted = format!("{pct:.1}");
+                        let pct_label =
+                            format!("{}%", formatted.strip_suffix(".0").unwrap_or(&formatted));
+                        let pw = p.measure(Ui, 12., &pct_label);
+                        if p.measure(Ui, 12., &label) + 12. + pw <= inner {
+                            rows.push(Line {
+                                x: (inner - pw).max(0.),
+                                y: y + 8.,
+                                face: Ui,
+                                size: 12.,
+                                ink: muted,
+                                label: pct_label,
+                            });
+                        }
+                    }
+                    rows.push(Line {
+                        x: 0.,
+                        y: y + 8.,
+                        face: Ui,
+                        size: 12.,
+                        ink: muted,
+                        label,
+                    });
+                    y += 28.;
+                }
             }
         }
         if !hint.is_empty() {
@@ -1003,14 +1242,14 @@ impl Updates {
                 label: "Full release notes".into(),
             });
             y += 28.;
-            if !failed && !self.error.is_empty() {
+            if !self.notes_error.is_empty() {
                 rows.push(Line {
                     x: 0.,
                     y: y + 8.,
                     face: Ui,
                     size: 12.,
                     ink: muted,
-                    label: self.error.clone(),
+                    label: self.notes_error.clone(),
                 });
                 y += 28.;
             }
@@ -1049,8 +1288,13 @@ impl Updates {
                 p.rbox(area, 6., bg);
             }
         }
-        let phase = animation_phase(self.animation, mdshared_ui::platform::motion_reduced());
+        let reduced = mdshared_ui::platform::motion_reduced();
+        let phase = animation_phase(self.animation, reduced);
+        self.motion = None;
         if spin {
+            if !reduced && origin + 44. > view.y && origin + 16. < view.bottom() {
+                self.motion = Some(Rect::new(left - 2., origin + 14., 32., 32.));
+            }
             let angle = (phase - 0.375) * std::f32::consts::TAU;
             p.ring(left + 14., origin + 30., 12.5, 3., line, 1.);
             p.arc(
@@ -1068,6 +1312,9 @@ impl Updates {
             let track = Rect::new(left, origin + top, inner, 8.);
             p.rbox(track, 3., line);
             let (offset, fraction) = if !download || total == 0 {
+                if !reduced && track.bottom() > view.y && track.y < view.bottom() {
+                    self.motion = Some(track.inset(-2.));
+                }
                 (0.7 * (1. - (phase * 2. - 1.).abs()), 0.3)
             } else {
                 (0., (received as f32 / total as f32).min(1.))
@@ -1195,7 +1442,7 @@ impl Updates {
                 }
             }
             _ => {
-                button("Close", "update.close", false, !self.retry);
+                button("Close", "update.close", false, true);
                 if self.retry {
                     button(
                         "Try again",
@@ -1463,5 +1710,281 @@ mod tests {
         u.reply("update.latest", &json!({"latestVersion":"0.9.5"}));
         assert!(u.action("update.install").is_none());
         assert_eq!(u.step, Step::CheckFailed);
+    }
+
+    #[test]
+    fn check_failure_classification_and_up_to_date_badge() {
+        let cases = [
+            (
+                "update.checkResult",
+                json!({"ok":false,"status":"invalid","error":"The update manifest signature is invalid."}),
+                "The update manifest signature is invalid.",
+                "Inbound couldn't verify",
+                true,
+            ),
+            (
+                "update.checkResult",
+                json!({"ok":false,"status":"invalid","error":"Update manifest is too large."}),
+                "Update manifest is too large.",
+                "Inbound couldn't verify",
+                true,
+            ),
+            (
+                "update.checkResult",
+                json!({"ok":false,"status":"invalid","error":"The update manifest redirected to a non-HTTPS host."}),
+                "The update manifest redirected to a non-HTTPS host.",
+                "Inbound couldn't verify",
+                true,
+            ),
+            (
+                "update.checkResult",
+                json!({"ok":false,"status":"invalid","error":"The update manifest must use HTTPS (loopback is allowed for testing)."}),
+                "The update manifest must use HTTPS (loopback is allowed for testing).",
+                "Inbound couldn't verify",
+                true,
+            ),
+            (
+                "update.checkResult",
+                json!({"ok":false,"status":"invalid","error":"Update manifest returned HTTP 404."}),
+                "Update manifest returned HTTP 404.",
+                "The update server had a problem.",
+                true,
+            ),
+            (
+                "update.checkResult",
+                json!({"ok":false,"status":"invalid","error":"No such host is known."}),
+                "No such host is known.",
+                "Check your internet connection",
+                true,
+            ),
+            (
+                "update.checkResult",
+                json!({"ok":false,"status":"invalid"}),
+                "The update check failed.",
+                "Check your internet connection",
+                true,
+            ),
+            (
+                "update.check",
+                json!({"ok":false,"error":"Command not sent. Check the Host connection."}),
+                "Command not sent. Check the Host connection.",
+                "Inbound's background part didn't answer.",
+                true,
+            ),
+            (
+                "update.check",
+                json!({"ok":false}),
+                "Inbound didn't answer.",
+                "Inbound's background part didn't answer.",
+                true,
+            ),
+            (
+                "update.checkResult",
+                json!({"ok":false,"status":"notConfigured","error":"Update manifest URL/public key are not configured."}),
+                "This copy of Inbound has no place set to get updates from.",
+                "To get updates, install Inbound with Setup.",
+                false,
+            ),
+        ];
+
+        for (kind, payload, expected_msg, expected_hint, retryable) in cases {
+            let mut u = Updates::default();
+            u.reply("update.latest", &json!({"latestVersion":"0.9.4"}));
+            assert_eq!(u.open(&hello()).unwrap().0, "update.check");
+            u.reply(kind, &payload);
+            assert_eq!(u.step, Step::CheckFailed, "{kind} {payload}");
+            let (title, msg, hint) = u.message();
+            assert_eq!(title, "Couldn't check for updates");
+            assert_eq!(msg, expected_msg, "{kind} {payload}");
+            assert!(hint.contains(expected_hint), "got hint: {hint}");
+            assert_eq!(u.action("update.check").is_some(), retryable);
+            if payload["status"] == "notConfigured" {
+                assert_eq!(u.badge(), "0.9.3");
+            }
+        }
+
+        // upToDate without availableVersion still marks the installed version latest.
+        let mut u = Updates::default();
+        assert_eq!(u.open(&hello()).unwrap().0, "update.check");
+        u.reply(
+            "update.checkResult",
+            &json!({"ok":true,"status":"upToDate","installedVersion":"0.9.3.0"}),
+        );
+        assert_eq!(u.step, Step::Current);
+        assert_eq!(u.badge(), "0.9.3 (latest)");
+        assert_eq!(u.message().1, "Inbound 0.9.3 is the latest version.");
+    }
+
+    #[test]
+    fn download_and_install_failure_wording_and_fallbacks() {
+        let mut u = offer();
+        assert_eq!(u.action("update.download").unwrap().0, "update.download");
+        // Empty string version on progress must not drop verifying updates.
+        u.reply(
+            "update.progress",
+            &json!({"stage":"verifying","version":""}),
+        );
+        assert!(u.verifying);
+        u.reply("update.downloadResult", &json!({"ok":false}));
+        assert_eq!(u.step, Step::DownloadFailed);
+        assert_eq!(u.message().1, "The download failed.");
+        assert!(u.message().2.starts_with("Nothing was changed."));
+
+        assert_eq!(u.action("update.download").unwrap().0, "update.download");
+        u.reply("update.download", &json!({"ok":false}));
+        assert_eq!(u.step, Step::DownloadFailed);
+        assert_eq!(u.message().1, "Inbound didn't answer.");
+
+        let mut u = ready();
+        assert_eq!(u.action("update.install").unwrap().0, "update.install");
+        assert_eq!(u.message().1, "Starting the install of Inbound 0.9.4…");
+        u.reply(
+            "update.installResult",
+            &json!({"ok":false,"status":"failed"}),
+        );
+        assert_eq!(u.step, Step::InstallFailed);
+        assert_eq!(u.message().1, "The update could not be installed.");
+        assert_eq!(
+            u.message().2,
+            "Inbound wasn't changed. You can try again from Help > Check for Updates."
+        );
+        assert!(u.installable());
+
+        // notInstalled on installResult cannot retry.
+        assert_eq!(u.action("update.install").unwrap().0, "update.install");
+        u.reply(
+            "update.installResult",
+            &json!({"ok":false,"status":"notInstalled","error":"Portable build."}),
+        );
+        assert_eq!(u.step, Step::InstallFailed);
+        assert!(!u.installable());
+        assert!(u.action("update.install").is_none());
+    }
+
+    #[test]
+    fn notes_sanitization_provider_deltas_and_normalized_release_url() {
+        let mut u = Updates::default();
+        assert_eq!(u.open(&hello()).unwrap().0, "update.check");
+        let mut notes = vec![
+            json!({"text":"  Line\u{202E}\twith\ncontrol\u{200B}  ","tags":["windows"]}),
+            json!({"text":"Torrent fix","tags":["desktop","torrents"]}),
+            json!({"text":"TorBox fix","tags":["windows","torbox"]}),
+            json!({"text":"Other provider","tags":["windows","alldebrid"]}),
+            json!({"text":"Too long ".repeat(60),"tags":["windows"]}),
+            json!({"text":"Bad tag type","tags":[123]}),
+            json!({"text":"Unknown tag","tags":["windows","future-tag"]}),
+            json!({"text":"Too many tags","tags":["a","b","c","d","e","f","g","h","i","j","k","l","m"]}),
+        ];
+        for i in 0..45 {
+            notes.push(json!({"text":format!("Extra {i}"),"tags":["all"]}));
+        }
+        u.reply(
+            "update.checkResult",
+            &json!({
+                "ok":true,"status":"updateAvailable","installedVersion":"0.9.3",
+                "availableVersion":"v0.9.4.0","size":1024,"sha256":"ab".repeat(32),
+                "notes":notes
+            }),
+        );
+        assert_eq!(
+            u.release_notes_url().as_deref(),
+            Some("https://github.com/Kaan88/inbound/releases/tag/v0.9.4")
+        );
+        let (here, _) = u.notes();
+        assert_eq!(here[0], "Line with control");
+        assert!(!here.contains(&"Torrent fix"));
+        assert!(!here.contains(&"TorBox fix"));
+        assert!(!here.contains(&"Bad tag type"));
+        assert!(!here.contains(&"Unknown tag"));
+        assert!(!here.contains(&"Too many tags"));
+        assert!(here.len() <= MAX_NOTE_LINES);
+
+        // Full snapshot sets providers; single-account delta preserves unrelated providers.
+        u.reply(
+            "accounts.snapshot",
+            &json!({"accounts":[{"provider":"TorBox","hasKey":true},{"provider":"AllDebrid","hasKey":true}]}),
+        );
+        assert!(u.notes().0.contains(&"TorBox fix"));
+        assert!(u.notes().0.contains(&"Other provider"));
+        u.reply(
+            "remote.account.result",
+            &json!({"accounts":[{"provider":"TorBox","hasKey":true,"keyUnreadable":true}]}),
+        );
+        assert!(!u.notes().0.contains(&"TorBox fix"));
+        assert!(u.notes().0.contains(&"Other provider"));
+        u.reply("settings.changed", &json!({"torrentsEnabled":true}));
+        assert!(u.notes().0.contains(&"Torrent fix"));
+    }
+
+    #[test]
+    fn observer_preserves_version_handles_restarting_disconnect_and_does_not_hijack_manual() {
+        let mut u = offer();
+        // open_progress while an active manual dialog is visible must not hijack it.
+        u.open_progress(&hello());
+        assert!(!u.observing);
+        assert_eq!(u.step, Step::Available);
+
+        u.action("update.download");
+        u.open_progress(&hello());
+        assert!(!u.observing);
+        assert_eq!(u.step, Step::Downloading);
+
+        // Close manual download, then open observer and verify version carries across stages.
+        u.action("update.cancel");
+        u.open_progress(&hello());
+        assert!(u.observing);
+        u.reply(
+            "update.progress",
+            &json!({"stage":"downloading","version":"0.9.4","receivedBytes":512}),
+        );
+        assert_eq!(u.message().1, "Downloading Inbound 0.9.4…");
+        u.reply("update.progress", &json!({"stage":"verifying"}));
+        assert_eq!(
+            u.message().1,
+            "Checking the signature and file hash for Inbound 0.9.4…"
+        );
+        u.reply("update.progress", &json!({"stage":"failed"}));
+        assert_eq!(u.message().2, "The current application remains available.");
+
+        // Disconnecting while observing installing transitions to restarting progress.
+        u.reply(
+            "update.progress",
+            &json!({"stage":"installing","version":"0.9.4"}),
+        );
+        u.reply("disconnected", &Value::Null);
+        assert!(u.visible() && u.observing);
+        assert_eq!(u.message().0, "Installing the update");
+        assert_eq!(u.message().1, "Restarting to finish installing the update…");
+        u.disconnect();
+        assert!(u.animation.is_some());
+        assert_eq!(
+            u.message().2,
+            "The update helper is replacing the application files."
+        );
+        assert!(u.action("update.close").is_none());
+        assert!(!u.visible());
+
+        // Disconnecting during manual Step::Restarting keeps Step::Restarting instead of failing.
+        let mut u = ready();
+        u.reply(
+            "job.event",
+            &json!({"job":{"id":"a","state":"downloading"}}),
+        );
+        assert_eq!(
+            u.action("update.installAnyway").unwrap().1,
+            json!({"force":true})
+        );
+        u.reply(
+            "update.installResult",
+            &json!({"ok":true,"version":"0.9.4"}),
+        );
+        assert_eq!(u.step, Step::Restarting);
+        u.reply("disconnected", &Value::Null);
+        assert!(u.visible());
+        assert_eq!(u.step, Step::Restarting);
+        assert_eq!(u.active_count, 0);
+        assert!(u.active.is_empty());
+        assert!(u.action("update.close").is_none());
+        assert!(!u.visible());
     }
 }

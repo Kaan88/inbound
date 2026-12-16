@@ -26,6 +26,7 @@ pub struct Inspector {
     pub(crate) waiting_note: Option<String>,
     /// Set when the Host offers torrents and settings enable them.
     pub can_start_seeding: bool,
+    pub(crate) global_goal: String,
     /// Connection-scoped result of the empty-job torrent.options probe.
     pub torrent_controls: Option<bool>,
     /// Hosted input state. Keep the default when constructing the inspector.
@@ -260,9 +261,15 @@ impl Inspector {
     /// Consume navigation hits locally. Other hits belong to the host window.
     pub fn activate(&mut self, id: &str) -> bool {
         if let Some(key) = id.strip_prefix("inspector.sort:") {
+            if self.tab == 1 && key == "Priority" && self.torrent_controls != Some(true) {
+                return false;
+            }
             return self.live.sort(self.tab, key);
         }
         if let Some(command) = id.strip_prefix("inspector.choice:") {
+            if command.starts_with("priority:") && self.torrent_controls != Some(true) {
+                return false;
+            }
             return self.choose(command);
         }
         if let Some(index) = id
@@ -1021,7 +1028,14 @@ pub fn draw(
     } else if state.tab == 0 {
         overview(&mut d, r, state, job, status, tone)
     } else if tor && state.tab == 5 {
-        limits(&mut d, r, &mut edit, true)
+        limits(
+            &mut d,
+            r,
+            &mut edit,
+            true,
+            state.torrent_controls,
+            &state.global_goal,
+        )
     } else if tor {
         let mut live = std::mem::take(&mut state.live);
         let end = torrent_body(&mut d, r, state, job, &mut live, &mut edit);
@@ -1030,7 +1044,7 @@ pub fn draw(
     } else if state.tab == 1 {
         connections(&mut d, r, state, job)
     } else {
-        limits(&mut d, r, &mut edit, false)
+        limits(&mut d, r, &mut edit, false, None, "")
     };
     state.max_scroll = (end - r.y - r.h).max(0.);
     state.scroll = state.scroll.clamp(0., state.max_scroll);
@@ -1685,7 +1699,58 @@ fn connections(d: &mut Dock<'_, '_>, r: Rect, s: &Inspector, j: &Value) -> f32 {
     end
 }
 
-fn limits(d: &mut Dock<'_, '_>, r: Rect, edit: &mut Edit, tor: bool) -> f32 {
+pub(crate) fn global_goal(settings: &Value) -> String {
+    match settings["torrentSeedAfterDownload"].as_bool() {
+        None => return "Global goal (Options › Torrents)".into(),
+        Some(false) => return "Global goal (don't seed)".into(),
+        Some(true) => {}
+    }
+    let ratio = num(&settings["torrentSeedRatio"]);
+    let hours = num(&settings["torrentSeedHours"]);
+    let mut parts = vec![];
+    if ratio > 0. {
+        parts.push(format!("ratio {ratio:.2}"));
+    }
+    if hours > 0. {
+        parts.push(format!(
+            "{} h",
+            format!("{hours:.1}").trim_end_matches(".0")
+        ));
+    }
+    if parts.is_empty() {
+        "Global goal".into()
+    } else {
+        format!("Global goal ({})", parts.join(" or "))
+    }
+}
+
+#[test]
+fn global_goal_follows_host_settings() {
+    assert_eq!(
+        global_goal(
+            &serde_json::json!({"torrentSeedAfterDownload":true,"torrentSeedRatio":1,"torrentSeedHours":48})
+        ),
+        "Global goal (ratio 1.00 or 48 h)"
+    );
+    assert_eq!(
+        global_goal(&serde_json::json!({"torrentSeedAfterDownload":false,"torrentSeedRatio":1})),
+        "Global goal (don't seed)"
+    );
+}
+
+fn limits(
+    d: &mut Dock<'_, '_>,
+    r: Rect,
+    edit: &mut Edit,
+    tor: bool,
+    controls: Option<bool>,
+    global: &str,
+) -> f32 {
+    let controls_reason = tor
+        .then(|| edit::torrent_controls_reason(controls))
+        .flatten();
+    let enabled = !tor || controls_reason.is_none();
+    let label_ink = if enabled { d.ink } else { d.muted };
     let h = if tor { 306. } else { 136. };
     d.p.frame(Rect::new(r.x, r.y, r.w, h), 8., d.card, d.line);
     let mut a = Rect::new(r.x + 12., r.y + 12., r.w - 24., 17.);
@@ -1746,6 +1811,11 @@ fn limits(d: &mut Dock<'_, '_>, r: Rect, edit: &mut Edit, tor: bool) -> f32 {
         a.y += 25.;
         let goal = edit.goal();
         let mut radio = |row: Rect, key: &str, title: &str| {
+            let target = if enabled {
+                format!("inspector.goal:{key}")
+            } else {
+                String::new()
+            };
             d.check(
                 Rect {
                     x: row.x + 5.,
@@ -1755,7 +1825,7 @@ fn limits(d: &mut Dock<'_, '_>, r: Rect, edit: &mut Edit, tor: bool) -> f32 {
                 },
                 Some(goal == key),
                 true,
-                &format!("inspector.goal:{key}"),
+                &target,
             );
             d.text(
                 Rect {
@@ -1766,10 +1836,18 @@ fn limits(d: &mut Dock<'_, '_>, r: Rect, edit: &mut Edit, tor: bool) -> f32 {
                 Ui,
                 12.,
                 title,
-                d.ink,
+                label_ink,
             );
         };
-        radio(Rect { h: 16., ..a }, "global", "Use the global goal");
+        radio(
+            Rect { h: 16., ..a },
+            "global",
+            if global.is_empty() {
+                "Use the global goal"
+            } else {
+                global
+            },
+        );
         a.y += 24.;
         // The Host also allows an hours goal. Share the numeric row instead of
         // hiding the option or filling in a sample ratio when the goal is global.
@@ -1817,7 +1895,7 @@ fn limits(d: &mut Dock<'_, '_>, r: Rect, edit: &mut Edit, tor: bool) -> f32 {
             },
             edit.sequential(),
             false,
-            "inspector.sequential",
+            if enabled { "inspector.sequential" } else { "" },
         );
         d.text(
             Rect {
@@ -1829,7 +1907,7 @@ fn limits(d: &mut Dock<'_, '_>, r: Rect, edit: &mut Edit, tor: bool) -> f32 {
             Ui,
             12.,
             "Download in order (first piece first)",
-            d.ink,
+            label_ink,
         );
         a.y += 27.;
     } else {
@@ -1864,7 +1942,11 @@ fn limits(d: &mut Dock<'_, '_>, r: Rect, edit: &mut Edit, tor: bool) -> f32 {
             d.ink,
         );
     }
-    edit.message(d, Rect { y: r.y + h, ..r })
+    if let Some(reason) = controls_reason {
+        control_note(d, Rect { y: r.y + h, ..r }, Some(reason))
+    } else {
+        edit.message(d, Rect { y: r.y + h, ..r })
+    }
 }
 
 fn held(s: &Inspector, view: Rect, r: Rect, n: usize) -> bool {
@@ -1961,12 +2043,11 @@ fn torrent_body(
                 0,
             );
             r.y += 37.;
+            let show_priority = s.torrent_controls == Some(true);
             let unit = 1. / (r.w - 2.).max(325.);
             let order = live.files(&shown, held(s, d.view, r, shown.len()));
             let mut path_tip = None;
-            r.y = table(
-                d,
-                r,
+            let cols: &[(&str, f32)] = if show_priority {
                 &[
                     ("", 26. * unit),
                     ("Name", 1. - 300. * unit),
@@ -1974,7 +2055,20 @@ fn torrent_body(
                     ("Progress", 70. * unit),
                     ("Done", 64. * unit),
                     ("Priority", 76. * unit),
-                ],
+                ]
+            } else {
+                &[
+                    ("", 26. * unit),
+                    ("Name", 1. - 224. * unit),
+                    ("Size", 64. * unit),
+                    ("Progress", 70. * unit),
+                    ("Done", 64. * unit),
+                ]
+            };
+            r.y = table(
+                d,
+                r,
+                cols,
                 Some(&live.file_order),
                 shown.len(),
                 if files.is_empty() {
@@ -2045,27 +2139,31 @@ fn torrent_body(
                     };
                     d.right(c[3], Ui, &progress, d.muted);
                     d.right(c[4], Ui, &size(&file["done"]), d.muted);
-                    d.text(
-                        Rect {
-                            x: c[5].x + 8.,
-                            w: c[5].w - 8.,
-                            ..c[5]
-                        },
-                        Ui,
-                        12.,
-                        &label(priority),
-                        d.ink,
-                    );
-                    d.p.icon(glyph::DOWN, 14., c[5].right(), c[5].cy(), d.ink);
-                    d.target(
-                        Rect {
-                            y: c[5].cy() - 11.,
-                            w: c[5].w + 8.,
-                            h: 22.,
-                            ..c[5]
-                        },
-                        &action(&format!("priority:{id}")),
-                    );
+                    if show_priority {
+                        d.text(
+                            Rect {
+                                x: c[5].x + 8.,
+                                w: c[5].w - 8.,
+                                ..c[5]
+                            },
+                            Ui,
+                            12.,
+                            &label(priority),
+                            if enabled { d.ink } else { d.muted },
+                        );
+                        if enabled {
+                            d.p.icon(glyph::DOWN, 14., c[5].right(), c[5].cy(), d.ink);
+                        }
+                        d.target(
+                            Rect {
+                                y: c[5].cy() - 11.,
+                                w: c[5].w + 8.,
+                                h: 22.,
+                                ..c[5]
+                            },
+                            &action(&format!("priority:{id}")),
+                        );
+                    }
                 },
             );
             let end = r.y
@@ -2193,7 +2291,13 @@ fn torrent_body(
                 |d, i, _, c| {
                     let tracker = &trackers[order[i]];
                     let status = string(&tracker["status"]);
-                    d.text(c[0], Ui, 12., string(&tracker["url"]), d.ink);
+                    d.text(
+                        c[0],
+                        Ui,
+                        12.,
+                        &live::tracker_shown(string(&tracker["url"])),
+                        d.ink,
+                    );
                     d.text(c[1], Ui, 12., &label(status), d.tone(status));
                     d.right(
                         c[2],
@@ -2850,6 +2954,7 @@ mod tests {
         };
         let mut state = Inspector {
             tab: 1,
+            torrent_controls: Some(true),
             files: json!({"files":[{"index":42,"wanted":true,"path":"movie.mkv","size":1024}]}),
             ..Default::default()
         };
@@ -2890,6 +2995,7 @@ mod tests {
         assert!(render(&mut state, &job).contains_key("inspector.sort:Seeds"));
         let active =
             json!({"state":"downloading","receivedBytes":5,"torrent":{"hasMetadata":true}});
+        state.torrent_controls = None;
         assert!(!render(&mut state, &active).contains_key("inspector.announce"));
         state.torrent_controls = Some(true);
         assert!(render(&mut state, &active).contains_key("inspector.announce"));

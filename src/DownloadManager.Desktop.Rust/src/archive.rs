@@ -70,14 +70,44 @@ pub fn label(set: &Value) -> String {
     let downloading = count(set, "downloadingVolumes");
     match text(set, "state") {
         "waiting" if downloading > 0 => {
-            let reason = [
-                ("pausedVolumes", "paused"),
-                ("heldVolumes", "held"),
-                ("queuedVolumes", "queued"),
-            ]
-            .into_iter()
-            .find(|(k, _)| count(set, k) == downloading)
-            .map_or("downloading", |(_, word)| word);
+            let has = |key: &str, name: &str| {
+                set[key]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .any(|item| item.eq_ignore_ascii_case(name))
+            };
+            let (mut paused, mut held, mut queued) = (0usize, 0usize, 0usize);
+            for name in set["downloadingVolumes"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+            {
+                if has("pausedVolumes", name) {
+                    paused += 1;
+                } else if has("heldVolumes", name) {
+                    held += 1;
+                } else if has("queuedVolumes", name) {
+                    queued += 1;
+                }
+            }
+            let reason = if paused + held + queued < downloading {
+                "downloading".to_owned()
+            } else {
+                let mut words = Vec::with_capacity(3);
+                if paused > 0 {
+                    words.push("paused");
+                }
+                if held > 0 {
+                    words.push("held");
+                }
+                if queued > 0 {
+                    words.push("queued");
+                }
+                words.join(" or ")
+            };
             format!("Waiting: {downloading} {reason}")
         }
         "waiting" | "downloaded" | "downloading" if missing > 0 => format!("Missing: {missing}"),
@@ -87,16 +117,29 @@ pub fn label(set: &Value) -> String {
         "completed" => "Extracted".into(),
         "extracting" => match text(set, "phase") {
             "verifying" => "Checking files".into(),
-            "finalizing" => format!(
-                "Moving files: {}/{}",
-                set["filesFinalized"], set["filesTotal"]
-            ),
+            "finalizing" => match (
+                set["filesFinalized"].as_u64(),
+                set["filesTotal"].as_u64().filter(|&n| n > 0),
+            ) {
+                (Some(done), Some(total)) => format!("Moving files: {done}/{total}"),
+                _ => "Moving files".into(),
+            },
             _ => set["percent"]
                 .as_u64()
                 .map_or_else(|| "Extracting".into(), |n| format!("Extracting {n}%")),
         },
         "failed" if set["failureKind"] == "cancelled" => "Cancelled".into(),
-        "failed" if text(set, "stateText").is_empty() => "Extraction failed".into(),
+        "failed" if text(set, "stateText").is_empty() => match text(set, "failureKind") {
+            "missingVolume" if missing > 0 => format!("Missing: {missing}"),
+            "missingVolume" => "Missing volume".into(),
+            "corrupted" => "Corrupted archive".into(),
+            "unsupportedVersion" => "Unsupported archive version".into(),
+            "toolUnavailable" => "7-Zip missing".into(),
+            "diskSpace" => "Not enough disk space".into(),
+            "permission" => "Permission refused".into(),
+            "unsafePath" => "Unsafe archive".into(),
+            _ => "Extraction failed".into(),
+        },
         _ => text(set, "stateText").to_owned(),
     }
 }
@@ -153,6 +196,13 @@ impl View {
     fn editor(self) -> bool {
         matches!(self, Self::Inline | Self::Password | Self::File)
     }
+}
+
+enum KeyEffect {
+    None,
+    Focus(&'static str),
+    Close,
+    Action,
 }
 
 // Group and archive snapshots arrive separately. Compare IDs, not row order
@@ -233,6 +283,8 @@ pub struct Archive {
     scrollbar: crate::scrollbar::Bar,
     notifications_off: bool,
     remote: bool,
+    initialized: bool,
+    saved_packages: Option<std::collections::HashSet<String>>,
     password_target: Option<Value>,
     package_scope: Option<PackageScope>,
     file_job: Option<(String, String)>,
@@ -308,6 +360,15 @@ impl Archive {
         self.sets.iter().find(|s| s["id"] == id)
     }
 
+    pub(crate) fn package_passwords(&mut self, ids: &Value) {
+        self.saved_packages = ids.as_array().map(|rows| {
+            rows.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        });
+    }
+
     pub fn update(&mut self, sets: &[Value]) {
         self.completed.retain(|id| {
             sets.iter()
@@ -319,25 +380,33 @@ impl Archive {
         });
         for s in sets {
             let id = text(s, "id");
+            let is_news = match self.set(id) {
+                Some(old) => attempt(old) != attempt(s),
+                None => self.initialized,
+            };
             if !self.notifications_off
                 && s["state"] == "completed"
-                && self.set(id).is_some_and(|old| attempt(old) != attempt(s))
+                && is_news
                 && !self.completed.iter().any(|other| other == id)
             {
                 self.completed.push(id.to_owned());
             }
         }
+        self.initialized = true;
         sets.clone_into(&mut self.sets);
         if let Some(target) = &mut self.password_target {
             if let Some(package) = target["packageId"].as_str() {
                 let members = sets.iter().filter(|s| s["packageId"] == package);
                 let mut asking = members
                     .clone()
-                    .filter(|s| s["needsPassword"] == true)
+                    .filter(|s| s["needsPassword"] == true && editable(s))
                     .peekable();
                 let needed = asking.peek().is_some();
                 let wrong = needed && asking.all(|s| s["failureKind"] == "wrongPassword");
-                let saved = target["packageSaved"] == true
+                let saved = self
+                    .saved_packages
+                    .as_ref()
+                    .map_or(target["packageSaved"] == true, |ids| ids.contains(package))
                     || members.clone().any(|s| s["hasPassword"] == true);
                 target["needsPassword"] = json!(needed);
                 target["failureKind"] = json!(if wrong { "wrongPassword" } else { "" });
@@ -374,6 +443,17 @@ impl Archive {
             let id = self.target.clone();
             self.show(View::Details, &id);
             self.notice = "The extraction changed. Check its current state.".into();
+        } else if self.pending.is_none()
+            && self.view == View::Again
+            && self.target.is_empty()
+            && self.review.is_none()
+            && !self.retries.iter().all(|(id, key)| {
+                self.set(id)
+                    .is_some_and(|s| can_run(s) && attempt(s) == *key)
+            })
+        {
+            self.show(View::Closed, "");
+            self.notice = "The selection changed. Review the archives and try again.".into();
         }
     }
 
@@ -484,6 +564,10 @@ impl Archive {
     }
 
     pub fn open_package(&mut self, id: &str, groups: &[Value], saved: bool) {
+        let saved = self
+            .saved_packages
+            .as_ref()
+            .map_or(saved, |ids| ids.contains(id));
         if self.pending.is_some() {
             return;
         }
@@ -496,7 +580,7 @@ impl Archive {
         let members = self.sets.iter().filter(|s| s["packageId"] == id);
         let asking: Vec<_> = members
             .clone()
-            .filter(|s| s["needsPassword"] == true)
+            .filter(|s| s["needsPassword"] == true && editable(s))
             .collect();
         let wrong =
             !asking.is_empty() && asking.iter().all(|s| s["failureKind"] == "wrongPassword");
@@ -599,44 +683,112 @@ impl Archive {
             return false;
         }
         if let Event::Key(k) = event {
-            match k.name {
-                Some(KeyName::Escape) => {
+            match self.apply_key(k) {
+                KeyEffect::Close => {
                     self.focus(cx, "");
                     self.show(View::Closed, "");
                 }
-                Some(KeyName::Tab) if !self.controls.is_empty() => {
-                    let n = self.controls.len();
-                    let i = self
-                        .controls
-                        .iter()
-                        .position(|(id, _)| *id == self.focus)
-                        .unwrap_or(0);
-                    let next = (i + if k.mods.shift { n - 1 } else { 1 }) % n;
-                    self.focus(cx, self.controls[next].0);
-                }
-                Some(KeyName::Enter | KeyName::Space)
-                    if !k.repeat
-                        && !k.mods.ctrl
-                        && !k.mods.alt
-                        && (self.focus != FIELD
-                            || (k.name == Some(KeyName::Enter)
-                                && self.field.field().preedit().is_none())) =>
-                {
-                    let id = if self.focus == FIELD {
-                        SUBMIT
-                    } else {
-                        self.focus
-                    };
-                    if self.controls.iter().any(|(control, _)| *control == id) {
-                        self.key_action = Some(id);
-                        cx.request_redraw_all();
-                    }
-                }
-                _ => {}
+                KeyEffect::Focus(next) => self.focus(cx, next),
+                KeyEffect::Action => cx.request_redraw_all(),
+                KeyEffect::None => {}
             }
             return true;
         }
         matches!(event, Event::Text(_)) || self.visible() && matches!(event, Event::Wheel { .. })
+    }
+
+    /// Current keyboard focus target ID (never editor contents).
+    pub fn focused(&self) -> &'static str {
+        self.focus
+    }
+
+    /// Drive keyboard navigation and confirmation rules without a window host.
+    pub fn key_event(&mut self, k: &mdshared_ui::host::KeyPress) -> bool {
+        if self.view == View::Closed || (!self.visible() && self.focus.is_empty()) {
+            return false;
+        }
+        match self.apply_key(k) {
+            KeyEffect::Close => self.show(View::Closed, ""),
+            KeyEffect::Focus(next) => {
+                if self.focus == FIELD && next != FIELD {
+                    self.field.field_mut().set_preedit(None);
+                    self.field.cancel_press();
+                    self.input.cancel();
+                }
+                self.focus = next;
+                self.caret = None;
+            }
+            KeyEffect::Action | KeyEffect::None => {}
+        }
+        true
+    }
+
+    /// Insert text into the focused editor field (never returns editor contents).
+    pub fn type_text(&mut self, text: &str) -> bool {
+        if !self.view.editor() || self.pending.is_some() || self.focus != FIELD {
+            return false;
+        }
+        let next = format!("{}{}", self.field.text(), text);
+        self.field.field_mut().set_text(&next);
+        self.notice.clear();
+        true
+    }
+
+    fn apply_key(&mut self, k: &mdshared_ui::host::KeyPress) -> KeyEffect {
+        let modified = k.mods.ctrl || k.mods.control || k.mods.alt;
+        match k.name {
+            Some(KeyName::Escape) => KeyEffect::Close,
+            Some(KeyName::Tab) if !modified && !self.controls.is_empty() => {
+                let n = self.controls.len();
+                let i = self
+                    .controls
+                    .iter()
+                    .position(|(id, _)| *id == self.focus)
+                    .unwrap_or(0);
+                let next = (i + if k.mods.shift { n - 1 } else { 1 }) % n;
+                KeyEffect::Focus(self.controls[next].0)
+            }
+            Some(KeyName::Left | KeyName::Right)
+                if matches!(self.view, View::Again | View::Remove)
+                    && !modified
+                    && !k.mods.shift
+                    && !self.controls.is_empty() =>
+            {
+                let n = self.controls.len();
+                let i = self
+                    .controls
+                    .iter()
+                    .position(|(id, _)| *id == self.focus)
+                    .unwrap_or(n - 1);
+                let next = if k.name == Some(KeyName::Left) {
+                    i.saturating_sub(1)
+                } else {
+                    (i + 1).min(n - 1)
+                };
+                KeyEffect::Focus(self.controls[next].0)
+            }
+            Some(KeyName::Enter | KeyName::Space)
+                if !k.repeat
+                    && !modified
+                    && !k.mods.shift
+                    && (self.focus != FIELD
+                        || (k.name == Some(KeyName::Enter)
+                            && self.field.field().preedit().is_none())) =>
+            {
+                let id = if self.focus == FIELD {
+                    SUBMIT
+                } else {
+                    self.focus
+                };
+                if self.controls.iter().any(|(control, _)| *control == id) {
+                    self.key_action = Some(id);
+                    KeyEffect::Action
+                } else {
+                    KeyEffect::None
+                }
+            }
+            _ => KeyEffect::None,
+        }
     }
 
     /// Set actions take `archive.<verb>:<setId>`. `archive.extract:<jobId>,…`
@@ -677,7 +829,11 @@ impl Archive {
                             && editable(other)
                     })
                 {
-                    self.open_package(text(group, "id"), groups, false);
+                    self.open_package(
+                        text(group, "id"),
+                        groups,
+                        group["hasArchivePassword"] == true,
+                    );
                 } else {
                     return self.action(&format!("archive.inline:{arg}"));
                 }
@@ -753,10 +909,12 @@ impl Archive {
                     && self.view == View::File
                     && !self.field.text().trim().is_empty() =>
             {
-                return self.send(
-                    "archive.extract",
-                    json!({"filePath":self.field.text().trim()}),
-                );
+                let path = self.field.text().trim().to_owned();
+                if file_name_of(&path).is_none() {
+                    self.notice = "Enter a full archive file path first.".into();
+                    return None;
+                }
+                return self.send("archive.extract", json!({"filePath":path}));
             }
             SUBMIT | FORGET if matches!(self.view, View::Password | View::Inline) => {
                 if let Some(id) = self
@@ -1243,8 +1401,19 @@ impl Archive {
             View::Password => {
                 let about = "This is for the archive itself, not for the download or the site it came from.";
                 let hint = if self.password_target.is_some() && set["packageId"].is_string() {
-                    let problem = if wrong {"The last password was wrong. "} else {""};
-                    format!("{problem}This password applies to all archives in \"{name}\", including files that haven't downloaded yet.")
+                    if wrong {
+                        format!(
+                            "The password tried for \"{name}\" was wrong. {about} It is used for every archive in this package, including files that haven't downloaded yet."
+                        )
+                    } else if needed {
+                        format!(
+                            "An archive in \"{name}\" needs its password before it can be extracted. {about} It is used for every archive in this package."
+                        )
+                    } else {
+                        format!(
+                            "The password for the archives in \"{name}\". {about} It is used for every archive in this package, including ones still downloading."
+                        )
+                    }
                 } else if wrong {
                     format!("The password tried for \"{name}\" was wrong. Enter the right one and extraction runs again. {about}")
                 } else if needed {
@@ -1282,6 +1451,12 @@ impl Archive {
                         info.push(format!("{label} ({}): {names}", values.len()));
                     }
                 }
+                if saved && state != "completed" && !needed {
+                    info.push("A password is saved for this archive.".into());
+                }
+                if state == "failed" && !matches!(text(set, "failureKind"), "cancelled" | "missingVolume") {
+                    info.push("The downloaded files are fine, and they are kept.".into());
+                }
                 if set["archivesDeleted"] == true {
                     info.push("Archive removed after extraction.".into());
                 } else if editable(set) {
@@ -1300,7 +1475,11 @@ impl Archive {
                 if !self.remote && state == "completed" && !text(set,"destination").is_empty() {
                     actions.push(("archive.output", "Open extracted folder"));
                 }
-                if !self.remote && !text(set,"directory").is_empty() && (state != "completed" || set["directory"] != set["destination"]) {
+                if !self.remote
+                    && !text(set, "directory").is_empty()
+                    && (state != "completed"
+                        || !text(set, "directory").eq_ignore_ascii_case(text(set, "destination")))
+                {
                     actions.push(("archive.source", "Open archive folder"));
                 }
                 if state != "extracting" {
@@ -2120,5 +2299,126 @@ mod tests {
         a.action("archive.output:a");
         assert_eq!(a.take_folder().as_deref(), Some("D:\\out"));
         assert!(a.ready().is_empty());
+    }
+
+    #[test]
+    fn fast_completion_after_initial_snapshot_notifies_and_stale_multi_repeat_retires() {
+        let mut a = Archive::default();
+        // Empty startup snapshot establishes baseline.
+        a.update(&[]);
+        assert!(a.ready().is_empty());
+        // A fast local extraction that completes before the next snapshot still notifies.
+        a.update(&[json!({
+            "id":"fast", "name":"quick.zip", "state":"completed",
+            "destination":"C:\\out", "directory":"c:\\out"
+        })]);
+        assert_eq!(a.ready().len(), 1);
+        assert_eq!(a.ready()[0]["id"], "fast");
+
+        // Multi-set repeat confirmation retires immediately when a queued record changes.
+        let mut b = Archive::default();
+        let mut s1 = json!({"id":"s1","jobIds":["j1"],"state":"completed","attempts":1});
+        let s2 = json!({"id":"s2","jobIds":["j2"],"state":"completed","attempts":1});
+        b.update(&[s1.clone(), s2.clone()]);
+        assert!(b.action("archive.extract:j1,j2").is_none());
+        assert!(b.visible() && b.view == View::Again && b.review.is_none());
+        s1["archivesDeleted"] = json!(true);
+        b.update(&[s1, s2]);
+        assert!(!b.visible() && !b.notice.is_empty());
+        assert!(b.action("archive.confirm").is_none());
+    }
+
+    #[test]
+    fn package_snapshot_updates_an_open_password_sheet_even_without_set_passwords() {
+        let mut a = Archive::default();
+        let groups = [json!({"id":"pkg","name":"Bundle","jobIds":["j1"]})];
+        a.package_passwords(&json!(["pkg"]));
+        a.open_package("pkg", &groups, false);
+        assert_eq!(a.password_set().unwrap()["hasPassword"], true);
+        a.package_passwords(&json!([]));
+        a.update(&[]);
+        assert_eq!(a.password_set().unwrap()["hasPassword"], false);
+        assert!(a.action_with_groups(FORGET, &groups).is_none());
+    }
+
+    #[test]
+    fn notice_package_preserves_group_saved_password_and_file_submit_rejects_non_full_paths() {
+        let mut a = Archive::default();
+        let groups = [json!({
+            "id":"pkg", "name":"Bundle", "jobIds":["j1","j2"], "hasArchivePassword":true
+        })];
+        a.update(&[
+            json!({"id":"s1","jobIds":["j1"],"packageId":"pkg","name":"a.zip",
+                "state":"failed","needsPassword":true,"failureKind":"passwordRequired","attempts":1}),
+            json!({"id":"s2","jobIds":["j2"],"packageId":"pkg","name":"b.zip",
+                "state":"failed","needsPassword":true,"failureKind":"passwordRequired","attempts":1}),
+        ]);
+        a.action_with_groups("archive.noticePassword:s1", &groups);
+        assert!(a.visible());
+        assert_eq!(
+            a.action_with_groups(FORGET, &groups),
+            Some((
+                "archive.setPassword".into(),
+                json!({"packageId":"pkg","password":""})
+            ))
+        );
+        a.reply("archive.actionResult", &json!({"ok":true}));
+
+        // Local View::File SUBMIT rejects relative, UNC and directory-only paths.
+        a.action("archive.file");
+        for bad in ["relative.zip", r"\\server\share\a.zip", r"C:\archives\"] {
+            a.field.field_mut().set_text(bad);
+            assert!(a.action(SUBMIT).is_none(), "expected rejection for {bad}");
+            assert!(a.view == View::File && !a.notice.is_empty());
+        }
+    }
+
+    #[test]
+    fn labels_cover_mixed_multipart_wait_finalizing_and_failure_kinds() {
+        assert_eq!(
+            label(&json!({
+                "state":"waiting",
+                "downloadingVolumes":["a.part2.rar","a.part3.rar"],
+                "pausedVolumes":["a.part2.rar"],
+                "heldVolumes":["a.part3.rar"]
+            })),
+            "Waiting: 2 paused or held"
+        );
+        assert_eq!(
+            label(&json!({
+                "state":"waiting",
+                "downloadingVolumes":["a.part2.rar","a.part3.rar"],
+                "pausedVolumes":["a.part2.rar"]
+            })),
+            "Waiting: 2 downloading"
+        );
+        assert_eq!(
+            label(
+                &json!({"state":"extracting","phase":"finalizing","filesFinalized":3,"filesTotal":10})
+            ),
+            "Moving files: 3/10"
+        );
+        assert_eq!(
+            label(&json!({"state":"extracting","phase":"finalizing"})),
+            "Moving files"
+        );
+        assert_eq!(
+            label(
+                &json!({"state":"failed","failureKind":"missingVolume","missingVolumes":["a.part3.rar"]})
+            ),
+            "Missing: 1"
+        );
+        assert_eq!(
+            label(&json!({"state":"failed","failureKind":"corrupted"})),
+            "Corrupted archive"
+        );
+        assert_eq!(
+            label(&json!({"state":"failed","failureKind":"toolUnavailable"})),
+            "7-Zip missing"
+        );
+        assert_eq!(
+            label(&json!({"state":"failed","failureKind":"diskSpace"})),
+            "Not enough disk space"
+        );
     }
 }

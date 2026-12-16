@@ -79,6 +79,7 @@ fn host(jobs: &[Value], server: bool) -> (Value, Value) {
         let local = json!({
             "defaultDownloadDirectory":r"C:\Users\me\Downloads",
             "launchAtStartup":true,"theme":"Dark",
+            "preventSleepWhileDownloading":true,
             "closeWindowCompletely":false,"browserIntegrationEnabled":true,"clipboardMonitoring":false,
             "notifyOnCompletion":true,"showCompletionDialog":true,"playCompletionSound":true,
             "autoCheckUpdates":true,"updateCheckIntervalHours":24,

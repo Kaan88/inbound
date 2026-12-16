@@ -1168,10 +1168,15 @@ impl Desktop {
                 self.inspector.history = body
             }
             "archive.listResult" => {
+                if !body["sets"].is_array() || body["ok"] == false {
+                    return;
+                }
                 self.archive.configure(
                     self.managed.remote(),
                     self.settings["notifyOnCompletion"] != false,
                 );
+                self.archive
+                    .package_passwords(&body["packagesWithPassword"]);
                 self.inspector.archive_sets = body["sets"].take();
                 self.archive.update(
                     self.inspector
@@ -1207,14 +1212,15 @@ impl Desktop {
         }
     }
     fn provider_accounts(&mut self, body: &Value, full: bool) {
-        self.info.reply(
-            if full {
-                "accounts.snapshot"
-            } else {
-                "remote.account.result"
-            },
-            body,
-        );
+        let kind = if full {
+            "accounts.snapshot"
+        } else {
+            "remote.account.result"
+        };
+        self.info.reply(kind, body);
+        if !self.managed.remote() {
+            self.updates.reply(kind, body);
+        }
         let Some(accounts) = body["accounts"].as_array() else {
             return;
         };
@@ -1412,12 +1418,11 @@ impl Desktop {
                 self.cancel_job = None;
                 self.archive = Default::default();
                 self.archive_pending = None;
-                // Keep only the local version label, never an actionable updater
-                // or an in-flight installer across transport generations.
+                // Only the label and passive restart notice may survive transport loss.
                 if self.online && !self.managed.remote() {
                     self.offline_version = self.updates.badge().to_owned();
                 }
-                self.updates = Default::default();
+                self.updates.disconnect();
                 self.update_opener = None;
                 self.online = false;
                 self.browser.update(false, &Value::Null, &[]);
@@ -1473,6 +1478,9 @@ impl Desktop {
                 self.server_notice
                     .ready(self.managed.current_id(), &hello, &snapshot);
                 self.managed.ui.reply("server.hello", &hello);
+                if self.disconnected {
+                    self.updates = Default::default();
+                }
                 self.updates.reply("jobs.snapshot", &snapshot);
                 self.host_status = snapshot["status"].clone();
                 let Some(jobs) = snapshot["jobs"].as_array_mut() else {
@@ -2956,6 +2964,9 @@ impl Desktop {
                 });
             self.inspector.can_start_seeding =
                 self.supports("torrents") && self.settings["torrentsEnabled"] == true;
+            if self.inspector.tab == 5 {
+                self.inspector.global_goal = inspector::global_goal(&self.settings);
+            }
             self.inspector.pointer = Some(self.pointer);
             self.inspector.waiting_note =
                 if self.online && package.is_none() && self.supports("settings") {
@@ -3137,6 +3148,7 @@ impl Desktop {
             hit(bar, "dismiss");
         }
         let dialog_area = Rect::new(bounds.x, bounds.y + 46., bounds.w, (bounds.h - 74.).max(0.));
+        self.updates.motion = None;
         self.screens
             .draw(p, dialog_area, workspace, self.dark, &mut hits);
         if self.notice_modal()
@@ -3449,6 +3461,16 @@ impl host::App for Desktop {
             cx.request_redraw_all();
             return;
         }
+        if name == "update.frame" {
+            if self.updates.visible()
+                && !cx.hidden()
+                && cx.window().is_minimized() != Some(true)
+                && let Some(area) = self.updates.motion
+            {
+                cx.request_redraw(area);
+            }
+            return;
+        }
         if name == "history.frame" {
             if self.animate_history(cx) {
                 // mdshared unions this with damage from input and data.
@@ -3608,6 +3630,12 @@ impl host::App for Desktop {
             );
         }
         let now = std::time::Instant::now();
+        if self.updates.motion.is_some() && !cx.hidden() && cx.window().is_minimized() != Some(true)
+        {
+            cx.timer_at("update.frame", now + std::time::Duration::from_millis(50));
+        } else {
+            cx.cancel_timer("update.frame");
+        }
         if self.animate_history(cx)
             && let Some(at) = self.chart.next_frame(now)
         {

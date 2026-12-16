@@ -307,6 +307,28 @@ fn selected_row_actions_and_torrent_children_follow_rendered_targets() {
 }
 
 #[test]
+fn torbox_waiting_count_stays_visible_at_default_width() {
+    for scale in [1., 1.5] {
+        let paint = |count| {
+            let bounds = Rect::new(0., 0., 1280., 800.);
+            let mut bitmap = Bitmap::new((1280. * scale) as u32, (800. * scale) as u32);
+            let state = Shell {
+                counts: &[("waitTB", count)],
+                ..Default::default()
+            };
+            shell::draw(
+                &mut Painter::new(&mut bitmap, &mut Gfx::new(), scale),
+                bounds,
+                &state,
+                &mut |_, _| {},
+            );
+            bitmap.pixels
+        };
+        assert!(paint(123) != paint(124), "hidden waiting count at {scale}");
+    }
+}
+
+#[test]
 fn rail_vectors_have_distinct_colors_and_fit_their_slots() {
     let mut bitmap = Bitmap::new(1600, 1100);
     let mut hits = Vec::new();

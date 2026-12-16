@@ -590,6 +590,17 @@ fn update_install_requires_explicit_focus_and_blocks_escape_while_installing() {
     ui.panel_key("update.close", &KeyName::Escape, false, false);
     assert!(ui.updates.visible() && ui.key_focus.is_empty());
     assert!(ui.updates.action("update.install").is_none());
+    ui.updates
+        .reply("update.installResult", &json!({"ok":true}));
+    ui.apply(Update::Offline);
+    assert!(ui.updates.visible());
+    assert!(ui.updates.action("update.install").is_none());
+    assert!(ui.updates.action("update.download").is_none());
+    ui.apply(Update::Ready {
+        hello: json!({}),
+        snapshot: json!({"jobs":[]}),
+    });
+    assert!(!ui.updates.visible());
 }
 
 #[test]

@@ -852,7 +852,7 @@ impl Chrome<'_, '_> {
                         w,
                     );
                 }
-            } else if let Some(n) = s.count(id).filter(|_| id != "waitTB") {
+            } else if let Some(n) = s.count(id) {
                 let count = n.to_string();
                 let w = self.p.measure(face, 11., &count).min(62.);
                 end -= w;
@@ -896,11 +896,7 @@ impl Chrome<'_, '_> {
             row("", "TORBOX", None);
         }
         row("torbox", "My TorBox", None);
-        let waiting = s.count("waitTB").map_or_else(
-            || "Waiting for TorBox".to_string(),
-            |n| format!("Waiting for TorBox ({n})"),
-        );
-        row("waitTB", &waiting, None);
+        row("waitTB", "Waiting for TorBox", None);
         row("fromTB", "From TorBox", None);
         if !compact {
             row("", "REMOTE FILES", None);

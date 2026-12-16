@@ -23,7 +23,9 @@ use windows::Win32::{
     UI::Input::KeyboardAndMouse::{GetCapture, ReleaseCapture, SetCapture, VK_ESCAPE},
 };
 use windows_sys::Win32::{
-    Foundation::{GetLastError, HWND, LPARAM, LRESULT, POINT, RECT, SetLastError, WPARAM},
+    Foundation::{
+        GetLastError, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, SetLastError, WPARAM,
+    },
     Graphics::Gdi::{
         BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BeginPaint, COLORONCOLOR, ClientToScreen,
         DIB_RGB_COLORS, EndPaint, GetDC, GetDeviceCaps, GetMonitorInfoW, HDC, InvalidateRect,
@@ -32,16 +34,18 @@ use windows_sys::Win32::{
         ScreenToClient, SetDIBitsToDevice, SetStretchBltMode, StretchDIBits, UpdateWindow,
     },
     UI::WindowsAndMessaging::{
-        CS_DROPSHADOW, CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DestroyWindow,
-        GWLP_USERDATA, GetClientRect, GetCursorPos, GetForegroundWindow, GetWindowLongPtrW,
-        GetWindowRect, HTCAPTION, HTCLIENT, HWND_NOTOPMOST, HWND_TOPMOST, IDC_ARROW, IDC_HAND,
-        IsWindow, IsWindowVisible, LoadCursorW, MA_NOACTIVATE, RegisterClassW, SPI_GETWORKAREA,
-        SW_HIDE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
-        SendMessageW, SetCursor, SetWindowLongPtrW, SetWindowPos, ShowWindow,
+        CS_DROPSHADOW, CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DestroyIcon,
+        DestroyWindow, GWLP_USERDATA, GetClientRect, GetCursorPos, GetForegroundWindow,
+        GetSystemMetrics, GetWindowLongPtrW, GetWindowRect, HICON, HTCAPTION, HTCLIENT,
+        HWND_NOTOPMOST, HWND_TOPMOST, ICON_BIG, ICON_SMALL, IDC_ARROW, IDC_HAND, IMAGE_ICON,
+        IsWindow, IsWindowVisible, LR_DEFAULTSIZE, LR_SHARED, LoadCursorW, LoadImageW,
+        MA_NOACTIVATE, RegisterClassExW, SM_CXICON, SM_CXSMICON, SM_CYICON, SM_CYSMICON,
+        SPI_GETWORKAREA, SW_HIDE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+        SWP_SHOWWINDOW, SendMessageW, SetCursor, SetWindowLongPtrW, SetWindowPos, ShowWindow,
         SystemParametersInfoW, WM_CANCELMODE, WM_CAPTURECHANGED, WM_CLOSE, WM_DPICHANGED,
         WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_NCDESTROY,
-        WM_NCLBUTTONDBLCLK, WM_NCLBUTTONDOWN, WM_PAINT, WM_PRINTCLIENT, WM_SETCURSOR, WNDCLASSW,
-        WS_CLIPCHILDREN, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+        WM_NCLBUTTONDBLCLK, WM_NCLBUTTONDOWN, WM_PAINT, WM_PRINTCLIENT, WM_SETCURSOR, WM_SETICON,
+        WNDCLASSEXW, WS_CLIPCHILDREN, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
     },
 };
 
@@ -63,10 +67,17 @@ const fn wide_ascii<const N: usize>(s: &[u8]) -> [u16; N] {
 
 const CLASS_NAME: [u16; 24] = wide_ascii(b"InboundFloatingProgress");
 const WINDOW_TITLE: [u16; 26] = wide_ascii(b"Inbound Download Progress");
+const APP_ICON_RESOURCE_ID: u16 = 1;
+
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn GetModuleHandleW(lp_module_name: *const u16) -> HINSTANCE;
+}
 
 #[link(name = "user32")]
 unsafe extern "system" {
     fn GetDpiForWindow(hwnd: HWND) -> u32;
+    fn GetSystemMetricsForDpi(nindex: i32, dpi: u32) -> i32;
 }
 
 struct State {
@@ -76,11 +87,31 @@ struct State {
     dark: Cell<Option<bool>>,
     pinned: Cell<Option<bool>>,
     pressed: Cell<Option<Action>>,
+    icon_big: Cell<HICON>,
+    icon_small: Cell<HICON>,
     // Only borrowed in brief, non-reentrant leaf scopes (storing a bitmap or
     // blitting pixels inside `WM_PAINT`/`WM_PRINTCLIENT`). Never held across
     // callbacks or reentrant Win32 calls.
     bitmap: RefCell<Option<Bitmap>>,
     notify: Box<dyn Fn(Action)>,
+}
+
+impl Drop for State {
+    fn drop(&mut self) {
+        for icon in [
+            self.icon_big.replace(null_mut()),
+            self.icon_small.replace(null_mut()),
+        ] {
+            if !icon.is_null() {
+                // SAFETY: `icon` is an owned, unshared handle from `LoadImageW` without
+                // `LR_SHARED`. `State::drop` runs only after both `Window::drop` and
+                // `WM_NCDESTROY` have released their `Rc<State>`.
+                unsafe {
+                    DestroyIcon(icon);
+                }
+            }
+        }
+    }
 }
 
 pub(super) struct Window {
@@ -110,7 +141,7 @@ impl Window {
                 init_h,
                 null_mut(),
                 null_mut(),
-                null_mut(),
+                module_handle(),
                 null_mut(),
             )
         };
@@ -150,6 +181,8 @@ impl Window {
             dark: Cell::new(None),
             pinned: Cell::new(None),
             pressed: Cell::new(None),
+            icon_big: Cell::new(null_mut()),
+            icon_small: Cell::new(null_mut()),
             bitmap: RefCell::new(None),
             notify: Box::new(notify),
         });
@@ -171,6 +204,8 @@ impl Window {
             }
             return None;
         }
+
+        apply_window_icons(hwnd, &state, window_dpi(hwnd));
 
         Some(Self { state })
     }
@@ -367,54 +402,144 @@ impl Drop for Window {
     }
 }
 
+fn module_handle() -> HINSTANCE {
+    // SAFETY: Passing NULL returns the process executable's `HINSTANCE`.
+    unsafe { GetModuleHandleW(null()) }
+}
+
+fn metric_for_dpi(index: i32, dpi: u32) -> i32 {
+    // SAFETY: `GetSystemMetricsForDpi` and `GetSystemMetrics` take integer metric IDs only.
+    unsafe {
+        if dpi != 0 {
+            let scaled = GetSystemMetricsForDpi(index, dpi);
+            if scaled > 0 {
+                return scaled;
+            }
+        }
+        GetSystemMetrics(index)
+    }
+}
+
+fn load_app_icon(cx_metric: i32, cy_metric: i32, dpi: u32, shared: bool) -> HICON {
+    let hinstance = module_handle();
+    if hinstance.is_null() {
+        return null_mut();
+    }
+    let resource = APP_ICON_RESOURCE_ID as usize as *const u16;
+    let base_flags = if shared { LR_SHARED } else { 0 };
+    let cx = metric_for_dpi(cx_metric, dpi);
+    let cy = metric_for_dpi(cy_metric, dpi);
+    // SAFETY: `hinstance` is the current module and `resource` is an integer resource ID.
+    let icon = if cx > 0 && cy > 0 {
+        unsafe { LoadImageW(hinstance, resource, IMAGE_ICON, cx, cy, base_flags) }
+    } else {
+        null_mut()
+    };
+    let icon = if !icon.is_null() {
+        icon
+    } else {
+        // SAFETY: Fallback to default resource size when the explicit metric size is unavailable.
+        unsafe {
+            LoadImageW(
+                hinstance,
+                resource,
+                IMAGE_ICON,
+                0,
+                0,
+                LR_DEFAULTSIZE | base_flags,
+            )
+        }
+    };
+    icon as HICON
+}
+
+fn apply_window_icons(hwnd: HWND, state: &State, dpi: u32) {
+    let big = load_app_icon(SM_CXICON, SM_CYICON, dpi, false);
+    if !big.is_null() {
+        // SAFETY: `hwnd` is live on this thread and `big` is a valid owned `HICON`.
+        unsafe {
+            SendMessageW(hwnd, WM_SETICON, ICON_BIG as WPARAM, big as LPARAM);
+        }
+        let old = state.icon_big.replace(big);
+        if !old.is_null() {
+            // SAFETY: `old` is no longer attached to `hwnd` and was owned by `state`.
+            unsafe {
+                DestroyIcon(old);
+            }
+        }
+    }
+    let small = load_app_icon(SM_CXSMICON, SM_CYSMICON, dpi, false);
+    if !small.is_null() {
+        // SAFETY: `hwnd` is live on this thread and `small` is a valid owned `HICON`.
+        unsafe {
+            SendMessageW(hwnd, WM_SETICON, ICON_SMALL as WPARAM, small as LPARAM);
+        }
+        let old = state.icon_small.replace(small);
+        if !old.is_null() {
+            // SAFETY: `old` is no longer attached to `hwnd` and was owned by `state`.
+            unsafe {
+                DestroyIcon(old);
+            }
+        }
+    }
+}
+
 fn register_class() -> Option<u16> {
     static CLASS: OnceLock<u16> = OnceLock::new();
     let atom = *CLASS.get_or_init(|| {
+        let hinstance = module_handle();
         // SAFETY: `IDC_ARROW` is a predefined system cursor resource.
         let cursor = unsafe { LoadCursorW(null_mut(), IDC_ARROW) };
-        let wc = WNDCLASSW {
+        let icon_big = load_app_icon(SM_CXICON, SM_CYICON, 0, true);
+        let icon_small = load_app_icon(SM_CXSMICON, SM_CYSMICON, 0, true);
+        let wc = WNDCLASSEXW {
+            cbSize: size_of::<WNDCLASSEXW>() as u32,
             style: CS_HREDRAW | CS_VREDRAW | CS_DROPSHADOW,
             lpfnWndProc: Some(wnd_proc),
             cbClsExtra: 0,
             cbWndExtra: 0,
-            hInstance: null_mut(),
-            hIcon: null_mut(),
+            hInstance: hinstance,
+            hIcon: icon_big,
             hCursor: cursor,
             hbrBackground: null_mut(),
             lpszMenuName: null(),
             lpszClassName: CLASS_NAME.as_ptr(),
+            hIconSm: icon_small,
         };
-        // SAFETY: `CLASS_NAME` and `wnd_proc` live for the entire process; no borrowed
-        // menu, brush, or owned icon handle is passed.
-        unsafe { RegisterClassW(&wc) }
+        // SAFETY: `CLASS_NAME` and `wnd_proc` live for the entire process; `hIcon` and
+        // `hIconSm` are shared module resources (`LR_SHARED`) owned by the OS for the
+        // process lifetime and must not be destroyed.
+        unsafe { RegisterClassExW(&wc) }
     });
     (atom != 0).then_some(atom)
 }
 
-fn dpi_scale(hwnd: HWND) -> f32 {
+fn window_dpi(hwnd: HWND) -> u32 {
     let dpi = if !hwnd.is_null() {
         // SAFETY: `hwnd` is a live window on this thread.
         unsafe { GetDpiForWindow(hwnd) }
     } else {
         0
     };
-    let dpi = if dpi != 0 {
-        dpi
-    } else {
-        // SAFETY: `GetDC(null_mut())` queries the screen DC and is released immediately.
-        unsafe {
-            let dc = GetDC(null_mut());
-            let px = if !dc.is_null() {
-                let value = GetDeviceCaps(dc, LOGPIXELSX as i32);
-                ReleaseDC(null_mut(), dc);
-                value
-            } else {
-                96
-            };
-            if px > 0 { px as u32 } else { 96 }
-        }
-    };
-    (dpi as f32 / 96.0).clamp(0.5, 8.0)
+    if dpi != 0 {
+        return dpi;
+    }
+    // SAFETY: `GetDC(null_mut())` queries the screen DC and is released immediately.
+    unsafe {
+        let dc = GetDC(null_mut());
+        let px = if !dc.is_null() {
+            let value = GetDeviceCaps(dc, LOGPIXELSX as i32);
+            ReleaseDC(null_mut(), dc);
+            value
+        } else {
+            96
+        };
+        if px > 0 { px as u32 } else { 96 }
+    }
+}
+
+fn dpi_scale(hwnd: HWND) -> f32 {
+    (window_dpi(hwnd) as f32 / 96.0).clamp(0.5, 8.0)
 }
 
 fn scaled_size(scale: f32) -> (i32, i32) {
@@ -851,12 +976,14 @@ unsafe extern "system" fn wnd_proc(
         }
         WM_DPICHANGED => {
             let new_dpi = (wparam & 0xffff) as u32;
-            let new_scale = if new_dpi != 0 {
-                (new_dpi as f32 / 96.0).clamp(0.5, 8.0)
+            let effective_dpi = if new_dpi != 0 {
+                new_dpi
             } else {
-                dpi_scale(hwnd)
+                window_dpi(hwnd)
             };
+            let new_scale = (effective_dpi as f32 / 96.0).clamp(0.5, 8.0);
             state.scale.set(new_scale);
+            apply_window_icons(hwnd, &state, effective_dpi);
             let (w, h) = scaled_size(new_scale);
             if lparam != 0 {
                 // SAFETY: Windows guarantees `lparam` points to a valid suggested `RECT`

@@ -19,6 +19,17 @@ const SAVE: &str = "inspector.savePassword";
 const CLEAR: &str = "inspector.clearPassword";
 const COMPLETION: &str = "inspector.completion";
 const SEQUENTIAL: &str = "inspector.sequential";
+const OLDER_HOST: &str = "This server doesn't have that yet. Update Inbound there to use it.";
+const UNCONFIRMED_CONTROLS: &str = "Torrent controls haven't been confirmed by the Host.";
+const MAX_TORRENT_KB: u64 = 2_097_151;
+
+pub(super) fn torrent_controls_reason(controls: Option<bool>) -> Option<&'static str> {
+    match controls {
+        Some(true) => None,
+        Some(false) => Some(OLDER_HOST),
+        None => Some(UNCONFIRMED_CONTROLS),
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {
@@ -148,6 +159,44 @@ fn bytes(text: &str, max: u64) -> Option<u64> {
     (rounded > 0 || decimals == 0).then_some(rounded)
 }
 
+// WinUI TorrentControlRules.Problem / LimitBytes: empty clears (0), otherwise
+// 1..=2,097,151 KB/s (never 0 or sub-1 KB/s).
+fn torrent_bytes(text: &str) -> Option<u64> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Some(0);
+    }
+    let (whole, fraction) = text.split_once(['.', ',']).unwrap_or((text, ""));
+    if (whole.is_empty() && fraction.is_empty())
+        || !whole
+            .bytes()
+            .chain(fraction.bytes())
+            .all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    let whole = if whole.is_empty() {
+        0
+    } else {
+        whole.parse::<u64>().ok()?
+    };
+    let fraction = fraction.trim_end_matches('0');
+    if fraction.len() > 18 {
+        return None;
+    }
+    let decimals = if fraction.is_empty() {
+        0
+    } else {
+        fraction.parse::<u128>().ok()?
+    };
+    if whole == 0 || whole > MAX_TORRENT_KB || (whole == MAX_TORRENT_KB && decimals > 0) {
+        return None;
+    }
+    let scale = 10u128.pow(fraction.len() as u32);
+    let base = whole.checked_mul(1024)?;
+    Some(base + ((decimals * 1024 + scale / 2) / scale) as u64)
+}
+
 impl Options {
     fn read(page: Page, v: &Value, global: Option<bool>) -> Self {
         match page {
@@ -241,10 +290,19 @@ impl Edit {
         for e in &mut self.inputs {
             e.enabled = false
         }
-        self.can_limit = page == Page::Torrent
-            || (page == Page::Http
-                && job["canChangeSpeedLimit"] == true
-                && job["isTerminal"] != true);
+        self.can_limit = match page {
+            Page::Torrent => state.torrent_controls == Some(true),
+            Page::Http => job["canChangeSpeedLimit"] == true && job["isTerminal"] != true,
+            Page::Package | Page::Files => false,
+        };
+        if page == Page::Torrent
+            && self.can_limit
+            && self.error
+            && matches!(self.notice, OLDER_HOST | UNCONFIRMED_CONTROLS)
+        {
+            self.notice = "";
+            self.error = false;
+        }
         if matches!(page, Page::Package | Page::Files) || self.pending.is_some() {
             return;
         }
@@ -315,8 +373,8 @@ impl Edit {
         e.rect = r;
         let enabled = self.pending.is_none()
             && match id {
-                DOWN => self.can_limit,
-                GOAL => matches!(self.goal.as_str(), "ratio" | "hours"),
+                DOWN | UP => self.can_limit,
+                GOAL => self.can_limit && matches!(self.goal.as_str(), "ratio" | "hours"),
                 _ => true,
             };
         e.enabled = enabled && r.bottom() > d.view.y && r.y < d.view.bottom();
@@ -388,10 +446,10 @@ impl Edit {
             (0, "downloadLimit", &self.source.down),
             (1, "uploadLimit", &self.source.up),
         ] {
-            let text = self.inputs[i].text.text();
+            let text = self.inputs[i].text.text().trim();
             if text != old.as_str() {
-                let n = bytes(text, i32::MAX as u64)
-                    .ok_or("Enter a valid torrent speed below 2,097,152 KB/s or leave it blank.")?;
+                let n = torrent_bytes(text)
+                    .ok_or("Enter a limit from 1 to 2,097,151 KB/s, or leave it empty for none.")?;
                 patch[key] = n.into();
             }
         }
@@ -449,12 +507,12 @@ impl Edit {
                     json!({"jobId":self.id,"speedLimitBytesPerSecond":n}),
                 )
             }
-            (Page::Torrent, SEQUENTIAL) => {
+            (Page::Torrent, SEQUENTIAL) if self.can_limit => {
                 self.sequential = Some(!self.sequential.unwrap_or(false));
                 self.notice = "";
                 return None;
             }
-            (Page::Torrent, APPLY) => {
+            (Page::Torrent, APPLY) if self.can_limit => {
                 let patch = match self.torrent_patch() {
                     Ok(v) => v,
                     Err(msg) => {
@@ -469,7 +527,7 @@ impl Edit {
                 }
                 (Pending::Torrent, patch)
             }
-            (Page::Torrent, _) if id.starts_with("inspector.goal:") => {
+            (Page::Torrent, _) if self.can_limit && id.starts_with("inspector.goal:") => {
                 let goal = id.strip_prefix("inspector.goal:")?;
                 if !matches!(goal, "global" | "never" | "ratio" | "hours") {
                     return None;
@@ -626,6 +684,7 @@ mod tests {
     fn torrent_edits_are_sparse_and_only_set_values_for_numeric_goals() {
         let mut s = Inspector {
             tab: 5,
+            torrent_controls: Some(true),
             ..Default::default()
         };
         let job = json!({"id":"t","torrent":{"seedGoal":"global","sequential":false}});
@@ -657,6 +716,134 @@ mod tests {
             s.edit_action(APPLY).unwrap().1,
             json!({"jobId":"t","seedGoal":"never"})
         );
+    }
+
+    #[test]
+    fn torrent_rate_validation_matches_winui_and_preserves_existing_values() {
+        assert_eq!(torrent_bytes(""), Some(0));
+        assert_eq!(torrent_bytes("   "), Some(0));
+        assert_eq!(torrent_bytes("1"), Some(1024));
+        assert_eq!(torrent_bytes("1,5"), Some(1536));
+        assert_eq!(torrent_bytes("2097151"), Some(2_147_482_624));
+        assert_eq!(torrent_bytes("2097151.00"), Some(2_147_482_624));
+        for bad in [
+            "0",
+            "0.0",
+            "0.5",
+            "0.9999",
+            "2097151.0001",
+            "2097151.5",
+            "2097152",
+            "-1",
+            ".",
+            "abc",
+        ] {
+            assert_eq!(torrent_bytes(bad), None, "expected rejection for {bad}");
+        }
+
+        let mut s = Inspector {
+            tab: 5,
+            torrent_controls: Some(true),
+            options: json!({
+                "ok": true,
+                "options": {
+                    "jobId": "t",
+                    "downloadLimit": i32::MAX,
+                    "uploadLimit": 512,
+                    "seedGoal": "global",
+                    "sequential": false
+                }
+            }),
+            ..Default::default()
+        };
+        let job = json!({"id":"t","torrent":{"seedGoal":"global","sequential":false}});
+        bind(&mut s, &job);
+        assert_eq!(s.edit.inputs[0].text.text(), "2097151.9990234375");
+        assert_eq!(s.edit.inputs[1].text.text(), "0.5");
+
+        // Untouched legacy/boundary values are preserved when editing another option.
+        assert_eq!(s.edit_action(SEQUENTIAL), None);
+        let (kind, patch) = s.edit_action(APPLY).unwrap();
+        assert_eq!(kind, "torrent.setOptions");
+        assert_eq!(patch, json!({"jobId":"t","sequential":true}));
+        s.edit_reply(
+            "torrent.optionsResult",
+            &json!({
+                "ok": true,
+                "options": {
+                    "jobId": "t",
+                    "downloadLimit": i32::MAX,
+                    "uploadLimit": 512,
+                    "seedGoal": "global",
+                    "sequential": true
+                }
+            }),
+        );
+
+        // New invalid rates are rejected with WinUI's message.
+        for bad in ["0", "0.75", "2097151.5", "2097152"] {
+            s.edit.inputs[1].set(bad);
+            assert!(s.edit_action(APPLY).is_none(), "should reject {bad}");
+            assert_eq!(
+                s.edit.notice,
+                "Enter a limit from 1 to 2,097,151 KB/s, or leave it empty for none."
+            );
+            assert!(s.edit.error);
+        }
+
+        // Clearing an existing sub-1 KB/s value sends 0 while preserving untouched downloadLimit.
+        s.edit.inputs[1].set("");
+        assert_eq!(
+            s.edit_action(APPLY).unwrap().1,
+            json!({"jobId":"t","uploadLimit":0})
+        );
+    }
+
+    #[test]
+    fn torrent_options_are_gated_until_confirmed_and_on_older_hosts() {
+        let job = json!({
+            "id": "t",
+            "torrent": {"downloadLimit": 2048, "seedGoal": "global", "sequential": false}
+        });
+        let mut s = Inspector {
+            tab: 5,
+            ..Default::default()
+        };
+        bind(&mut s, &job);
+        assert!(!s.edit.can_apply());
+        assert_eq!(s.edit_action(SEQUENTIAL), None);
+        assert_eq!(s.edit.notice, UNCONFIRMED_CONTROLS);
+        assert_eq!(s.edit.sequential(), Some(false));
+        assert_eq!(s.edit_action("inspector.goal:never"), None);
+        assert_eq!(s.edit.goal(), "global");
+        s.edit.queued = Some(APPLY);
+        assert!(s.take_request().is_none());
+
+        s.torrent_controls = Some(false);
+        bind(&mut s, &job);
+        assert!(!s.edit.can_apply());
+        assert_eq!(s.edit_action(APPLY), None);
+        assert_eq!(s.edit.notice, OLDER_HOST);
+        assert_eq!(s.edit.inputs[0].text.text(), "2");
+
+        // Confirming support clears the gate alert and re-enables editing.
+        s.torrent_controls = Some(true);
+        bind(&mut s, &job);
+        assert!(s.edit.can_apply());
+        assert!(s.edit.notice.is_empty());
+        assert_eq!(s.edit_action(SEQUENTIAL), None);
+        let (kind, body) = s.edit_action(APPLY).unwrap();
+        assert_eq!(kind, "torrent.setOptions");
+        assert_eq!(body, json!({"jobId":"t","sequential":true}));
+
+        // An Unknown message type error reply downgrades torrent_controls to Older Host.
+        s.edit_reply(
+            "error",
+            &json!({"message":"Unknown message type 'torrent.setOptions'."}),
+        );
+        assert_eq!(s.torrent_controls, Some(false));
+        assert!(!s.edit.can_apply());
+        assert_eq!(s.edit.notice, OLDER_HOST);
     }
 
     #[test]
@@ -742,6 +929,15 @@ impl Inspector {
             self.edit = Edit::default();
             return None;
         }
+        if self.edit.page == Some(Page::Torrent) {
+            let reason = torrent_controls_reason(self.torrent_controls);
+            self.edit.can_limit = reason.is_none();
+            if let Some(msg) = reason {
+                self.edit.focus(None);
+                self.edit.alert(msg);
+                return None;
+            }
+        }
         self.edit.action(id)
     }
     /// Drain after edit_event. The caller owns and sends the returned payload once.
@@ -756,6 +952,19 @@ impl Inspector {
     pub fn edit_reply(&mut self, kind: &str, body: &Value) {
         if !self.on_edit_tab() {
             self.edit = Edit::default();
+            return;
+        }
+        if matches!(self.edit.pending, Some(Pending::Torrent))
+            && (kind == "error" || body["ok"] != true)
+            && [body["message"].as_str(), body["error"].as_str()]
+                .into_iter()
+                .flatten()
+                .any(|s| s.trim().starts_with("Unknown message type"))
+        {
+            self.torrent_controls = Some(false);
+            self.edit.can_limit = false;
+            self.edit.pending = None;
+            self.edit.alert(OLDER_HOST);
             return;
         }
         if matches!(kind, "torrent.optionsResult" | "torrent.setOptions")
@@ -780,6 +989,16 @@ impl Inspector {
         if !self.on_edit_tab() {
             if self.edit.page.is_some() {
                 self.edit = Edit::default()
+            }
+            return false;
+        }
+        if self.edit.page == Some(Page::Torrent) && self.torrent_controls != Some(true) {
+            self.edit.can_limit = false;
+            if self.edit.focus.is_some() {
+                cx.cancel_ime_composition();
+                cx.set_ime_focus(None);
+                self.edit.focus(None);
+                cx.request_redraw_all();
             }
             return false;
         }

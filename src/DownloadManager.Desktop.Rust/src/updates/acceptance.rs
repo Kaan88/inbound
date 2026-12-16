@@ -35,12 +35,14 @@ fn check_failure_retry_and_installer_only_outcomes() {
         "Check for updates",
         &["update.close", "update.cancel"],
     );
+    assert_eq!(u.motion.is_some(), !mdshared_ui::platform::motion_reduced());
     u.reply("update.checkResult", &json!({"ok":false,"error":"Offline"}));
     frame(
         &mut u,
         "Couldn't check for updates",
         &["update.close", "update.close", "update.check"],
     );
+    assert!(u.motion.is_none());
     assert_eq!(u.action("update.check").unwrap().0, "update.check");
     u.reply(
         "update.checkResult",
