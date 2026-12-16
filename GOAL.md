@@ -9,7 +9,8 @@ An explicit destination wins. Browser handoffs never inherit or change
 manual folder history.
 
 Installed checks cover list-only partial removal and rail/graph restart,
-proxy draft reversion and Scheduler limit persistence.
+proxy draft reversion, Scheduler limit persistence, filtered/unfiltered F3
+and two-pane WebDAV navigation and download refresh.
 Continue live and visual acceptance for Options, Scheduler, Remote files,
 container intake, torrent controls and update flow.
 

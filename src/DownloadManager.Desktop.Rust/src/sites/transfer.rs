@@ -656,32 +656,51 @@ impl Sites {
         )
     }
     pub(super) fn update_transfers(&mut self, b: &Value) {
+        let finished = |t: &Value| {
+            t["state"] == "done"
+                && t["siteId"] == self.id()
+                && !text(t, "id").is_empty()
+                && !self
+                    .transfers
+                    .iter()
+                    .any(|old| old["id"] == t["id"] && old["state"] == "done")
+        };
+        let ready = self.visible && self.enabled() && !self.id().is_empty() && !self.modal();
+        // A history snapshot alone must not initiate a remote connection.
+        let recheck_remote = ready
+            && self.remote.ready
+            && self.remote.picked.is_empty()
+            && !self.address_bar_busy()
+            && self.queue.is_empty()
+            && self.pending.is_none()
+            && rows(b, "transfers").iter().any(|t| {
+                t["direction"] == "upload"
+                    && t["remoteFolder"] == self.remote.path
+                    && finished(t)
+                    && self.transfers.iter().any(|old| old["id"] == t["id"])
+            });
         // Enumerate only the pane the user already opened, never a path
         // supplied by a transfer notification. Leave active selections alone.
         // Managed folders use explicit Refresh, not a queued background command.
-        if self.visible
+        if ready
             && self.two
             && self.local_allowed()
             && !self.has_second()
             && self.local.ready
             && self.local.picked.is_empty()
-            && !self.modal()
             && !self.local_pending()
-            && !self.id().is_empty()
             && rows(b, "transfers").iter().any(|t| {
-                t["state"] == "done"
-                    && t["direction"] == "download"
-                    && t["siteId"] == self.id()
+                t["direction"] == "download"
                     && local_navigation::same(text(t, "localFolder"), &self.local.path)
-                    && !self
-                        .transfers
-                        .iter()
-                        .any(|old| old["id"] == t["id"] && old["state"] == "done")
+                    && finished(t)
             })
         {
             self.read_local(&self.local.path.clone());
         }
         self.transfers = rows(b, "transfers").to_vec();
+        if recheck_remote {
+            self.refresh();
+        }
         if !self.transfers.iter().any(|t| t["id"] == self.detail) {
             self.detail.clear();
             self.files.clear()

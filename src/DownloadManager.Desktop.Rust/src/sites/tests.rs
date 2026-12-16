@@ -138,6 +138,35 @@ fn download_completion_refreshes_the_displayed_folder_once_and_refresh_reads_bot
 }
 
 #[test]
+fn upload_refreshes_only_the_affected_visible_folder_once() {
+    let mut s = listing();
+    let event = |state: &str| json!({"transfers":[{"id":"upload","siteId":"a","direction":"upload","state":state,"remoteFolder":"/pub"}]});
+    s.reply("sites.transfer.changed", &event("running"));
+    assert!(s.next_command().is_none());
+    s.reply("sites.transfer.changed", &event("done"));
+    let (kind, body) = s.next_command().unwrap();
+    assert_eq!(kind, "sites.browse");
+    assert_eq!(body["path"], "/pub");
+    assert_eq!(body["refresh"], true);
+    s.reply(
+        "sites.browseResult",
+        &json!({"ok":true,"path":"/pub","listing":"new","total":0,"items":[]}),
+    );
+    s.reply("sites.transfer.changed", &event("done"));
+    assert!(s.next_command().is_none());
+    for path in ["/elsewhere", "/pub"] {
+        let mut s = listing();
+        s.reply("sites.transfer.changed", &event("running"));
+        s.remote.path = path.into();
+        if path == "/pub" {
+            s.remote.picked.insert(0);
+        }
+        s.reply("sites.transfer.changed", &event("done"));
+        assert!(s.next_command().is_none());
+    }
+}
+
+#[test]
 fn webdav_review_keeps_the_url_port_once() {
     let label = endpoint(
         &json!({"name":"QA","kind":"webdav","url":"http://localhost:18772/","port":18772}),

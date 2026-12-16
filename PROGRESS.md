@@ -1,5 +1,11 @@
 # Progress - session handoff
 
+## 2026-12-16 - Installed grid and reverse-direction WebDAV
+
+In Windows 11 at 150%, installed 8eca6331 UI (2A6F03F5) showed Description before opening the Inspector, then F3 twice selected Archive39.zip and Ctrl+F archive01 / F3 selected Archive01.zip after reopen. All 40 HTTP hashes matched (first75/second75/filtered75/hashes75). WebDAV: both panes showed Same after download, Ctrl+F narrowed the remote listing, Escape restored it, and navigating through New folder and the QA root breadcrumb returned to both items (done74/filter74/folder74/root74/hash74).
+
+The reverse upload succeeded with matching bytes but left Local only (uploaded74/uploadhash74). `upload_refreshes_only_the_affected_visible_folder_once` failed before the fix. On observed upload completion, refresh the displayed target folder when idle, with no remote selection or open editor. Historical entries alone do not connect. Release UI D7077139 showed the new file and updated timestamp differences, with matching SHA-256 (upload76/uploadhash76). Locked suite 912 passed, 3 ignored.
+
 ## 2026-12-16 - Wide grid and Remote files
 
 `cargo test --locked --tests` 911 passed, 3 ignored; 150% render 55 passed, 1 ignored. `tests/layout_acceptance.rs` checks automatic Description at 1022 DIP, narrower defaults, explicit overrides, reset and high contrast. Compared both 2400×1500 main-http captures (`artifacts/compare74.png`): list #181818, side surfaces #202020 and cards #292929 now match. Queue remains visible; row pitch, column widths, rail order and Inspector still differ.
