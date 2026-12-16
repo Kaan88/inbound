@@ -134,11 +134,13 @@ impl Desktop {
             if self.meeting_command().as_deref() == Some(id)
                 && let Some(m) = &self.meeting
             {
-                self.send(
+                let starting = m.until.is_none();
+                let request = self.send(
                     "speed.meeting",
                     json!({"enabled":m.until.is_none(),"expectedRevision":m.revision}),
                     false,
                 );
+                self.meeting_start = if starting { request } else { None };
             }
             return;
         }

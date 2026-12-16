@@ -54,6 +54,8 @@ pub struct Shell<'a> {
     pub counts: &'a [(&'a str, usize)],
     pub categories: &'a [&'a str],
     pub queues: &'a [(i64, String, String)],
+    /// Queue IDs currently running, rendered with a green status dot in the rail.
+    pub running_queues: &'a [i64],
     pub remotes: &'a [Remote<'a>],
     pub selected: usize,
     pub download: &'a str,
@@ -89,6 +91,30 @@ impl Shell<'_> {
             Tone::Warning => self.color(0xe0a93e, 0x8a5a00),
             Tone::Error => self.color(0xf58b8b, 0xb3261e),
         }
+    }
+
+    fn queue_running(&self, id: i64, key: &str, name: &str) -> bool {
+        if self.running_queues.contains(&id) {
+            return true;
+        }
+        let Some((bar_label, action, true)) = self.queue else {
+            return false;
+        };
+        let rest = action
+            .strip_prefix("queueStop:")
+            .or_else(|| action.strip_prefix("queueStart:"))
+            .unwrap_or(action);
+        if let Some((k_id, k_gen)) = key.strip_prefix("queue:").and_then(|s| s.split_once(':'))
+            && rest.contains(':')
+            && rest.contains('-')
+        {
+            return rest
+                .strip_prefix(k_id)
+                .and_then(|s| s.strip_prefix('-'))
+                .and_then(|s| s.strip_prefix(k_gen))
+                .is_some_and(|s| s.starts_with(':'));
+        }
+        bar_label == name
     }
 }
 
@@ -186,6 +212,27 @@ fn inspector_fits_at_minimum_width_and_keeps_the_wide_mockup_size() {
         assert_eq!(pane.x, list.right());
         assert_eq!(pane.right(), window);
     }
+}
+
+#[test]
+fn queue_running_matches_explicit_ids_and_toolbar_queue_generation() {
+    let gen0 = "e503282d-962b-4d24-901a-0ee1fdf6e4f0";
+    let gen1 = "e503282d-962b-4d24-901a-0ee1fdf6e4f1";
+    let by_list = Shell {
+        running_queues: &[7],
+        queue: Some(("Same", &format!("queueStart:0-{gen0}:Same"), false)),
+        ..Default::default()
+    };
+    assert!(by_list.queue_running(7, &format!("queue:7:{gen1}"), "Same"));
+    assert!(!by_list.queue_running(0, &format!("queue:0:{gen0}"), "Same"));
+
+    let by_toolbar = Shell {
+        queue: Some(("Same", &format!("queueStop:7-{gen1}:Same"), true)),
+        ..Default::default()
+    };
+    assert!(by_toolbar.queue_running(7, &format!("queue:7:{gen1}"), "Same"));
+    assert!(!by_toolbar.queue_running(0, &format!("queue:0:{gen0}"), "Same"));
+    assert!(!by_toolbar.queue_running(7, &format!("queue:7:{gen0}"), "Same"));
 }
 
 pub(crate) fn limit_title(limit: &str) -> String {
@@ -331,6 +378,10 @@ pub fn draw_with_rail(
 
 pub(crate) const MENU: &str = "M2 3h12M2 8h12M2 13h12";
 const CLOUD: &str = "M4 13a3 3 0 0 1 0-6a4 4 0 0 1 8 0a3 3 0 0 1 0 6z";
+const SPEED: &str = "M2 12.5a6.5 6.5 0 1 1 12 0H2zM8 10.5l3-3.7M3.6 9.5h.8M11.6 9.5h.8M8 5v.8";
+const TOOLBAR_BTN_H: f32 = 30.;
+const TOOLBAR_GAP: f32 = 8.;
+const QUEUE_MENU_W: f32 = 29.;
 
 impl Chrome<'_, '_> {
     fn target(&mut self, r: Rect, id: &str) -> bool {
@@ -341,24 +392,77 @@ impl Chrome<'_, '_> {
         enabled
     }
 
+    fn selected_colors(&self) -> (Rgb, Rgb, Rgb) {
+        let bg = self
+            .s
+            .contrast
+            .map_or_else(|| self.s.color(0x2b3d51, 0xdfedfc), |c| c.highlight);
+        let fg = self.s.contrast.map_or(self.accent, |c| c.highlight_text);
+        let border = self
+            .s
+            .contrast
+            .map_or_else(|| mix(bg, self.accent, 0.38), |c| c.highlight_text);
+        (bg, fg, border)
+    }
+
     fn button(&mut self, r: Rect, id: &str, icon: &str, label: &str) {
         let enabled = self.target(r, id);
         let hot = enabled && self.s.hovered == id;
-        let (bg, fg) = match id {
+        let (sel_bg, sel_fg, sel_border) = self.selected_colors();
+        let active_toggle = (id == "inspector" && self.s.inspector_open)
+            || (id == "torbox" && self.s.active == "torbox");
+        let flat = matches!(id, "add" | "menu" | "options" | "rail.toggle")
+            || (id == "inspector" && !self.s.inspector_open);
+        let (bg, fg, border) = match id {
             "add" => (
-                if hot {
+                if hot && self.s.contrast.is_none() {
                     self.s.color(0x60cdff, 0x005fb8)
                 } else {
                     self.accent
                 },
-                self.s.color(0x0b1a24, 0xffffff),
+                self.s
+                    .contrast
+                    .map_or_else(|| self.s.color(0x0b1a24, 0xffffff), |c| c.window),
+                self.accent,
             ),
-            "menu" | "rail.toggle" => (if hot { self.hover } else { self.win }, self.text),
-            "limit" => (self.field, self.text),
-            "torbox" if self.s.active == "torbox" => {
-                (self.s.color(0x2b3d51, 0xdfedfc), self.accent)
-            }
-            _ => (if hot { self.hover } else { self.card }, self.text),
+            "menu" | "options" | "rail.toggle" => (
+                if hot { self.hover } else { self.win },
+                self.text,
+                self.line,
+            ),
+            "inspector" if self.s.inspector_open => (
+                if hot && self.s.contrast.is_none() {
+                    mix(sel_bg, self.hover, 0.25)
+                } else {
+                    sel_bg
+                },
+                sel_fg,
+                sel_border,
+            ),
+            "inspector" => (
+                if hot { self.hover } else { self.win },
+                self.text,
+                self.line,
+            ),
+            "torbox" if self.s.active == "torbox" => (
+                if hot && self.s.contrast.is_none() {
+                    mix(sel_bg, self.hover, 0.25)
+                } else {
+                    sel_bg
+                },
+                sel_fg,
+                sel_border,
+            ),
+            "torbox" => (
+                if hot { self.hover } else { self.card },
+                self.accent,
+                self.line,
+            ),
+            _ => (
+                if hot { self.hover } else { self.card },
+                self.text,
+                self.line,
+            ),
         };
         let fade = |color| {
             if enabled {
@@ -367,167 +471,289 @@ impl Chrome<'_, '_> {
                 mix(self.win, color, 0.42)
             }
         };
-        if matches!(id, "add" | "menu" | "rail.toggle") {
+        if flat && !(hot && self.s.contrast.is_some()) {
             self.p.rbox(r, 6., fade(bg));
         } else {
-            self.p.frame(r, 6., fade(bg), fade(self.line));
+            self.p.frame(
+                r,
+                6.,
+                fade(bg),
+                if active_toggle {
+                    fade(border)
+                } else {
+                    fade(self.line)
+                },
+            );
         }
         let face = if id == "add" { Semibold } else { Ui };
+        let font_size = if id == "add" { 12.5 } else { 12. };
+        let icon_fg = if id == "limit" && self.s.limit.starts_with("Meeting · ") {
+            self.accent
+        } else {
+            fg
+        };
+        if id == "server" && label.is_empty() {
+            self.p.icon(icon, 13., r.x + 12.5, r.cy(), fade(icon_fg));
+            let dot = self
+                .s
+                .contrast
+                .map_or_else(|| self.s.ink(self.s.tone), |c| c.window_text);
+            self.p
+                .rbox(Rect::new(r.x + 23., r.cy() - 3., 6., 6.), 3., fade(dot));
+            return;
+        }
+        if id == "add" && !icon.is_empty() && !label.is_empty() {
+            let tw = self.p.measure(face, font_size, label);
+            let start = (r.x + (r.w - (13. + 6. + tw)) * 0.5).max(r.x + 10.);
+            self.p.icon(icon, 13., start + 6.5, r.cy(), fade(fg));
+            self.p.text(
+                face,
+                font_size,
+                start + 19.,
+                r.cy(),
+                label,
+                fade(fg),
+                (r.right() - 8. - (start + 19.)).max(0.),
+            );
+            return;
+        }
         let arrow = matches!(id, "server" | "limit") && !label.is_empty();
-        let mut x = r.x
-            + match id {
-                "limit" => 15.,
-                "torbox" => 7.,
-                _ => 10.,
-            };
+        let mut x = r.x + 10.;
         if !icon.is_empty() {
             self.p.icon(
                 icon,
                 13.,
                 if label.is_empty() { r.cx() } else { x + 6.5 },
                 r.cy(),
-                fade(fg),
+                fade(icon_fg),
             );
-            x += 17.;
+            x += if id == "server" { 17. } else { 18. };
+        }
+        if id == "server" {
+            let dot = self
+                .s
+                .contrast
+                .map_or_else(|| self.s.ink(self.s.tone), |c| c.window_text);
+            self.p.rbox(
+                Rect::new(r.right() - 29., r.cy() - 3., 6., 6.),
+                3.,
+                fade(dot),
+            );
         }
         if arrow {
-            let inset = if id == "limit" { 9. } else { 13. };
+            let inset = if id == "limit" { 12. } else { 13. };
             self.p
                 .icon(glyph::DOWN, 11., r.right() - inset, r.cy(), fade(fg));
         }
         if !label.is_empty() {
             if icon.is_empty() && !arrow {
-                let offset = match id {
-                    "add" => -0.5,
-                    "inspector" => -0.5,
-                    _ => 0.,
-                };
-                self.p.text_center(
-                    face,
-                    12.,
-                    Rect {
-                        y: r.y + offset,
-                        ..r
-                    },
-                    label,
-                    fade(fg),
-                );
+                self.p.text_center(face, font_size, r, label, fade(fg));
             } else {
-                let right = r.right()
-                    - if id == "limit" {
-                        17.
-                    } else if arrow {
-                        21.
-                    } else if id == "torbox" {
-                        5.
-                    } else {
-                        9.
-                    };
+                let right = if id == "server" {
+                    r.right() - 36.
+                } else if id == "limit" {
+                    r.right() - 22.
+                } else {
+                    r.right() - 10.
+                };
                 let cy = if id == "limit" {
                     (r.cy() * self.p.scale * 2.).round() / (self.p.scale * 2.)
                 } else {
                     r.cy()
                 };
-                self.p.text(face, 12., x, cy, label, fade(fg), right - x);
+                self.p
+                    .text(face, font_size, x, cy, label, fade(fg), (right - x).max(0.));
             }
         }
+    }
+
+    fn queue_split(&mut self, main: Rect, label: &str, action: &str, running: bool) {
+        let seam = (main.right() * self.p.scale).round() / self.p.scale;
+        let left = Rect::new(main.x, main.y, (seam - main.x).max(1.), main.h);
+        let right = Rect::new(seam, main.y, QUEUE_MENU_W, main.h);
+        let whole = Rect::new(main.x, main.y, left.w + right.w, main.h);
+        let left_enabled = self.target(left, action);
+        let right_enabled = self.target(right, "queueMenu");
+        let left_hot = left_enabled && self.s.hovered == action;
+        let right_hot = right_enabled && self.s.hovered == "queueMenu";
+        let fade = |en, color| {
+            if en {
+                color
+            } else {
+                mix(self.win, color, 0.42)
+            }
+        };
+        let left_bg = fade(left_enabled, if left_hot { self.hover } else { self.card });
+        let right_bg = fade(
+            right_enabled,
+            if right_hot { self.hover } else { self.card },
+        );
+        let border = fade(left_enabled || right_enabled, self.line);
+        if left_bg == right_bg {
+            self.p.frame(whole, 6., left_bg, border);
+        } else {
+            let clip = self.p.clip(left);
+            self.p.frame(whole, 6., left_bg, border);
+            self.p.restore(clip);
+            let clip = self.p.clip(right);
+            self.p.frame(whole, 6., right_bg, border);
+            self.p.restore(clip);
+        }
+        self.p
+            .fill(Rect::new(seam, main.y + 1., 1., main.h - 2.), border);
+        let icon_ink = self.s.contrast.map_or_else(
+            || {
+                if running {
+                    self.accent
+                } else {
+                    self.s.ink(Tone::Ok)
+                }
+            },
+            |c| c.window_text,
+        );
+        self.p.icon(
+            if running { glyph::STOP } else { glyph::PLAY },
+            13.,
+            left.x + 16.5,
+            left.cy(),
+            fade(left_enabled, icon_ink),
+        );
+        let max_text = (left.w - 38.).max(0.);
+        let elided = self.p.elide(Ui, 12., label, max_text);
+        self.p.text(
+            Ui,
+            12.,
+            left.x + 28.,
+            left.cy(),
+            &elided,
+            fade(left_enabled, self.text),
+            max_text,
+        );
+        self.p.icon(
+            glyph::DOWN,
+            11.,
+            right.cx(),
+            right.cy(),
+            fade(right_enabled, self.text),
+        );
     }
 
     fn toolbar(&mut self, r: Rect) {
         self.p
             .fill(Rect::new(r.x, r.bottom() - 1., r.w, 1.), self.line);
-        let y = r.y + 9.5;
+        let y = r.y + 8.;
         if r.w < 52. {
             return;
         }
-        let menu = Rect::new(r.x + 10., y, 30.78125, 26.);
+        let menu = Rect::new(r.x + 10., y, 30., TOOLBAR_BTN_H);
         self.button(menu, "menu", MENU, "");
         if r.w < 94. {
             return;
         }
         let small = r.w < 500.;
-        let label = "+ Add";
         let add_w = if small {
-            34.
+            30.
         } else {
-            (self.p.measure(Semibold, 12., label) + 16.).max(67.5625)
+            (self.p.measure(Semibold, 12.5, "Add") + 38.).max(68.)
         };
-        let add = Rect::new(menu.right() + 8., y, add_w, 26.);
-        if small {
-            self.button(add, "add", glyph::PLUS, "");
-        } else {
-            self.button(add, "add", "", label);
-        }
-        let left = add.right() + 8.;
+        let add = Rect::new(menu.right() + TOOLBAR_GAP, y, add_w, TOOLBAR_BTN_H);
+        self.button(add, "add", glyph::PLUS, if small { "" } else { "Add" });
+        let left = add.right() + TOOLBAR_GAP;
         let mut right = r.right() - 10.;
         let s = self.s;
-        let server_w = (self.p.measure(Ui, 12., s.server) + 50.).clamp(91.46875, 172.);
+        let server_w = (self.p.measure(Ui, 12., s.server) + 64.).clamp(104., 184.);
         let limit = limit_title(s.limit);
-        let limit_w = (self.p.measure(Ui, 12., &limit) + 36.).clamp(126., 164.);
-        let inspect = if s.inspector_open {
-            "Hide Inspector"
+        let limit_w = (self.p.measure(Ui, 12., &limit) + 52.).clamp(131., 188.);
+        let limit_icon = if s.limit.starts_with("Meeting · ") {
+            rail_icons::CLOCK
         } else {
-            "Inspector"
+            SPEED
         };
-        let insp_w = if s.inspector_open { 97.375 } else { 69.359375 };
-        // Reserve space for search and queue controls before expanding labels.
-        let reserve = if s.queue.is_some() { 650. } else { 320. };
-        let compact = right - left < server_w + limit_w + insp_w + reserve;
-        for (id, icon, text, w) in [
-            ("server", glyph::SYSTEM, s.server, server_w),
-            ("options", glyph::GEAR, "", 30.125),
-            (
-                "inspector",
-                if compact { glyph::SPLIT } else { "" },
-                inspect,
-                insp_w,
-            ),
-            ("torbox", CLOUD, "My TorBox", 90.21875),
-            (
-                "limit",
-                if compact { glyph::SLIDERS } else { "" },
-                limit.as_str(),
-                limit_w,
-            ),
+        // Fixed Inspector width regardless of inspector_open so toggling never shifts the bar.
+        let insp_w = (self.p.measure(Ui, 12., "Inspector") + 38.).max(94.);
+        let torbox_w = (self.p.measure(Ui, 12., "My TorBox") + 38.).max(92.);
+        let sep_extra = 7.;
+        let full_right = server_w
+            + TOOLBAR_GAP
+            + 30.
+            + TOOLBAR_GAP
+            + insp_w
+            + TOOLBAR_GAP
+            + sep_extra
+            + torbox_w
+            + TOOLBAR_GAP
+            + limit_w
+            + TOOLBAR_GAP;
+        let mid_right = 36.
+            + TOOLBAR_GAP
+            + 30.
+            + TOOLBAR_GAP
+            + 30.
+            + TOOLBAR_GAP
+            + 30.
+            + TOOLBAR_GAP
+            + limit_w
+            + TOOLBAR_GAP;
+        let min_middle = 180. + if s.queue.is_some() { 145. } else { 0. };
+        let avail = right - left;
+        let wide_all = avail >= full_right + min_middle;
+        let wide_limit = wide_all || avail >= mid_right + min_middle;
+        for (id, icon, text, w, expanded) in [
+            ("server", glyph::SYSTEM, s.server, server_w, wide_all),
+            ("options", glyph::GEAR, "", 30., false),
+            ("inspector", glyph::SPLIT, "Inspector", insp_w, wide_all),
+            ("torbox", CLOUD, "My TorBox", torbox_w, wide_all),
+            ("limit", limit_icon, limit.as_str(), limit_w, wide_limit),
         ] {
-            let w = if compact { 32. } else { w };
+            if id == "torbox" && wide_all && right - sep_extra - left >= 92. {
+                let sep_x = right - 3.;
+                self.p.fill(Rect::new(sep_x, r.y + 14., 1., 18.), self.line);
+                right -= sep_extra;
+            }
+            let compact_w = if id == "server" { 36. } else { 30. };
+            let w = if expanded { w } else { compact_w };
             if right - w - left < 92. {
                 break;
             }
             right -= w;
             self.button(
-                Rect::new(right, y, w, 26.),
+                Rect::new(right, y, w, TOOLBAR_BTN_H),
                 id,
                 icon,
-                if compact { "" } else { text },
+                if expanded { text } else { "" },
             );
-            right -= 8.;
+            right -= TOOLBAR_GAP;
         }
         let room = right - left;
         if room < 38. {
             return;
         }
-        let has_queue = s.queue.is_some() && room >= 245.;
-        let w = (room - if has_queue { 158. } else { 0. }).min(520.);
-        let pill = Rect::new(left, r.y + 6.5, w, 32.);
-        if let Some((label, action, running)) = s.queue
-            && has_queue
-        {
-            let x = pill.right() + 9.;
-            let width = (right - x - 30.).min(186.);
-            let label = format!("{} {label}", if running { "Stop" } else { "Start" });
-            let label = self.p.elide(Ui, 12., &label, width - 37.);
-            self.button(
-                Rect::new(x, y - 2., width, 30.),
+        let queue_control = s
+            .queue
+            .filter(|_| room >= 245.)
+            .map(|(label, action, running)| {
+                let text = format!("{} {label}", if running { "Stop" } else { "Start" });
+                let desired = (self.p.measure(Ui, 12., &text) + 38.).clamp(108., 186.);
+                let total = desired + QUEUE_MENU_W + TOOLBAR_GAP;
+                let main_w = if room - total >= 138. {
+                    desired
+                } else {
+                    (room - 108. - QUEUE_MENU_W - TOOLBAR_GAP).clamp(72., desired)
+                };
+                (text, action, running, main_w)
+            });
+        let w = (room
+            - queue_control
+                .as_ref()
+                .map_or(0., |(_, _, _, mw)| *mw + QUEUE_MENU_W + TOOLBAR_GAP))
+        .min(520.);
+        let pill = Rect::new(left, y, w, TOOLBAR_BTN_H);
+        if let Some((text, action, running, main_w)) = queue_control {
+            self.queue_split(
+                Rect::new(pill.right() + TOOLBAR_GAP, y, main_w, TOOLBAR_BTN_H),
+                &text,
                 action,
-                if running { glyph::STOP } else { glyph::PLAY },
-                &label,
-            );
-            self.button(
-                Rect::new(x + width, y - 2., 30., 30.),
-                "queueMenu",
-                glyph::DOWN,
-                "",
+                running,
             );
         }
         let text_y = (pill.cy() * self.p.scale * 2.).round() / (self.p.scale * 2.);
@@ -539,7 +765,7 @@ impl Chrome<'_, '_> {
         let enabled = self.target(frame, "search");
         self.p.frame(
             pill,
-            16.,
+            15.,
             self.field,
             if enabled && s.focused {
                 self.accent
@@ -691,7 +917,16 @@ impl Chrome<'_, '_> {
             }
         }
         y += 25.;
-        let mut row = |id: &str, label: &str, remote: Option<&Remote<'_>>| {
+        enum Graphic<'a> {
+            Icon,
+            Remote(&'a Remote<'a>),
+            Dot(Tone),
+        }
+        let mut row = |id: &str, label: &str, graphic: Graphic<'_>| {
+            let remote = match graphic {
+                Graphic::Remote(item) => Some(item),
+                _ => None,
+            };
             let rect = Rect::new(r.x + 6., y, r.w - 13., 26.);
             y += 27.;
             let group = !compact && matches!(id, "tor" | "unf");
@@ -786,39 +1021,49 @@ impl Chrome<'_, '_> {
                 x += 14.;
             }
             let child = id.starts_with("cat:") || id.starts_with("unf:") || id.starts_with("tor:");
-            if let Some(item) = remote {
-                let cx = if compact { rect.cx() } else { x + 3.5 };
-                self.p.rbox(
-                    Rect::new(cx - 3.5, cy - 3.5, 7., 7.),
-                    3.5,
-                    fade(s.ink(item.tone)),
-                );
-                x += 15.;
-                if item.progress > 0. {
+            match graphic {
+                Graphic::Remote(item) => {
+                    let cx = if compact { rect.cx() } else { x + 3.5 };
                     self.p.rbox(
-                        Rect::new(
-                            rect.x + 8.,
-                            rect.bottom() - 3.,
-                            (rect.w * item.progress).min(rect.w - 16.),
-                            2.,
-                        ),
-                        1.,
-                        fade(self.accent),
+                        Rect::new(cx - 3.5, cy - 3.5, 7., 7.),
+                        3.5,
+                        fade(s.ink(item.tone)),
                     );
-                }
-            } else {
-                if child {
                     x += 15.;
+                    if item.progress > 0. {
+                        self.p.rbox(
+                            Rect::new(
+                                rect.x + 8.,
+                                rect.bottom() - 3.,
+                                (rect.w * item.progress).min(rect.w - 16.),
+                                2.,
+                            ),
+                            1.,
+                            fade(self.accent),
+                        );
+                    }
                 }
-                let (path, color) = rail_icons::icon(s, id);
-                self.p.icon(
-                    path,
-                    16.,
-                    if compact { rect.cx() } else { x + 7. },
-                    cy,
-                    fade(color),
-                );
-                x += 21.;
+                Graphic::Dot(tone) => {
+                    let cx = if compact { rect.cx() } else { x + 7. };
+                    let dot = s.contrast.map_or_else(|| s.ink(tone), |hc| hc.window_text);
+                    self.p
+                        .rbox(Rect::new(cx - 3., cy - 3., 6., 6.), 3., fade(dot));
+                    x += 21.;
+                }
+                Graphic::Icon => {
+                    if child {
+                        x += 15.;
+                    }
+                    let (path, color) = rail_icons::icon(s, id);
+                    self.p.icon(
+                        path,
+                        16.,
+                        if compact { rect.cx() } else { x + 7. },
+                        cy,
+                        fade(color),
+                    );
+                    x += 21.;
+                }
             }
             if compact {
                 return;
@@ -876,48 +1121,57 @@ impl Chrome<'_, '_> {
                 (end - x - 8.).max(0.),
             );
         };
-        row("all", "All Downloads", None);
-        row("unf", "Unfinished", None);
+        row("all", "All Downloads", Graphic::Icon);
+        row("unf", "Unfinished", Graphic::Icon);
         if open("unf") {
             for name in ["Active", "Queued", "Failed"] {
-                row(&format!("unf:{}", name.to_lowercase()), name, None);
+                row(&format!("unf:{}", name.to_lowercase()), name, Graphic::Icon);
             }
         }
-        row("completed", "Completed", None);
-        row("tor", "Torrents", None);
+        row("completed", "Completed", Graphic::Icon);
+        row("tor", "Torrents", Graphic::Icon);
         if open("tor") {
             for (key, name) in torrents {
-                row(key, name, None);
+                row(key, name, Graphic::Icon);
             }
         }
-        row("extractions", "Extractions", None);
-        row("pwd", "Needs password", None);
+        row("extractions", "Extractions", Graphic::Icon);
+        row("pwd", "Needs password", Graphic::Icon);
         if !compact {
-            row("", "TORBOX", None);
+            row("", "TORBOX", Graphic::Icon);
         }
-        row("torbox", "My TorBox", None);
-        row("waitTB", "Waiting for TorBox", None);
-        row("fromTB", "From TorBox", None);
+        row("torbox", "My TorBox", Graphic::Icon);
+        row("waitTB", "Waiting for TorBox", Graphic::Icon);
+        row("fromTB", "From TorBox", Graphic::Icon);
         if !compact {
-            row("", "REMOTE FILES", None);
+            row("", "REMOTE FILES", Graphic::Icon);
         }
-        row("sites-home", "All remotes", None);
+        row("sites-home", "All remotes", Graphic::Icon);
         for item in s.remotes {
-            row(&format!("remote:{}", item.id), item.name, Some(item));
+            row(
+                &format!("remote:{}", item.id),
+                item.name,
+                Graphic::Remote(item),
+            );
         }
-        row("sites-transfers", "Transfers", None);
+        row("sites-transfers", "Transfers", Graphic::Icon);
         if !compact {
-            row("", "QUEUES", None);
-            for (_, key, name) in s.queues {
-                row(key, name, None);
+            row("", "QUEUES", Graphic::Icon);
+            for &(id, ref key, ref name) in s.queues {
+                let tone = if s.queue_running(id, key, name) {
+                    Tone::Ok
+                } else {
+                    Tone::Muted
+                };
+                row(key, name, Graphic::Dot(tone));
             }
         }
-        row("queues", "Manage live queues", None);
+        row("queues", "Manage live queues", Graphic::Icon);
         if !compact && !s.categories.is_empty() {
-            row("categories", "CATEGORIES", None);
+            row("categories", "CATEGORIES", Graphic::Icon);
             if open("all") {
                 for name in s.categories {
-                    row(&format!("cat:{name}"), name, None);
+                    row(&format!("cat:{name}"), name, Graphic::Icon);
                 }
             }
         }
@@ -996,7 +1250,7 @@ impl Chrome<'_, '_> {
             }
             end -= 10.;
         }
-        let rates = [("↓", s.download, self.text), ("↑", s.upload, self.upload)];
+        let rates = [("↓", s.download, self.accent), ("↑", s.upload, self.upload)];
         let mut labels = Vec::new();
         // Each rate already includes its trailing gap. The fixed portion is
         // two padded edges, the plot, its trailing gap and the chevron.
@@ -1026,7 +1280,7 @@ impl Chrome<'_, '_> {
             }
         }
         if width <= end - x {
-            let spark = Rect::new(x, cy - 10., width, 20.);
+            let spark = Rect::new(end - width, cy - 10., width, 20.);
             let enabled = self.target(spark, "speed");
             let hot = enabled && s.hovered == "speed";
             self.p.frame(
@@ -1035,8 +1289,8 @@ impl Chrome<'_, '_> {
                 self.card,
                 if hot { self.accent } else { self.line },
             );
-            self.plot(Rect::new(x + 9., cy - 7., 48., 14.), false);
-            x += 65.;
+            self.plot(Rect::new(spark.x + 9., cy - 7., 48., 14.), false);
+            let mut x = spark.x + 65.;
             for (label, w, color) in labels {
                 self.p.text(Ui, 11.5, x, cy, &label, color, w);
                 x += w;
@@ -1048,7 +1302,7 @@ impl Chrome<'_, '_> {
                 cy,
                 if enabled { self.text } else { self.muted },
             );
-            x = spark.right() + 10.;
+            end = spark.x - 10.;
         }
         let mut counts = Vec::new();
         for (key, name) in [

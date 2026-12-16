@@ -3,11 +3,17 @@ use crate::job_tools::queue;
 
 // Describe only observable blockers. Queue order alone cannot predict the
 // next admission (global slots, worker state and other queues also matter).
-pub(super) fn waiting_note(settings: &Value, job: &Value) -> Option<String> {
+pub(super) fn waiting_queue<'a>(settings: &'a Value, job: &Value) -> Option<&'a Value> {
     if job["state"] != "queued" || job["isQueued"] != true {
         return None;
     }
     let q = queue(settings["queues"].as_array()?, &job["queueId"])?;
+    q["name"].as_str()?;
+    Some(q)
+}
+
+pub(super) fn waiting_note(settings: &Value, job: &Value) -> Option<String> {
+    let q = waiting_queue(settings, job)?;
     let name = q["name"].as_str()?.trim();
     let reason = if q["quotaEnabled"] == true
         && q["quotaBytes"]

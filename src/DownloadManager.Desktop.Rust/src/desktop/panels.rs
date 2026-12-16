@@ -328,6 +328,11 @@ impl Desktop {
             _ if id.starts_with("archive.") => {
                 self.archive.action_with_groups(id, &self.list.groups)
             }
+            _ if (id.starts_with("password:") || id.starts_with("extract:"))
+                && (!self.online || !self.supports("archives")) =>
+            {
+                return true;
+            }
             _ if id.starts_with("password:") => {
                 if let Some(set) = self
                     .jobs

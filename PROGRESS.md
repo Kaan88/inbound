@@ -1,5 +1,19 @@
 # Progress - session handoff
 
+## 2026-12-16 - Installed redesign preview (trial 95)
+
+Setup C6C634B0D5064BFEB306C8BA3FBC7D19EA15D9F9539AF343805197CBE0DDD664 (local Rust preview, no Firefox XPI) installed UI C3C00A90932E7795312623CF28A1528CFBE53B2BA95E2279CB0A8B4BD99F57A3. The VM reported 7/7 completed jobs with matching hashes and High/Normal priorities before and after opening the picker, moving focus with Down and dismissing via an outside click on Add. No Add opened on that dismissal. Clicking a heading and disabled Repair left the grouped menu open. Captures in artifacts/desktop-parity: installed95, verified95, focus95, outside95, recheck95, group95, inert95.
+
+Final run (artifacts/all96.log): 1,007 passed, 3 ignored; 150% render rerun 55 passed, 1 ignored. Strict all-target Clippy and formatting passed. Intermediate runs caught a wrong priority assertion, a locked render executable during concurrent runs, and two archive-capability fixtures that lacked the new flag. The final rail fixture correction changed only the expected list configuration. Broader workflow and visual acceptance and final release review remain open.
+
+## 2026-12-16 - Desktop redesign and removal safeguards (trials 89–92)
+
+Windows 11 QA VM, isolated Torrent89 Host. Trials 89–90 exercised the priority picker (Host reported High and Normal), grouped menu and contextual actions. The two-column background stopped at 420 DIP; a failing regression and a new VM capture confirmed the fix. Side by sides in artifacts/menuDark90-pair.png, complete90-pair.png and tip92-pair.png use the approved synthetic preview and real Host data. They show structure and remaining differences, not pixel parity: the live Inspector still has tabs and extra actions, the graph lacks the area fill, and the footer lacks drive space.
+
+Trial 91 installed Setup 33F20AD6. Inspector close, I and G toggled the panes, and Ctrl+Z cancelled pending list removal; all six ZIP fixtures still matched SHA-256. Trial 92 used release UI 52EBC4F2 in a copy of that installation. Clicking the toast body left the offer active. Minimize before expiry, wait past 10 s, then restore: the app reported cancellation, the Host still listed all seven jobs and six hashes matched. Tests also cover unknown visibility, multiple packages and newly seeding, extracting or password-blocked jobs at expiry. Independent rechecks cleared findings 1–7, including priority-menu input isolation, menu card clicks, Undo hit retention across list updates and capability checks on inline controls. Separate regressions exposed a provider source opening direct URL refresh and a password hit appearing without archive support. Both failed before correction and passed after.
+
+On a separate 8 MiB loopback download the Inspector showed a crosshair and “−22s ↓ 128.0 KB/s”. Inline Pause stopped at 56.6%. Space resumed; the fixture server had exited with the waiting CLI on pause, so the app retried, resumed after the server restarted, and produced a matching SHA-256 (2DAEB1F3…). Captures under artifacts/desktop-parity: header91, closed91, graph91, toast91, cancelled91, payload91, noop92, min92, restore92, tip92, pause92, resume92, recover92 and hash92.
+
 ## 2026-12-16 - Signed legacy upgrade and rollback (trials 86–88)
 
 Windows 11 VM, original WinUI 0.9.3 installer verified against release SHA-256 0C68E3F2047CEE07460041A535F625DAB575C2E1C6858E55BFE1BCA8177D6744. Trial 86 used the isolated signed trial 85 feed. The original UI checked and installed 0.9.3.1; the restarted Rust UI matched 3C64E4BBA8E0477ECEC40E23C7F1F35F32D02A59A614D18C2F691E850FAF75A9, both processes responded and Retained.zip stayed listed with a matching hash. Repeated from WinUI with install.json.tmp locked: trial 87 reported failed, restored WinUI B5D7ED82 and exact metadata, both processes responding and retained file hash correct. A redundant rollback write to the same locked path added a secondary error.

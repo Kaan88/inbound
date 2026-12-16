@@ -10,10 +10,13 @@ mod mini;
 mod options_guard;
 mod panels;
 mod polling;
+mod priority_input;
 mod queue_menu;
+mod quick;
 mod removal;
 mod screens;
 mod search;
+mod strip;
 mod telemetry;
 mod torrent;
 mod undo;
@@ -64,6 +67,7 @@ pub struct Desktop {
     host_status: Value,
     limit: Option<(String, crate::settings_model::SettingsModel)>,
     meeting: Option<limit::Meeting>,
+    meeting_start: Option<String>,
     jobs: Vec<Value>,
     filtered: Vec<Value>,
     list: List,
@@ -230,6 +234,7 @@ impl Desktop {
                 .collect();
             self.list.reconcile_filtered(&self.jobs, &self.filtered);
         }
+        self.list.quick_queue_jobs = self.quick_queue_jobs();
         self.sync_package_target();
         self.refresh_inline_files();
     }
@@ -985,6 +990,7 @@ impl Desktop {
                 }
                 self.finish_bulk();
                 self.pending.clear();
+                self.meeting_start = None;
                 self.file_reads.clear();
                 self.list.invalidate_torrent_reads(None);
             }
@@ -1255,6 +1261,7 @@ impl Desktop {
                 if kind == "speed.meeting" {
                     if msg["type"] == "speed.meetingState" {
                         self.observe_meeting(&msg["payload"]);
+                        self.meeting_offer(&msg);
                         if msg["payload"]["ok"] != true {
                             self.notice =
                                 "Meeting mode changed. Check the limit before trying again.".into();
@@ -1416,6 +1423,7 @@ impl Desktop {
                             return;
                         }
                         add.reply(&kind, &body);
+                        let complete = add.complete();
                         if kind == "settings.update"
                             && body["ok"] == true
                             && body["settings"].is_object()
@@ -1423,8 +1431,9 @@ impl Desktop {
                                 >= self.settings["revision"].as_u64()
                         {
                             self.settings = body["settings"].clone();
+                            self.refresh();
                         }
-                        if add.complete() {
+                        if complete {
                             self.add_action("add.cancel");
                         } else {
                             self.add_action("add.next");
@@ -1502,6 +1511,9 @@ impl Desktop {
         }
     }
     fn activate(&mut self, id: &str, mods: Mods) {
+        if id == "noop" {
+            return;
+        }
         let id = if id == "overlay:backdrop" {
             "cancel"
         } else {
@@ -1509,7 +1521,7 @@ impl Desktop {
         };
         if !self.online
             && (matches!(id, "update" | "speed" | "delete" | "delete-completed")
-                || id.starts_with("inspector.")
+                || (id.starts_with("inspector.") && id != "inspector.close")
                 || id.starts_with("refreshUrl:")
                 || id.starts_with("password:")
                 || id.starts_with("extract:")
@@ -1531,6 +1543,12 @@ impl Desktop {
             return;
         }
         if self.options_guard_action(id) {
+            return;
+        }
+        if let Some(rest) = id.strip_prefix("quick:") {
+            if let Some((action, key)) = rest.split_once(':') {
+                self.quick_row(action, key);
+            }
             return;
         }
         if id == "graph:summary" && self.online && self.graph {
@@ -1612,6 +1630,11 @@ impl Desktop {
             self.download_next();
             return;
         }
+        if id == "change.dismiss" {
+            // Dismissing a pending cleanup cancels it. Never commit it early.
+            self.undo = None;
+            return;
+        }
         if id == "change.undo" {
             self.finish_offer(true);
             return;
@@ -1661,6 +1684,10 @@ impl Desktop {
             }
             return;
         }
+        if id == filters::REMOVE_COMPLETED {
+            self.remove_strip_selection();
+            return;
+        }
         if id == "delete-completed" && self.online {
             self.removal = self
                 .jobs
@@ -1696,9 +1723,10 @@ impl Desktop {
         if matches!(id, "confirm.remove" | "confirm.deleteFiles") && self.overlay.visible() {
             let frozen = std::mem::take(&mut self.removal);
             let completed = self.overlay.completed_only();
+            let strip_only = self.overlay.strip_only;
             self.overlay.close();
             if completed {
-                self.offer_cleanup(frozen);
+                self.offer_cleanup(frozen, strip_only);
             } else {
                 self.start_removal(frozen, false, id == "confirm.deleteFiles");
             }
@@ -1880,6 +1908,10 @@ impl Desktop {
                 "rail.toggle" => self.compact = !self.compact,
                 #[cfg(windows)]
                 "inspector.float" => self.open_mini(),
+                "inspector.close" => {
+                    self.hide_inspector = true;
+                    self.details();
+                }
                 "inspector.popout" => {
                     self.inspector.expanded = !self.inspector.expanded;
                     self.inspector.scroll = 0.;
@@ -1949,6 +1981,10 @@ impl Desktop {
             .map(|cx| cx.anim());
         let _modality = self.feedback.scope(self.contrast.is_some());
         self.list.contrast = self.contrast;
+        self.list.quick_enabled = self.quick_available();
+        self.list.quick_folder = !self.managed.remote() && self.hello["hostKind"] == "windows";
+        self.list.quick_float = cfg!(windows);
+        self.list.archive_actions = self.supports("archives");
         self.cancel_obscured_cleanup();
         let mut hits = Vec::new();
         let mut hit = |r: Rect, action: &str| hits.push((r, action.to_owned()));
@@ -2086,9 +2122,7 @@ impl Desktop {
             "properties" => one.is_some(),
             "inspector.float" => one.is_some() && self.list.package.is_none(),
             "inspector.retry" => one.is_some_and(|j| j["state"] == "failed"),
-            "inspector.refreshUrl" => one.is_some_and(|j| {
-                j["torrent"].is_null() && j["isRemote"] != true && j["remoteSource"].is_null()
-            }),
+            "inspector.refreshUrl" => one.is_some_and(filters::can_refresh_url),
             "delete" => !self.list.selected.is_empty(),
             "resume" | "stop" => self.jobs.iter().filter(selected).any(|j| {
                 j[if id == "resume" {
@@ -2244,7 +2278,13 @@ impl Desktop {
                             && (id.starts_with("nav:remote:")
                                 || matches!(
                                     id,
-                                    "nav:sites-home" | "nav:sites-transfers" | "remotes"
+                                    "nav:sites-home"
+                                        | "nav:sites-transfers"
+                                        | "nav:sites-add"
+                                        | "sites-add"
+                                        | "sites-transfers"
+                                        | "sites-home"
+                                        | "remotes"
                                 ))))
                 || id.starts_with("fold:")
                 || id.starts_with("nav:cat:")
@@ -2265,7 +2305,15 @@ impl Desktop {
         self.history_bounds = None;
         self.status_bounds =
             (bounds.h >= 74.).then(|| Rect::new(bounds.x, bounds.bottom() - 28., bounds.w, 28.));
+        let running_queues: Vec<_> = self.settings["queues"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|q| q["isRunning"] == true && self.online)
+            .filter_map(|q| q["id"].as_i64())
+            .collect();
         let shell = Shell {
+            running_queues: &running_queues,
             queue: toolbar_queue.as_ref().map(|bar| {
                 (
                     bar.label.as_str(),
@@ -2332,6 +2380,31 @@ impl Desktop {
         self.rail.accent_progress = anim
             .as_deref_mut()
             .map(|a| a.value_from(("rail-accent", shell.active), 0_f32, 1., fluent::ENTER));
+        self.list.stale_remote = !self.online;
+        let show_strip = !self.screens.sites.visible() && !self.screens.provider.visible();
+        let strip_jobs = if self.active == "all" && self.query.is_empty() {
+            &self.jobs
+        } else {
+            &self.filtered
+        };
+        let blocked: Vec<_> = if show_strip && some {
+            [
+                filters::REMOVE_COMPLETED,
+                "stop",
+                "resume",
+                "archive.passwordSelected",
+                "inspector.queue",
+                "inspector.folder",
+                "inspector.float",
+                "inspector.refreshUrl",
+                "inspector.retry",
+            ]
+            .into_iter()
+            .filter(|id| !self.strip_enabled(id))
+            .collect()
+        } else {
+            vec![]
+        };
         let mut area = shell::draw_with_rail(
             p,
             bounds,
@@ -2407,6 +2480,22 @@ impl Desktop {
                 };
                 rest.y += banner;
                 rest.h = (rest.h - banner).max(0.);
+                if show_strip {
+                    rest = filters::draw_with_options(
+                        p,
+                        rest,
+                        &self.active,
+                        strip_jobs,
+                        &self.list,
+                        self.dark,
+                        &filters::DrawOptions {
+                            counts: &counts,
+                            enabled: Some(&|id| !blocked.contains(&id)),
+                            hovered: &self.hover,
+                        },
+                        hit,
+                    );
+                }
                 if self.active == "extractions"
                     || self.archive.inline()
                     || self.archive.has_notice()
@@ -2520,21 +2609,14 @@ impl Desktop {
                     &mut self.inspector,
                     &cached,
                     self.dark,
-                    &mut |_, _| {},
+                    &mut |r, id| {
+                        if id == "inspector.close" {
+                            hit(r, id);
+                        }
+                    },
                 );
             }
         }
-        self.list.stale_remote = !self.online;
-        let area = filters::draw_with_counts(
-            p,
-            area,
-            &self.active,
-            self.visible(),
-            &self.list,
-            self.dark,
-            &counts,
-            &mut hit,
-        );
         let jobs = if self.active == "all" && self.query.is_empty() {
             &self.jobs
         } else {
@@ -2577,33 +2659,14 @@ impl Desktop {
             }
         }
         if let Some(offer) = &self.undo {
-            let bar = Rect::new(area.x, area.bottom() - 36., area.w, 36.);
-            p.fill(bar, [25, 58, 73]);
-            p.text(
-                Face::Ui,
-                13.,
-                bar.x + 12.,
-                bar.cy(),
-                &offer.message,
-                [255; 3],
-                (bar.w - 132.).max(0.),
+            offer.draw(
+                p,
+                area,
+                self.dark,
+                self.contrast,
+                self.searching || self.file_search,
+                &mut hit,
             );
-            let button = Rect::new(bar.right() - 114., bar.y, 114., 36.);
-            p.text(
-                Face::Semibold,
-                13.,
-                button.x + 6.,
-                button.cy(),
-                if self.searching || self.file_search {
-                    "Undo"
-                } else {
-                    "Undo  Ctrl+Z"
-                },
-                [166, 219, 255],
-                105.,
-            );
-            hit(bar, "noop");
-            hit(button, "change.undo");
         } else if self.notice.is_empty()
             && let Some(added) = &self.provider_added
         {
@@ -2928,7 +2991,7 @@ impl host::App for Desktop {
                 .as_ref()
                 .is_some_and(|o| o.until <= std::time::Instant::now())
             {
-                self.finish_offer(false);
+                self.expire_offer(cx.hidden(), cx.window().is_minimized());
             }
             cx.request_redraw_all();
             return;
@@ -3223,6 +3286,10 @@ impl host::App for Desktop {
         cx.frost(p, title);
     }
     fn event(&mut self, cx: &mut Cx<'_, Update>, event: Event) {
+        if self.priority_input_with(&event, |node| cx.accessibility_accepts(node)) {
+            cx.request_redraw_all();
+            return;
+        }
         if self.feedback.event(&event, &self.hits) {
             cx.request_redraw_all();
         }
@@ -3232,10 +3299,12 @@ impl host::App for Desktop {
         ) {
             self.hover.clear();
             self.list.hover = None;
+            self.pointer = (-1., -1.);
         }
         if matches!(event, Event::Resize { .. } | Event::Focus(false))
             && cx.window().is_minimized() == Some(true)
         {
+            self.cancel_hidden_cleanup();
             self.suspend_graph();
         }
         if matches!(
@@ -3289,6 +3358,7 @@ impl host::App for Desktop {
                     "window.min" => {
                         self.suspend_graph();
                         self.hide_telemetry();
+                        self.cancel_hidden_cleanup();
                         cx.minimize();
                     }
                     _ => self.activate(&id, Mods::default()),
@@ -3459,6 +3529,12 @@ impl host::App for Desktop {
                 if self.pane.contains(px, py) && !self.pane.contains(x, y) {
                     cx.request_redraw_all();
                 }
+                if self.shell_input()
+                    && let Some((_, card)) = &self.inspector.history_card
+                    && (card.contains(x, y) || card.contains(px, py))
+                {
+                    cx.request_redraw(card.inset(-2.));
+                }
                 if self.online && self.graph && self.chart.pointer(x, y) {
                     cx.request_redraw_all();
                 }
@@ -3498,7 +3574,10 @@ impl host::App for Desktop {
                 }
                 self.list.hover = id
                     .strip_prefix("row:")
-                    .or_else(|| id.starts_with("torrent-file:").then_some(id.as_str()))
+                    .or_else(|| {
+                        (id.starts_with("torrent-file:") || id.starts_with("quick:"))
+                            .then_some(id.as_str())
+                    })
                     .map(str::to_owned);
                 self.hover = id;
             }
@@ -3615,6 +3694,7 @@ impl host::App for Desktop {
                         "window.min" => {
                             self.suspend_graph();
                             self.hide_telemetry();
+                            self.cancel_hidden_cleanup();
                             cx.minimize();
                         }
                         _ if focus::row(&id) && self.shell_input() => {
@@ -4114,6 +4194,18 @@ mod tests {
             assert!(has("row:failed"));
             assert_eq!(has("refreshUrl:failed"), online);
         }
+    }
+
+    #[test]
+    fn close_inspector_is_idempotent_and_preserves_selection() {
+        let mut ui = Desktop::default();
+        ui.list.selected.insert("a".into());
+        ui.command("inspector.close");
+        ui.command("inspector.close");
+        assert!(ui.hide_inspector);
+        assert!(ui.list.selected.contains("a"));
+        ui.command("inspector");
+        assert!(!ui.hide_inspector);
     }
 
     #[test]

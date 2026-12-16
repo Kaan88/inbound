@@ -13,6 +13,8 @@ use mdshared_ui::{
 };
 use serde_json::Value;
 
+mod menu;
+
 type Command = (&'static str, &'static str, &'static str);
 const JOBS: &[Command] = &[
     ("open", "Open", "Enter"),
@@ -39,34 +41,7 @@ const JOBS: &[Command] = &[
     ("archive.passwordSelected", "Set archive password…", ""),
     ("delete", "Delete…", "Delete"),
 ];
-const MENU: &[Command] = &[
-    ("add", "Add URL / Links / Torrent…", "Ctrl+N"),
-    ("container-import", "Import Link Container…", ""),
-    ("palette", "Command Palette…", "Ctrl+K"),
-    ("torbox", "My TorBox…", "Ctrl+T"),
-    ("torbox-hosters", "TorBox Hosters…", ""),
-    ("scheduler", "Scheduler…", ""),
-    ("queues", "Queues…", ""),
-    ("statistics", "Statistics…", ""),
-    ("columns", "Choose columns…", ""),
-    ("options", "Options…", "Ctrl+,"),
-    ("whats-new", "What's New…", ""),
-    ("update", "Check for Updates…", ""),
-    ("browser-ext", "Get the Browser Extension…", ""),
-    ("browser.repair", "Repair browser integration…", ""),
-    ("browser.diagnostics", "Open diagnostics folder", ""),
-    ("about", "About", ""),
-    ("stop-all", "Stop All", ""),
-    ("delete-completed", "Delete Completed…", ""),
-    ("theme", "Toggle Dark / Light Mode", ""),
-    ("export-list", "Export download list…", ""),
-    ("import-list", "Import download list…", ""),
-    ("clean-orphans", "Clean up orphaned files…", ""),
-    ("archive.file", "Extract archive…", ""),
-    ("archive.passwordSelected", "Set archive password…", ""),
-    ("archive.selected", "Extract selected", ""),
-    ("exit", "Exit Inbound on this PC", ""),
-];
+const QUEUE_MENU: &[Command] = &[("scheduler", "Scheduler…", ""), ("queues", "Queues…", "")];
 const PALETTE_ROW: f32 = 34.;
 const PALETTE_ROWS: f32 = 12.;
 const PALETTE: &[Command] = &[
@@ -163,7 +138,10 @@ fn disabled_reason(id: &str, enabled: &dyn Fn(&str) -> bool) -> &'static str {
         "archive.passwordSelected" => "Select an editable archive or package on a supported Host.",
         "archive.file" | "archive.selected" => "This Host does not support archive extraction.",
         "update" => "This Host does not support update checks.",
-        "remotes" => "This Host does not support Remote Files.",
+        "remotes" | "nav:sites-home" | "sites-add" | "nav:sites-transfers" => {
+            "This Host does not support Remote Files."
+        }
+        _ if id.starts_with("quickQueue:") => "Queue control is unavailable right now.",
         "clean-orphans" if enabled("export-list") => "This Host does not support guarded cleanup.",
         "clean-orphans" | "export-list" | "import-list" | "browser.diagnostics" => {
             "Connect to the local Windows Host."
@@ -183,6 +161,7 @@ struct Row {
     label: String,
     hint: String,
     active: bool,
+    menu: Option<menu::Meta>,
 }
 
 pub(crate) struct LimitSpec {
@@ -250,6 +229,7 @@ pub struct Overlay {
     reveal: bool,
     files: bool,
     completed_only: bool,
+    pub(crate) strip_only: bool,
     queue_menu: bool,
     summary: Option<(usize, String, String)>,
     limit_x: Option<f32>,
@@ -262,6 +242,7 @@ pub struct Overlay {
     limit_title: String,
     glass: MenuSurface,
     entrance: Option<f32>,
+    menu_bounds: Option<Rect>,
 }
 
 #[derive(Default)]
@@ -295,6 +276,7 @@ impl MenuSurface {
             let spans = (0..bands).map(|_| Item::new((), "")).collect();
             let menu = Menu::new(spans, card.x, card.y, false)
                 .with_look(look)
+                .max_width(card.w)
                 .min_width(card.w);
             self.0 = Some((card, glass, menu));
         }
@@ -316,7 +298,11 @@ impl Overlay {
     pub(crate) fn invalidate_glass(&mut self) {
         self.glass.invalidate();
     }
-    pub(crate) fn attach(
+    fn is_main_menu(&self) -> bool {
+        self.kind == Kind::Menu && !self.queue_menu
+    }
+
+    pub fn attach(
         &mut self,
         hits: &[(Rect, String)],
         limit: &str,
@@ -407,6 +393,7 @@ impl Overlay {
                 label,
                 hint,
                 active: true,
+                menu: None,
             });
         };
         if edit {
@@ -515,14 +502,15 @@ impl Overlay {
             return;
         }
         self.close();
-        self.completed_only = id == "delete-completed";
+        self.strip_only = id == crate::filters::REMOVE_COMPLETED;
+        self.completed_only = self.strip_only || id == "delete-completed";
         self.queue_menu = id == "queueMenu";
         self.kind = match id {
             "menu" | "queueMenu" => Kind::Menu,
             "palette" => Kind::Palette,
             "columns" => Kind::Columns,
             "jobs" => Kind::Jobs,
-            "delete" | "delete-completed" => Kind::Delete,
+            "delete" | "delete-completed" | crate::filters::REMOVE_COMPLETED => Kind::Delete,
             "cancel-package" => Kind::CancelPackage,
             "cancel-job" => Kind::CancelJob,
             "cancel-torrent" => Kind::CancelTorrent,
@@ -539,6 +527,7 @@ impl Overlay {
                     label: col.label.into(),
                     hint: String::new(),
                     active: !matches!(col.key, "name" | "icon"),
+                    menu: None,
                 });
             }
             self.rows.push(Row {
@@ -546,23 +535,26 @@ impl Overlay {
                 label: "Reset columns".into(),
                 hint: String::new(),
                 active: true,
+                menu: None,
             });
+        } else if self.is_main_menu() {
+            self.rows = menu::rows();
         } else {
             let commands = if self.kind == Kind::Jobs {
                 JOBS
             } else if self.kind == Kind::Menu {
-                MENU
+                QUEUE_MENU
             } else {
                 PALETTE
             };
             self.rows = commands
                 .iter()
-                .filter(|(id, ..)| !self.queue_menu || matches!(*id, "queues" | "scheduler"))
                 .map(|&(id, label, hint)| Row {
                     id: id.into(),
                     label: label.into(),
                     hint: hint.into(),
                     active: false,
+                    menu: None,
                 })
                 .collect();
         }
@@ -580,6 +572,7 @@ impl Overlay {
                 label: "Download next".into(),
                 hint: String::new(),
                 active: true,
+                menu: None,
             },
         );
         self.first();
@@ -596,22 +589,41 @@ impl Overlay {
             .into(),
             hint,
             active: true,
+            menu: None,
         });
     }
-    pub(crate) fn add_queues(&mut self, settings: &Value, jobs: &[Value]) {
+    pub fn add_queues(&mut self, settings: &Value, jobs: &[Value]) {
         self.queues = crate::queues::shortcuts(settings, jobs);
         let at = self
             .rows
             .iter()
             .position(|r| self.kind == Kind::Menu && r.id == "queues")
             .map_or(self.rows.len(), |i| i + 1);
+        let main_menu = self.is_main_menu();
         self.rows.splice(
             at..at,
-            self.queues.iter().enumerate().map(|(i, q)| Row {
-                label: q.label(),
-                id: format!("quickQueue:{i}"),
-                hint: "Queues".into(),
-                active: false,
+            self.queues.iter().enumerate().map(|(i, q)| {
+                let label = q.label();
+                let icon = if label.starts_with("Start") {
+                    mdshared_ui::glyph::PLAY
+                } else {
+                    menu::STOP
+                };
+                Row {
+                    label,
+                    id: format!("quickQueue:{i}"),
+                    hint: if main_menu {
+                        String::new()
+                    } else {
+                        "Queues".into()
+                    },
+                    active: false,
+                    menu: main_menu.then_some(menu::Meta {
+                        column: menu::Column::Left,
+                        section: menu::SECTION_SCHEDULING,
+                        icon,
+                    }),
+                }
             }),
         );
     }
@@ -834,6 +846,25 @@ impl Overlay {
                     .filter(|r| r.active)
                     .map(|r| r.id.clone());
             }
+            Tab if self.is_main_menu() => return Some("cancel".into()),
+            Left | Right if self.is_main_menu() => {
+                let bounds = self
+                    .menu_bounds
+                    .unwrap_or_else(|| Rect::new(0., 0., 1280., 800.));
+                let layout = menu::Layout::compute(&self.rows, bounds, self.tab);
+                let target = if *key == Left {
+                    menu::Column::Left
+                } else {
+                    menu::Column::Right
+                };
+                if let Some(next) = layout.move_horizontal(self.focus, self.keyboard, target) {
+                    self.keyboard = true;
+                    self.pointer = None;
+                    self.focus = next;
+                    self.reveal = true;
+                }
+                return None;
+            }
             Up | Down | Tab => {}
             Left | Right if confirmation => {}
             Home | End if !editing => {}
@@ -920,6 +951,11 @@ impl Overlay {
         self.capabilities(enabled);
         if self.kind.confirmation() {
             self.confirm(p, bounds, workspace, jobs, &c, hit);
+            p.restore(clip);
+            return;
+        }
+        if self.is_main_menu() {
+            self.draw_main_menu(p, bounds, dark, &c, enabled, hit);
             p.restore(clip);
             return;
         }
@@ -1319,7 +1355,7 @@ impl Overlay {
         } else if package {
             "Cancel package?"
         } else if self.completed_only {
-            "Delete completed downloads?"
+            "Remove completed downloads from the list?"
         } else if self.summary.as_ref().map_or(jobs.len(), |s| s.0) == 1 {
             "Delete selected download?"
         } else {
@@ -1361,6 +1397,8 @@ impl Overlay {
             ("Cancel download", "Keep it", 136., 77.)
         } else if package {
             ("Cancel package", "Keep downloading", 120.5, 128.875)
+        } else if self.completed_only {
+            ("Remove", "Cancel", 78., 64.921875)
         } else {
             ("Delete", "Cancel", 63.53125, 64.921875)
         };
@@ -1668,7 +1706,7 @@ mod tests {
         let mut gfx = mdshared_ui::gfx::Gfx::new();
         let mut p = Painter::new(&mut image, &mut gfx, 1.5);
         let tab = Rect::new(10., 39.5, 30.78125, 26.);
-        let card = Rect::new(10., tab.bottom(), 250., 680.);
+        let card = Rect::new(10., tab.bottom(), 578., 680.);
         let _glass = crate::feedback::Materials::enter(true);
         for frame in 0..3 {
             p.fill(card, [32; 3]);
@@ -1680,6 +1718,7 @@ mod tests {
             let menu = &surface.0.as_ref().unwrap().2;
             assert_eq!(menu.glass_taken(), if frame == 2 { 2 } else { 1 });
             assert!(menu.glass_tint().is_some());
+            assert!((menu.rect().right() - card.right()).abs() <= 0.5);
             assert!((menu.rect().bottom() - card.bottom()).abs() <= 0.5);
         }
         let _opaque = crate::feedback::Materials::enter(false);

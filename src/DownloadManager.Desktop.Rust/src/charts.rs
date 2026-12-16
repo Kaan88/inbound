@@ -263,11 +263,28 @@ pub fn speed_history(
             Rect::new(x(i).min(plot.right() - p.px()), plot.y, p.px(), plot.h),
             muted(dark),
         );
-        dot(p, i, d, down);
-        if !compact {
+        if d.is_finite() {
+            dot(p, i, d, down);
+        }
+        if !compact && d.is_finite() {
             p.fill_a(Rect::new(plot.x, y(d), plot.w, p.px()), muted(dark), 0.55);
+        }
+        if !compact && u.is_finite() {
             dot(p, i, u, up);
-            let text = format!("{}   ↓ {}   ↑ {}", age(i), rate(d), rate(u));
+        }
+        if !compact || rect.h >= 24. {
+            let value = |v: f64| {
+                if v.is_finite() {
+                    rate(v)
+                } else {
+                    "—".to_owned()
+                }
+            };
+            let text = if compact {
+                format!("{}   ↓ {}", age(i), value(d))
+            } else {
+                format!("{}   ↓ {}   ↑ {}", age(i), value(d), value(u))
+            };
             let w = (p.measure(Face::Ui, 11.0, &text) + 14.0).min(rect.w);
             let left = if x(i) + 8.0 + w <= rect.right() {
                 x(i) + 8.0

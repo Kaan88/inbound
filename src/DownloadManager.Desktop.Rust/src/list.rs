@@ -10,9 +10,11 @@ pub(crate) mod group;
 mod layout;
 mod marquee;
 mod provider_layout;
+pub(crate) mod quick;
 mod scroll;
 mod torrent;
 pub use provider_layout::ProviderLayout;
+pub(crate) use quick::quick_action;
 
 pub const HEADER: f32 = 28.;
 pub const ROW: f32 = 36.;
@@ -77,6 +79,11 @@ const TORRENT: &[&str] = &[
 #[derive(Default)]
 pub struct List {
     pub dense: bool,
+    pub quick_enabled: bool,
+    pub quick_folder: bool,
+    pub archive_actions: bool,
+    pub quick_queue_jobs: HashSet<String>,
+    pub quick_float: bool,
     pub(crate) queue_names: HashMap<i64, String>,
     pub(crate) stale_remote: bool,
     pub selected: HashSet<String>,
@@ -274,6 +281,10 @@ impl List {
         self.update_package();
     }
 
+    pub(crate) fn has_package_selection(&self) -> bool {
+        self.package.is_some() || !self.selected_groups.is_empty()
+    }
+
     pub(crate) fn selected_row_count(&self) -> usize {
         if self.selected_groups.is_empty() {
             return self.selected.len();
@@ -431,7 +442,7 @@ impl List {
                 }
             }
         }
-        for id in [&mut self.anchor, &mut self.focus, &mut self.hover] {
+        for id in [&mut self.anchor, &mut self.focus] {
             if id.as_deref().is_some_and(|s| {
                 s.strip_prefix("package:")
                     .map_or(!ids.contains(s) || hidden.contains(s), |g| {
@@ -440,6 +451,18 @@ impl List {
             }) {
                 *id = None;
             }
+        }
+        if self.hover.as_deref().is_some_and(|s| {
+            if let Some(g) = s.strip_prefix("package:") {
+                !live.contains(g)
+            } else {
+                let job = quick::hit_job_id(s)
+                    .or_else(|| s.strip_prefix("row:"))
+                    .unwrap_or(s);
+                !ids.contains(job) || hidden.contains(job)
+            }
+        }) {
+            self.hover = None;
         }
         self.update_package();
         self.reconcile_marquee(jobs);
@@ -1133,16 +1156,7 @@ impl Job<'_> {
 
     fn action(&self) -> Option<(&'static str, &'static str)> {
         let j = self.j;
-        if self.state() == "failed"
-            && !j["torrent"].is_object()
-            && j["isRemote"] != true
-            && !text(j, "url").starts_with("remote://")
-            && (matches!(self.http_code(), Some(401 | 403 | 404 | 410))
-                || matches!(
-                    text(&j["failure"], "kind"),
-                    "expiredUrl" | "forbidden" | "notFound" | "unauthorized"
-                ))
-        {
+        if crate::filters::needs_refresh_url(j) {
             return Some(("refreshUrl", "Refresh URL"));
         }
         if self.state() != "completed" || j["fileRemovedAfterExtraction"] == true {
@@ -1795,24 +1809,9 @@ pub fn draw(
             );
             // Rebuild hits even outside the paint clip. Disclosures,
             // extraction details and inline actions add their own below.
-            let action = if is_side || is_package || file.is_some() {
-                None
-            } else {
-                row.action()
-            };
-            if (r.bottom() < paint_top || y > paint_bottom)
-                && !is_package
-                && !expandable
-                && !list.show_extraction
-                && action.is_none()
-            {
-                continue;
-            }
-            let background = Rect {
-                y: y + 1.,
-                h: row_height - 1.,
-                ..r
-            };
+            let is_local_job = !is_side && !is_package && file.is_none();
+            let action = if is_local_job { row.action() } else { None }
+                .filter(|(id, _)| !matches!(*id, "password" | "extract") || list.archive_actions);
             let selected = if is_side {
                 list.provider_selected.contains(id)
             } else if file.is_some() {
@@ -1826,18 +1825,78 @@ pub fn draw(
                     && list.selected.contains(id)
                     && !parent.is_some_and(|p| list.selected_groups.contains(p.id()))
             };
+            let hovered = if is_local_job {
+                quick::row_hovered(list.hover.as_deref(), &action_id, id)
+            } else {
+                list.hover
+                    .as_deref()
+                    .is_some_and(|s| s == action_id || file.is_none() && s == id)
+            };
+            let clickable_queued = is_local_job
+                && list.quick_enabled
+                && !list.stale_remote
+                && !id.is_empty()
+                && action.is_none()
+                && quick::can_queue(list, j);
+            let (quick_verbs, quick_verb_count) = if is_local_job
+                && list.quick_enabled
+                && !list.stale_remote
+                && !id.is_empty()
+                && (selected || hovered)
+            {
+                quick::verbs(list, j, action.map(|(verb, _)| verb))
+            } else {
+                ([""; 2], 0)
+            };
+            let quick_candidates = &quick_verbs[..quick_verb_count];
+            if (r.bottom() < paint_top || y > paint_bottom)
+                && !is_package
+                && !expandable
+                && !list.show_extraction
+                && action.is_none()
+                && !clickable_queued
+                && quick_candidates.is_empty()
+            {
+                continue;
+            }
+            let background = Rect {
+                y: y + 1.,
+                h: row_height - 1.,
+                ..r
+            };
             if selected {
                 p.fill(background, color(0x2b3d51, 0xdfedfc));
                 if contrast.is_none() {
                     p.rbox(Rect::new(r.x, r.y + 5., 3., row_height - 10.), 1.5, accent);
                 }
-            } else if list
-                .hover
-                .as_deref()
-                .is_some_and(|s| s == action_id || file.is_none() && s == id)
-            {
+            } else if hovered {
                 p.fill_a(background, color(0xffffff, 0), 0.04);
             }
+            let quick_style = quick::PaintStyle {
+                view,
+                hover: list.hover.as_deref(),
+                selected,
+                dark,
+                contrast,
+            };
+            let quick_buttons = if quick_candidates.is_empty() {
+                quick::Buttons::empty()
+            } else {
+                let protected_right = quick::protected_right(
+                    p,
+                    &quick::RowControls {
+                        view,
+                        visible: &visible,
+                        row: &row,
+                        has_parent: parent.is_some(),
+                        expandable,
+                        action,
+                        clickable_queued,
+                    },
+                );
+                quick::layout(view, r, quick_candidates, protected_right)
+            };
+            let tray_left = quick_buttons.left();
             let rule = Rect::new(view.x, r.bottom(), view.w, 1.);
             if contrast.is_some() {
                 p.fill_a(rule, rgb(0x808080), 0.07);
@@ -1985,6 +2044,18 @@ pub fn draw(
                     p.restore(clip);
                     continue;
                 }
+                let has_ext_details = key == "ext"
+                    && list.show_extraction
+                    && is_local_job
+                    && j["archive"]["id"].as_str().is_some_and(|s| !s.is_empty());
+                let has_ext_password = key == "ext" && action.is_some_and(|(a, _)| a == "password");
+                let cell_has_control = (key == "status" && (action.is_some() || clickable_queued))
+                    || has_ext_details
+                    || has_ext_password;
+                if !cell_has_control && let Some(tx) = tray_left {
+                    width = width.min((tx - quick::TEXT_GAP - left).max(0.));
+                }
+                let mut has_bar = false;
                 let c = match key {
                     "status" if file.is_some() => {
                         if label == "Done" {
@@ -2004,30 +2075,36 @@ pub fn draw(
                             row.progress()
                         };
                         if f > 0. && (f < 1. || row.seeding()) {
-                            let bar = Rect::new(
-                                left.round(),
-                                r.cy() + if action.is_some() { 6. } else { 4. },
-                                width,
-                                5.,
-                            );
-                            progress_layer(p, bar, line, false);
-                            let fill = if row.seeding() {
-                                done
-                            } else if tor {
-                                purple
-                            } else {
-                                accent
-                            };
-                            // Clip the fill horizontally without losing a half-covered edge at fractional DPI.
-                            let top = (bar.y * p.scale).floor();
-                            let progress = p.clip(Rect {
-                                y: top / p.scale,
-                                h: ((bar.bottom() * p.scale).ceil() - top) / p.scale,
-                                w: (width * f as f32).max(1. / p.scale),
-                                ..bar
+                            let bar_width = tray_left.map_or(width, |tx| {
+                                width.min((tx - quick::TEXT_GAP - left).max(0.))
                             });
-                            progress_layer(p, bar, fill, true);
-                            p.restore(progress);
+                            if bar_width >= quick::MIN_TEXT_W {
+                                let bar = Rect::new(
+                                    left.round(),
+                                    r.cy() + if action.is_some() { 6. } else { 4. },
+                                    bar_width,
+                                    5.,
+                                );
+                                progress_layer(p, bar, line, false);
+                                let fill = if row.seeding() {
+                                    done
+                                } else if tor {
+                                    purple
+                                } else {
+                                    accent
+                                };
+                                // Clip the fill horizontally without losing a half-covered edge at fractional DPI.
+                                let top = (bar.y * p.scale).floor();
+                                let progress = p.clip(Rect {
+                                    y: top / p.scale,
+                                    h: ((bar.bottom() * p.scale).ceil() - top) / p.scale,
+                                    w: (bar_width * f as f32).max(1. / p.scale),
+                                    ..bar
+                                });
+                                progress_layer(p, bar, fill, true);
+                                p.restore(progress);
+                                has_bar = true;
+                            }
                             button_cy -= 3.5;
                             cy = line_center(p, face, size, button_cy + 5.);
                             if label == "Downloading" {
@@ -2049,13 +2126,30 @@ pub fn draw(
                     "ext" if label == "Password needed" => color(0xe0a93e, 0x8a5a00),
                     _ => muted,
                 };
+                if key == "status"
+                    && clickable_queued
+                    && quick::draw_queued_status(
+                        p,
+                        &quick_style,
+                        &quick::QueuedCell {
+                            left,
+                            width,
+                            cy,
+                            button_cy,
+                            has_bar,
+                            label: &label,
+                            color: c,
+                            ink,
+                            job_id: id,
+                        },
+                        hit,
+                    )
+                {
+                    continue;
+                }
                 // Details belongs to the set, even when the source job can no
                 // longer be extracted. Keep the password shortcut job-scoped.
-                if key == "ext"
-                    && list.show_extraction
-                    && !is_side
-                    && !is_package
-                    && file.is_none()
+                if has_ext_details
                     && let Some(set) = j["archive"]["id"].as_str().filter(|s| !s.is_empty())
                 {
                     let title = if width >= p.measure(face, size, &label) + 78. {
@@ -2075,23 +2169,16 @@ pub fn draw(
                 if let Some((action, title)) = action
                     && (key == "status" || key == "ext" && action == "password" && width >= 33.)
                 {
-                    // The mockup uses 11px Arial for buttons, with 7px padding
-                    // and a 1px border on either side. Allow for wider UI fonts.
-                    let reference_width: f32 = match action {
-                        "refreshUrl" => 79.578125,
-                        "password" => 92.4375,
-                        "extract" => 50.234375,
-                        _ => 0.,
-                    };
-                    let measured = p.measure(Face::Ui, 11., title) + 16.;
-                    let icon_only = key == "ext" || measured + 6. > width;
-                    let w = if icon_only {
-                        27.
-                    } else {
-                        measured.max(reference_width).min(width - 6.)
-                    };
-                    width = (width - w - 6.).max(0.);
-                    let x = left + p.measure(face, size, &label).min(width) + 6.;
+                    let (x, w, next_width, icon_only) = quick::inline_action_geometry(
+                        p,
+                        key == "ext",
+                        action,
+                        title,
+                        &label,
+                        left,
+                        width,
+                    );
+                    width = next_width;
                     let baseline = if button_cy < r.cy() { 4. } else { 4.5 };
                     cy = line_center(p, face, size, button_cy + baseline);
                     let button = Rect::new(x, button_cy - 10., w, 20.);
@@ -2115,7 +2202,9 @@ pub fn draw(
                         button_hit(view, button, hit, &format!("{action}:{id}"));
                     }
                 }
-                if label.is_empty() {
+                if label.is_empty()
+                    || (!cell_has_control && tray_left.is_some() && width < quick::MIN_TEXT_W)
+                {
                     continue;
                 }
                 if col.right {
@@ -2128,6 +2217,9 @@ pub fn draw(
                     c
                 };
                 p.text(face, size, left, cy, &label, c, width);
+            }
+            if !quick_buttons.is_empty() {
+                quick::draw_buttons(p, &quick_style, &quick_buttons, id, hit);
             }
         }
         if let Some(rect) = list.marquee_rect() {
@@ -2324,6 +2416,23 @@ mod tests {
             .action(),
             None
         );
+        for blocked in [
+            json!({"state":"failed","remoteSource":"torbox","failure":{"kind":"expiredUrl","httpStatus":410}}),
+            json!({"state":"failed","url":"REMOTE://torbox/file/1","failure":{"kind":"expiredUrl","httpStatus":410}}),
+            json!({"state":"failed","failure":{"kind":"forbidden","message":"Local network destinations are blocked."}}),
+            json!({"state":"failed","failure":{"kind":"drmProtected","httpStatus":403}}),
+        ] {
+            assert_eq!(
+                (Job {
+                    j: &blocked,
+                    list: &list,
+                    time: 0.
+                })
+                .action(),
+                None,
+                "{blocked}"
+            );
+        }
         let mut j = json!({"state":"completed","archive":{"state":"failed","needsPassword":true}});
         assert_eq!(
             (Job {

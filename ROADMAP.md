@@ -1,5 +1,7 @@
 # Roadmap and executable work
 
+2026-12-16: Desktop redesign trials 89–92: grouped menu and contextual controls integrated, torrent priority picker exercised against the local Windows Host. See PROGRESS for partial visual comparisons. Visual acceptance and release review remain open.
+
 2026-12-16: Signed loopback update from original WinUI 0.9.3, forced failure and automatic rollback exercised (PROGRESS 86–88). Corrected helper tested separately. Release candidate, live UI acceptance and final review remain open.
 
 2026-12-16 F0.2: physical ETW sample complete for the isolated empty profile (see PROGRESS). Zero desktop first dispatches following recorded idle exits. Separate Host: five correlated dispatches. This does not establish which process caused a wake.

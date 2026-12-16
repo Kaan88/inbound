@@ -157,6 +157,7 @@ fn hidden(job: &Value) -> bool {
 
 fn provider(job: &Value) -> bool {
     job["isRemote"] == true
+        || !job["remoteSource"].is_null()
         || text(job, "url")
             .get(..9)
             .is_some_and(|s| s.eq_ignore_ascii_case("remote://"))
@@ -1884,6 +1885,16 @@ mod tests {
         job["state"] = json!("completed");
         d.open("properties", &job, &json!({}));
         assert!(d.update().unwrap().get("completionOptions").is_none());
+    }
+
+    #[test]
+    fn provider_source_cannot_be_refreshed_as_a_direct_job() {
+        let mut d = Properties::default();
+        let job =
+            json!({"id":"a","url":"https://example.org/file","remoteSource":{"provider":"torbox"}});
+        d.open("refreshUrl", &job, &Value::Null);
+        assert!(!d.visible());
+        assert_eq!(address(&job).0, "Provider");
     }
 
     #[test]

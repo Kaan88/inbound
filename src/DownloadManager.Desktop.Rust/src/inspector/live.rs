@@ -695,7 +695,7 @@ mod tests {
         ui.activate("inspector.choice:selectNone");
         assert!(ui.start_files(&job).is_none());
         ui.activate("inspector.choice:wanted:2");
-        ui.activate("inspector.choice:priority:2");
+        assert!(ui.set_waiting_priority(2, "high"));
         assert_eq!(
             ui.start_files(&job).unwrap()["priorities"],
             json!([{"index":2,"priority":"high"}])

@@ -126,10 +126,29 @@ fn waiting_start_then_completed_seeding_and_independent_order_edit() {
     ui.tab = 1;
     ui.files = json!({"files":[{"index":9,"path":"one","wanted":true},
         {"index":4,"path":"two","wanted":true}]});
-    for id in ["inspector.choice:wanted:9", "inspector.choice:priority:4"] {
-        assert!(paint(&mut ui, &job).hits.contains_key(id));
-        assert!(ui.activate(id));
-    }
+    assert!(
+        paint(&mut ui, &job)
+            .hits
+            .contains_key("inspector.choice:wanted:9")
+    );
+    assert!(ui.activate("inspector.choice:wanted:9"));
+    assert!(
+        paint(&mut ui, &job)
+            .hits
+            .contains_key("inspector.priority:4")
+    );
+    // Clicking the priority arrow opens the drop-down without cycling.
+    assert!(ui.activate("inspector.priority:4"));
+    assert!(ui.priority_menu_open());
+    assert_eq!(
+        ui.start_files(&job),
+        Some(json!({"jobId":"t","fileIndexes":[4],
+        "priorities":[{"index":4,"priority":"normal"}]}))
+    );
+    let menu = paint(&mut ui, &job);
+    assert!(menu.hits.contains_key("inspector.priority.high:4"));
+    assert!(ui.activate("inspector.priority.high:4"));
+    assert!(!ui.priority_menu_open());
     ui.files["files"].as_array_mut().unwrap().reverse();
     assert!(
         paint(&mut ui, &job)
@@ -324,8 +343,14 @@ fn waiting_files_filter_disables_empty_start_and_terminal_states_lock_file_contr
     assert!(!none_selected.hits.contains_key("inspector.startFiles"));
     assert_eq!(ui.start_files(&job), None);
 
-    // Re-selecting via priority cycle enables Start with normal priority.
-    assert!(ui.activate("inspector.choice:priority:3"));
+    // Re-selecting via priority drop-down (without cycling on arrow click) enables Start.
+    assert!(ui.activate("inspector.priority:3"));
+    assert!(ui.priority_menu_open());
+    assert_eq!(ui.start_files(&job), None);
+    let dropdown = paint(&mut ui, &job);
+    assert!(dropdown.hits.contains_key("inspector.priority.normal:3"));
+    assert!(ui.activate("inspector.priority.normal:3"));
+    assert!(!ui.priority_menu_open());
     let reselected = paint(&mut ui, &job);
     assert!(reselected.hits.contains_key("inspector.startFiles"));
     assert_eq!(
@@ -650,9 +675,12 @@ fn older_host_and_unconfirmed_probe_gate_options_and_priority_ui_and_dispatch() 
     let waiting_old = paint(&mut ui, &waiting);
     assert!(waiting_old.hits.contains_key("inspector.choice:wanted:1"));
     assert!(waiting_old.hits.contains_key("inspector.startFiles"));
+    assert!(!waiting_old.hits.contains_key("inspector.priority:1"));
     assert!(!waiting_old.hits.contains_key("inspector.choice:priority:1"));
     assert!(!waiting_old.hits.contains_key("inspector.sort:Priority"));
+    assert!(!ui.activate("inspector.priority:1"));
     assert!(!ui.activate("inspector.choice:priority:1"));
+    assert!(!ui.priority_menu_open());
 
     // Confirming T3 support restores Priority column and hit targets.
     ui.torrent_controls = Some(true);
@@ -753,4 +781,226 @@ fn options_preserves_existing_legacy_and_boundary_rates_while_applying_other_cha
     let downgraded = paint(&mut ui, &job);
     assert!(!downgraded.hits.contains_key("inspector.apply"));
     assert_eq!(ui.edit_action("inspector.apply"), None);
+}
+
+fn paint_ordered(ui: &mut Inspector, job: &Value) -> (Vec<(Rect, String)>, Bitmap) {
+    let mut bitmap = Bitmap::new(640, 1100);
+    let mut hits = Vec::new();
+    draw(
+        &mut Painter::new(&mut bitmap, &mut Gfx::new(), 1.),
+        Rect::new(0., 46., 640., 1054.),
+        ui,
+        job,
+        true,
+        &mut |r, id| {
+            hits.push((r, id.to_owned()));
+        },
+    );
+    (hits, bitmap)
+}
+
+fn hit_at(hits: &[(Rect, String)], x: f32, y: f32) -> &str {
+    hits.iter()
+        .rev()
+        .find(|(r, _)| r.contains(x, y))
+        .map_or("", |(_, id)| id.as_str())
+}
+
+#[test]
+fn priority_dropdown_shows_winui_order_blocks_click_through_and_updates_selection_count() {
+    let mut waiting = active();
+    waiting["state"] = json!("paused");
+    waiting["torrent"]["awaitingFileChoice"] = json!(true);
+
+    let mut ui = Inspector::default();
+    ui.tab = 1;
+    ui.torrent_controls = Some(true);
+    ui.files = json!({
+        "jobId": "t",
+        "files": [
+            {"index": 1, "path": "alpha.mkv", "size": 2048, "done": 0, "wanted": true, "priority": "normal"},
+            {"index": 2, "path": "beta.nfo", "size": 512, "done": 0, "wanted": true, "priority": "high"}
+        ]
+    });
+
+    let closed = paint(&mut ui, &waiting);
+    let checkbox_2 = closed.hits["inspector.choice:wanted:2"];
+    let select_none = closed.hits["inspector.choice:selectNone"];
+    let start_btn = closed.hits["inspector.startFiles"];
+    let other_priority = closed.hits["inspector.priority:2"];
+    assert!(!closed.hits.contains_key("inspector.priority.high:1"));
+
+    // Clicking the arrow opens the drop-down and never cycles file 1's priority.
+    assert!(ui.activate("inspector.priority:1"));
+    assert!(ui.priority_menu_open());
+    assert_eq!(
+        ui.start_files(&waiting).unwrap()["priorities"],
+        json!([
+            {"index": 1, "priority": "normal"},
+            {"index": 2, "priority": "high"}
+        ])
+    );
+
+    let (ordered, open_bitmap) = paint_ordered(&mut ui, &waiting);
+    assert!(open_bitmap.pixels != closed.bitmap.pixels);
+    let by_id: HashMap<_, _> = ordered.iter().map(|(r, id)| (id.clone(), *r)).collect();
+    let high = by_id["inspector.priority.high:1"];
+    let normal = by_id["inspector.priority.normal:1"];
+    let low = by_id["inspector.priority.low:1"];
+    let skip = by_id["inspector.priority.skip:1"];
+    assert!(
+        high.y < normal.y && normal.y < low.y && low.y < skip.y,
+        "menu order must be High, Normal, Low, Skip"
+    );
+
+    // Menu items resolve to themselves; every control underneath resolves to dismiss (no click-through).
+    assert_eq!(
+        hit_at(&ordered, high.cx(), high.cy()),
+        "inspector.priority.high:1"
+    );
+    assert_eq!(
+        hit_at(&ordered, normal.cx(), normal.cy()),
+        "inspector.priority.normal:1"
+    );
+    assert_eq!(
+        hit_at(&ordered, low.cx(), low.cy()),
+        "inspector.priority.low:1"
+    );
+    assert_eq!(
+        hit_at(&ordered, skip.cx(), skip.cy()),
+        "inspector.priority.skip:1"
+    );
+    for under in [checkbox_2, select_none, start_btn, other_priority] {
+        let target = hit_at(&ordered, under.cx(), under.cy());
+        assert!(
+            target == "inspector.priority.dismiss" || target.starts_with("inspector.priority."),
+            "underlying control must not be clicked through while menu is open; got {target}"
+        );
+        assert_ne!(target, "inspector.choice:wanted:2");
+        assert_ne!(target, "inspector.choice:selectNone");
+        assert_ne!(target, "inspector.startFiles");
+        assert_ne!(target, "inspector.priority:2");
+    }
+
+    // Dismissing closes the menu without changing priority or selection count.
+    assert!(ui.activate("inspector.priority.dismiss"));
+    assert!(!ui.priority_menu_open());
+    assert_eq!(
+        ui.start_files(&waiting).unwrap()["priorities"],
+        json!([
+            {"index": 1, "priority": "normal"},
+            {"index": 2, "priority": "high"}
+        ])
+    );
+
+    // Picking Skip from the drop-down updates the waiting selection count and disables Start when 0.
+    let before_skip = paint(&mut ui, &waiting);
+    assert!(ui.activate("inspector.priority:1"));
+    assert!(ui.activate("inspector.priority.skip:1"));
+    assert!(!ui.priority_menu_open());
+    let one_selected = paint(&mut ui, &waiting);
+    assert!(one_selected.bitmap.pixels != before_skip.bitmap.pixels);
+    assert!(one_selected.hits.contains_key("inspector.startFiles"));
+    assert_eq!(
+        ui.start_files(&waiting),
+        Some(json!({"jobId":"t","fileIndexes":[2],"priorities":[{"index":2,"priority":"high"}]}))
+    );
+
+    assert!(ui.activate("inspector.priority:2"));
+    assert!(ui.activate("inspector.priority.skip:2"));
+    let zero_selected = paint(&mut ui, &waiting);
+    assert!(!zero_selected.hits.contains_key("inspector.startFiles"));
+    assert_eq!(ui.start_files(&waiting), None);
+
+    // Picking Low on a skipped file re-selects it and re-enables Start with Low priority.
+    assert!(ui.activate("inspector.priority:1"));
+    assert!(ui.activate("inspector.priority.low:1"));
+    let restored = paint(&mut ui, &waiting);
+    assert!(restored.hits.contains_key("inspector.startFiles"));
+    assert_eq!(
+        ui.start_files(&waiting),
+        Some(json!({"jobId":"t","fileIndexes":[1],"priorities":[{"index":1,"priority":"low"}]}))
+    );
+}
+
+#[test]
+fn priority_dropdown_dismisses_on_host_downgrade_scroll_tab_switch_and_identity_changes() {
+    let existing = active();
+    let mut ui = Inspector::default();
+    ui.tab = 1;
+    ui.torrent_controls = Some(true);
+    ui.files = json!({
+        "jobId": "t",
+        "files": [
+            {"index": 1, "path": "alpha.mkv", "size": 2048, "done": 512, "wanted": true, "priority": "normal"},
+            {"index": 2, "path": "beta.nfo", "size": 512, "done": 0, "wanted": true, "priority": "low"}
+        ]
+    });
+
+    // Existing torrent opens drop-down with all four options and never cycles on arrow click.
+    let _ = paint(&mut ui, &existing);
+    assert!(ui.activate("inspector.priority:1"));
+    assert!(ui.priority_menu_open());
+    let open = paint(&mut ui, &existing);
+    for level in ["high", "normal", "low", "skip"] {
+        assert!(
+            open.hits
+                .contains_key(&format!("inspector.priority.{level}:1"))
+        );
+    }
+    // Clicking the arrow again toggles the drop-down closed without mutating priority.
+    assert!(ui.activate("inspector.priority:1"));
+    assert!(!ui.priority_menu_open());
+
+    // Downgrading Host controls hides the column and auto-dismisses the open menu.
+    for downgraded in [None, Some(false)] {
+        ui.torrent_controls = Some(true);
+        let _ = paint(&mut ui, &existing);
+        assert!(ui.activate("inspector.priority:1"));
+        assert!(ui.priority_menu_open());
+        ui.torrent_controls = downgraded;
+        let hidden = paint(&mut ui, &existing);
+        assert!(!ui.priority_menu_open());
+        assert!(!hidden.hits.contains_key("inspector.priority:1"));
+        assert!(!hidden.hits.contains_key("inspector.priority.high:1"));
+    }
+
+    // Re-confirming controls: scrolling, switching tabs, switching job, or filtering out the file dismisses.
+    ui.torrent_controls = Some(true);
+    let _ = paint(&mut ui, &existing);
+    assert!(ui.activate("inspector.priority:1"));
+    ui.scroll = 12.;
+    let _ = paint(&mut ui, &existing);
+    assert!(!ui.priority_menu_open());
+
+    ui.scroll = 0.;
+    let _ = paint(&mut ui, &existing);
+    assert!(ui.activate("inspector.priority:1"));
+    assert!(ui.activate("inspector.tab:2"));
+    assert!(!ui.priority_menu_open());
+
+    assert!(ui.activate("inspector.tab:1"));
+    let _ = paint(&mut ui, &existing);
+    assert!(ui.activate("inspector.priority:1"));
+    let mut other_job = existing.clone();
+    other_job["id"] = json!("other");
+    let _ = paint(&mut ui, &other_job);
+    assert!(!ui.priority_menu_open());
+
+    let _ = paint(&mut ui, &existing);
+    assert!(ui.activate("inspector.priority:1"));
+    ui.filter = "beta".into();
+    let _ = paint(&mut ui, &existing);
+    assert!(!ui.priority_menu_open());
+
+    // Transitioning to a terminal state dismisses the open menu and locks priority controls.
+    ui.filter.clear();
+    let _ = paint(&mut ui, &existing);
+    assert!(ui.activate("inspector.priority:1"));
+    let mut completed = existing.clone();
+    completed["state"] = json!("completed");
+    let locked = paint(&mut ui, &completed);
+    assert!(!ui.priority_menu_open());
+    assert!(!locked.hits.contains_key("inspector.priority:1"));
+    assert!(!locked.hits.contains_key("inspector.priority.high:1"));
 }

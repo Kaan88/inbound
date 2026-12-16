@@ -15,6 +15,36 @@ pub use live::Live;
 use live::choosing;
 pub(crate) use live::{control_reason, priority};
 
+const PRIORITY_CHOICES: [(&str, &str); 4] = [
+    ("high", "High"),
+    ("normal", "Normal"),
+    ("low", "Low"),
+    ("skip", "Skip"),
+];
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct PriorityMenu {
+    job: String,
+    file: u64,
+    path: String,
+    waiting: bool,
+    anchor: Rect,
+    scroll: f32,
+}
+
+pub(crate) fn parse_priority_item(id: &str) -> Option<(u64, &'static str)> {
+    let rest = id.strip_prefix("inspector.priority.")?;
+    let (level, index) = rest.split_once(':')?;
+    let level = match level {
+        "high" => "high",
+        "normal" => "normal",
+        "low" => "low",
+        "skip" => "skip",
+        _ => return None,
+    };
+    Some((index.parse::<u64>().ok()?, level))
+}
+
 #[derive(Default)]
 pub struct Inspector {
     pub live: Live,
@@ -61,15 +91,143 @@ pub struct Inspector {
     pub scroll_view: Rect,
     pub(crate) history_card: Option<(String, Rect)>,
     pub expanded: bool,
+    pub(crate) priority_menu: Option<PriorityMenu>,
+    pub(crate) priority_anchors: Vec<(u64, String, Rect)>,
+    pub(crate) priority_job: String,
+    pub(crate) priority_waiting: bool,
+    pub(crate) priority_enabled: bool,
 }
 
 impl Inspector {
+    pub fn priority_menu_open(&self) -> bool {
+        self.priority_menu.is_some()
+    }
+
+    pub fn dismiss_priority_menu(&mut self) -> bool {
+        self.priority_menu.take().is_some()
+    }
+
+    pub(crate) fn bind_job(&mut self, job: &Value) {
+        self.live.bind(job);
+    }
+
+    pub(crate) fn files_job_matches(&self, job_id: &str) -> bool {
+        match self.files["jobId"].as_str().filter(|s| !s.is_empty()) {
+            Some(id) => id == job_id,
+            None => true,
+        }
+    }
+
+    fn visible_file_path(&self, index: u64) -> Option<String> {
+        let filter = self.filter.to_lowercase();
+        self.rows("files").iter().find_map(|f| {
+            if f["index"].as_u64() != Some(index) {
+                return None;
+            }
+            let path = string(&f["path"]);
+            if !filter.is_empty() && !path.to_lowercase().contains(&filter) {
+                return None;
+            }
+            Some(path.to_owned())
+        })
+    }
+
+    pub(crate) fn toggle_priority_menu(&mut self, job_id: &str, index: u64, waiting: bool) -> bool {
+        if self.torrent_controls != Some(true) || self.tab != 1 || !self.files_job_matches(job_id) {
+            self.priority_menu = None;
+            return false;
+        }
+        let Some(path) = self.visible_file_path(index) else {
+            self.priority_menu = None;
+            return false;
+        };
+        if self.priority_menu.as_ref().is_some_and(|m| {
+            m.job == job_id && m.file == index && m.path == path && m.waiting == waiting
+        }) {
+            self.priority_menu = None;
+            return true;
+        }
+        let anchor = self
+            .priority_anchors
+            .iter()
+            .find(|(id, p, _)| *id == index && *p == path)
+            .map_or_else(|| Rect::new(0., 0., 0., 0.), |(_, _, r)| *r);
+        self.priority_job.clear();
+        self.priority_job.push_str(job_id);
+        self.priority_waiting = waiting;
+        self.priority_enabled = true;
+        self.priority_menu = Some(PriorityMenu {
+            job: job_id.to_owned(),
+            file: index,
+            path,
+            waiting,
+            anchor,
+            scroll: self.scroll,
+        });
+        true
+    }
+
+    pub(crate) fn take_priority_menu(&mut self, job_id: &str, index: u64, waiting: bool) -> bool {
+        let Some(menu) = self.priority_menu.take() else {
+            return false;
+        };
+        if self.torrent_controls != Some(true) || self.tab != 1 || !self.files_job_matches(job_id) {
+            return false;
+        }
+        if menu.job != job_id || menu.file != index || menu.waiting != waiting {
+            return false;
+        }
+        self.visible_file_path(index)
+            .is_some_and(|path| path == menu.path)
+    }
+
+    pub(crate) fn set_waiting_priority(&mut self, index: u64, target: &str) -> bool {
+        if self.torrent_controls != Some(true)
+            || self.tab != 1
+            || !matches!(target, "high" | "normal" | "low" | "skip")
+        {
+            return false;
+        }
+        let current = |s: &Self| {
+            let filter = s.filter.to_lowercase();
+            s.rows("files").iter().find_map(|f| {
+                if f["index"].as_u64() != Some(index) {
+                    return None;
+                }
+                if !filter.is_empty() && !string(&f["path"]).to_lowercase().contains(&filter) {
+                    return None;
+                }
+                Some(s.live.choice(f))
+            })
+        };
+        let Some(now) = current(self) else {
+            return false;
+        };
+        if now == target {
+            return true;
+        }
+        if target == "skip" {
+            return self.choose(&format!("wanted:{index}")) && current(self) == Some("skip");
+        }
+        let cmd = format!("priority:{index}");
+        for _ in 0..3 {
+            if !self.choose(&cmd) {
+                return false;
+            }
+            if current(self) == Some(target) {
+                return true;
+            }
+        }
+        false
+    }
+
     pub(crate) fn scrollbar(&self) -> Option<(Rect, Rect)> {
         let view = self.scroll_view;
         mdshared_ui::scroll::scrollbar(view, view.h + self.max_scroll, view.h, self.scroll)
     }
 
     pub(crate) fn drag_scrollbar(&mut self, top: f32) {
+        self.priority_menu = None;
         if let Some((track, thumb)) = self.scrollbar() {
             let view = self.scroll_view.h;
             self.scroll = mdshared_ui::scroll::offset_for_thumb(
@@ -260,14 +418,49 @@ fn origin_line(j: &Value, active: u64) -> String {
 impl Inspector {
     /// Consume navigation hits locally. Other hits belong to the host window.
     pub fn activate(&mut self, id: &str) -> bool {
+        if id == "inspector.priority.dismiss" {
+            self.priority_menu = None;
+            return true;
+        }
+        if id == "inspector.priority.menu" {
+            return self.priority_menu.is_some();
+        }
+        if let Some(index) = id
+            .strip_prefix("inspector.priority:")
+            .and_then(|n| n.parse::<u64>().ok())
+        {
+            if self.torrent_controls != Some(true) || self.tab != 1 || !self.priority_enabled {
+                self.priority_menu = None;
+                return false;
+            }
+            let job = self.priority_job.clone();
+            let waiting = self.priority_waiting;
+            return self.toggle_priority_menu(&job, index, waiting);
+        }
+        if let Some((index, level)) = parse_priority_item(id) {
+            if self.torrent_controls != Some(true) || self.tab != 1 || !self.priority_enabled {
+                self.priority_menu = None;
+                return false;
+            }
+            if !self.priority_waiting {
+                return false;
+            }
+            let job = self.priority_job.clone();
+            if !self.take_priority_menu(&job, index, true) {
+                return false;
+            }
+            return self.set_waiting_priority(index, level);
+        }
         if let Some(key) = id.strip_prefix("inspector.sort:") {
+            self.priority_menu = None;
             if self.tab == 1 && key == "Priority" && self.torrent_controls != Some(true) {
                 return false;
             }
             return self.live.sort(self.tab, key);
         }
         if let Some(command) = id.strip_prefix("inspector.choice:") {
-            if command.starts_with("priority:") && self.torrent_controls != Some(true) {
+            self.priority_menu = None;
+            if command.starts_with("priority:") {
                 return false;
             }
             return self.choose(command);
@@ -277,6 +470,7 @@ impl Inspector {
             .and_then(|n| n.parse::<usize>().ok())
             .filter(|&n| n < 6)
         {
+            self.priority_menu = None;
             if self.tab != index {
                 self.edit = Edit::default();
             }
@@ -284,6 +478,7 @@ impl Inspector {
             self.scroll = 0.;
             self.max_scroll = 0.;
         } else if let Some(file) = id.strip_prefix("inspector.file:") {
+            self.priority_menu = None;
             if self.selected_file != file {
                 self.selected_file = file.into();
                 self.segments = Value::Array(Vec::new());
@@ -771,8 +966,11 @@ pub fn draw(
     hit: &mut dyn FnMut(Rect, &str),
 ) {
     state.history_card = None;
+    state.priority_anchors.clear();
+    state.priority_enabled = false;
     if bounds.w < 180. || bounds.h <= 0. {
         state.edit = Edit::default();
+        state.priority_menu = None;
         return;
     }
     let color = |a: Rgb, b: Rgb| if dark { a } else { b };
@@ -822,6 +1020,30 @@ pub fn draw(
         }
     {
         state.tab = 0;
+    }
+    let job_id = string(&job["id"]);
+    let waiting_files = tor && !package && choosing(job);
+    let priority_enabled = tor
+        && !package
+        && state.tab == 1
+        && state.torrent_controls == Some(true)
+        && !matches!(
+            string(&job["state"]),
+            "completed" | "cancelled" | "verifying"
+        )
+        && state.files_job_matches(job_id);
+    state.priority_job.clear();
+    state.priority_job.push_str(job_id);
+    state.priority_waiting = waiting_files;
+    state.priority_enabled = priority_enabled;
+    if !priority_enabled {
+        state.priority_menu = None;
+    } else if let Some(menu) = &state.priority_menu
+        && (menu.job != job_id
+            || menu.waiting != waiting_files
+            || (menu.scroll - state.scroll).abs() > 0.5)
+    {
+        state.priority_menu = None;
     }
     let mut edit = std::mem::take(&mut state.edit);
     edit.prepare(state, job);
@@ -932,13 +1154,16 @@ pub fn draw(
         Rect::new(
             x + left,
             y + text_offset,
-            w - left - chip - if floating { 73. } else { 39. },
+            (w - left - chip - if floating { 107. } else { 73. }).max(0.),
             title_h,
         ),
         name,
         d.ink,
     );
-    let pop = Rect::new(x + w - 29., y, 29., 26.);
+    let close = Rect::new(x + w - 29., y, 29., 26.);
+    d.p.icon("M3 3L13 13M3 13L13 3", 13., close.cx(), close.cy(), d.ink);
+    d.target(close, "inspector.close");
+    let pop = Rect::new(close.x - 34., y, 29., 26.);
     d.p.frame(pop, 6., d.card, d.line);
     let expand_icon = if state.expanded {
         "M2 14L7 9M2 9h5v5M14 2L9 7M9 2v5h5"
@@ -977,8 +1202,9 @@ pub fn draw(
             size(&job["totalBytes"])
         );
         let len = d.p.measure(Ui, 12., &prefix);
+        let subtitle_width = (w - if floating { 107. } else { 73. }).max(0.);
         d.text(
-            Rect::new(x, subtitle_y + text_offset, w - 40., 16.),
+            Rect::new(x, subtitle_y + text_offset, subtitle_width, 16.),
             Ui,
             12.,
             &prefix,
@@ -986,7 +1212,12 @@ pub fn draw(
         );
         let title = status_text(job, status);
         d.text(
-            Rect::new(x + len, subtitle_y + text_offset, w - len - 40., 16.),
+            Rect::new(
+                x + len,
+                subtitle_y + text_offset,
+                (subtitle_width - len).max(0.),
+                16.,
+            ),
             Ui,
             12.,
             &title,
@@ -1023,6 +1254,7 @@ pub fn draw(
     d.view = Rect::new(bounds.x, top, bounds.w, (bounds.bottom() - top).max(0.));
     let body = d.p.clip(d.view);
     let r = Rect::new(x, top + 12. - state.scroll.max(0.), w, d.view.h - 24.);
+    let mut priority_current = None;
     let end = if let Some(summary) = summary {
         package_body(
             &mut d,
@@ -1049,8 +1281,24 @@ pub fn draw(
         )
     } else if tor {
         let mut live = std::mem::take(&mut state.live);
-        let end = torrent_body(&mut d, r, state, job, &mut live, &mut edit);
+        let mut anchors = Vec::new();
+        let end = torrent_body(&mut d, r, state, job, &mut live, &mut edit, &mut anchors);
         state.live = live;
+        state.priority_anchors = anchors
+            .iter()
+            .map(|(index, path, rect, _)| (*index, path.clone(), *rect))
+            .collect();
+        if let Some(menu) = &mut state.priority_menu {
+            if let Some((_, _, anchor, current)) = anchors
+                .iter()
+                .find(|(index, path, _, _)| *index == menu.file && path == &menu.path)
+            {
+                menu.anchor = *anchor;
+                priority_current = Some(*current);
+            } else {
+                state.priority_menu = None;
+            }
+        }
         end
     } else if state.tab == 1 {
         connections(&mut d, r, state, job)
@@ -1070,6 +1318,14 @@ pub fn draw(
     d.p.restore(body);
     edit.finish(&mut d, bounds);
     state.edit = edit;
+    if let Some(menu) = &mut state.priority_menu {
+        menu.scroll = state.scroll;
+        if let Some(current) = priority_current {
+            draw_priority_menu(&mut d, bounds, menu, current, state.pointer);
+        } else {
+            state.priority_menu = None;
+        }
+    }
     d.p.restore(clip);
 }
 
@@ -1233,7 +1489,19 @@ fn graph(d: &mut Dock<'_, '_>, r: Rect, s: &Inspector, job: &Value, package: boo
         } else {
             chart
         };
-        crate::charts::speed_history(d.p, chart, &samples, interval, max, None, !tor, d.dark)
+        let hover = s
+            .pointer
+            .filter(|&(x, y)| !package && d.view.contains(x, y) && chart.contains(x, y))
+            .map(|(x, _)| x);
+        if !package && !tor {
+            let y = card.bottom() - 9.;
+            if samples.len() > 1 {
+                let age = (samples.len() - 1) as u64 * u64::from(interval);
+                d.p.text(Ui, 10., chart.x, y, &format!("{age} s ago"), d.muted, 90.);
+            }
+            d.p.text(Ui, 10., chart.right() - 24., y, "Now", d.muted, 24.);
+        }
+        crate::charts::speed_history(d.p, chart, &samples, interval, max, hover, !tor, d.dark)
     }
     r.y + h + 11.
 }
@@ -1977,6 +2245,82 @@ fn control_note(d: &mut Dock<'_, '_>, r: Rect, reason: Option<&str>) -> f32 {
     y + d.p.paragraph(Ui, 12., r.x, y, r.w, reason, d.muted)
 }
 
+fn draw_priority_menu(
+    d: &mut Dock<'_, '_>,
+    bounds: Rect,
+    menu: &PriorityMenu,
+    current: &str,
+    pointer: Option<(f32, f32)>,
+) {
+    let row_h = 26.;
+    let pad = 4.;
+    let menu_w = 112.;
+    let menu_h = pad * 2. + row_h * PRIORITY_CHOICES.len() as f32;
+    let max_x = (bounds.right() - menu_w - 8.).max(bounds.x + 8.);
+    let x = (menu.anchor.right() - menu_w).clamp(bounds.x + 8., max_x);
+    let below = menu.anchor.bottom() + 2.;
+    let above = menu.anchor.y - menu_h - 2.;
+    let y = if below + menu_h <= bounds.bottom() - 8. {
+        below
+    } else if above >= bounds.y + 8. {
+        above
+    } else {
+        below.clamp(
+            bounds.y + 8.,
+            (bounds.bottom() - menu_h - 8.).max(bounds.y + 8.),
+        )
+    };
+    let card = Rect::new(x, y, menu_w, menu_h);
+
+    // Block click-through to every control in the inspector behind the menu.
+    (d.hit)(bounds, "inspector.priority.dismiss");
+    (d.hit)(card, "inspector.priority.menu");
+
+    let popup_bg = if d.dark {
+        [44, 44, 44]
+    } else {
+        [255, 255, 255]
+    };
+    let popup_line = if d.dark {
+        [74, 74, 74]
+    } else {
+        [204, 208, 214]
+    };
+    let hover_bg = if d.dark {
+        [62, 62, 62]
+    } else {
+        [238, 241, 246]
+    };
+
+    crate::overlay::modal_shadow(d.p, card, d.dark);
+    d.p.frame(card, 7., popup_bg, popup_line);
+
+    for (i, &(value, title)) in PRIORITY_CHOICES.iter().enumerate() {
+        let item = Rect::new(
+            card.x + pad,
+            card.y + pad + i as f32 * row_h,
+            card.w - pad * 2.,
+            row_h,
+        );
+        let selected = current == value;
+        let hovered = pointer.is_some_and(|(px, py)| item.contains(px, py));
+        if hovered {
+            d.p.rbox(item, 4., hover_bg);
+        }
+        if selected {
+            d.p.icon(glyph::CHECK, 12., item.x + 12., item.cy(), d.accent);
+        }
+        d.text(
+            Rect::new(item.x + 24., item.y, item.w - 30., item.h),
+            if selected { Semibold } else { Ui },
+            12.,
+            title,
+            d.ink,
+        );
+        (d.hit)(item, &format!("inspector.priority.{value}:{}", menu.file));
+    }
+}
+
 fn torrent_body(
     d: &mut Dock<'_, '_>,
     mut r: Rect,
@@ -1984,6 +2328,7 @@ fn torrent_body(
     j: &Value,
     live: &mut Live,
     edit: &mut edit::Edit,
+    priority_anchors: &mut Vec<(u64, String, Rect, &'static str)>,
 ) -> f32 {
     match s.tab {
         1 => {
@@ -2056,7 +2401,10 @@ fn torrent_body(
             r.y += 37.;
             let show_priority = s.torrent_controls == Some(true);
             let unit = 1. / (r.w - 2.).max(325.);
-            let order = live.files(&shown, held(s, d.view, r, shown.len()));
+            let order = live.files(
+                &shown,
+                s.priority_menu.is_some() || held(s, d.view, r, shown.len()),
+            );
             let mut path_tip = None;
             let cols: &[(&str, f32)] = if show_priority {
                 &[
@@ -2129,8 +2477,9 @@ fn torrent_body(
                     }
                     let name = if d.p.measure(Ui, 12., path) > label_cell.w {
                         d.target(c[1], &format!("list:filePath:{id}"));
-                        if s.pointer
-                            .is_some_and(|(x, y)| d.view.contains(x, y) && c[1].contains(x, y))
+                        if s.priority_menu.is_none()
+                            && s.pointer
+                                .is_some_and(|(x, y)| d.view.contains(x, y) && c[1].contains(x, y))
                         {
                             path_tip = Some((band, path));
                         }
@@ -2151,6 +2500,25 @@ fn torrent_body(
                     d.right(c[3], Ui, &progress, d.muted);
                     d.right(c[4], Ui, &size(&file["done"]), d.muted);
                     if show_priority {
+                        let id_num = id.as_u64();
+                        let trigger = Rect {
+                            y: c[5].cy() - 11.,
+                            w: c[5].w + 8.,
+                            h: 22.,
+                            ..c[5]
+                        };
+                        let is_open = s
+                            .priority_menu
+                            .as_ref()
+                            .is_some_and(|m| id_num == Some(m.file) && m.path == path);
+                        if is_open {
+                            let pill = Rect {
+                                x: c[5].x + 2.,
+                                w: (c[5].w + 6.).max(0.),
+                                ..trigger
+                            };
+                            d.p.frame(pill, 4., d.card, d.accent);
+                        }
                         d.text(
                             Rect {
                                 x: c[5].x + 8.,
@@ -2163,17 +2531,22 @@ fn torrent_body(
                             if enabled { d.ink } else { d.muted },
                         );
                         if enabled {
-                            d.p.icon(glyph::DOWN, 14., c[5].right(), c[5].cy(), d.ink);
+                            d.p.icon(
+                                if is_open { glyph::UP } else { glyph::DOWN },
+                                14.,
+                                c[5].right(),
+                                c[5].cy(),
+                                d.ink,
+                            );
                         }
-                        d.target(
-                            Rect {
-                                y: c[5].cy() - 11.,
-                                w: c[5].w + 8.,
-                                h: 22.,
-                                ..c[5]
-                            },
-                            &action(&format!("priority:{id}")),
-                        );
+                        if enabled && let Some(index) = id_num {
+                            let visible_top = trigger.y.max(d.view.y);
+                            let visible_bottom = trigger.bottom().min(d.view.bottom());
+                            if visible_bottom > visible_top {
+                                priority_anchors.push((index, path.to_owned(), trigger, priority));
+                            }
+                            d.target(trigger, &format!("inspector.priority:{index}"));
+                        }
                     }
                 },
             );
@@ -3005,7 +3378,23 @@ mod tests {
         state.activate("inspector.sort:Progress");
         let sorted = render(&mut state, &waiting);
         assert!(sorted["inspector.choice:wanted:7"].y < sorted["inspector.choice:wanted:42"].y);
-        state.activate("inspector.choice:priority:7");
+        assert!(sorted.contains_key("inspector.priority:7"));
+        assert!(!sorted.contains_key("inspector.choice:priority:7"));
+        assert!(!state.activate("inspector.choice:priority:7"));
+        assert!(state.activate("inspector.priority:7"));
+        assert!(state.priority_menu_open());
+        assert_eq!(
+            state.start_files(&waiting).unwrap()["priorities"],
+            json!([{"index":42,"priority":"normal"},{"index":7,"priority":"normal"}])
+        );
+        let menu = render(&mut state, &waiting);
+        assert!(menu.contains_key("inspector.priority.high:7"));
+        assert!(menu.contains_key("inspector.priority.normal:7"));
+        assert!(menu.contains_key("inspector.priority.low:7"));
+        assert!(menu.contains_key("inspector.priority.skip:7"));
+        assert!(menu.contains_key("inspector.priority.dismiss"));
+        assert!(state.activate("inspector.priority.high:7"));
+        assert!(!state.priority_menu_open());
         state.activate("inspector.choice:wanted:42");
         assert_eq!(
             state.start_files(&waiting).unwrap()["priorities"],
@@ -3073,6 +3462,43 @@ mod tests {
         let extraction = render(&mut package, &group);
         assert_eq!(extraction["inspector.password"].y, 399.);
         assert!(!extraction.contains_key("inspector.file:b"));
+    }
+
+    #[test]
+    fn inspector_history_pointer_updates_only_the_speed_card() {
+        for scale in [1., 1.5] {
+            let mut state = Inspector {
+                samples: vec![(123., 0.), (567., 0.), (234., 0.)],
+                ..Default::default()
+            };
+            let mut render = |pointer| {
+                state.pointer = pointer;
+                let mut bmp =
+                    mdshared_text::Bitmap::new((420. * scale) as u32, (670. * scale) as u32);
+                draw(
+                    &mut Painter::new(&mut bmp, &mut mdshared_ui::gfx::Gfx::new(), scale),
+                    Rect::new(0., 0., 420., 670.),
+                    &mut state,
+                    &json!({"id":"one","state":"downloading"}),
+                    true,
+                    &mut |_, _| {},
+                );
+                (bmp, state.history_card.as_ref().unwrap().1)
+            };
+            let (before, r) = render(None);
+            let (hover, _) = render(Some((r.cx(), r.cy())));
+            assert!(before.pixels != hover.pixels);
+            let (after, _) = render(Some((r.cx(), r.bottom() + 1.)));
+            assert!(before.pixels == after.pixels);
+            for (i, (a, b)) in before.pixels.iter().zip(&hover.pixels).enumerate() {
+                if a != b {
+                    assert!(r.contains(
+                        (i / 4 % before.width as usize) as f32 / scale,
+                        (i / 4 / before.width as usize) as f32 / scale
+                    ));
+                }
+            }
+        }
     }
 
     #[test]
@@ -3226,7 +3652,8 @@ mod tests {
         };
         // The live overview puts Pause and Pop out together above file actions.
         let hits = render(420., 550., true);
-        assert_eq!(hits["inspector.popout"], Rect::new(377., 58., 29., 26.));
+        assert_eq!(hits["inspector.popout"], Rect::new(343., 58., 29., 26.));
+        assert_eq!(hits["inspector.close"], Rect::new(377., 58., 29., 26.));
         assert_eq!(hits["inspector.tab:0"].y, 102.);
         assert!(!hits.contains_key("inspector.resume"));
         let pause = hits["inspector.stop"];

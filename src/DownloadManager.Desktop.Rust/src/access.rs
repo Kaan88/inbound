@@ -140,6 +140,11 @@ fn targets(hits: &[Hit]) -> impl Iterator<Item = (Rect, &str)> {
     hits.iter().enumerate().filter_map(move |(i, (r, k))| {
         (!k.is_empty()
             && k != "overlay:backdrop"
+            && k != "noop"
+            && !matches!(
+                k.as_str(),
+                "inspector.priority.dismiss" | "inspector.priority.menu"
+            )
             && !k.starts_with("list:thumb-")
             && (k != "cancel" || Some(i) == cancel))
             .then_some((*r, k.as_str()))
@@ -209,17 +214,30 @@ fn name(key: &str) -> String {
         "theme" => "Toggle dark or light mode",
         "palette" => "Command palette (Ctrl+K)",
         "add" => "Smart Add (Ctrl+N)",
+        "quick" => match arg.split(':').next().unwrap_or_default() {
+            "pause" => "Pause download",
+            "resume" => "Resume download",
+            "queue" => "Queue details",
+            "float" => "Pop out progress",
+            "folder" => "Show folder",
+            "password" => "Enter archive password",
+            "refreshUrl" => "Refresh URL",
+            _ => "Download action",
+        },
         "columns" => "Choose columns",
+        "strip.remove" => "Remove selected completed downloads from the list and keep files",
         "inspector" => "Toggle Inspector",
         "speed" => "Toggle speed graph",
         "rail.toggle" => "Toggle sidebar",
         "dismiss" => "Dismiss message",
         "change.undo" => "Undo last change",
+        "change.dismiss" => "Dismiss message and cancel any pending removal",
         "downloadNext" => "Download next",
         "window.min" => "Minimize",
         "window.max" => "Maximize or restore",
         "window.close" => "Close window",
         "list" => return format!("Scroll {arg}"),
+        "inspector.close" => "Close Inspector",
         "inspector.popout" => "Expand or restore Inspector",
         "inspector.folder" => "Open folder",
         "inspector.queue" => "View queue",
@@ -230,6 +248,10 @@ fn name(key: &str) -> String {
         "inspector.file" => "Package file",
         "inspector.wanted" => "Download file",
         "inspector.priority" => "File priority",
+        "inspector.priority.high" => "High",
+        "inspector.priority.normal" => "Normal",
+        "inspector.priority.low" => "Low",
+        "inspector.priority.skip" => "Skip",
         "password" => "Enter password",
         "refreshUrl" | "inspector.refreshUrl" => "Refresh URL",
         "confirm.toggleFiles" => "Also delete files from disk",

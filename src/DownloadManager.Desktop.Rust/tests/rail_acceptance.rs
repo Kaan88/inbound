@@ -52,12 +52,14 @@ impl Frame {
             enabled: Some(&|_| true),
             ..Default::default()
         };
-        let body = shell::draw(&mut p, WINDOW, &state, &mut hit);
         let mut list = List::default();
+        list.archive_actions = true; // Matches the test Host's archives capability.
         list.torrents = active == "tor" || active.starts_with("tor:");
         list.reconcile(rows);
-        let area =
-            filters::draw_with_counts(&mut p, body, active, rows, &list, true, counts, &mut hit);
+        let area = shell::draw_with_banners(&mut p, WINDOW, &state, &mut hit, |p, rest, hit| {
+            filters::draw_with_counts(p, rest, active, rows, &list, true, counts, hit)
+        });
+        let body = area;
         if rows.is_empty() {
             inbound_desktop::workspace::draw(&mut p, area, "no-matches", true, &mut hit);
         } else {
@@ -88,7 +90,7 @@ impl Frame {
         let (r, _) = self
             .hits
             .iter()
-            .find(|(r, key)| key == id && (r.x < self.body.x) == rail)
+            .find(|(r, key)| key == id && (r.x < self.body.x && r.y >= self.body.y) == rail)
             .unwrap_or_else(|| panic!("missing {id}, rail={rail}"));
         self.check(*r, id);
         let (_, top) = self
@@ -269,17 +271,20 @@ fn selected_row_actions_and_torrent_children_follow_rendered_targets() {
         keys
     };
     let mut hits = render(&mut list);
-    for (row, pause, resume) in [
-        ("row:b", false, true),
-        ("row:c", false, false),
-        ("row:a", true, false),
+    for (row, pause, resume, remove_completed) in [
+        ("row:b", false, true, false),
+        ("row:c", false, false, true),
+        ("row:a", true, false, false),
     ] {
         let action = hits.iter().find(|k| *k == row).unwrap();
         assert!(list.activate(action, &jobs, false, false));
         hits = render(&mut list);
         assert_eq!(hits.iter().any(|k| k == "stop"), pause);
         assert_eq!(hits.iter().any(|k| k == "resume"), resume);
-        assert!(hits.iter().any(|k| k == "delete"));
+        assert_eq!(
+            hits.iter().any(|k| k == filters::REMOVE_COMPLETED),
+            remove_completed
+        );
     }
     let expand = hits.iter().find(|k| *k == "torrent-expand:a").unwrap();
     assert!(list.activate(expand, &jobs, false, false));
@@ -445,5 +450,92 @@ fn rail_vectors_have_distinct_colors_and_fit_their_slots() {
             colored >= 8 && bounds.2 >= bounds.0 + 7 && bounds.3 >= bounds.1 + 5,
             "{key}: {colored} ink pixels at {bounds:?}"
         );
+    }
+}
+
+#[test]
+fn rail_queues_show_running_and_stopped_dots_at_100_and_150() {
+    let queues = [
+        (0, "queue:0:g0".to_owned(), "Main".to_owned()),
+        (7, "queue:7:g7".to_owned(), "Night".to_owned()),
+    ];
+    let green = [0x5d_u8, 0xc8, 0x79];
+    let muted = [0xa3_u8, 0xa3, 0xa3];
+    let amber = [0xff_u8, 0xb6, 0x4c];
+    let count_matching = |bitmap: &Bitmap, rect: Rect, scale: f32, target: [u8; 3], tol: u8| {
+        let cx = ((rect.x + 16.) * scale).round() as usize;
+        let cy = (rect.cy() * scale).round() as usize;
+        let rad = (6. * scale).ceil() as usize;
+        let mut hits = 0usize;
+        for row in cy.saturating_sub(rad)..(cy + rad).min(bitmap.height as usize) {
+            for col in cx.saturating_sub(rad)..(cx + rad).min(bitmap.width as usize) {
+                let i = (row * bitmap.width as usize + col) * 4;
+                let p = [bitmap.pixels[i + 2], bitmap.pixels[i + 1], bitmap.pixels[i]];
+                if p.iter().zip(target).all(|(a, b)| a.abs_diff(b) < tol) {
+                    hits += 1;
+                }
+            }
+        }
+        hits
+    };
+    for scale in [1.0_f32, 1.5] {
+        for via_running_list in [true, false] {
+            let bounds = Rect::new(0., 0., 1280., 800.);
+            let mut bitmap = Bitmap::new((bounds.w * scale) as u32, (bounds.h * scale) as u32);
+            let mut hits = Vec::new();
+            let state = Shell {
+                dark: true,
+                active: "all",
+                enabled: Some(&|_| true),
+                queues: &queues,
+                running_queues: if via_running_list { &[0] } else { &[] },
+                queue: if via_running_list {
+                    None
+                } else {
+                    Some(("Main", "queueStop:0-g0:Main", true))
+                },
+                counts: &[("queue:0:g0", 3), ("queue:7:g7", 2)],
+                ..Default::default()
+            };
+            let body = shell::draw(
+                &mut Painter::new(&mut bitmap, &mut Gfx::new(), scale),
+                bounds,
+                &state,
+                &mut |r, id| hits.push((r, id.to_owned())),
+            );
+            let main = hits
+                .iter()
+                .find(|(r, id)| id == "nav:queue:0:g0" && r.x < body.x)
+                .unwrap()
+                .0;
+            let night = hits
+                .iter()
+                .find(|(r, id)| id == "nav:queue:7:g7" && r.x < body.x)
+                .unwrap()
+                .0;
+            assert!(
+                count_matching(&bitmap, main, scale, green, 28) >= (12. * scale * scale) as usize,
+                "running queue missing green dot at scale {scale} (via_running_list={via_running_list})"
+            );
+            assert_eq!(
+                count_matching(&bitmap, main, scale, amber, 28),
+                0,
+                "running queue should render dot instead of amber clock at scale {scale}"
+            );
+            assert_eq!(
+                count_matching(&bitmap, night, scale, green, 28),
+                0,
+                "stopped queue must not render green dot at scale {scale}"
+            );
+            assert!(
+                count_matching(&bitmap, night, scale, muted, 28) >= (12. * scale * scale) as usize,
+                "stopped queue missing muted dot at scale {scale}"
+            );
+            assert_eq!(
+                count_matching(&bitmap, night, scale, amber, 28),
+                0,
+                "stopped queue should render dot instead of amber clock at scale {scale}"
+            );
+        }
     }
 }

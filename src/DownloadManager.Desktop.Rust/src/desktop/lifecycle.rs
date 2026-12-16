@@ -162,6 +162,7 @@ impl Desktop {
             cx.request_redraw_all();
             return;
         }
+        self.cancel_hidden_cleanup();
         self.hide_telemetry();
         self.save_window(cx);
         if self.lifecycle.close_completely == Some(false) {

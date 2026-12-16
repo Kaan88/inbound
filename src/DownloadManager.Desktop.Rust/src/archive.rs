@@ -1886,6 +1886,7 @@ mod tests {
         let mut a = Archive::default();
         let mut list = crate::list::List::default();
         list.show_extraction = true;
+        list.archive_actions = true;
         let mut protected = locked();
         protected["jobIds"] = json!(["job1"]);
         let removed = json!({"id":"b","state":"completed","archivesDeleted":true,

@@ -67,7 +67,8 @@ impl Desktop {
     }
 
     // Input can arrive between a Host event and the next frame. Retire the
-    // previous list geometry, including inline actions, before accepting it.
+    // previous list geometry, including inline actions, before accepting it,
+    // while keeping toast and notice-banner controls painted over the list.
     pub(super) fn retire_row_hits(&mut self) {
         if !self.shell_input() {
             return;
@@ -76,7 +77,18 @@ impl Desktop {
             return;
         };
         self.hits.retain(|(r, id)| {
-            if !view.contains(r.cx(), r.cy()) {
+            if !view.contains(r.cx(), r.cy())
+                || matches!(
+                    id.as_str(),
+                    "change.undo"
+                        | "change.dismiss"
+                        | "noop"
+                        | "added.show"
+                        | "added.back"
+                        | "added.close"
+                        | "dismiss"
+                )
+            {
                 return true;
             }
             if self.pressed.as_ref() == Some(id) && id != "list:blank" {
@@ -309,6 +321,165 @@ fn removed_rows_and_shifted_neighbors_cannot_be_clicked_before_repaint() {
     assert!(ui.hits.iter().any(|(_, id)| id == "menu"));
     draw(&mut ui);
     assert_eq!(ui.target(first.cx(), first.cy()), "row:b");
+}
+
+#[test]
+fn retire_row_hits_preserves_toast_added_and_notice_hits_and_pressed_state() {
+    let mut gfx = mdshared_ui::gfx::Gfx::new();
+    let mut image = mdshared_text::Bitmap::new(1300, 800);
+    let bounds = Rect::new(0., 0., 1300., 800.);
+    let mut draw = |ui: &mut Desktop| ui.draw(&mut Painter::new(&mut image, &mut gfx, 1.), bounds);
+
+    let new_desktop = || {
+        let mut ui = Desktop::default();
+        ui.apply(Update::Ready {
+            hello: json!({"capabilities":["removeSelectionGuard"]}),
+            snapshot: json!({"jobs":[
+                {"id":"a","fileName":"a.zip","state":"completed"},
+                {"id":"b","fileName":"b.zip","state":"completed"}
+            ],"settings":{}}),
+        });
+        ui
+    };
+    let add_event = |id: &str| {
+        Update::Events(vec![
+            json!({"type":"job.event","payload":{"eventType":"added","job":{"id":id,"fileName":"new.zip","state":"downloading"}}}),
+        ])
+    };
+    let remove_event = |id: &str| {
+        Update::Events(vec![
+            json!({"type":"job.event","payload":{"eventType":"removed","job":{"id":id}}}),
+        ])
+    };
+
+    // 1. Undo toast controls: change.undo, change.dismiss, and noop.
+    for (target_id, is_add) in [
+        ("change.undo", true),
+        ("change.undo", false),
+        ("change.dismiss", true),
+        ("change.dismiss", false),
+        ("noop", true),
+        ("noop", false),
+    ] {
+        let mut ui = new_desktop();
+        ui.offer_cleanup(vec![json!({"id":"a","state":"completed"})], false);
+        draw(&mut ui);
+        let view = ui.hits.iter().find(|(_, id)| id == "list:blank").unwrap().0;
+        let rect = ui.hits.iter().find(|(_, id)| id == target_id).unwrap().0;
+        assert!(
+            view.contains(rect.cx(), rect.cy()),
+            "{target_id} should overlap list view"
+        );
+        ui.pressed = Some(target_id.into());
+        ui.apply(if is_add {
+            add_event("c")
+        } else {
+            remove_event("b")
+        });
+        assert_eq!(ui.pressed.as_deref(), Some(target_id));
+        // For "noop", test a point inside the toast bar that isn't covered by undo/dismiss buttons.
+        let (px, py) = if target_id == "noop" {
+            (rect.x + 8., rect.cy())
+        } else {
+            (rect.cx(), rect.cy())
+        };
+        assert_eq!(ui.target(px, py), target_id);
+        assert!(!ui.hits.iter().any(|(_, id)| focus::row(id)));
+        assert!(!ui.hits.iter().any(|(_, id)| id == "list:blank"));
+    }
+
+    // Pressing a row while an undo toast is visible still clears the row press,
+    // while keeping the toast hits intact.
+    {
+        let mut ui = new_desktop();
+        ui.offer_cleanup(vec![json!({"id":"a","state":"completed"})], false);
+        draw(&mut ui);
+        let undo_r = ui
+            .hits
+            .iter()
+            .find(|(_, id)| id == "change.undo")
+            .unwrap()
+            .0;
+        ui.pressed = Some("row:a".into());
+        ui.apply(remove_event("a"));
+        assert!(ui.pressed.is_none());
+        assert_eq!(ui.target(undo_r.cx(), undo_r.cy()), "change.undo");
+        assert!(!ui.hits.iter().any(|(_, id)| focus::row(id)));
+    }
+
+    // 2. Provider added banner controls: added.show, added.back, added.close.
+    let make_added = || {
+        let mut p = crate::provider::Provider::default();
+        p.open("torbox", &json!({"capabilities":["remote"]}), &[])
+            .unwrap();
+        p.reply(
+            "remote.account.result",
+            &json!({"ok":true,"accounts":[{"provider":"torbox","hasKey":true,"capabilities":["catalog"],"itemKinds":["webdl"]}]}),
+        );
+        let _ = p.action("provider.next");
+        p.reply(
+            "remote.item.result",
+            &json!({"ok":true,"offset":0,"hasMore":false,"items":[{
+                "provider":"torbox","kind":"webdl","itemId":"one","name":"one","stage":"ready",
+                "size":1024,"fileCount":1,"files":[{"relativePath":"a.bin","fileId":"a","size":1024,"selectable":true}]
+            }]}),
+        );
+        let _ = p.action("provider.download");
+        p.reply(
+            "remote.addResult",
+            &json!({"ok":true,"job":{"provider":"torbox","id":"new","kind":"webdl","itemId":"one","state":"waiting"}}),
+        );
+        p.take_added().expect("expected provider added notice")
+    };
+    for (target_id, is_add) in [
+        ("added.show", true),
+        ("added.show", false),
+        ("added.back", true),
+        ("added.back", false),
+        ("added.close", true),
+        ("added.close", false),
+    ] {
+        let mut ui = new_desktop();
+        ui.provider_added = Some(make_added());
+        draw(&mut ui);
+        let view = ui.hits.iter().find(|(_, id)| id == "list:blank").unwrap().0;
+        let rect = ui.hits.iter().find(|(_, id)| id == target_id).unwrap().0;
+        assert!(
+            view.contains(rect.cx(), rect.cy()),
+            "{target_id} should overlap list view"
+        );
+        ui.pressed = Some(target_id.into());
+        ui.apply(if is_add {
+            add_event("c")
+        } else {
+            remove_event("b")
+        });
+        assert_eq!(ui.pressed.as_deref(), Some(target_id));
+        assert_eq!(ui.target(rect.cx(), rect.cy()), target_id);
+        assert!(!ui.hits.iter().any(|(_, id)| focus::row(id)));
+    }
+
+    // 3. Notice banner dismiss hit.
+    for is_add in [true, false] {
+        let mut ui = new_desktop();
+        ui.notice = "Temporary status message.".into();
+        draw(&mut ui);
+        let view = ui.hits.iter().find(|(_, id)| id == "list:blank").unwrap().0;
+        let rect = ui.hits.iter().find(|(_, id)| id == "dismiss").unwrap().0;
+        assert!(
+            view.contains(rect.cx(), rect.cy()),
+            "dismiss should overlap list view"
+        );
+        ui.pressed = Some("dismiss".into());
+        ui.apply(if is_add {
+            add_event("c")
+        } else {
+            remove_event("b")
+        });
+        assert_eq!(ui.pressed.as_deref(), Some("dismiss"));
+        assert_eq!(ui.target(rect.cx(), rect.cy()), "dismiss");
+        assert!(!ui.hits.iter().any(|(_, id)| focus::row(id)));
+    }
 }
 
 #[test]

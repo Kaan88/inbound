@@ -16,6 +16,7 @@ fn pane(id: &str) -> Option<u8> {
             id,
             "menu"
                 | "change.undo"
+                | "change.dismiss"
                 | "queueMenu"
                 | "add"
                 | "search"
