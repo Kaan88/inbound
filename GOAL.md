@@ -2,7 +2,7 @@
 
 ## Current objectives (2026-12-16)
 
-Use the merged toolkit live chart (1e060a6a) for scrolling transfer rates. Keep Host history and units in Inbound and close the changing-rate CPU gap.
+Keep changing-rate CPU within the paired WinUI budget with the merged toolkit live chart (1e060a6a). Verify workflow and visual parity on the installed Rust preview.
 
 Apply Save to category rules to browser defaults as well as manual intake.
 An explicit destination wins. Browser handoffs never inherit or change

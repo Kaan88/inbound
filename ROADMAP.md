@@ -1,6 +1,6 @@
 # Roadmap and executable work
 
-2026-12-16: shared scrolling graph merged in toolkit #404 and #405. Inbound pinned to 1e060a6a; locked dependency resolution, notices and all seven final toolkit post-merge checks passed (run 49690574758). Inbound changing-rate CPU acceptance remains open.
+2026-12-16: shared scrolling graph merged in toolkit #404 and #405. Inbound pinned to 1e060a6a; locked dependency resolution, notices and all seven final toolkit post-merge checks passed (run 49690574758). Changing-rate UI CPU passed two paired VM runs in opposite orders (PROGRESS, replay 70); physical wake attribution remains open.
 
 2026-12-16: browser category routing verified through installed NativeHost
 and Host (66417791). The existing extension already omits the app default.

@@ -1,5 +1,18 @@
 # Progress - session handoff
 
+## 2026-12-16 - Changing-rate replay 70 and Find Next
+
+Free PC, isolated Windows 11 VM, 144 DPI, 2400×1500, `--full-history --vary-rate`, 500 rows, 30 batches/150 events per client per run. Same locked release D1473949, three rounds each, UI CPU ms per batch (median/worst):
+
+| Order | Rust | WinUI | Rust UI Mcycles | WinUI UI Mcycles |
+|---|---:|---:|---:|---:|
+| WinUI first | 12.500/12.500 | 15.625/15.625 | 43.904/47.617 | 49.471/~52.58 |
+| Rust first | 9.375/12.500 | 17.188/18.750 | 40.560/42.726 | 52.229/~61.21 |
+
+Local captures `artifacts/desktop-parity/{paired70,reverse70}.png`. Whole-client comparison: Rust had five global history replies per interval and WinUI zero. Both orders passed this workload despite the earlier miss below. Discarded the motion-only redraw experiment (paired71/reverse71: 148.438 and 125.000 ms median). No physical wake measurement.
+
+F3 now cycles unfiltered downloads and refocuses visible search on no matches. `desktop::search` 3/3; new no-match test failed before the fix.
+
 ## 2026-12-16 - Shared scrolling chart
 
 Moved scrolling deadlines, interpolation, gap handling, sample positions and the dense line renderer to `mdshared_ui::live_chart` (Kaan88/markdown-shared-rs#404). Inbound retains its Host history, axes, colours and hover content. The 15 graph tests pass against the local toolkit checkout after fixing the pre-layout frame deadline. The follow-up (#405, fef9724b) corrects subpixel strokes, backdrop marks, damage clipping, work budgeting and invalid points; Neon cleared all five findings. Locked tests on that published revision: 897 passed, plus 55 render checks at 150% (one ignored).

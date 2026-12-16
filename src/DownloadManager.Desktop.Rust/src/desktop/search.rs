@@ -149,10 +149,12 @@ impl Desktop {
         }
         // A narrow toolbar can hide the editor without clearing the filter.
         if !self.file_search
-            && !self.query.is_empty()
+            && self.query.field.preedit().is_none()
             && !self.query.input.menu_open()
             && let Event::Key(key) = event
             && key.name == Some(KeyName::F(3))
+            && !key.mods.ctrl
+            && !key.mods.alt
         {
             self.find_match(key.mods.shift);
             cx.request_redraw_all();
@@ -263,19 +265,26 @@ impl Desktop {
     }
 
     fn find_match(&mut self, reverse: bool) {
-        if self.filtered.is_empty() {
+        if self.visible().is_empty() {
+            if self.query.area.is_some() {
+                self.focus_search();
+                self.query.field.select_all();
+            }
             return;
         }
         self.blur_search();
         self.list.provider_selected.clear();
+        let rows = if self.active == "all" && self.query.is_empty() {
+            &self.jobs
+        } else {
+            &self.filtered
+        };
         self.list
-            .move_focus_by(&self.filtered, false, |current, count| {
-                match (current, reverse) {
-                    (None | Some(0), true) => count - 1,
-                    (Some(i), true) => i - 1,
-                    (Some(i), false) => (i + 1) % count,
-                    (None, false) => 0,
-                }
+            .move_focus_by(rows, false, |current, count| match (current, reverse) {
+                (None | Some(0), true) => count - 1,
+                (Some(i), true) => i - 1,
+                (Some(i), false) => (i + 1) % count,
+                (None, false) => 0,
             });
         self.sync_row_focus();
         self.details();
@@ -301,6 +310,27 @@ mod tests {
         assert!(ui.add_text_matches("HTTPS://example.org/one\nhttps://example.org/two"));
         assert_eq!(ui.query.text(), "İstanbul");
         assert!(!ui.searching);
+    }
+
+    #[test]
+    fn find_next_without_filter_uses_live_rows_and_reopens_empty_search() {
+        let mut ui = Desktop::default();
+        ui.jobs = vec![json!({"id":"b"}), json!({"id":"a"})];
+        ui.search("no matches");
+        let mut bitmap = mdshared_text::Bitmap::new(1600, 1000);
+        let mut gfx = mdshared_ui::gfx::Gfx::new();
+        ui.draw(
+            &mut Painter::new(&mut bitmap, &mut gfx, 1.),
+            Rect::new(0., 0., 1600., 1000.),
+        );
+        ui.find_match(false);
+        assert!(ui.searching);
+        ui.search("");
+        for id in ["b", "a", "b"] {
+            ui.find_match(false);
+            assert_eq!(ui.list.focus.as_deref(), Some(id));
+            assert!(!ui.searching);
+        }
     }
 
     #[test]
