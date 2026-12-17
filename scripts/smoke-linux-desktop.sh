@@ -27,6 +27,7 @@ if [[ ${3:-} == --torrent-dispatch ]]; then
   unset APPIMAGE APPDIR INBOUND_TORRENT_WORKER
   profile="$XDG_DATA_HOME/Inbound Download Manager"
   mkdir -m 700 -p "$profile" "$XDG_CONFIG_HOME"
+  mkdir -p "$XDG_CONFIG_HOME/google-chrome" "$XDG_CONFIG_HOME/microsoft-edge" "$HOME/.mozilla"
   printf '%s\n' '{"torrentsEnabled":true,"torrentHandler":true}' > "$profile/settings.json"
   entry="$XDG_DATA_HOME/applications/inbound-torrent.desktop"
   (
@@ -48,6 +49,20 @@ if [[ ${3:-} == --torrent-dispatch ]]; then
       # Check the resolver that will actually launch the desktop entry.
       gio mime "$type" | sed -n '1p' | grep -F 'inbound-torrent.desktop'
     done
+    cli host status
+    python3 - "$profile" <<'PY'
+import json, os, pathlib, sys
+launcher = pathlib.Path(sys.argv[1]) / "bin/inbound-native-host"
+assert os.access(launcher, os.X_OK)
+config = pathlib.Path(os.environ["XDG_CONFIG_HOME"])
+for folder, key in [(config / b / "NativeMessagingHosts", "allowed_origins")
+                    for b in ("google-chrome", "microsoft-edge")] + [
+                    (pathlib.Path.home() / ".mozilla/native-messaging-hosts", "allowed_extensions")]:
+    path, = folder.glob("*.json")
+    data = json.loads(path.read_text())
+    assert data["path"] == str(launcher) and data["type"] == "stdio" and data[key]
+print("Verified Chrome, Edge and Firefox manifests and executable launcher.")
+PY
     cli host shutdown
     wait "$registration"
     trap - EXIT
@@ -55,15 +70,17 @@ if [[ ${3:-} == --torrent-dispatch ]]; then
 fi
 # A group-writable umask must not prevent the window opening on first launch.
 umask 0002
-"$launcher" --host --background >"$tmp/host.log" 2>&1 &
-host_pid=$!
-trap 'kill "$host_pid" 2>/dev/null || :; rm -rf "$tmp"' EXIT
-for _ in {1..60}; do
-  cli host status >/dev/null 2>&1 && break
-  sleep 0.25
-done
-cli host status
-[[ $(stat -c %a "$DOWNLOADMANAGER_DATA") == 700 ]]
+if [[ ${3:-} != --torrent-dispatch ]]; then
+  "$launcher" --host --background >"$tmp/host.log" 2>&1 &
+  host_pid=$!
+  trap 'kill "$host_pid" 2>/dev/null || :; rm -rf "$tmp"' EXIT
+  for _ in {1..60}; do
+    cli host status >/dev/null 2>&1 && break
+    sleep 0.25
+  done
+  cli host status
+  [[ $(stat -c %a "$DOWNLOADMANAGER_DATA") == 700 ]]
+fi
 if [[ ${3:-} == --torrent-dispatch ]]; then
   receipt="$DOWNLOADMANAGER_DATA/torrent-review-smoke"
   review() {
@@ -79,22 +96,34 @@ if [[ ${3:-} == --torrent-dispatch ]]; then
     return 1
   }
   magnet='magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567'
-  gio open "$magnet"
+  torrent="$tmp/Inbound fixture.torrent"
+  printf '%s' 'd4:infod6:lengthi1e4:name1:x12:piece lengthi16384e6:pieces20:01234567890123456789ee' > "$torrent"
+  first=$magnet
+  second=$torrent
+  if [[ $launcher == *.AppImage ]]; then
+    grep -F -- "$launcher" "$entry"
+    first=$torrent
+    second=$magnet
+  fi
+  # No Host or window running. The registered handler must start both.
+  trap 'cli host shutdown >/dev/null 2>&1 || :; rm -rf "$tmp"' EXIT
+  gio open "$first"
   window=$(timeout 15s xdotool search --sync --onlyvisible --name '^Inbound Download Manager$')
   ui=$(xdotool getwindowpid "$window")
   [[ $ui =~ ^[1-9][0-9]*$ && $(readlink "/proc/$ui/exe") == */desktop/inbound-desktop ]]
   grep -zFxq "DOWNLOADMANAGER_DATA=$DOWNLOADMANAGER_DATA" "/proc/$ui/environ"
   trap cleanup EXIT
-  review "$magnet"
+  review "$first"
+  [[ $(stat -c %a "$DOWNLOADMANAGER_DATA") == 700 ]]
+  echo "Cold handler review confirmed on PID $ui."
   xdotool windowfocus --sync "$window" key Escape
   rm "$receipt"
-  torrent="$tmp/Inbound fixture.torrent"
-  printf '%s' 'd4:infod6:lengthi1e4:name1:x12:piece lengthi16384e6:pieces20:01234567890123456789ee' > "$torrent"
-  gio open "$torrent"
-  review "$torrent"
+  gio open "$second"
+  review "$second"
   [[ $(xdotool getwindowpid "$window") == "$ui" ]]
   xdotool windowfocus --sync "$window" key Escape
   cli list --json | python3 -c 'import json,sys; assert json.load(sys.stdin)["jobs"] == []'
+  [[ $(xdotool search --onlyvisible --name '^Inbound Download Manager$') == "$window" ]]
   echo 'XDG opened a magnet and a local torrent for review in the same Rust window.'
 else
   "$launcher" &

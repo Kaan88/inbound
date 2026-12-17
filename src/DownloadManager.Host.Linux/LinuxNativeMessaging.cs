@@ -63,7 +63,7 @@ internal static class LinuxNativeMessaging
             ? xdgConfigHome : Path.Combine(home, ".config");
     }
 
-    // The shared status has two slots. Group Chromium variants by store; Firefox has no slot.
+    // Group Chromium variants by store. Check Firefox against its own extension ID.
     internal static NativeHostRegistrationState Read(string dataRoot, string home, string? xdgConfigHome, bool mac)
     {
         var config = ConfigDirectory(home, xdgConfigHome, mac);
@@ -74,22 +74,36 @@ internal static class LinuxNativeMessaging
         {
             var isEdge = browser.StartsWith(mac ? "Microsoft Edge" : "microsoft-edge", StringComparison.Ordinal);
             ref var family = ref (isEdge ? ref edge : ref chrome);
-            if (family == NativeHostKeyState.Usable) continue;
+            // Stable Chrome and Edge come first. An installed browser with a
+            // missing or broken registration cannot be repaired by a working beta.
+            if (family != NativeHostKeyState.Absent) continue;
             var path = Path.Combine(config, browser, "NativeMessagingHosts", BrowserBridge.NativeHostName + ".json");
             if (File.Exists(path)) family = ReadManifest(path, launcher);
+            else if (Directory.Exists(Path.Combine(config, browser)))
+                family = NativeHostKeyState.Broken;
         }
 
-        return new(chrome, edge);
+        var firefoxHome = mac ? Path.Combine(config, "Firefox") : Path.Combine(home, ".mozilla");
+        var firefoxDir = mac ? Path.Combine(config, "Mozilla", "NativeMessagingHosts")
+            : Path.Combine(firefoxHome, "native-messaging-hosts");
+        var firefoxPath = Path.Combine(firefoxDir, BrowserBridge.NativeHostName + ".json");
+        var firefox = File.Exists(firefoxPath) ? ReadManifest(firefoxPath, launcher, firefox: true)
+            : Directory.Exists(firefoxHome) ? NativeHostKeyState.Broken : NativeHostKeyState.Absent;
+        return new(chrome, edge, firefox);
     }
 
-    private static NativeHostKeyState ReadManifest(string path, string launcher)
+    private static NativeHostKeyState ReadManifest(string path, string launcher, bool firefox = false)
     {
         try
         {
             var text = File.ReadAllText(path);
-            if (!NativeHostRegistrationState.IsManifestUsable(text)) return NativeHostKeyState.Broken;
+            if (!firefox && !NativeHostRegistrationState.IsManifestUsable(text)) return NativeHostKeyState.Broken;
             using var document = JsonDocument.Parse(text);
             var root = document.RootElement;
+            if (firefox && (!root.TryGetProperty("allowed_extensions", out var extensions) ||
+                extensions.ValueKind != JsonValueKind.Array ||
+                !extensions.EnumerateArray().Any(e => e.ValueKind == JsonValueKind.String && e.GetString() == BrowserBridge.FirefoxExtensionId)))
+                return NativeHostKeyState.Broken;
             if (!root.TryGetProperty("name", out var name) || name.GetString() != BrowserBridge.NativeHostName ||
                 !root.TryGetProperty("type", out var type) || type.GetString() != "stdio" ||
                 !root.TryGetProperty("path", out var target) || target.GetString() != launcher ||

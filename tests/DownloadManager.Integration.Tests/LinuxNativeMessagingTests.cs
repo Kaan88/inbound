@@ -17,7 +17,7 @@ public sealed class LinuxNativeMessagingTests : IDisposable
         var folder = Directory.CreateDirectory(Path.Combine(_home, relative, "NativeMessagingHosts"));
         var path = Path.Combine(folder.FullName, BrowserBridge.NativeHostName + ".json");
         Directory.CreateDirectory(Path.GetDirectoryName(Launcher)!);
-        File.WriteAllText(Launcher, "#!/bin/sh\nexit 0\n");
+        if (!File.Exists(Launcher)) File.WriteAllText(Launcher, "#!/bin/sh\nexit 0\n");
         if (!OperatingSystem.IsWindows())
             File.SetUnixFileMode(Launcher, UnixFileMode.UserRead | UnixFileMode.UserExecute);
         var manifest = new JsonObject
@@ -38,16 +38,20 @@ public sealed class LinuxNativeMessagingTests : IDisposable
     public void ReadsCurrentManifestsByFamily(bool mac, string chrome, string chromium, string edge)
     {
         NativeHostRegistrationState Read() => LinuxNativeMessaging.Read(Data, _home, "relative", mac);
-        Assert.Equal(default(NativeHostRegistrationState), Read());
+        Assert.Equal(new NativeHostRegistrationState(default, default, NativeHostKeyState.Absent), Read());
         var chromePath = Manifest(chrome);
-        Assert.Equal(new NativeHostRegistrationState(NativeHostKeyState.Usable, NativeHostKeyState.Absent), Read());
+        Assert.Equal(new NativeHostRegistrationState(NativeHostKeyState.Usable, NativeHostKeyState.Absent, NativeHostKeyState.Absent), Read());
         File.WriteAllText(chromePath, "{");
         Manifest(edge);
-        Assert.Equal(new NativeHostRegistrationState(NativeHostKeyState.Broken, NativeHostKeyState.Usable), Read());
+        Assert.Equal(new NativeHostRegistrationState(NativeHostKeyState.Broken, NativeHostKeyState.Usable, NativeHostKeyState.Absent), Read());
         Manifest(chromium);
+        Assert.Equal(NativeHostKeyState.Broken, Read().Chrome);
+        File.Delete(chromePath);
+        Assert.Equal(NativeHostKeyState.Broken, Read().Chrome);
+        Manifest(chrome);
         Assert.Equal("on", Read().IntegrationText(true));
         File.Delete(Launcher);
-        Assert.Equal(new NativeHostRegistrationState(NativeHostKeyState.Broken, NativeHostKeyState.Broken), Read());
+        Assert.Equal(new NativeHostRegistrationState(NativeHostKeyState.Broken, NativeHostKeyState.Broken, NativeHostKeyState.Absent), Read());
     }
 
     [Fact]
@@ -67,6 +71,31 @@ public sealed class LinuxNativeMessagingTests : IDisposable
         manifest["allowed_origins"] = new JsonArray(BrowserBridge.StoreExtensionOrigin);
         File.WriteAllText(path, manifest.ToJsonString());
         Assert.Equal(NativeHostKeyState.Broken, Read().Edge);
+    }
+
+    [Theory]
+    [InlineData(false, ".mozilla/native-messaging-hosts")]
+    [InlineData(true, "Library/Application Support/Mozilla/NativeMessagingHosts")]
+    public void FirefoxAloneUsesItsOwnAllowList(bool mac, string folder)
+    {
+        var original = Manifest("scratch");
+        var dir = Directory.CreateDirectory(Path.Combine(_home, folder));
+        var path = Path.Combine(dir.FullName, Path.GetFileName(original));
+        NativeHostRegistrationState Read() => LinuxNativeMessaging.Read(Data, _home, null, mac);
+        File.Copy(original, path);
+        Assert.False(Read().IsRegistered);
+        var manifest = JsonNode.Parse(File.ReadAllText(path))!;
+        manifest["allowed_extensions"] = new JsonArray(BrowserBridge.FirefoxExtensionId);
+        manifest.AsObject().Remove("allowed_origins");
+        File.WriteAllText(path, manifest.ToJsonString());
+        Assert.Equal("on", Read().IntegrationText(true));
+        Assert.True(Read().IsRegistered);
+        manifest["allowed_extensions"] = new JsonArray("another-addon");
+        File.WriteAllText(path, manifest.ToJsonString());
+        Assert.Equal(NativeHostKeyState.Broken, Read().Firefox);
+        Manifest(mac ? "Library/Application Support/Microsoft Edge" : ".config/microsoft-edge");
+        Assert.Contains("can't reach Inbound in Firefox", Read().IntegrationText(true));
+        Assert.DoesNotContain("Chrome", Read().IntegrationText(true));
     }
 
     [Fact]

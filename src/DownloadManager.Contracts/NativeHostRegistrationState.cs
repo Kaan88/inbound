@@ -19,14 +19,15 @@ public enum NativeHostKeyState
 /// What the per-browser native-messaging registrations add up to. Pure logic over manifest text and
 /// registry values, so it can be tested without touching the registry.
 /// </summary>
-public readonly record struct NativeHostRegistrationState(NativeHostKeyState Chrome, NativeHostKeyState Edge)
+public readonly record struct NativeHostRegistrationState(NativeHostKeyState Chrome, NativeHostKeyState Edge,
+    NativeHostKeyState? Firefox = null)
 {
     public bool ChromeUsable => Chrome == NativeHostKeyState.Usable;
 
     public bool EdgeUsable => Edge == NativeHostKeyState.Usable;
 
     /// <summary>True when at least one browser can reach the host.</summary>
-    public bool IsRegistered => ChromeUsable || EdgeUsable;
+    public bool IsRegistered => ChromeUsable || EdgeUsable || Firefox == NativeHostKeyState.Usable;
 
     /// <summary>
     /// The browser integration status every surface shows (tray, status bar, CLI), naming a browser that
@@ -52,7 +53,8 @@ public readonly record struct NativeHostRegistrationState(NativeHostKeyState Chr
         {
             problems.Add("the extension can't reach Inbound in Chrome");
         }
-        else if (Chrome == NativeHostKeyState.Absent)
+        // Windows registers Chrome unconditionally. Unix checks only browsers with profiles.
+        else if (Chrome == NativeHostKeyState.Absent && Firefox is null)
         {
             problems.Add("the extension can't reach Inbound in Chrome");
         }
@@ -60,6 +62,11 @@ public readonly record struct NativeHostRegistrationState(NativeHostKeyState Chr
         if (Edge == NativeHostKeyState.Broken)
         {
             problems.Add("the extension can't reach Inbound in Edge");
+        }
+
+        if (Firefox == NativeHostKeyState.Broken)
+        {
+            problems.Add("the extension can't reach Inbound in Firefox");
         }
 
         // U-WL-9: "on", not "connected": a registration says a browser can reach the app, not that one is running.

@@ -382,10 +382,8 @@ fn connection(status: &Value, name: &str) -> (String, bool) {
     if state == "disabled" {
         return ("Not connected · browser downloads are off".into(), false);
     }
-    if cfg!(windows)
-        && name != "Firefox"
-        && (state == "native host not registered"
-            || state.contains(&format!("can't reach Inbound in {name}")))
+    if (cfg!(windows) && name != "Firefox" && state == "native host not registered")
+        || state.contains(&format!("can't reach Inbound in {name}"))
     {
         return ("Can't reach Inbound".into(), false);
     }
@@ -645,9 +643,10 @@ impl Layout<'_, '_> {
             self.y += h + 12.;
         }
         if status["extensionsSeen"].is_object() {
-            if ["Chrome", "Edge"]
-                .iter()
-                .any(|name| connection(status, name).0 == "Can't reach Inbound")
+            if cfg!(windows)
+                && ["Chrome", "Edge"]
+                    .iter()
+                    .any(|name| connection(status, name).0 == "Can't reach Inbound")
             {
                 self.paragraph(
                     "Choose Repair browser integration… in the menu to reconnect the extension.",
@@ -1070,6 +1069,8 @@ mod tests {
         assert_eq!(connection(&ui.status, "Firefox").0, "Not connected yet");
         ui.reply("extensions.seen", &json!({"seen":{"chrome":"2026-12-02"}}));
         assert!(connection(&ui.status, "Chrome").1);
+        ui.status["browserIntegration"] = json!("on; the extension can't reach Inbound in Firefox");
+        assert_eq!(connection(&ui.status, "Firefox").0, "Can't reach Inbound");
         ui.status["browserIntegration"] = json!("disabled");
         assert!(!connection(&ui.status, "Chrome").1);
         assert!(ui.page.link("info.chrome:other").is_none());
