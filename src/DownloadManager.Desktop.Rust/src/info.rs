@@ -382,7 +382,7 @@ fn connection(status: &Value, name: &str) -> (String, bool) {
     if state == "disabled" {
         return ("Not connected · browser downloads are off".into(), false);
     }
-    if (cfg!(windows) && name != "Firefox" && state == "native host not registered")
+    if ((cfg!(unix) || name != "Firefox") && state == "native host not registered")
         || state.contains(&format!("can't reach Inbound in {name}"))
     {
         return ("Can't reach Inbound".into(), false);
@@ -1069,6 +1069,10 @@ mod tests {
         assert_eq!(connection(&ui.status, "Firefox").0, "Not connected yet");
         ui.reply("extensions.seen", &json!({"seen":{"chrome":"2026-12-02"}}));
         assert!(connection(&ui.status, "Chrome").1);
+        ui.status["extensionsSeen"]["firefox"] = json!("2026-12-01");
+        ui.status["browserIntegration"] = json!("native host not registered");
+        assert!(!connection(&ui.status, "Chrome").1);
+        assert_eq!(connection(&ui.status, "Firefox").1, cfg!(windows));
         ui.status["browserIntegration"] = json!("on; the extension can't reach Inbound in Firefox");
         assert_eq!(connection(&ui.status, "Firefox").0, "Can't reach Inbound");
         ui.status["browserIntegration"] = json!("disabled");

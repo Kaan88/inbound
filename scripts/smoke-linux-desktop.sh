@@ -49,9 +49,11 @@ if [[ ${3:-} == --torrent-dispatch ]]; then
       # Check the resolver that will actually launch the desktop entry.
       gio mime "$type" | sed -n '1p' | grep -F 'inbound-torrent.desktop'
     done
-    cli host status
-    python3 - "$profile" <<'PY'
+    cli host status --json > "$tmp/status.json"
+    python3 - "$profile" "$tmp/status.json" <<'PY'
 import json, os, pathlib, sys
+status = json.loads(pathlib.Path(sys.argv[2]).read_text())
+assert status["nativeHostRegistered"] is True and status["browserIntegration"] == "on"
 launcher = pathlib.Path(sys.argv[1]) / "bin/inbound-native-host"
 assert os.access(launcher, os.X_OK)
 config = pathlib.Path(os.environ["XDG_CONFIG_HOME"])
@@ -61,6 +63,10 @@ for folder, key in [(config / b / "NativeMessagingHosts", "allowed_origins")
     path, = folder.glob("*.json")
     data = json.loads(path.read_text())
     assert data["path"] == str(launcher) and data["type"] == "stdio" and data[key]
+    expected = ({"inbound-bridge@kaan88"} if key == "allowed_extensions" else {
+        "chrome-extension://olhbcdbjdnfoiinllnlpandggadfabfm/",
+        "chrome-extension://ifoagddcenmjpbklkhghbdmgplldcdci/"})
+    assert expected <= set(data[key])
 print("Verified Chrome, Edge and Firefox manifests and executable launcher.")
 PY
     cli host shutdown

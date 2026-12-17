@@ -46,6 +46,7 @@ Inbound Download Manager $version (Linux x86_64)
 Run ./inbound from this folder. Keep the folder together: the program finds its files beside itself.
 The window needs fontconfig, FreeType, a system font and Wayland or X11 (including Xcursor, Xi, XCB and xkbcommon).
 Opening magnets and .torrent files from other apps needs xdg-utils and shared-mime-info.
+To browse for a download destination, install kdialog or zenity. You can also type the path.
 Dragging completed files from the browser popup uses the system GTK 3 library (3.22 or later).
 This build does not update itself and adds no menu entry. For those, use the AppImage or your distribution's
 package from https://github.com/Kaan88/inbound/releases
@@ -135,6 +136,7 @@ overrides:
     recommends:
       - xdg-utils
       - shared-mime-info
+      - kdialog | zenity
     suggests:
       - libgtk-3-0t64 | libgtk-3-0
   rpm:
@@ -162,6 +164,7 @@ overrides:
       - xdg-utils
       - shared-mime-info
     suggests:
+      - zenity
       - gtk3
   archlinux:
     depends:
@@ -184,6 +187,7 @@ overrides:
     suggests:
       - "xdg-utils: register magnet and torrent file handlers"
       - "shared-mime-info: recognize torrent files"
+      - "zenity: browse for a download destination if kdialog is unavailable"
       - "gtk3: drag completed files from the browser popup"
 EOF
   for kind in deb rpm archlinux; do

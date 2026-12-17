@@ -11,9 +11,13 @@ It splits downloads into segments, resumes them after interruptions and restarts
 
 ## Install
 
-Download the installer from the [latest release](https://github.com/Kaan88/inbound/releases/latest) and run it.
+Choose a desktop package from the [latest release](https://github.com/Kaan88/inbound/releases/latest):
 
-Program files install to `%LOCALAPPDATA%\Programs\Inbound Download Manager`; settings, the download list and logs live in `%LOCALAPPDATA%\Inbound Download Manager`. 0.3.0 is a fresh start: it does not read state or settings from earlier builds.
+- **Windows:** run the Setup executable.
+- **macOS:** open the disk image for Apple Silicon (arm64) or Intel (x64) and copy Inbound to Applications. The app is ad-hoc signed and has not been notarized by Apple.
+- **Linux x86-64:** install the package for your distribution, or save the AppImage in a permanent location, make it executable and launch it. Desktop shortcuts and browser integration refer to that location. Install `kdialog` or `zenity` to browse for a download destination, or type the path directly.
+
+On Windows, program files install to `%LOCALAPPDATA%\Programs\Inbound Download Manager`; settings, the download list and logs live in `%LOCALAPPDATA%\Inbound Download Manager`. 0.3.0 is a fresh start: it does not read state or settings from earlier builds.
 
 ## Android app
 
@@ -30,7 +34,7 @@ an Inbound server and manage that one's downloads instead. How updates are check
 
 ## Browser extension (Chrome, Edge, Firefox)
 
-The extension needs the desktop app, which it reaches through a per-user native-messaging host. Setup registers that host for Chrome, Edge and Firefox. Automatic sending is on from a fresh install; the extension's Options, which open on install, can turn it off. It can also pair with your own Inbound server.
+The extension needs the desktop app, which it reaches through a per-user native-messaging host. Windows Setup registers that host for Chrome, Edge and Firefox. On Linux and macOS, Inbound registers browsers whose profile directories exist when its background service starts. If you installed a browser later, open that browser once, fully quit Inbound from the tray or menu bar, then reopen Inbound. Automatic sending is on from a fresh install; the extension's Options, which open on install, can turn it off. It can also pair with your own Inbound server.
 
 - **Chrome:** install it from the [Chrome Web Store](https://chromewebstore.google.com/detail/olhbcdbjdnfoiinllnlpandggadfabfm).
 - **Edge:** install it from [Microsoft Edge Add-ons](https://microsoftedge.microsoft.com/addons/detail/ifoagddcenmjpbklkhghbdmgplldcdci). The Chrome Web Store listing also works in Edge.
@@ -42,13 +46,15 @@ What the extension does with data is in its [privacy policy](docs/chrome-extensi
 
 ## Torrents
 
-The app can download magnets and .torrent files on this PC. It is off until you tick **Options › Torrents › Download
-torrents on this PC**; then **Tasks** has **Add Magnet…** and **Import Torrent File…**, and a magnet pasted into Add URL
-goes the same way. A torrent is one row in the download list. For a torrent with several files the app asks which
+To download locally, enable **Options › Torrents › Download torrents on this PC**. Use **Add** to paste a magnet link or select a `.torrent` file.
+
+To open links and files from other apps, also enable **Open magnet links and .torrent files with Inbound** and save. On macOS, confirm the prompts for each default. On Linux, check the defaults with `xdg-mime query default x-scheme-handler/magnet` and `xdg-mime query default application/x-bittorrent`. Both should report `inbound-torrent.desktop`. Opening either input brings it to the review window.
+
+A torrent is one row in the download list. For a torrent with several files the app asks which
 files to download first (an option on the same page). With a TorBox account the app asks by default whether a torrent
 goes to this PC or to TorBox, and says for every line whether TorBox has it cached.
 
-The torrent engine (`inbound-torrent.exe`, built on libtorrent) runs only while a torrent downloads and closes about
+The torrent engine (`inbound-torrent` on Unix, `inbound-torrent.exe` on Windows, built on libtorrent) runs only while a torrent downloads and closes about
 30 seconds after the last one stops, so with nothing to do no torrent process runs and nothing listens on the network.
 Torrents connect directly: the proxy in Options is not used for them. Setting the environment variable
 `DOWNLOADMANAGER_TORRENTS=off` turns torrents off whatever Options says.
