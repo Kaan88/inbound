@@ -1,5 +1,7 @@
 # Should the rest of Inbound move to Rust?
 
+> Historical assessment. The owner chose full C# removal on 2026-12-17. The [Rust migration plan](rust-migration.md) supersedes the recommendation below.
+
 **Recommendation, 2026-12-15: keep the C# Host behind the Rust desktop.** A Rust backend is technically feasible. There is no evidence yet that replacing the working backend pays for the migration. If the owner wants to investigate further, fund one isolated, reversible transfer-and-recovery experiment first. Decide on a larger port from its results and a measured product goal. **Research only; no backend work authorized.**
 
 The strongest reason to proceed would be a demonstrable reduction in always-on Host cost, or an explicit objective to ship a desktop or server without .NET. Those are different projects. A faster transfer engine alone removes neither the Windows runtime dependency nor the Android maintenance burden. For faster downloads, first measure where time goes on the same network, disk and concurrency settings; keep C# if the bottleneck is outside the engine.

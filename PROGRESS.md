@@ -1,5 +1,9 @@
 # Progress - session handoff
 
+## Complete Rust migration — planning, 2026-12-17
+
+[Plan](docs/plans/rust-migration.md) · [inventory](docs/plans/rust-migration-inventory.md) · [Host comparisons](docs/plans/rust-host-acceptance.md). At 8d10ba99: 48 projects, 1,148 tracked C# files and 237 distinct wire names across five message classes. The HTTP-01 digest was calculated from the fixture algorithm independently of either Host. No replacement Host, migration, benchmark or acceptance run is claimed.
+
 ## Desktop 0.10.1 candidate
 
 Mac reconnect investigation: a running Host binds once, but .NET on Unix derives UserDomainName from the machine name. A name change leaves new clients looking for a different socket while the original Host holds the state lock. The Mac key now uses the effective UID plus the existing instance scope; .NET can still contact the old address for upgrade. The packaged test terminates only the fixture UI and requires a new PID, both Rust IPC handshakes and the original Host and menu PIDs through Host Open and launcher paths. The launcher also probes the profile lock after requesting an upgrade shutdown; the old Host closes sockets before dropping this lock. An unreachable locked profile (including an old version stranded by a hostname change) prompts the user to quit Inbound from its menu instead of guessing which process to stop. Native results pending. No evidence yet that the owner's machine changed names or that the Intel startup timeout shared this cause. [Linux packages d480e274](https://github.com/Kaan88/inbound/actions/runs/50054044918) passed browser manifests and cold/running handoff for AppDir, packaged AppImage and installed DEB.

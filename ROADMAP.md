@@ -1,5 +1,7 @@
 # Roadmap and executable work
 
+2026-12-17: [Complete Rust migration](docs/plans/rust-migration.md) — planning only. First gate: freeze the C# baseline, reconcile the [inventory](docs/plans/rust-migration-inventory.md) and prove the [comparison driver](docs/plans/rust-host-acceptance.md) detects incorrect downloads and recovery before switching any production component.
+
 2026-12-17: [Desktop 0.10.1 candidate](PROGRESS.md#desktop-0101-candidate) in testing. Coordinate the signed Firefox 0.7.3 package and feed before a standard Windows release.
 
 2026-12-17: Desktop 0.10.0 published on Windows, Linux x64 and macOS Intel/Apple Silicon (PROGRESS, Desktop 0.10.0). Docker 0.10.0 and its signed manifest verified after the packaging repair. Post-release desktop work is tracked in PROGRESS and the [parity checklist](docs/plans/mdshared-port-antigravity/parity-gaps.md).

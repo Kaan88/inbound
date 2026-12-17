@@ -3,7 +3,11 @@
 Read this first, then `GOAL.md`, `ROADMAP.md`, and `PROGRESS.md`, the
 authoritative tracking. Update them after every meaningful increment.
 
-## Current direction (owner, 2026-12-15)
+## Rust migration (owner, 2026-12-17)
+
+The target is complete C# removal. Follow the [migration plan](docs/plans/rust-migration.md). Every replacement must match or improve the corresponding C# behavior. Compare real packaged Hosts under identical isolated workloads, including actual downloads, file hashes, interruption, restart, performance and rollback. Keep the C# reference available through acceptance. Planning does not authorize cutover or publication.
+
+## Earlier desktop direction (owner, 2026-12-15)
 
 WinUI and Uno are both retired. Record findings as Rust port requirements
 instead of fixing either frontend. Android is unpaused. The Rust desktop

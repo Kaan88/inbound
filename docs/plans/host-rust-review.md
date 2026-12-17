@@ -2,6 +2,8 @@
 
 # Inbound Host port assessment
 
+> Historical assessment. The owner chose full C# removal on 2026-12-17. The [Rust migration plan](rust-migration.md) supersedes the recommendation below.
+
 **Recommendation — pursue a conditional partial port of the HTTP engine. Keep the Host, Runtime, persistence, and public protocol in C# for production.** Start with a Rust metadata probe and single-stream transfer behind the existing engine interfaces, using the Linux headless build as the first integration target. Promote the engine only if it matches the existing recovery and network behavior and delivers a material improvement in a measured workload. Keep the native libtorrent worker, 7-Zip, and rclone.
 
 The requested projects contain **84,914 lines of C#**, of which **38,200 are in Runtime** and **4,300 are in Engine**. Most of the rewrite would reproduce orchestration, durable state transitions, permission rules, and platform integration. Rust offers a credible alternative for the transfer loop, but the repository’s historical Linux benchmark already reached about **1.2 GB/s to disk** on its test machine. That makes CPU per GB, memory under concurrency, cancellation latency, and deployment footprint better pilot targets than headline throughput alone. [Architecture table](../../CLAUDE.md) · [Linux performance baseline](../../docs/plans/perf-baseline-a2-linux.md)
