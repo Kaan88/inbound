@@ -70,6 +70,15 @@ public sealed partial class HostCommandDispatcherTests
         Assert.True(announced.Ok, announced.Error);
 
         var worker = await UntilAsync(() => _torrentWorkers.FirstOrDefault(w => w.Torrents.Contains(job.Id.ToString("N")) && w.Adds.Any(a => a["repair"] is not null)));
+        // The service sets Seeding before the worker receives the next add.
+        // Only count commands for this job, across worker restarts.
+        var id = job.Id.ToString("N");
+        JsonObject[] JobAdds()
+        {
+            lock (_torrentWorkers)
+                return _torrentWorkers.SelectMany(w => w.Adds).Where(a => a["id"]?.GetValue<string>() == id).ToArray();
+        }
+        var before = JobAdds().Length;
         worker.Advance();
 
         // Repaired: the note is gone (also on disk) and it seeds again, as it did before the damage.
@@ -80,11 +89,8 @@ public sealed partial class HostCommandDispatcherTests
         var saved = await UntilAsync(() => new JsonJobStore(_paths).LoadAllAsync().GetAwaiter().GetResult().FirstOrDefault(j => j.Id == job.Id
             && j.Torrent is { SeedingStoppedNote: null }));
         Assert.Equal(DownloadState.Completed, saved.State);
-        var seedAdd = await UntilAsync(() =>
-        {
-            lock (_torrentWorkers)
-                return _torrentWorkers.SelectMany(w => w.Adds).LastOrDefault(a => a["id"]?.GetValue<string>() == job.Id.ToString("N"));
-        });
+        var seedAdd = await UntilAsync(() => JobAdds().ElementAtOrDefault(before));
+        Assert.True(seedAdd["seed"]?.GetValue<bool>());
         Assert.Null(seedAdd["repair"]);
     }
 
