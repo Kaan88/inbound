@@ -1,7 +1,7 @@
 //! Main-window connection banners and body states from mockup-alt-b.
 use mdshared_ui::gfx::{
     Face::{Semibold, Ui},
-    Painter, Rect, Rgb, mix, rgb,
+    Painter, Rect, Rgb, rgb,
 };
 use std::{sync::OnceLock, time::Instant};
 
@@ -170,7 +170,7 @@ fn empty(p: &mut Painter<'_>, body: Rect, c: &Colors, hit: &mut dyn FnMut(Rect, 
     if card.h <= body.h {
         p.frame(card, 8., c.card, c.line);
         let row = |y, h| Rect::new(card.x + 12., card.y + y, width, h);
-        p.text_center(Ui, 30., row(12., 40.), "⬇", mix(c.card, c.ink, 0.55));
+        crate::desktop::title_bar::app_icon(p, Rect::new(card.cx() - 20., card.y + 12., 40., 40.));
         p.text_center(Semibold, 13., row(62., 17.), "No downloads yet", c.ink);
         for (i, line) in lines.iter().enumerate() {
             p.text_center(

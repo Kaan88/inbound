@@ -5,8 +5,7 @@ mod footer;
 mod graph;
 mod lifecycle;
 mod limit;
-#[cfg(any(target_os = "macos", test))]
-pub(crate) mod mac_title;
+pub(crate) mod title_bar;
 mod managed;
 mod mini;
 mod options_guard;
@@ -3355,12 +3354,11 @@ impl host::App for Desktop {
         );
         let title = Rect::new(0., 0., w, top);
         p.fill(title, mdshared_ui::frost::key_colour(&pal));
-        #[cfg(target_os = "macos")]
-        mac_title::draw(p, title, cx.title(), pal.text);
+        let caption_width = if cfg!(target_os = "macos") { w } else { w - 144. };
+        title_bar::draw(p, Rect::new(0., 0., caption_width, top), cx.title(), pal.text);
         #[cfg(not(target_os = "macos"))]
         {
             use chrome::WinButton;
-            p.text(Face::Ui, 12., 12., top / 2., cx.title(), pal.text, w - 156.);
             for (i, (kind, id)) in [
                 (WinButton::Close, "window.close"),
                 (WinButton::Max, "window.max"),

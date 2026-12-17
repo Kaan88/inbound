@@ -299,6 +299,7 @@ impl Info {
                         area.w,
                     );
                 }
+                Part::AppIcon => crate::desktop::title_bar::app_icon(p, area),
                 Part::Box(radius, bg, line) => p.frame(area, radius, bg, line),
                 Part::Hit(id) => hit(Rect::new(area.x, top, area.w, bottom - top), id),
             }
@@ -483,6 +484,7 @@ impl Colors {
 
 // Measure before centering the modal. Hit areas and paint share the same scroll transform.
 enum Part {
+    AppIcon,
     Paragraph(Rgb, String),
     Text(Face, f32, Rgb, String),
     Box(f32, Rgb, Rgb),
@@ -553,18 +555,7 @@ impl Layout<'_, '_> {
         self.y += 28.;
     }
     fn about(&mut self) {
-        self.parts.push((
-            Rect::new(0., self.y, 64., 64.),
-            Part::Box(14., self.c.accent, self.c.accent),
-        ));
-        let arrow_x = (64. - self.p.measure(Ui, 30., "⬇")) / 2.;
-        self.text(
-            Rect::new(arrow_x, self.y, 64., 64.),
-            Ui,
-            30.,
-            self.c.on,
-            "⬇",
-        );
+        self.parts.push((Rect::new(0., self.y, 64., 64.), Part::AppIcon));
         self.y += 80.;
         self.text(
             Rect::new(0., self.y, self.w, 17.),

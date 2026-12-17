@@ -1,13 +1,22 @@
 use mdshared_ui::gfx::{Face, Painter, Rect};
 
 // AppKit overlays its controls on the full-size content view.
-const LEADING: f32 = 88.;
+const LEADING: f32 = if cfg!(target_os = "macos") { 88. } else { 12. };
 const SIDE: f32 = 20.;
 // assets/inbound-icon.png (the AppIcon source), Lanczos resized to 40×40 RGBA.
 const ICON: &[u8; 40 * 40 * 4] = include_bytes!("../../resources/title-icon.rgba");
 
+pub(crate) fn app_icon(p: &mut Painter<'_>, area: Rect) {
+    const LARGE: &[u8; 128 * 128 * 4] = include_bytes!("../../resources/about-icon.rgba");
+    p.image(LARGE, 128, 128, area, 0., 1.);
+}
+
 pub(crate) fn draw(p: &mut Painter<'_>, bar: Rect, title: &str, ink: [u8; 3]) {
-    let icon = Rect::new(bar.x + LEADING, bar.cy() - SIDE / 2., SIDE, SIDE);
+    draw_at(p, bar, title, ink, LEADING);
+}
+
+fn draw_at(p: &mut Painter<'_>, bar: Rect, title: &str, ink: [u8; 3], leading: f32) {
+    let icon = Rect::new(bar.x + leading, bar.cy() - SIDE / 2., SIDE, SIDE);
     if icon.right() > bar.right() {
         return;
     }
@@ -33,7 +42,7 @@ mod tests {
             let mut gfx = Gfx::new();
             let mut p = Painter::new(&mut bitmap, &mut gfx, scale as f32);
             p.fill(bar, [255; 3]);
-            draw(&mut p, bar, "Inbound Download Manager", [0; 3]);
+            draw_at(&mut p, bar, "Inbound Download Manager", [0; 3], 88.);
             let marked = |a: usize, b: usize| {
                 let s = scale as usize * 4;
                 bitmap.pixels.chunks_exact(700 * s).any(|row| {

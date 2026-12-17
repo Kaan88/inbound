@@ -1,5 +1,7 @@
 # Progress - session handoff
 
+Desktop 0.10.2 artwork rebuild: use Inbound artwork in main and floating titles on every platform, About and the empty download list. Same-version replacement requested; no separate test pass.
+
 ## Desktop 0.10.2 candidate (2026-12-17)
 
 Fable held the unpublished 0.10.1 tag c52f1d8b for F-UPD1. Its 24 draft assets matched GitHub digests, four update manifests verified, and forced rollback restored 535/535 and 444/444 paths from 0.9.3 and 0.10.0 (429/429 on retry; local artifacts/signed174.log). Repeat for 0.10.2.

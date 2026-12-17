@@ -107,30 +107,17 @@ impl View {
     fn draw(&self, p: &mut Painter<'_>, window_management: bool) {
         let [bg, ink, line, accent] = self.colors;
         p.fill(Rect::new(0., 0., WIDTH, HEIGHT), bg);
-        #[cfg(target_os = "macos")]
-        crate::desktop::mac_title::draw(
+        let end = if window_management { BUTTONS[0].1.x } else { SELECT_IN_INBOUND.x };
+        crate::desktop::title_bar::draw(
             p,
-            Rect::new(0., 0., BUTTONS[0].1.x, 38.),
-            if self.pinned {
-                "Always on top"
-            } else {
-                "Hide with app"
-            },
-            ink,
-        );
-        #[cfg(not(target_os = "macos"))]
-        p.text(
-            Ui,
-            12.,
-            14.,
-            19.,
+            Rect::new(0., 0., end, 38.),
             match (self.pinned, window_management) {
                 (true, true) => "Always on top",
+                (false, true) if cfg!(target_os = "macos") => "Hide with app",
                 (false, true) => "Hide with Inbound",
                 (_, false) => "Progress",
             },
             ink,
-            192.,
         );
         if !window_management {
             p.frame(SELECT_IN_INBOUND, 6., bg, line);
