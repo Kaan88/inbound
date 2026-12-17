@@ -1,12 +1,11 @@
 # Building another frontend for Inbound
 
 For anyone, human or LLM, adding a new GUI (Avalonia, GTK, Qt, a web shell). The Host already owns the
-engine, persistence, scheduler and tray. A frontend is a client of it, as the WinUI window, the CLI and the web
+engine, persistence, scheduler and tray. A frontend is a client of it, as the Rust window, the CLI and the web
 UI are. This page says what a new GUI has to do and which rules it must keep. It links to the other docs
 instead of repeating them.
 
-Read first: `CLAUDE.md`, `docs/architecture.md`, `docs/ipc-protocol.md`, `docs/design-guidelines.md`. For the
-toolkit choice see `docs/plans/gui-toolkits.md`.
+Read first: `CLAUDE.md`, `docs/architecture.md`, `docs/ipc-protocol.md`, `docs/design-guidelines.md`.
 
 ## 1. What a frontend is, and is not
 
@@ -43,8 +42,7 @@ in `src/DownloadManager.Contracts/Protocol.cs`; the meaning of each is in
 
 ## 3. Feature checklist ("done" means these)
 
-The WinUI window is the reference (`CLAUDE.md`, "UI structure"). The web UI review
-(`docs/plans/webui-desktop-review.md`) is a list of what a second frontend tends to miss. Check each:
+Use the [desktop parity checklist](plans/mdshared-port-antigravity/parity-gaps.md) for approved changes to the historical WinUI reference. Check each:
 
 - **List:** columns File Name, Q, Size, Status, Time left, Transfer rate, Last Try Date, Description; sortable,
   resizable, with layout remembered; packages expand; state views (Unfinished, Active, Queued, Failed, Completed)

@@ -190,7 +190,7 @@ public sealed class TorBoxClient :
             RemoteQueueAction.Remove => "delete",
             _ => throw new ArgumentOutOfRangeException(nameof(action)),
         };
-        // JSON nodes, not reflection: the phone's NativeAOT build has no reflection serializer (ANDROID.9).
+        // JSON nodes, not reflection: a trimmed build has no reflection serializer.
         var payload = new JsonObject { ["queued_id"] = id, ["operation"] = operation };
         using var body = new StringContent(payload.ToJsonString(), Encoding.UTF8, "application/json");
         using var document = await SendAsync(HttpMethod.Post, "queued/controlqueued", body, false, cancellationToken).ConfigureAwait(false);

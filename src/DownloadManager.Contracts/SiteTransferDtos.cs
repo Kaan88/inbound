@@ -13,8 +13,8 @@ public sealed class SiteTransferStartRequest
     public const string SafeSingleDownloadCapability = "sitesSafeSingleDownload";
 
     /// <summary>
-    /// ANDROID.8 (r6): the Host copies from one remote's folder to another's (or another folder of the same one) with
-    /// <see cref="Direction"/> <c>between</c>, and still takes Android 0.1.0 to 0.1.2's name for it, <c>copy</c> with
+    /// the Host copies from one remote's folder to another's (or another folder of the same one) with
+    /// <see cref="Direction"/> <c>between</c>, and still takes legacy clients' name for it, <c>copy</c> with
     /// <see cref="DestinationSiteId"/> and <see cref="DestinationFolder"/>. rclone on the Host streams each file from one to
     /// the other; nothing is staged on the Host's disk.
     /// </summary>
@@ -40,7 +40,7 @@ public sealed class SiteTransferStartRequest
     /// <summary>SITES.13, <c>between</c> only: the folder on the target remote, absolute.</summary>
     public string? TargetFolder { get; set; }
 
-    /// <summary>Android 0.1.0 to 0.1.2, <c>copy</c> only: read as <see cref="TargetSiteId"/> and <see cref="TargetFolder"/>.</summary>
+    /// <summary>Older clients, <c>copy</c> only: read as <see cref="TargetSiteId"/> and <see cref="TargetFolder"/>.</summary>
     public string? DestinationSiteId { get; set; }
 
     public string? DestinationFolder { get; set; }

@@ -311,7 +311,7 @@ image, Actions, Docker image, Run workflow, and choose the tag under "Use workfl
 Each Windows release carries `hub.txt`, the file the Hub launcher reads to learn the newest version and how to
 install it. It is read from `https://github.com/Kaan88/inbound/releases/latest/download/hub.txt`, the same way the
 app's own updater reads `manifest.json`, so both depend on GitHub's **latest release** being the newest Windows
-release. Any other release made public (the Android `android-v*` releases, test builds) must be a pre-release or be
+release. Any other release made public (for example, test builds) must be a pre-release or be
 created with `--latest=false` (`gh release create ... --prerelease`); otherwise it becomes "latest" and both
 `hub.txt` and `manifest.json` stop resolving until the Windows release is made latest again. `tools/write-hub-txt.ps1`
 is a copy of the one in the Hub repository (its first line names the commit); change it there, not here.

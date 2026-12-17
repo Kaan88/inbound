@@ -38,7 +38,7 @@ public sealed partial class DownloadManagerService
             wasSeeding = info.Seeding || _seedPending.Contains(jobId);
         }
 
-        // A seed held back by the phone's rules is not on the worker; it leaves the seeding state first all the same.
+        // A seed held back by platform policy is not on the worker; it leaves the seeding state first all the same.
         if (wasSeeding) await StopTorrentSeedingAsync(runtime).ConfigureAwait(false);
 
         lock (_sync)

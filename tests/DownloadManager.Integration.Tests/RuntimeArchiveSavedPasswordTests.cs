@@ -5,7 +5,7 @@ using DownloadManager.Persistence;
 
 namespace DownloadManager.Integration.Tests;
 
-/// <summary>ANDROID.9 (owner, 2026-11-21): passwords saved for any archive, tried in order before asking, and a set's own delete choice.</summary>
+/// <summary>Passwords saved for any archive, tried in order before asking, and a set's own delete choice.</summary>
 [Collection("runtime-archive")]
 public sealed class RuntimeArchiveSavedPasswordTests(ArchiveFileServer fixture)
 {

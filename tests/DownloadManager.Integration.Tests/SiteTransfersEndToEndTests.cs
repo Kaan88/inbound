@@ -336,7 +336,7 @@ public sealed partial class SiteTransfersEndToEndTests : IAsyncLifetime
         var file = Path.Combine(State, "sites", "transfers", id + ".json");
         var record = JsonNode.Parse(await File.ReadAllTextAsync(file))!.AsObject();
         Assert.Equal(2, record["schemaVersion"]!.GetValue<int>()); // older Hosts can't resume this as legacy
-        record["publicationPending"] = true; // durable state present if the process dies during the Android copy
+        record["publicationPending"] = true; // durable state present if the process dies during the exclusive copy
         await File.WriteAllTextAsync(file, record.ToJsonString());
         var publicFile = Path.Combine(target, "slow.bin");
         await File.WriteAllTextAsync(publicFile, "uncertain");

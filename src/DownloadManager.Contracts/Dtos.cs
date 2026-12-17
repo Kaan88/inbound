@@ -84,7 +84,7 @@ public sealed class JobDto
     public string? WaitingForHost { get; set; }
     /// <summary>
     /// True while downloads are held for a not-metered network and this running download keeps going because its server
-    /// can't resume (or hasn't said), so stopping it would start it over. A phone warns and offers Stop. Additive: false from
+    /// can't resume (or hasn't said), so stopping it would start it over. Additive: false from
     /// an older Host.
     /// </summary>
     public bool RunningOnMeteredWithoutResume { get; set; }
@@ -301,8 +301,8 @@ public sealed class SettingsDto
     public bool AutoResumeUnfinishedOnStartup { get; set; } = true;
 
     /// <summary>
-    /// Only on a platform that can tell metered networks apart (<c>PlatformCapabilities.SupportsMeteredNetworkRule</c>, the
-    /// phone): downloads wait, queued and not paused, while the network is metered. Others never report one, so it does nothing.
+    /// Only on a platform that can tell metered networks apart (<c>PlatformCapabilities.SupportsMeteredNetworkRule</c>):
+    /// downloads wait, queued and not paused, while the network is metered. Others never report one, so it does nothing.
     /// </summary>
     public bool DownloadOnlyOnUnmeteredNetwork { get; set; }
     public bool AllowLocalNetwork { get; set; } = true;
@@ -339,10 +339,10 @@ public sealed class SettingsDto
     public bool TorrentPex { get; set; } = true;
     /// <summary>T3: local peer discovery (LSD). Always off for a private torrent.</summary>
     public bool TorrentLsd { get; set; }
-    /// <summary>ANDROID.9: torrents download only on a network the platform reports not metered (the phone's Wi-Fi only).
+    /// <summary>Torrents download only on a network the platform reports as unmetered.
     /// An older Host leaves it out and reads as true, the default.</summary>
     public bool TorrentOnlyOnUnmeteredNetwork { get; set; } = true;
-    /// <summary>ANDROID.9: finished torrents seed only on a not-metered network while charging (where the platform reports power).</summary>
+    /// <summary>Finished torrents seed only on a not-metered network while charging (where the platform reports power).</summary>
     public bool TorrentSeedOnlyOnUnmeteredAndCharging { get; set; } = true;
     /// <summary>T3: <c>prefer</c> (encrypted when the peer can), <c>require</c> (encrypted only; peers that can't are left
     /// out) or <c>off</c> (plain only).</summary>

@@ -39,8 +39,7 @@ window does list-sized work several times a second.
 
 ## 3. Uno only (Linux)
 
-We have no numbers of our own for the Uno window: start time, memory and idle CPU are all unmeasured. The vendor
-figures in `gui-toolkits.md` are for other apps.
+We have no numbers of our own for the Uno window: start time, memory and idle CPU are all unmeasured. Vendor figures for other apps do not establish a baseline.
 
 | Area | What the code does now | Possible gain | Effort / risk |
 | --- | --- | --- | --- |

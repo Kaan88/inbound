@@ -10,7 +10,7 @@ Not here: anything on Windows (the WinUI window, the bench on NTFS), dropped fra
 ## Machine and noise
 
 - Intel i7-14700KF (28 logical CPUs), 32 GB, CachyOS, .NET 10.0.14, btrfs, governor `powersave`, NVIDIA RTX 4070 Ti SUPER.
-- **The machine was not idle.** Other work ran throughout (a cargo build, an Android emulator, a Gradle daemon). Load
+- **The machine was not idle.** Other work ran throughout (a cargo build, an emulator, a Gradle daemon). Load
   average, sampled every 30 s over the first run: median 3.8, 90th percentile 7.4, highest 12.6 (during the engine
   bench, which itself adds to it). Over the rerun: 2.3 to 6.0.
 - How far that moves a figure: the window with 500 jobs, 8 downloads running and OpenGL was measured twice by accident

@@ -11,7 +11,7 @@ public static class SiteTransferDirections
     public const string Upload = "upload";
 
     /// <summary>
-    /// Android 0.1.0 to 0.1.2's name for <see cref="Between"/> (ANDROID.8, r6), with the target in the Destination fields. A
+    /// legacy clients' name for <see cref="Between"/>, with the target in the Destination fields. A
     /// request or a saved transfer that uses it is read as <see cref="Between"/>; nothing writes it any more.
     /// </summary>
     public const string Copy = "copy";
@@ -129,7 +129,7 @@ public sealed class SiteTransferRecord
     public string LocalFolder { get; set; } = "";
 
     /// <summary>
-    /// Read only from a transfer Android 0.1.0 to 0.1.2 saved (<see cref="SiteTransferDirections.Copy"/>): moved into the
+    /// Read only from a transfer older clients saved (<see cref="SiteTransferDirections.Copy"/>): moved into the
     /// Target fields on load and not written again.
     /// </summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -229,7 +229,7 @@ public sealed class SiteTransferStore
 
                 if (record.Direction == SiteTransferDirections.Copy)
                 {
-                    // Saved by Android 0.1.0 to 0.1.2 under the old name.
+                    // Saved by older clients under the old name.
                     record.Direction = SiteTransferDirections.Between;
                     record.TargetSiteId ??= record.DestinationSiteId;
                     record.TargetSiteName ??= record.DestinationSiteName;

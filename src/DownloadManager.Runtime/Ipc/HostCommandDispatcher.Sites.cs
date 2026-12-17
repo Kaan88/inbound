@@ -140,7 +140,7 @@ public sealed partial class HostCommandDispatcher
             {
                 var start = message.GetPayload<SiteTransferStartRequest>();
                 if (start is null) return (null, message);
-                // SITES.13: between remotes nothing is read or written on this computer ("copy" is Android 0.1.0 to 0.1.2's name).
+                // SITES.13: between remotes nothing is read or written on this computer ("copy" is legacy clients' name).
                 if (start.Direction is "between" or "copy" && message.Type == SitesMessageTypes.TransferStart) return (null, message);
                 if (roots.Allowed(start.LocalFolder) is not { } real) return (roots.OutsideTextFor(start.LocalFolder), message);
                 start.LocalFolder = real;

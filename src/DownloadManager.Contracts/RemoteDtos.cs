@@ -76,7 +76,7 @@ public sealed class RemoteClassifyResult
     public string Kind { get; set; } = string.Empty;
     public string? Provider { get; set; }
     public string? ProviderName { get; set; }
-    /// <summary>torrents, webdl or usenet.</summary>
+    /// <summary>Torrents, webdl or usenet.</summary>
     public string? ItemKind { get; set; }
     public string? ItemId { get; set; }
     public string? Name { get; set; }
@@ -164,7 +164,7 @@ public sealed class RemoteJobDto
     public Guid Id { get; set; }
     public string Provider { get; set; } = string.Empty;
     public string ProviderName { get; set; } = string.Empty;
-    /// <summary>torrents, webdl or usenet.</summary>
+    /// <summary>Torrents, webdl or usenet.</summary>
     public string Kind { get; set; } = string.Empty;
     /// <summary>intended, submitting, submissionUnknown, waiting, awaitingSelection, localStarted, failed, blocked or removed.</summary>
     public string State { get; set; } = string.Empty;
@@ -228,7 +228,7 @@ public sealed class RemoteListResult
 public sealed class RemoteItemRequest
 {
     public string? Provider { get; set; }
-    /// <summary>torrents, webdl or usenet.</summary>
+    /// <summary>Torrents, webdl or usenet.</summary>
     public string Kind { get; set; } = string.Empty;
     /// <summary>One item, with its files, instead of a page.</summary>
     public string? ItemId { get; set; }
@@ -336,7 +336,7 @@ public sealed class RemoteDeleteRequest
     public Guid JobId { get; set; }
     /// <summary>TB.F17: an item on the account that no job here knows. Used only when <see cref="JobId"/> is empty.</summary>
     public string? Provider { get; set; }
-    /// <summary>torrents, webdl or usenet.</summary>
+    /// <summary>Torrents, webdl or usenet.</summary>
     public string? Kind { get; set; }
     public string? ItemId { get; set; }
     /// <summary>Has to be true. The item on the provider's side is gone for good.</summary>

@@ -781,6 +781,6 @@ public sealed partial class ArchiveCoordinator : IAsyncDisposable, IPackagePassw
     }
 }
 
-/// <summary>Source-generated, so comparing records works in the phone's NativeAOT build (ANDROID.9).</summary>
+/// <summary>Source-generated, so comparing records works in trimmed builds.</summary>
 [JsonSerializable(typeof(ArchiveSetRecord))]
 internal sealed partial class ArchiveCompareJsonContext : JsonSerializerContext;

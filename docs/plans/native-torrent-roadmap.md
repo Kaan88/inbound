@@ -1,8 +1,8 @@
 # Native torrent client: implementation roadmap
 
-Status: engine decided (owner, 2026-11-11: "no need for a bakeoff then, worker libtorrent it is"), not started. The engine
+Historical design record, 11 November 2026. The engine
 is **libtorrent 2.1 as a small native C++ worker**, written directly against libtorrent (no .NET binding), see
-`native-torrent-engine-comparison.md`. Owner decisions of 2026-11-11 are in section 6; the plan runs T0 to T5 (the external-client
+[engine comparison](https://github.com/Kaan88/inbound/blob/27f68aef/docs/plans/native-torrent-engine-comparison.md). Owner decisions of 2026-11-11 are in section 6; the plan runs T0 to T5 (the external-client
 account, T6, is dropped). Origin (owner, 2026-11-11: "plan a roadmap ... not sure of the backend ... the idea of it being
 disabled when no torrents are active is good"). Based on `docs/plans/native-torrent-research.md` (read its executive
 summary first) and `docs/plans/torrent-mockups/`. Effort figures are opinions, not measurements.

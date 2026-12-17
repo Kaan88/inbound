@@ -68,7 +68,7 @@ jobs:
 
   packages:
     needs: attached
-    # Android has its own APK/feed release tags; only desktop version releases build Linux packages. "attached" runs only
+    # Only desktop version releases build Linux packages. "attached" runs only
     # for a published release; skipped, it lets this job run.
     if: >-
       !cancelled() && github.repository == 'Kaan88/inbound' &&

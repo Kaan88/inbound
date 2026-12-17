@@ -9,7 +9,7 @@ using TestServer;
 namespace DownloadManager.Integration.Tests;
 
 /// <summary>
-/// Android step 2, S0 follow-ups: the network reported before initialize, the hello capability, ordered announcements,
+/// Network reporting: the network reported before initialize, the hello capability, ordered announcements,
 /// "Use data" only lifting a rule that holds, the no-resume flag, and the "stay paused" start option (StartReconcile).
 /// </summary>
 public sealed partial class RuntimeServiceTests
@@ -362,7 +362,7 @@ public sealed partial class RuntimeServiceTests
         Assert.Equal("paused", job.State);
         Assert.True(job.PausedByUser);
         Assert.Equal(bytes, job.ReceivedBytes);
-        // The phone's Resume after its crash guard restarts what the start paused.
+        // Resume only the jobs paused at startup.
         Assert.Equal(new[] { id }, b.Service.PausedAtStart);
         await Task.Delay(600);
         Assert.Equal("paused", b.Job(id).State);

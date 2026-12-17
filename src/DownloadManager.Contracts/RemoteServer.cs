@@ -482,7 +482,7 @@ public static class RemoteServerHttp
         }
         catch (HttpRequestException ex) when (ServerCertificates.IsCertificateFailure(ex))
         {
-            // Only a caller that pinned a certificate (the phone) can show one to trust; the desktop window can't (finding 5).
+            // Only a caller that pinned a certificate can show one to trust; the desktop window can't (finding 5).
             return new RemotePairResult
             {
                 Error = certificatePin is not null
@@ -716,7 +716,7 @@ public static class RemoteServerHttp
     private static string? Text(JsonElement body, string name) =>
         body.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
 
-    /// <summary>The pairing form, from generated metadata: the phone app's NativeAOT build pairs without reflection (ANDROID.7).</summary>
+    /// <summary>The pairing form, from generated metadata: a trimmed client pairs without reflection.</summary>
     private static ByteArrayContent JsonContent(PairForm value)
     {
         var content = new ByteArrayContent(JsonSerializer.SerializeToUtf8Bytes(value, PairFormJsonContext.Default.PairForm));

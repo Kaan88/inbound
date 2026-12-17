@@ -117,7 +117,7 @@ public sealed partial class DownloadManagerService
             .ToList();
         if (TorrentNetworkHoldsLocked())
         {
-            // ANDROID.9: torrents only on Wi-Fi: a running torrent goes back to its queue (it resumes from its pieces).
+            // torrents only on Wi-Fi: a running torrent goes back to its queue (it resumes from its pieces).
             foreach (var runtime in running.Where(r => r.Job.Torrent is not null).ToList())
             {
                 if (WhyNotPreemptable(runtime) is not null) continue;
@@ -185,7 +185,7 @@ public sealed partial class DownloadManagerService
         runtime.Cts?.Cancel();
     }
 
-    // Not metered only (phone): the network the platform last reported, and whether "Use data" lifted the rule until
+    // Unmetered only: the network the platform last reported, and whether "Use data" lifted the rule until
     // the network is next reported not metered. A platform that can't tell never reports, so desktop is never held.
     private bool _networkMetered;
     private bool _meteredLifted;
@@ -295,7 +295,7 @@ public sealed partial class DownloadManagerService
 
     /// <summary>
     /// Only while the metered rule holds: stops the running downloads flagged <see cref="DownloadJob.RunningOnMeteredWithoutResume"/>
-    /// (the phone's Stop on the warning, or the platform when the phone is locked as the rule starts to hold) and puts them back to
+    /// (the platform's Stop on the warning, or the platform when the device is locked as the rule starts to hold) and puts them back to
     /// Queued, never paused by the user. Their partial data can't be resumed, so they start over from zero on a network that isn't
     /// metered, as the engine restarts any download whose server can't resume. A job allowed to go on stays allowed until it ends
     /// or the rule lets go. One verifying or finishing its file is left alone. Returns how many were stopped; 0 when the rule

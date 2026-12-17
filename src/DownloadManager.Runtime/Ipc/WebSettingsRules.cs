@@ -78,7 +78,7 @@ public static class WebSettingsRules
         nameof(SettingsDto.ShowCompletionDialog),
         nameof(SettingsDto.AllowLocalNetwork),
         nameof(SettingsDto.DownloadOnlyOnUnmeteredNetwork),
-        // ANDROID.9: the phone's own network and charger rules for torrents, as the one above.
+        // platform network and charger rules for torrents, as the one above.
         nameof(SettingsDto.TorrentOnlyOnUnmeteredNetwork),
         nameof(SettingsDto.TorrentSeedOnlyOnUnmeteredAndCharging),
         nameof(SettingsDto.PreventSleepWhileDownloading),

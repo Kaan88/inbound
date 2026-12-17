@@ -1,7 +1,6 @@
 # Sites UI rework: plan (ROADMAP SITES.11)
 
-Status: plan accepted, 2026-11-16 (owner: "I accept all picks but don't start yet"). Nothing here is built. The nine
-picks under "Decisions needed" are decided as picked. Work starts only when the owner says so.
+Historical design record, accepted 16 November 2026. The nine picks under "Decisions needed" were adopted. [Comparison captures](https://github.com/Kaan88/inbound/tree/27f68aef/docs/plans/sites-mockups/compare) and directory references below refer to that historical tree.
 
 Owner, 2026-11-16: the Sites UI in 0.8.0 is "a tacked on feature that is borderline unusable"; "backend seems sound
 and it seems to work but ui is not finished"; "I agreed on mockups for the design USE THEM".
@@ -416,5 +415,5 @@ build (Linux deferred), release.
 
 ## Out of scope
 
-Android (its own mockups, `docs/plans/android-mockups/c3`, `c4`); the extension (owner, 2026-11-15: nothing of
+The extension (owner, 2026-11-15: nothing of
 Sites there); SITES.10's audit follow-ups; new providers; resume of half-moved files.

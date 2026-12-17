@@ -2,8 +2,7 @@
 """Reports pinned third-party tools that are behind their upstream release (.github/workflows/upkeep.yml).
 
 Dependabot covers NuGet, npm, Docker and GitHub Actions (.github/dependabot.yml). These pins it can't see:
-libtorrent (the worker's overlay port and the Android worker), the vcpkg baseline, rclone, 7-Zip (Docker, Windows,
-Android), appimagetool and nfpm.
+libtorrent (the worker's overlay port), the vcpkg baseline, rclone, 7-Zip (Docker, Windows), appimagetool and nfpm.
 
 Reads each pin from the repository, asks GitHub for the newest release, and prints a Markdown report. With --out it
 also writes the report to a file. Exit code 0 always; the report says what is behind. Needs GH_TOKEN for the API.
@@ -60,20 +59,14 @@ def main():
 
     compare("libtorrent", read("native/torrent-worker/ports/libtorrent/vcpkg.json", r'"version":\s*"([^"]+)"', "libtorrent's version"),
             "arvidn/libtorrent", "native/torrent-worker/ports/libtorrent (overlay port: version, SHA512)")
-    compare("libtorrent (Android worker)", read("third_party/torrent-worker/SOURCE.md", r"libtorrent (\d+(?:\.\d+)+)", "the Android worker's libtorrent"),
-            "arvidn/libtorrent", "third_party/torrent-worker (rebuild with native/torrent-worker/build-android.sh, then repin)")
     compare("rclone", ".".join(re.findall(r"\d+", read("src/DownloadManager.Sites/RcloneUpdater.cs",
             r"Version Version = new\(([\d, ]+)\)", "RclonePinned.Version"))),
             "rclone/rclone", "src/DownloadManager.Sites/RcloneUpdater.cs (RclonePinned), third_party/rclone, Dockerfile")
     sevenzip = read("Dockerfile", r"^ARG SEVENZIP_VERSION=(\d+)", "SEVENZIP_VERSION")
     compare("7-Zip (Docker)", f"{sevenzip[:-2]}.{sevenzip[-2:]}", "ip7z/7zip",
             "Dockerfile (SEVENZIP_VERSION and SHA-256)", pattern=r"^\d+\.\d+$")
-    # Windows and Android ship their own 7-Zip, updated separately, so each is its own row.
     compare("7-Zip (Windows)", read("third_party/7-Zip/readme.txt", r"^7-Zip (\d+\.\d+)", "7-Zip's version"), "ip7z/7zip",
             "third_party/7-Zip (files from the official x64 installer, and their hashes)", pattern=r"^\d+\.\d+$")
-    android7z = read("tools/AndroidApp/build-7zip-android.sh", r"7z(\d{4})-src\.tar\.xz", "the Android 7-Zip source")
-    compare("7-Zip (Android)", f"{android7z[:-2]}.{android7z[-2:]}", "ip7z/7zip",
-            "tools/AndroidApp/build-7zip-android.sh (source and SHA-256), the APK's 7zz", pattern=r"^\d+\.\d+$")
     compare("appimagetool", read(".github/workflows/appimage.yml", r"appimagetool/releases/download/([\d.]+)/", "appimagetool's version"),
             "AppImage/appimagetool", ".github/workflows/appimage.yml (URL and SHA-256)")
     compare("nfpm", read(".github/workflows/appimage.yml", r"nfpm/releases/download/v([\d.]+)/", "nfpm's version"),

@@ -120,7 +120,7 @@ public sealed partial class RuntimeServiceTests
         await Task.Delay(300);
         var job = ctx.Service.GetJob(id)!;
         Assert.Equal("queued", job.State); Assert.Equal(0, job.ReceivedBytes);
-        Assert.Equal("Waiting for Android to allow background work", ctx.Service.GetSnapshot().Settings.Queues.Single(q => q.Id == 0).ConditionWaitReason);
+        Assert.Equal("Waiting for permission to run in the background", ctx.Service.GetSnapshot().Settings.Queues.Single(q => q.Id == 0).ConditionWaitReason);
     }
     private static string LeaseHash(int seed, int size) =>
         Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(TestContent.Generate(seed, size))).ToLowerInvariant();

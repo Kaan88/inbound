@@ -7,7 +7,7 @@ using DownloadManager.Sites;
 namespace DownloadManager.Runtime.Sites;
 
 /// <summary>
-/// Site transfers (SITES.4; remote-sites.md, "Transfers"): download and upload batches, and (ANDROID.8, r6) copies from
+/// Site transfers (SITES.4; remote-sites.md, "Transfers"): download and upload batches, and copies from
 /// one site to another, moved file by file by rclone's <c>operations/copyfile</c> as async rc jobs. A copy streams each
 /// file through rclone from the source site to the target site; nothing is staged on this computer's disk.
 /// <list type="bullet">
@@ -378,7 +378,7 @@ public sealed class SiteTransfers : IAsyncDisposable
     {
         if (request.Direction == SiteTransferDirections.Copy)
         {
-            // Android 0.1.0 to 0.1.2 call a copy between remotes "copy" and name its target Destination*.
+            // older clients call a copy between remotes "copy" and name its target Destination*.
             request.Direction = SiteTransferDirections.Between;
             request.TargetSiteId ??= request.DestinationSiteId;
             request.TargetFolder ??= request.DestinationFolder;
@@ -1758,7 +1758,7 @@ public sealed class SiteTransfers : IAsyncDisposable
                 return renamed ? SiteTransferItemStates.Done : SiteTransferItemStates.Skipped;
             batch.Record.PublicationPending = true;
         }
-        // Where exclusive rename is refused (Android FUSE, some Linux mounts), record the uncertainty durably before opening the public path. If
+        // Where exclusive rename is refused (some Linux mounts), record the uncertainty durably before opening the public path. If
         // killed at any point afterwards, fail closed without deleting or reusing that path.
         await SaveAsync(batch, token).ConfigureAwait(false);
         await using var input = File.OpenRead(temporary);

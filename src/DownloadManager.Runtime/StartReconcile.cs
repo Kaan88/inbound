@@ -4,7 +4,7 @@ namespace DownloadManager.Runtime;
 
 /// <summary>
 /// What start-up does with a job a previous run left running, or paused because the Host exited, as one pure rule.
-/// <see cref="DownloadManagerService"/> applies it while reconciling, and a platform can ask it beforehand (the Android boot
+/// <see cref="DownloadManagerService"/> applies it while reconciling, and a platform can ask it beforehand (a read-only startup
 /// path counts what would resume without starting the Host). It looks only at the job's state and flags, never at files.
 /// </summary>
 public static class StartReconcile

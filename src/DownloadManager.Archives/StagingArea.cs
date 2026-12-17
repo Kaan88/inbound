@@ -359,6 +359,6 @@ internal sealed class PlacementLog : IDisposable
     }
 }
 
-/// <summary>Source-generated, so the journal is written and read the same way in the phone's NativeAOT build (ANDROID.9).</summary>
+/// <summary>Source-generated, so the journal is written and read the same way in trimmed builds.</summary>
 [JsonSerializable(typeof(PlacementEntry))]
 internal sealed partial class ArchivesJsonContext : JsonSerializerContext;

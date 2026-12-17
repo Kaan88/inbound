@@ -628,7 +628,7 @@ public sealed partial class RuntimeServiceTests
         Assert.False(ctx.Service.GetSettings().Queues.Single(q => q.Id == 0).IsRunning);
 
         // Queued work waits; then the user starts the queue again with its quota still used up. The scheduler stops it
-        // at once, and that stop must reach listeners (the phone's keep-alive counts a running queue's jobs).
+        // at once, and that stop must reach listeners.
         await ctx.Service.AddJobAsync(new AddJobRequest
         {
             Url = $"{_server.BaseAddress}/file/quota-next.bin?size=65536&seed=843",

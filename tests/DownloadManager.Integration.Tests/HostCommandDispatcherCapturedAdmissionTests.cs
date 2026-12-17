@@ -1,6 +1,5 @@
 using System.Text.Json;
 using DownloadManager.Contracts;
-using DownloadManager.Mobile.Links;
 
 namespace DownloadManager.Integration.Tests;
 
@@ -12,13 +11,16 @@ public sealed partial class HostCommandDispatcherTests
     public async Task RepeatedCapturedAdmissionAfterLostAckCreatesOneJob(bool scopedRemote)
     {
         var web = await WebAsync();
-        var capture = new CapturedDownload("https://203.0.113.10/capture.bin", "capture.bin");
-        var request = capture.Add(scopedRemote, false, Inside, 1, later: true);
-        // Exercise the actual wire shape, not an in-memory synthetic identity.
+        var request = new AddJobRequest
+        {
+            Url = "https://203.0.113.10/capture.bin", FileName = "capture.bin",
+            DestinationDirectory = Inside, Connections = 1, StartMode = StartModes.Later,
+            Source = "app", ClientRequestId = Guid.NewGuid().ToString("N"), OwnerExtensionId = "capture-fixture",
+        };
         var json = JsonSerializer.Serialize(request, IpcJson.Options);
         var wire = JsonSerializer.Deserialize<AddJobRequest>(json, IpcJson.Options)!;
-        Assert.Equal("inbound-android-capture", wire.OwnerExtensionId);
-        Assert.Equal(capture.RequestId, wire.ClientRequestId);
+        Assert.Equal("capture-fixture", wire.OwnerExtensionId);
+        Assert.Equal(request.ClientRequestId, wire.ClientRequestId);
         var session = scopedRemote ? web.Session : web.Pipe;
         var first = (await AskAsync(web.Dispatcher, session, MessageTypes.JobAdd, wire)).GetPayload<AddJobResponse>();
         Assert.True(first.Accepted, first.Error); // caller loses this ACK and retries the same serialized payload

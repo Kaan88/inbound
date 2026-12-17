@@ -42,7 +42,7 @@ public sealed partial class RuntimeServiceTests
     [Fact]
     public async Task HostWithoutPowerReportsIgnoresChargingAndBatterySaverConditions()
     {
-        // Review S1: a queue that carries phone power conditions (copied settings) must not wait forever on a PC or server.
+        // Review S1: a queue that carries power conditions (copied settings) must not wait forever on a PC or server.
         await using var ctx = await ServiceContext.CreateAsync(_server, hooks: new ContextHooks { NoQueuePowerReports = true });
         var settings = ctx.Service.GetSnapshot().Settings;
         var queue = settings.Queues.Single(q => q.Id == 0);

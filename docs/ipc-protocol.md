@@ -928,14 +928,14 @@ keeps three things out of a client's hands, and tells every client when the sett
   usual update checks (automatic or Check for updates). It is additive: a client that doesn't know it ignores it.
 - The desktop window holds another server to that server's own `latestVersion`; when it has none, to this PC's,
   because every Inbound build (Setup, the AppImage, the Docker image) is made from the same version tag.
-- **Not metered only (Android, ANDROID.3).** `settings.downloadOnlyOnUnmeteredNetwork` (default false) holds downloads
+- **Unmetered networks only.** `settings.downloadOnlyOnUnmeteredNetwork` (default false) holds downloads
   while the platform reports a metered network: nothing starts, and running ones go back to `queued` with their data
   (not paused by the user), so they go on by themselves on a network that isn't metered. Only a platform with
-  `PlatformCapabilities.SupportsMeteredNetworkRule` (the phone) reports networks, so elsewhere the setting does nothing
+  `PlatformCapabilities.SupportsMeteredNetworkRule` reports networks, so elsewhere the setting does nothing
   and a frontend doesn't show it; the hello's capabilities name the platforms that do, as **`meteredNetworkRule`** (appended
   last, only when `SupportsMeteredNetworkRule`). `status.waitingForMeteredNetwork` is true while the rule holds, and **`network.wait`**
   (Host push, payload `{ "waiting": true }`) is sent to every session that takes events when that changes. Both are
-  additive; an older Host sends neither. "Use data" on the phone lifts the rule until the network is next reported not
+  additive; an older Host sends neither. "Use data" lifts the rule until the network is next reported not
   metered (only while the rule holds; changing the setting ends a lift). A running download whose server can't resume
   (or hasn't said) is not stopped: `job.runningOnMeteredWithoutResume` is true on it while the rule holds, so a frontend
   can warn that stopping it starts over (additive; false from an older Host).
@@ -1352,7 +1352,7 @@ by `jobId` except `torrent.inspect` and `torrent.add`.
   its files; if pieces are damaged or missing, seeding stops with "Seeding stopped: the file check found damaged or
   missing pieces". Refused, in words: no file list yet, nothing of it on disk, or while its files get their names.
 - T2, repair: `torrent.recheck` on a finished torrent that is not on the engine (not seeding, or its seeding held by
-  the phone's rules) repairs it: the torrent goes back on the engine, every piece is checked and the damaged or missing
+  platform rules) repairs it: the torrent goes back on the engine, every piece is checked and the damaged or missing
   ones are downloaded again into the finished files. The job stays `completed` (no completion action runs again) and
   takes no download slot. While it runs, `job.torrent.repairing` is true, `job.torrent.checking` is true during the
   check, `job.torrent.repairDownloadRate` is the repair's download rate in bytes/s (0 otherwise), and the job's

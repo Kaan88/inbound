@@ -7,7 +7,7 @@ using DownloadManager.Sites;
 namespace DownloadManager.Integration.Tests;
 
 /// <summary>
-/// ANDROID.8 (r6): <c>sites.transfer.start</c> with direction <c>copy</c>, from one site to another through the Host's
+/// <c>sites.transfer.start</c> with direction <c>copy</c>, from one site to another through the Host's
 /// rclone. Two <c>rclone serve sftp</c> servers on loopback ports stand for the two locations, each over a folder of its
 /// own, so every byte goes out of one server and into the other.
 /// </summary>

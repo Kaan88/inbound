@@ -1,14 +1,13 @@
 # C# retirement inventory
 
-Companion to the [migration plan](rust-migration.md) and [acceptance protocol](rust-host-acceptance.md). Source baseline: `8d10ba99180abed31807df7f9039b0532ee7e45a`, 17 December 2026. This is a scope inventory. **Zero rows have been accepted as ported by this inventory.** Keep new C# behavior in sync with the comparison baseline until cutover.
+Companion to the [migration plan](rust-migration.md) and [acceptance protocol](rust-host-acceptance.md). Scope refreshed 18 December 2026. Reference builds: 0.10.2 (desktop artwork rebuild `27f68aef`). This is a scope inventory. **Zero rows have been accepted as ported by this inventory.** Keep new C# behavior in sync with the comparison baseline until cutover.
 
-`git ls-files '*.cs' '*.csproj'` gives 1,148 C# files and 48 projects. Counts below attribute each file to its directory once. Linked files still require checks for every consuming target. Example: Android links Host/RemoteProviderSetup.cs. Count shared folders separately. Refresh on the actual baseline and fail coverage checks on additions without an owner, test and disposition.
+`git ls-files '*.cs' '*.csproj'` gives 937 C# files and 38 projects. Counts below attribute each file to its directory once. Linked files still require checks for every consuming target. Count shared folders separately. Refresh on the actual baseline and fail coverage checks on additions without an owner, test and disposition.
 
-## src — 20 projects, 657 C# files
+## src — 18 projects, 523 C# files
 
 | Project | Files | Required replacement or retirement evidence |
 |---|---:|---|
-| [Android](../../src/DownloadManager.Android/DownloadManager.Android.csproj) | 81 | Rust app logic and embedded runtime; replace .NET Android shell. Verify signed in-place upgrade, foreground service, share intents, notifications, storage grants, paired control and recovery on device. |
 | [Archives](../../src/DownloadManager.Archives/DownloadManager.Archives.csproj) | 13 | 7-Zip supervision, inspection, staging, password handling, multipart extraction, conflict and rollback safety. |
 | [Cli](../../src/DownloadManager.Cli/DownloadManager.Cli.csproj) | 9 | Match command aliases, exit codes, JSON and plain output, automation, no-start and installer calls. |
 | [Containers](../../src/DownloadManager.Containers/DownloadManager.Containers.csproj) | 10 | Parse supported link containers and retain limits, preview, per-entry failures, consent and JDownloader handoff. |
@@ -18,8 +17,7 @@ Companion to the [migration plan](rust-migration.md) and [acceptance protocol](r
 | [Desktop.WinUI](../../src/DownloadManager.Desktop.WinUI/DownloadManager.Desktop.WinUI.csproj) | 180 | Retired. Preserve reference evidence; replace any remaining shared code, comparison scripts, resources and packaging dependencies before removal. |
 | [Engine](../../src/DownloadManager.Engine/DownloadManager.Engine.csproj) | 8 | HTTP transport and metadata, segmentation, budgets, resume, file finalization and retries. Require full Host download comparisons. |
 | [Host.Linux](../../src/DownloadManager.Host.Linux/DownloadManager.Host.Linux.csproj) | 19 | Linux and macOS bootstrap, sockets, singleton, launch and sleep integration, trust storage, browser, tray/menu and updater. |
-| [Host](../../src/DownloadManager.Host/DownloadManager.Host.csproj) | 25 | Windows lifecycle, pipes, installation and system actions. Check linked consumers including Android and Unix before deletion. |
-| [Mobile](../../src/DownloadManager.Mobile/DownloadManager.Mobile.csproj) | 53 | Port presentation rules and orchestration, pairing and settings; test local, paired and offline transitions. |
+| [Host](../../src/DownloadManager.Host/DownloadManager.Host.csproj) | 25 | Windows lifecycle, pipes, installation and system actions. Check linked consumers including Unix before deletion. |
 | [NativeHost](../../src/DownloadManager.NativeHost/DownloadManager.NativeHost.csproj) | 2 | Browser framing and trust, durable acceptance, cancellation, failure retention and actual browser tests. |
 | [Persistence](../../src/DownloadManager.Persistence/DownloadManager.Persistence.csproj) | 11 | Versioned stores, crash ordering, migrations, secrets, quarantine, import and downgrade. |
 | [Providers.TorBox](../../src/DownloadManager.Providers.TorBox/DownloadManager.Providers.TorBox.csproj) | 4 | API and error mapping, pacing, link refresh, account-scoped reconciliation with Runtime. |
@@ -30,7 +28,7 @@ Companion to the [migration plan](rust-migration.md) and [acceptance protocol](r
 | [Tray](../../src/DownloadManager.Tray/DownloadManager.Tray.csproj) | 2 | Native Windows tray lifetime, status, commands and notifications; UI crash and restart checks. |
 
 
-## tests — 13 projects, 439 C# files
+## tests — 12 projects, 391 C# files
 
 | Project | Files | Required replacement or retirement evidence |
 |---|---:|---|
@@ -38,9 +36,8 @@ Companion to the [migration plan](rust-migration.md) and [acceptance protocol](r
 | [Containers.Tests](../../tests/DownloadManager.Containers.Tests/DownloadManager.Containers.Tests.csproj) | 6 | Parser corpus, preview, rejection and resource limits. |
 | [Core.Tests](../../tests/DownloadManager.Core.Tests/DownloadManager.Core.Tests.csproj) | 96 | Domain invariants, source-generated DTO assumptions translated into wire tests, policy and platform guards. |
 | [Engine.Tests](../../tests/DownloadManager.Engine.Tests/DownloadManager.Engine.Tests.csproj) | 15 | Transport, persistence, connection fairness, telemetry, recovery and rate limits. |
-| [Integration.Tests](../../tests/DownloadManager.Integration.Tests/DownloadManager.Integration.Tests.csproj) | 182 | Port subprocess scenarios and source audits; replace implementation-specific assertions with enforceable successor invariants. |
-| [Mobile.Tests](../../tests/DownloadManager.Mobile.Tests/DownloadManager.Mobile.Tests.csproj) | 45 | Rust mobile logic and device-level equivalents. |
-| [Server.Tests](../../tests/DownloadManager.Server.Tests/DownloadManager.Server.Tests.csproj) | 30 | HTTP, WebSocket, bridge scopes, revocation and volume tests. |
+| [Integration.Tests](../../tests/DownloadManager.Integration.Tests/DownloadManager.Integration.Tests.csproj) | 181 | Port subprocess scenarios and source audits; replace implementation-specific assertions with enforceable successor invariants. |
+| [Server.Tests](../../tests/DownloadManager.Server.Tests/DownloadManager.Server.Tests.csproj) | 28 | HTTP, WebSocket, bridge scopes, revocation and volume tests. |
 | [Sites.Tests](../../tests/DownloadManager.Sites.Tests/DownloadManager.Sites.Tests.csproj) | 20 | rclone integration, local and remote safety, trust and sync cases. |
 | [TestSupport](../../tests/DownloadManager.TestSupport/DownloadManager.TestSupport.csproj) | 1 | Replace shared builders and isolation utilities for every caller. |
 | [TorBox.LiveTests](../../tests/DownloadManager.TorBox.LiveTests/DownloadManager.TorBox.LiveTests.csproj) | 5 | Retain separate read-only and explicit opt-in actions, skip reasons and redaction. |
@@ -50,27 +47,18 @@ Companion to the [migration plan](rust-migration.md) and [acceptance protocol](r
 
 Also replace the three helpers in [tests/Shared](../../tests/Shared): JSON samples, PPK fixtures and test paths.
 
-## tools — 15 projects, 52 C# files
+## tools — 8 projects, 23 C# files
 
 | Project | Files | Required replacement or retirement evidence |
 |---|---:|---|
-| [AvaloniaTk](../../tools/AndroidToolkits/Avalonia/AvaloniaTk.csproj) | 3 | Retired Android toolkit experiment. Preserve decisions and retire sources. |
-| [Maui](../../tools/AndroidToolkits/Maui/Maui.csproj) | 4 | Retired Android toolkit experiment. Preserve decisions and retire sources. |
-| [Native](../../tools/AndroidToolkits/Native/Native.csproj) | 3 | Retired Android toolkit experiment. Preserve decisions and retire sources. |
-| [UnoTk](../../tools/AndroidToolkits/Uno/UnoTk.csproj) | 3 | Retired Android toolkit experiment. Preserve decisions and retire sources. |
-| [AndroidTrial](../../tools/AndroidTrial/AndroidTrial.csproj) | 11 | Retire experiment after extracting relevant acceptance fixtures. |
-| [AndroidTrialServer](../../tools/AndroidTrialServer/AndroidTrialServer.csproj) | 1 | Replace any remaining fixture dependencies before retiring. |
-| [AndroidUpdateSigner](../../tools/AndroidUpdateSigner/AndroidUpdateSigner.csproj) | 1 | Rust signing tool; disposable-key vectors, old/new verifier interoperability, offline production signing boundary. |
 | [Bench](../../tools/Bench/Bench.csproj) | 7 | Replace benchmark producers and retain comparable raw outputs, server ceilings and measurement units. |
 | [HostFixture](../../tools/DesktopParity/HostFixture/HostFixture.csproj) | 2 | Port isolated desktop Host fixture; support selecting either binary. |
 | [PairFixture](../../tools/DesktopParity/PairFixture/PairFixture.csproj) | 1 | Port pairing fixture with scoped temporary state and revocation. |
 | [WinUiBenchmark](../../tools/DesktopParity/WinUiBenchmark/WinUiBenchmark.csproj) | 3 | Freeze reference outputs and replace active comparison dependencies, then retire. |
-| [RcloneProbe](../../tools/RcloneProbe/RcloneProbe.csproj) | 1 | Preserve separately identified Android probe and device safety guards in replacement tests. |
+| [RcloneProbe](../../tools/RcloneProbe/RcloneProbe.csproj) | 1 | Prove rclone exits when its parent dies. |
 | [TestServer](../../tools/TestServer/TestServer.csproj) | 6 | Replace fixture server, proxy servers and TorBox stubs; cross-check old/new fixtures before switching. |
 | [TorrentWorkerProbe](../../tools/TorrentWorkerProbe/TorrentWorkerProbe.csproj) | 2 | Port worker tests with real child processes, failure and shutdown checks. |
 | [UpdateSigner](../../tools/UpdateSigner/UpdateSigner.csproj) | 1 | Rust signing CLI with compatibility vectors and independently verified package and manifest signatures. |
-
-Also retire the three shared C# sources in [AndroidToolkits/Shared](../../tools/AndroidToolkits/Shared) with the experiments.
 
 ## Wire coverage seed
 
@@ -136,5 +124,5 @@ Also retire the three shared C# sources in [AndroidToolkits/Shared](../../tools/
 
 - Nine inline C# candidates from `git grep -in 'Add-Type' -- '*.ps1'`: scripts/{prepare-inbound-icon, run-on-hidden-desktop, soak-hide-window, ui-accessibility-check, ui-capture, ui-drive, ui-inventory, ui-keyboard-check}.ps1 and tools/DesktopParity/Measure-IdleThreads.ps1. Replace compiled snippets with Rust tooling. Check assembly-only loads separately; remove any dependency on app or SDK assemblies. Check generated code and other scripts as well.
 - Rust already has two tests that launch .NET: [host_contract.rs](../../src/DownloadManager.Desktop.Rust/tests/host_contract.rs) runs HostFixture and [paired_contract.rs](../../src/DownloadManager.Desktop.Rust/tests/paired_contract.rs) runs PairFixture. Replace both launch paths. Replace the [Dockerfile](../../Dockerfile) SDK builder, ASP.NET runtime base and `dotnet` entry point together. Test the web assets and persistent volume with the Rust image.
-- Trace Directory.Build.props/targets, global.json, DownloadManager.slnx, Toolkit.props, all seven workflow files, setup, bootstrappers, Docker layers, signing, benchmark and release scripts. Preserve versions, icons, translations, store identities, update feeds, notices and user data outside retired directories.
+- Trace Directory.Build.props/targets, global.json, DownloadManager.slnx, Toolkit.props, all six workflow files, setup, bootstrappers, Docker layers, signing, benchmark and release scripts. Preserve versions, icons, translations, store identities, update feeds, notices and user data outside retired directories.
 - Final proof: clean checkout and release builds with no .NET SDK, workloads or C# compiler; run installed artifacts without an application .NET runtime, including bundled or AOT C#; inspect packages, dependencies, helpers, CI and generated sources. Require zero active C# sources/projects and zero legacy fixtures needed for routine development. Preserve immutable comparison evidence outside the release. A compatibility filename alone does not establish which implementation shipped.

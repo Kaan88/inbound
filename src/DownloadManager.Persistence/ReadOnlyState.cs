@@ -6,7 +6,7 @@ namespace DownloadManager.Persistence;
 
 /// <summary>
 /// Reads the job list and the settings from a state folder without writing anything: no folder is created, nothing is migrated,
-/// repaired, quarantined or saved, and no secret is opened. For a caller that must not start the Host (the Android boot notice
+/// repaired, quarantined or saved, and no secret is opened. For a caller that must not start the Host (a read-only status query
 /// counts what would resume). The stores write each file as a temporary file plus an atomic rename, so a read sees a whole old or
 /// a whole new file; a file that can't be read or parsed is skipped, and the Host deals with it at its own start.
 /// </summary>

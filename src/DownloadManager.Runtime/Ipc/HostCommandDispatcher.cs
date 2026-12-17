@@ -152,7 +152,7 @@ public sealed partial class HostCommandDispatcher
         if (rights.Archives is { } archives && archives.Coordinator.CanExtract)
         {
             capabilities.Add("archives");
-            // Saved passwords, a set's own delete choice and "save for other archives" (ANDROID.9). A Host without this ignores
+            // Saved passwords, a set's own delete choice and "save for other archives". A Host without this ignores
             // those fields, so a client must not offer them (Fable F1, 2026-11-22).
             capabilities.Add("archiveSavedPasswords");
         }
@@ -160,7 +160,7 @@ public sealed partial class HostCommandDispatcher
         if (rights.Remote is { AcceptsUploads: true }) capabilities.Add("uploads");
         // T1: torrent.* is answered, whether or not torrents are turned on in Options (the commands then say so).
         if (rights.Torrents) capabilities.Add("torrents");
-        // The platform reports metered networks, so settings.downloadOnlyOnUnmeteredNetwork means something (the phone).
+        // The platform reports metered networks, so settings.downloadOnlyOnUnmeteredNetwork means something.
         if (platform.SupportsMeteredNetworkRule) capabilities.Add("meteredNetworkRule");
         if (platform.SupportsQueueConditions) capabilities.Add("queueConditions");
         if (platform.SupportsQueueCompletionNotifications) capabilities.Add("queueCompletionNotification");
@@ -1174,7 +1174,7 @@ public sealed partial class HostCommandDispatcher
                 if (password.PackageId is { } passwordPackage && !HoldsAll(null, passwordPackage, caller))
                     return IpcMessage.Create(ArchiveMessageTypes.ActionResult, new ArchiveActionResult { Error = CallerScope.OutsideJobRefused }, message.Id);
                 // A set's own delete choice can't do what the setting can't (Fable F2). Saved passwords stay open to a web
-                // session: a paired phone is one, and they are never read back.
+                // session: a paired client is one, and they are never read back.
                 return password.DeleteArchives == true && !archives.Coordinator.GetSettings().Settings.DeleteArchives
                     ? IpcMessage.Create(ArchiveMessageTypes.ActionResult, new ArchiveActionResult { Error = ExtractionRemovalUnavailable }, message.Id)
                     : null;

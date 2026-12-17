@@ -4,7 +4,7 @@ using DownloadManager.Runtime;
 
 namespace DownloadManager.Integration.Tests;
 
-/// <summary>The Android boot notice: counting what would resume from the stored files, without starting a Host or writing anything.</summary>
+/// <summary>Read-only startup: counting what would resume from the stored files, without starting a Host or writing anything.</summary>
 public sealed class StartReconcileCountTests : IDisposable
 {
     private readonly string _root = Path.Combine(Path.GetTempPath(), "idm-count-" + Guid.NewGuid().ToString("N"));

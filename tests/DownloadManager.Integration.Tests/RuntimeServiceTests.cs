@@ -1925,7 +1925,7 @@ public sealed partial class RuntimeServiceTests
     }
 
     /// <summary>
-    /// Seen on Android: two adds of bench.bin a second apart both became "bench (4).bin". The name was checked only
+    /// Regression: two adds of bench.bin a second apart both became "bench (4).bin". The name was checked only
     /// against files on disk, and a running download is only a part file, so the second add took the same name.
     /// </summary>
     [Fact]
@@ -4577,7 +4577,7 @@ public sealed partial class RuntimeServiceTests
                 linkSecrets: linkSecrets);
             // Most tests have nothing to wait for; the ones about the quiet period set their own.
             service.PackageSettleDelay = TimeSpan.Zero;
-            // Like the phone unless a test asks for a Windows or server Host.
+            // Simulate power reporting unless the test requests a desktop or server Host.
             service.PlatformReportsQueuePower = hooks?.NoQueuePowerReports != true;
             hooks?.BeforeInitialize?.Invoke(service);
             await service.InitializeAsync();

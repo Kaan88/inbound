@@ -413,7 +413,7 @@ public sealed partial class HostCommandDispatcherTests
 
         Assert.False((await Inspect(new TorrentInspectRequest { Data = "not base64!" })).Ok);
         Assert.False((await Inspect(new TorrentInspectRequest { Data = Convert.ToBase64String("not bencode"u8.ToArray()) })).Ok);
-        // The Android client tells an older Host (which ignores Data) by this answer to an empty Input.
+        // A client tells an older Host (which ignores Data) by this answer to an empty Input.
         Assert.Equal("Enter a magnet link or choose a .torrent file.", (await Inspect(new TorrentInspectRequest())).Error);
         Assert.Empty(service.GetSnapshot().Jobs);
     }

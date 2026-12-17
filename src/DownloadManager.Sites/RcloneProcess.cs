@@ -181,11 +181,8 @@ public sealed class RcloneProcess : IRcloneInstance
 
         var lifetime = ChildLifetime.Tie(process);
         var exited = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        // Android's native handler can throw "Socket closed" when an optional request is
-        // canceled. Use the managed handler for rclone's loopback control requests.
-        var handler = OperatingSystem.IsAndroid() ? new SocketsHttpHandler { UseProxy = false } : null;
         var client = new RcloneClient(new Uri($"http://127.0.0.1:{port.ToString(CultureInfo.InvariantCulture)}/"), user, password,
-            () => exited.Task.IsCompletedSuccessfully, handler);
+            () => exited.Task.IsCompletedSuccessfully);
         client.AddSecret(user);
         client.CertificatesDirectory = Path.Combine(stateDirectory, CertificatesFolderName);
         client.SharedCaCertInUse = info.ArgumentList.Contains("--ca-cert");

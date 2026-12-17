@@ -3,11 +3,11 @@ using DownloadManager.Core;
 namespace DownloadManager.Runtime;
 
 /// <summary>
-/// ANDROID.9 (owner, 2026-11-22): the phone's two torrent rules. <see cref="AppSettings.TorrentOnlyOnUnmeteredNetwork"/>:
+/// the two torrent rules. <see cref="AppSettings.TorrentOnlyOnUnmeteredNetwork"/>:
 /// on a metered network torrents wait in their queue ("Waiting for Wi-Fi") and a running one goes back to it; there is no
 /// "Use data" lift for them. <see cref="AppSettings.TorrentSeedOnlyOnUnmeteredAndCharging"/>: a seeding torrent is taken
-/// off the worker while the network is metered or the phone isn't charging, stays marked seeding with the reason, and is
-/// put back by itself. Only a platform that reports the network and power (Android) is ever held.
+/// off the worker while the network is metered or the device isn't charging, stays marked seeding with the reason, and is
+/// put back by itself. Only a platform that reports the network and power is ever held.
 /// </summary>
 public sealed partial class DownloadManagerService
 {
@@ -23,7 +23,7 @@ public sealed partial class DownloadManagerService
     private bool _torrentWaitingShown;
 
     /// <summary>
-    /// Whether the phone is on mobile data (a cellular network with no Wi-Fi or Ethernet), under <c>_sync</c>. Only the two
+    /// Whether the device is on mobile data (a cellular network with no Wi-Fi or Ethernet), under <c>_sync</c>. Only the two
     /// torrent rules read it: an unmetered 5G plan is not metered, so HTTP downloads under "Unmetered network only" may run
     /// there, but the torrent rules promise "Peers never use mobile data" (review A9-15, decided 2026-11-22).
     /// </summary>
@@ -35,7 +35,7 @@ public sealed partial class DownloadManagerService
     private bool TorrentNetworkHoldsLocked() => _settings.TorrentOnlyOnUnmeteredNetwork && TorrentNetworkLimitedLocked();
 
     /// <summary>
-    /// The platform reports both facts of the network at once (Android): applied under one lock, then one scheduling pass, so nothing
+    /// The platform reports both facts of the network at once: applied under one lock, then one scheduling pass, so nothing
     /// starts between them (audit A9-15-1). Report it before initialization, then on changes; nothing is saved.
     /// </summary>
     public async Task SetNetworkAsync(bool metered, bool mobileData, CancellationToken cancellationToken = default)
@@ -54,7 +54,7 @@ public sealed partial class DownloadManagerService
 
     /// <summary>
     /// Whether torrents are held for the network now: a queued or running torrent under "only on Wi-Fi", or seeding held off its worker.
-    /// The phone holds back a report that would let them go while nothing could keep them alive (API below 34).
+    /// A platform can delay reporting until it can keep transfers alive.
     /// </summary>
     public bool TorrentsWaitingForNetwork
     {
@@ -91,7 +91,7 @@ public sealed partial class DownloadManagerService
         : _platformReportsQueuePower && (!_queuePowerKnown || !_queueCharging) ? TorrentWaitingForCharging
         : null;
 
-    /// <summary>Whether the phone's conditions can matter now; elsewhere nothing is looked at.</summary>
+    /// <summary>Whether platform conditions can matter now; elsewhere nothing is looked at.</summary>
     private bool TorrentConditionsMayApplyLocked() => TorrentNetworkLimitedLocked() || _platformReportsQueuePower || _seedHeld.Count > 0 || _torrentWaitingShown;
 
     /// <summary>

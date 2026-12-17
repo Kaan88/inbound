@@ -70,11 +70,11 @@ credentials*.bak
 !third_party/7-Zip/7z.exe
 !third_party/7-Zip/7z.dll
 
-# Android signing material and generated APKs
+# Signing material and generated packages
 *.jks
 *.keystore
 *.pass
-inbound-android-release.properties
+inbound-*-release.properties
 *.apk
 *.idsig
 

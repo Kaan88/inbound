@@ -451,7 +451,7 @@ public sealed partial class DownloadManagerService : ITorrentJobSink
     private async Task<bool> ReconcileTorrentAsync(DownloadJob job)
     {
         var changed = false;
-        // Interrupted runs and exit pauses: the single-file rule (audit 2 M11), shared with the Android boot count.
+        // Interrupted runs and exit pauses: the single-file rule (audit 2 M11), shared with the read-only resume count.
         changed |= StartReconcile.Apply(job, _settings, _lastRunStoppedByUser);
 
         // An older build turned a finished torrent whose files were missing into this failure (review 2 M3): it is

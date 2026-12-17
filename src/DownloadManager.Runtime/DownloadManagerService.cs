@@ -358,19 +358,19 @@ public sealed partial class DownloadManagerService
         => InitializeAsync(lastRunStoppedByUser: false, cancellationToken);
 
     /// <summary>
-    /// Loads and reconciles what is on disk, then starts scheduling. Order for a platform that reports its network (the
-    /// phone): call <see cref="SetNetworkMeteredAsync"/> first, which only stores the state before this, so the first
+    /// Loads and reconciles what is on disk, then starts scheduling. Order for a platform that reports its network:
+    /// call <see cref="SetNetworkMeteredAsync"/> first, which only stores the state before this, so the first
     /// <c>Schedule()</c> here is already held.
     /// </summary>
     /// <param name="lastRunStoppedByUser">
-    /// The previous run was stopped by the user (Android's Stop or Force stop). Downloads that were running then stay Paused
+    /// The previous run was stopped by the user. Downloads that were running then stay Paused
     /// as the user's own pause, even though the app is now opened; see <see cref="StartReconcile"/>. Queued jobs are not touched.
     /// </param>
     private readonly List<Guid> _pausedAtStart = new();
 
     /// <summary>
-    /// The jobs this start left paused because of the "stopped by the user" option (they were running or waiting): a phone's
-    /// "Resume" after its crash guard restarts these, not downloads the user had paused before. Empty without that option.
+    /// The jobs this start left paused because of the "stopped by the user" option (they were running or waiting): a client
+    /// can resume these, not downloads the user had paused before. Empty without that option.
     /// </summary>
     public IReadOnlyList<Guid> PausedAtStart
     {
@@ -1684,7 +1684,7 @@ public sealed partial class DownloadManagerService
         finally { _persistGate.Release(); }
     }
 
-    /// <summary>Pauses everything that can pause. Returns the ids it paused (a phone's "Resume" restarts only those).</summary>
+    /// <summary>Pauses everything that can pause. Returns the ids it paused for selective resume.</summary>
     public async Task<IReadOnlyList<Guid>> PauseAllAsync(CancellationToken cancellationToken = default)
     {
         List<JobRuntime> targets;
@@ -4734,7 +4734,7 @@ public sealed partial class DownloadManagerService
             changed = true;
         }
 
-        // Interrupted runs and exit pauses (audit 2 M11): one rule shared with the Android boot count.
+        // Interrupted runs and exit pauses (audit 2 M11): one rule shared with the read-only resume count.
         var wasUserPaused = job.State == DownloadState.Paused && job.PausedByUser;
         changed |= StartReconcile.Apply(job, _settings, _lastRunStoppedByUser);
         if (_lastRunStoppedByUser && !wasUserPaused && job.State == DownloadState.Paused && job.PausedByUser)
@@ -4914,7 +4914,7 @@ public sealed partial class DownloadManagerService
     private void Schedule()
     {
         ScheduleCore();
-        // ANDROID.9: a torrent queued since says it waits for Wi-Fi (cheap, and nothing at all off the phone).
+        // Report Wi-Fi waits for newly queued torrents.
         bool apply;
         lock (_sync) apply = _initialized && TorrentConditionsMayApplyLocked();
         if (apply) ApplyTorrentConditions();
@@ -4923,7 +4923,7 @@ public sealed partial class DownloadManagerService
     private void ScheduleCore()
     {
         List<JobRuntime> toStart;
-        // A queue stopped here by its quota is announced like one stopped mid-download, so clients (the phone's keep-alive)
+        // A queue stopped here by its quota is announced like one stopped mid-download, so clients
         // don't go on counting it as running.
         var quotaStopped = false;
         var meteredHeld = false;
@@ -4979,7 +4979,7 @@ public sealed partial class DownloadManagerService
                          .Where(r => !r.AdmissionSuspended && !r.AddressRefreshPending && !r.Starting && (r.Runner is null || r.Runner.IsCompleted) &&
                                      r.Job.State == DownloadState.Queued &&
                                      r.Job.StartMode != StartMode.Later &&
-                                     // A torrent waits in its queue while torrents are off, or for Wi-Fi (ANDROID.9).
+                                     // A torrent waits in its queue while torrents are off, or for Wi-Fi.
                                      (r.Job.Torrent is null || (TorrentsAvailable && _settings.TorrentsEnabled && !TorrentNetworkHoldsLocked())))
                          .OrderByDescending(r => r.Job.Priority)
                          .ThenBy(r => fileOrder.GetValueOrDefault((r.Job.QueueId, r.Job.Id), int.MaxValue))

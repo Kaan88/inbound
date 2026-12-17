@@ -34,7 +34,7 @@ internal static class WebDavConditionalUpload
 
     internal static async Task SendAsync(SiteRecord site, Uri target, Stream source, long length, CancellationToken cancellationToken)
     {
-        // Use the same managed transport on Android and desktop; platform URLConnection
+        // Use the same managed transport for all platforms; platform URLConnection
         // handlers need not support WebDAV's MOVE method.
         using var handler = new SocketsHttpHandler { AllowAutoRedirect = false, UseCookies = false, UseProxy = false };
         using var client = new HttpClient(handler);

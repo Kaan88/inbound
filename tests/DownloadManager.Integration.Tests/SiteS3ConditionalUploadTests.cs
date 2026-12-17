@@ -119,10 +119,10 @@ public sealed partial class SiteTransfersEndToEndTests
     private async Task<(Process Server, string Endpoint)> StartConditionalS3FixtureAsync()
     {
         var root = new DirectoryInfo(AppContext.BaseDirectory);
-        while (root is not null && !File.Exists(Path.Combine(root.FullName, "tools", "AndroidApp", "s3-conditional-upload-fixture.py")))
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "tools", "TestServer", "s3-conditional-upload-fixture.py")))
             root = root.Parent;
         Assert.NotNull(root);
-        // Reuse the Android race barrier: the competitor writes after receipt of the complete
+        // Race barrier: the competitor writes after receipt of the complete
         // signed PUT, immediately before the endpoint checks If-None-Match.
         const string runner = """
             import hashlib, runpy, threading
@@ -143,7 +143,7 @@ public sealed partial class SiteTransfersEndToEndTests
         var server = Process.Start(new ProcessStartInfo
         {
             FileName = OperatingSystem.IsWindows() ? "python" : "python3",
-            WorkingDirectory = Path.Combine(root.FullName, "tools", "AndroidApp"),
+            WorkingDirectory = Path.Combine(root.FullName, "tools", "TestServer"),
             ArgumentList = { "-I", "-u", "-c", runner },
             RedirectStandardInput = true, RedirectStandardOutput = true, UseShellExecute = false, CreateNoWindow = true,
         })!;

@@ -28,7 +28,7 @@ public sealed record PlatformCapabilities
 
     /// <summary>
     /// The platform can tell metered networks apart and reports them (<c>DownloadManagerService.SetNetworkMeteredAsync</c>), so
-    /// <c>downloadOnlyOnUnmeteredNetwork</c> means something. Only the phone; desktop and server leave it off.
+    /// <c>downloadOnlyOnUnmeteredNetwork</c> means something. Desktop and server leave it off.
     /// </summary>
     public bool SupportsMeteredNetworkRule { get; init; }
 

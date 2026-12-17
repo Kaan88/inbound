@@ -1,8 +1,8 @@
 // SITES.11 R0: screenshots of the web UI's Sites screens as built, to set beside the agreed mockup
-// (docs/plans/sites-mockups/compare/<screen>-built.png). Point it only at a throwaway test server.
+// (artifacts/sites-comparison/<screen>-built.png). Point it only at a throwaway test server.
 //   INBOUND_URL            the test server (default http://127.0.0.1:18742)
 //   INBOUND_TEST_PASSWORD  the throwaway password to set or sign in with
-//   INBOUND_OUT            output folder (default ../docs/plans/sites-mockups/compare)
+//   INBOUND_OUT            output folder (default ../artifacts/sites-comparison)
 //   INBOUND_STEP           'explore' prints the page's accessibility tree after opening the first site
 import { chromium } from 'playwright';
 import { mkdirSync } from 'node:fs';
@@ -12,7 +12,7 @@ const base = process.env.INBOUND_URL ?? 'http://127.0.0.1:18742';
 if (!/^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(base)) throw new Error('INBOUND_URL must be a loopback test server.');
 const password = process.env.INBOUND_TEST_PASSWORD;
 if (!password) throw new Error('Set INBOUND_TEST_PASSWORD to a throwaway password for the test server.');
-const out = resolve(process.env.INBOUND_OUT ?? new URL('../../docs/plans/sites-mockups/compare', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'));
+const out = resolve(process.env.INBOUND_OUT ?? new URL('../../artifacts/sites-comparison', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'));
 mkdirSync(out, { recursive: true });
 
 const browser = await chromium.launch();

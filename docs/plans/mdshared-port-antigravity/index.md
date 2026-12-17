@@ -21,7 +21,7 @@ Independent source-code assessment and implementation plan for porting Inbound D
 |---|---|
 | **TorBox Drawer dropped (Full View only)** — the owner's own idea. | `My TorBox` is a full view only; no `frost::panel` drawer, no pin/resize state, no `Open My TorBox as` option. |
 | **Accessibility work deferred.** | `C8` (UIA/Narrator hardening, 1.5–2.5 pw) removed from the v1 toolkit additions and from every v1 effort total; listed as a **later phase (Phase 6)**. Basic accessibility stays in the design (AccessKit roles/names, keyboard operation, focus order, `Cancel`-focused confirmations, live region, high-contrast tokens). Phase 0 gate F0.3 becomes an informational smoke check. |
-| **Options search dropped (owner, 2026-12-14).** | No search box in Options, as with the Android settings search (`F06`) that was scrapped. The 13-page Options navigation is unchanged. |
+| **Options search dropped (owner, 2026-12-14).** | No search box in Options. The 13-page Options navigation is unchanged. |
 
 Also corrected in this revision: the redesign had dropped the WinUI sidebar views (`MW-04`) and list columns (`MW-05`) without approval; both are restored (full rail; column chooser with all 17 columns).
 

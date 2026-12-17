@@ -28,7 +28,7 @@ These decisions reduce UI clutter, improve daily QOL, and eliminate several high
 
 - **TorBox Drawer dropped (Full View only)** was the owner's own idea, not a toolkit-driven cut.
 - **Accessibility work is deferred.** `C8` (UIA/Narrator hardening) is out of the v1 toolkit additions and out of every v1 effort total; it is listed as a later phase (Phase 6, §2). The design keeps the basic accessibility already in it: AccessKit roles and names, full keyboard operation, focus order, `Cancel`-focused confirmations, the polite status live region, and high-contrast status tokens (`C6`).
-- **Options search dropped (owner, 2026-12-14).** No search box in the Options sheet, matching the scrapped Android settings search (`F06`).
+- **Options search dropped (owner, 2026-12-14).** No search box in the Options sheet.
 
 ---
 

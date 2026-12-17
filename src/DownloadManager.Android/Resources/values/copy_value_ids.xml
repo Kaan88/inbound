@@ -1,5 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<resources>
-  <!-- F07: the TalkBack custom action "Copy" on a Details line and the title. -->
-  <item name="copy_value_action" type="id" />
-</resources>

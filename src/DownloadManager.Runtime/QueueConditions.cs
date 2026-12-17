@@ -12,8 +12,8 @@ public sealed partial class DownloadManagerService
     private volatile bool _platformReportsQueuePower;
 
     /// <summary>
-    /// True where the platform reports charging and battery saver (Android). Elsewhere (Windows, the headless server) a
-    /// queue's charging and battery-saver conditions are ignored, so a flag copied from a phone can't hold a queue forever
+    /// True where the platform reports charging and battery saver. Elsewhere (Windows, the headless server) a
+    /// queue's charging and battery-saver conditions are ignored, so an imported flag can't hold a queue forever
     /// (review S1, 2026-11-21). Reporting power also turns this on.
     /// </summary>
     public bool PlatformReportsQueuePower
@@ -22,9 +22,9 @@ public sealed partial class DownloadManagerService
         set => _platformReportsQueuePower = value;
     }
 
-    // Unknown power is deliberately held until the platform reports it; persisted phone settings must never run unchecked.
+    // Unknown power is deliberately held until the platform reports it; persisted settings must never run unchecked.
     private string? QueueConditionWaitLocked(DownloadQueue queue)
-        => !_platformTransfersAllowed ? "Waiting for Android to allow background work"
+        => !_platformTransfersAllowed ? "Waiting for permission to run in the background"
         : queue.RequireUnmeteredNetwork && _networkMetered ? "Waiting for Wi-Fi"
         : _platformReportsQueuePower && queue.RequireCharging && (!_queuePowerKnown || !_queueCharging) ? "Waiting for charging"
         : _platformReportsQueuePower && queue.RequireBatterySaverOff && (!_queuePowerKnown || _queueBatterySaver) ? "Waiting for battery saver to turn off"
@@ -61,7 +61,7 @@ public sealed partial class DownloadManagerService
 
     /// <summary>
     /// Report before initialization, then on power changes. No platform state is written to disk. Returns false when the
-    /// state is unchanged: Android repeats the battery broadcast about once a minute on a charger (review A1).
+    /// state is unchanged: platforms can repeat battery notifications while charging (review A1).
     /// </summary>
     public async Task<bool> SetQueuePowerStateAsync(bool charging, bool batterySaver, CancellationToken cancellationToken = default)
     {

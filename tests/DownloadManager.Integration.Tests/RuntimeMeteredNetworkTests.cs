@@ -7,7 +7,7 @@ using TestServer;
 namespace DownloadManager.Integration.Tests;
 
 /// <summary>
-/// Android step 2, "Wi-Fi only" (S0): with <c>DownloadOnlyOnUnmeteredNetwork</c> on and a metered network reported, downloads
+/// Unmetered network policy: with <c>DownloadOnlyOnUnmeteredNetwork</c> on and a metered network reported, downloads
 /// wait in the queue, running ones go back to it with their data, and none is paused by the user or failed.
 /// </summary>
 public sealed partial class RuntimeServiceTests
@@ -96,7 +96,7 @@ public sealed partial class RuntimeServiceTests
     [Fact]
     public async Task TheSleepPreventionIsReleasedWhileTheRuleHoldsAfterTheRunWindsDown()
     {
-        // Review of step 2: Schedule returned before re-evaluating the sleep prevention while the rule held, so the phone's
+        // Review of step 2: Schedule returned before re-evaluating the sleep prevention while the rule held, so the platform's
         // wake lock stayed held on mobile data until the network changed or the settings were saved.
         var sleep = new RecordingSleepPrevention();
         await using var ctx = await ServiceContext.CreateAsync(_server, sleepPrevention: sleep);

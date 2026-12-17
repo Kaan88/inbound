@@ -4,7 +4,7 @@ using DownloadManager.Runtime;
 
 namespace DownloadManager.Integration.Tests;
 
-/// <summary>ANDROID.9: torrents only on Wi-Fi, and seeding only on Wi-Fi while charging, as the phone reports them.</summary>
+/// <summary>Torrents only on Wi-Fi, and seeding only on Wi-Fi while charging, as reported by the platform.</summary>
 public sealed partial class HostCommandDispatcherTests
 {
     private bool SeedsOnAWorker() { lock (_torrentWorkers) return _torrentWorkers.Any(w => !w.Exited.IsCompleted && w.Torrents.Count == 1); }
@@ -132,7 +132,7 @@ public sealed partial class HostCommandDispatcherTests
 
         Assert.True(service.TorrentsWaitingForNetwork);
 
-        // The phone sends both facts in one report (audit A9-15-1).
+        // The platform sends both facts in one report (audit A9-15-1).
         await service.SetNetworkAsync(metered: false, mobileData: false);
         var running = await UntilAsync(() => service.GetSnapshot().Jobs.FirstOrDefault(j => j.Id == job.Id && j.State is "connecting" or "downloading"));
         Assert.Null(running.Torrent!.WaitingFor);

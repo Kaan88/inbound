@@ -137,7 +137,7 @@ public sealed partial class DownloadManagerService
                 runtime.Job.Touch();
             }
 
-            // ANDROID.9: seeding only on Wi-Fi while charging: it counts as seeding and waits for the worker until the rule lets go.
+            // seeding only on Wi-Fi while charging: it counts as seeding and waits for the worker until the rule lets go.
             if (refusal is null && SeedHoldReasonLocked() is { } why)
             {
                 held = true;
