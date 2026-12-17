@@ -14,10 +14,18 @@ public sealed partial class HostCommandDispatcherTests
     {
         var (service, _) = await SeededAsync(Finished("drag.bin"));
         var platform = new FakePlatform(PlatformCapabilities.Desktop with { SupportsFileDrag = enabled }, _timeline);
-        var pong = (await AskAsync(Dispatcher(service, platform), Session(), MessageTypes.HostPing, new { }))
-            .GetPayload<HostActionResult>();
+        var reply = await AskAsync(Dispatcher(service, platform), Session(), MessageTypes.HostPing, new { });
+        var pong = reply.GetPayload<HostActionResult>();
         Assert.True(pong.Ok);
         Assert.Equal(enabled, pong.FileDrag);
+
+        // Exercise both steps used by NativeHost before writing the browser frame.
+        var allowed = Assert.IsType<IpcMessage>(NativeBridgePolicy.ToExtension(reply));
+        var frame = Assert.IsType<byte[]>(NativeBridgePolicy.FrameForBrowser(allowed, out _));
+        using var json = System.Text.Json.JsonDocument.Parse(frame);
+        var root = json.RootElement;
+        Assert.Equal(reply.ReplyTo, root.GetProperty("replyTo").GetString());
+        Assert.Equal(enabled, root.GetProperty("payload").GetProperty("fileDrag").GetBoolean());
     }
 
     [Fact]

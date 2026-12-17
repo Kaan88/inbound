@@ -79,7 +79,7 @@ let legacyDragTileAvailable = false;
 const platformInfo = (async () => {
   try {
     const info = await chrome.runtime.getPlatformInfo?.();
-    legacyDragTileAvailable = info?.os === undefined || info.os === "win";
+    legacyDragTileAvailable = info?.os === "win";
   } catch { /* Keep the folder action when the platform check fails. */ }
 })();
 

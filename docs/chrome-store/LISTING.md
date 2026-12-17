@@ -45,7 +45,7 @@ install does not have this problem, because the store signs the package with the
 **Name** (comes from the zip): Inbound Download Manager Bridge
 
 **Summary** (comes from the zip):
-Sends browser downloads to the Inbound Download Manager desktop app for Windows, which must be installed separately.
+Sends downloads to Inbound Download Manager on Windows, macOS and Linux. Install the desktop app separately.
 
 **Category:** Productivity, Tools
 
@@ -85,7 +85,7 @@ borders cropped off, then `SCREENS_APP_CAPTURE=<that PNG> SCREENS_ONLY=screensho
 Sends your Chrome downloads to the Inbound Download Manager desktop app, which keeps the download list and, on sites that allow it, can resume interrupted transfers and speed up large files.
 
 THE DESKTOP APP IS REQUIRED
-This extension works with the Inbound Download Manager app for Windows, which you install separately. Without the app it cannot send anything: your downloads stay in Chrome and the extension tells you what is missing.
+This extension works with the Inbound Download Manager app for Windows, macOS and Linux, which you install separately. Without the app it cannot send anything: your downloads stay in Chrome and the extension tells you what is missing.
 
 WHAT IT DOES
 - Right-click a link, image, video or audio file and choose "Download with Inbound Download Manager". You can name the file and choose a folder first.
@@ -175,7 +175,7 @@ It must be online before you submit, so `docs\chrome-extension-privacy.md` has t
 Fill in `<version>` and `<sha256>` from the release made in step 2.
 
 ```text
-This extension is the browser half of a Windows desktop app. It cannot be fully tested without the app.
+This extension is the browser half of a desktop app for Windows, macOS and Linux. It cannot be fully tested without the app.
 
 Tested on Windows 11 x64; the installer also accepts 64-bit Windows 10 version 1809 or later. No account is needed.
 

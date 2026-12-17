@@ -63,7 +63,7 @@ async function openPopup(jobs, handlers = {}, os = 'win', fileDrag) {
     'dm.askQueue': async () => ({ ok: true, items: [] }),
     ...handlers,
   } });
-  page.window.chrome.runtime.getPlatformInfo = async () => ({ os });
+  page.window.chrome.runtime.getPlatformInfo = os === null ? undefined : async () => ({ os });
   page.load('popup.ts');
   await page.ready();
   await flush(12);
@@ -96,7 +96,7 @@ test('issue #68: the popup sends drag and closes on success, and shows the refus
   } finally { page.window.close = realClose; page.restore(); }
 });
 
-for (const [os, supported] of [['linux', undefined], ['mac', undefined], ['win', false], ['linux', false]]) {
+for (const [os, supported] of [[null, undefined], ['linux', undefined], ['mac', undefined], ['win', false], ['linux', false]]) {
   test(`issue #68: ${os} with fileDrag=${supported} offers file-manager reveal without Drag`, async () => {
     const page = await openPopup([finished()], { 'dm.jobCommand': async () => ({ ok: true }) }, os, supported);
     try {
@@ -115,6 +115,19 @@ for (const [os, supported] of [['linux', undefined], ['mac', undefined], ['win',
     } finally { page.restore(); }
   });
 }
+
+test('issue #68: app-managed files keep Reveal but have no Drag button or menu action on a capable Host', async () => {
+  const page = await openPopup([finished({ appManaged: true })], {}, 'linux', true);
+  try {
+    const row = page.document.querySelector('.job');
+    assert.equal(row.querySelector('[data-action="drag"]'), null);
+    assert.ok(row.querySelector('[data-action="reveal"]'));
+    row.dispatchEvent(new page.window.MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2 }));
+    const labels = [...page.document.querySelectorAll('.popup-menu .menu-item')].map(item => item.textContent);
+    assert.ok(labels.includes('Open containing folder'));
+    assert.ok(!labels.includes('Drag file'));
+  } finally { page.restore(); }
+});
 
 for (const os of ['linux', 'mac']) {
   test(`issue #68: ${os} sends job.drag when advertised and never falls back after a refusal`, async () => {

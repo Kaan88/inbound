@@ -2471,7 +2471,8 @@ async function handleRuntimeMessage(message: any, sender?: chrome.runtime.Messag
       }
       const transport = transportFor(target);
       const timedOut = transport.target === "server" ? "Timed out waiting for the Inbound server." : "Timed out waiting for the desktop app.";
-      const reply = await transport.request(type, payload, 10000, timedOut);
+      // The Host allows 10 seconds to open a drag tile. Leave time to receive its answer.
+      const reply = await transport.request(type, payload, command === "drag" ? 15000 : 10000, timedOut);
       if (reply.type === "handoff.error" || reply.type === "server.incompatible") {
         return { ok: false, error: errorFor(transport, extractError(reply.payload)) };
       }

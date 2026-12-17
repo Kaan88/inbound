@@ -230,7 +230,7 @@ export function showsFolderButton(job: JobSummary): boolean {
  * a file removed after extraction). The app shows a tile over the row to drag the file from.
  */
 export function showsDragButton(job: JobSummary): boolean {
-  return showsFolderButton(job) && job.fileRemovedAfterExtraction !== true;
+  return showsFolderButton(job) && job.fileRemovedAfterExtraction !== true && job.appManaged !== true;
 }
 
 /**

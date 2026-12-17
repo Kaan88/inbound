@@ -23,6 +23,7 @@ function installDom(page, { hash = '', handlers = {}, storage = {} } = {}) {
   const chrome = {
     runtime: {
       id: 'test',
+      getPlatformInfo: async () => ({ os: 'win' }),
       getURL: (file) => `chrome-extension://test/${file}`,
       getManifest: () => ({ version: '0.6.0' }),
       sendMessage: async (message) => {
