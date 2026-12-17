@@ -178,6 +178,93 @@ fn completion_uses_only_the_host_download_and_requires_local_permission() {
 }
 
 #[test]
+fn unix_force_is_only_available_for_systemctl_actions() {
+    for mode in ["shutdown", "restart", "logoff"] {
+        let schedule = json!({"shutdownMode":mode});
+        assert_eq!(
+            CompletionHost::Linux.supports_force(&schedule),
+            mode != "logoff"
+        );
+        assert!(!CompletionHost::Mac.supports_force(&schedule));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn unix_scheduler_uses_local_permissions_on_open_and_reconnect() {
+    let mut q = open("scheduler");
+    let settings = q.saved.clone();
+    let mut hello = json!({"hostKind":"linux","capabilities":q.caps});
+    q.open("scheduler", &hello, &settings, &[]);
+    q.action("queue.newSchedule");
+    q.action("queue.check:openFileWhenDone");
+    q.action("queue.check:exitWhenDone");
+    q.action("queue.allow");
+    assert_eq!(q.schedules()[0]["openFileWhenDone"], true);
+    assert_eq!(q.schedules()[0]["exitWhenDone"], true);
+    assert!(q.action("queue.save").is_none());
+    assert!(q.notice.contains("Allow computer actions"));
+
+    hello["capabilities"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("programSettings"));
+    q.suspend(true);
+    q.resume(&hello, &settings, &[]);
+    q.action("queue.allow");
+    q.action("queue.check:shutdownWhenDone");
+    q.action("queue.mode");
+    q.action("queue.check:forceShutdown");
+    assert_eq!(q.schedules()[0]["shutdownMode"], "restart");
+    assert_eq!(
+        q.schedules()[0]["forceShutdown"] == true,
+        cfg!(target_os = "linux")
+    );
+    q.action("queue.mode");
+    let before = q.draft.clone();
+    q.action("queue.check:forceShutdown");
+    assert_eq!(q.draft, before);
+    let (_, body) = q.action("queue.save").unwrap();
+    assert_eq!(body["settings"]["schedules"][0]["shutdownMode"], "logoff");
+    assert_eq!(body["settings"]["allowSystemCompletionActions"], true);
+}
+
+#[test]
+fn reconnect_cannot_replay_local_completion_edits_after_permission_loss() {
+    let kind = if cfg!(unix) { "linux" } else { "windows" };
+    for lost in ["managed", "completionActions", "programSettings"] {
+        let mut q = open("scheduler");
+        let settings = q.saved.clone();
+        let mut hello = json!({"hostKind":kind,"capabilities":q.caps});
+        hello["capabilities"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!("programSettings"));
+        q.open("scheduler", &hello, &settings, &[]);
+        q.action("queue.newSchedule");
+        if lost == "programSettings" {
+            q.action("queue.allow");
+        } else {
+            q.action("queue.check:openFileWhenDone");
+        }
+        let (_, request) = q.action("queue.save").unwrap();
+        q.suspend(true);
+        if lost == "managed" {
+            hello["managed"] = json!(true);
+        } else {
+            hello["capabilities"]
+                .as_array_mut()
+                .unwrap()
+                .retain(|cap| cap != lost);
+        }
+        q.resume(&hello, &settings, &[]);
+        assert!(q.checked_settings(&request, &settings).is_err());
+        assert!(q.action("queue.save").is_none());
+        assert!(q.notice.contains("Completion permissions changed"));
+    }
+}
+
+#[test]
 fn managed_windows_cannot_enable_or_retarget_local_actions() {
     let mut q = open("scheduler");
     let mut settings = q.saved.clone();

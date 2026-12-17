@@ -599,6 +599,9 @@ impl Layout<'_, '_> {
             self.paragraph("Browser connection status is unavailable.", self.c.muted);
             self.link("Try again", "info.refresh");
         }
+        if cfg!(unix) && !managed {
+            self.paragraph("Installed a new browser? Open it once, fully quit Inbound including its background process, then start Inbound again to register the extension.", self.c.muted);
+        }
         for (id, name, store, _) in STORES {
             let (label, connected) = connection(status, name);
             let chip = self.p.measure(Ui, 11., &label) + 18.;

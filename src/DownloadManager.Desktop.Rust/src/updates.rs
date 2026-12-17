@@ -1,5 +1,13 @@
-//! Local Windows Host updater. Only open/action produce requests. Progress is
+//! Local desktop Host updater. Only open/action produce requests. Progress is
 //! advisory: only a correlated download result can enable installation.
+const INSTALL_HINT: &str = if cfg!(target_os = "linux") {
+    "Use your package manager or download the latest AppImage from the release page."
+} else if cfg!(target_os = "macos") {
+    "Download the latest Inbound app for your Mac from the release page."
+} else {
+    "To get updates, install Inbound with Setup."
+};
+
 use mdshared_ui::gfx::{
     Face::{self, Semibold, Ui},
     Painter, Rect, Rgb,
@@ -708,7 +716,7 @@ impl Updates {
                     Step::CheckFailed,
                     "This copy of Inbound has no place set to get updates from.",
                     "This copy of Inbound has no place set to get updates from.",
-                    "To get updates, install Inbound with Setup.",
+                    INSTALL_HINT,
                     false,
                 );
             }
@@ -726,7 +734,7 @@ impl Updates {
                 {
                     (
                         "The update information couldn't be verified.",
-                        "Inbound couldn't verify the update information, so nothing was changed. Try again later; if this keeps happening, install the latest Inbound with Setup.",
+                        "Inbound couldn't verify the update information, so nothing was changed. Try again later; if this keeps happening, install the latest version of Inbound from the official release page.",
                     )
                 } else {
                     (
@@ -916,11 +924,16 @@ impl Updates {
             Step::Unavailable if !self.detail.is_empty() => {
                 ("Updates aren't available here", self.detail.clone(), "")
             }
+            Step::Unavailable if cfg!(unix) => (
+                "Updates aren't available here",
+                "This installation does not support in-app updates.".into(),
+                INSTALL_HINT,
+            ),
             Step::Unavailable => (
                 "Updates aren't available here",
                 "This copy of Inbound wasn't installed with Setup, so it can't update itself."
                     .into(),
-                "To get updates, install Inbound with Setup.",
+                INSTALL_HINT,
             ),
             Step::Available => {
                 let mut msg = format!("{name} is available ({}).", bytes(self.size));
@@ -1613,6 +1626,18 @@ mod tests {
     }
 
     #[test]
+    fn unix_updater_requires_local_supported_installation() {
+        for (managed, enabled) in [(true, false), (false, cfg!(unix))] {
+            let mut u = Updates::default();
+            let host = json!({"hostKind":"linux","managed":managed,"capabilities":["updater"]});
+            assert_eq!(u.open(&host).is_some(), enabled);
+            assert!(u.action("update.install").is_none());
+        }
+        if cfg!(unix) {
+            assert!(!INSTALL_HINT.contains("Setup"));
+        }
+    }
+    #[test]
     fn local_capability_and_installer_only() {
         let mut u = Updates::default();
         for h in [
@@ -1796,7 +1821,7 @@ mod tests {
                 "update.checkResult",
                 json!({"ok":false,"status":"notConfigured","error":"Update manifest URL/public key are not configured."}),
                 "This copy of Inbound has no place set to get updates from.",
-                "To get updates, install Inbound with Setup.",
+                INSTALL_HINT,
                 false,
             ),
         ];

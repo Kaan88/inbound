@@ -15,7 +15,7 @@ const LIMITS: &[&str] = &[
     "quotaBytes",
     "quotaWindowHours",
 ];
-const SCHEDULE: &[&str] = &[
+pub(super) const SCHEDULE: &[&str] = &[
     "id",
     "name",
     "queueId",

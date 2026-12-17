@@ -1247,9 +1247,13 @@ impl Queues {
         ui.check(
             r(220., 628., a.w - 232.),
             "check:forceShutdown",
-            "Force the selected computer action",
-            s["forceShutdown"] == true,
-            can && power,
+            if self.completion_host == CompletionHost::Linux {
+                "Ignore shutdown inhibitors"
+            } else {
+                "Force the selected computer action"
+            },
+            self.completion_host.supports_force(&s) && s["forceShutdown"] == true,
+            can && power && self.completion_host.supports_force(&s),
         );
         ui.check(
             r(12., 670., a.w - 24.),

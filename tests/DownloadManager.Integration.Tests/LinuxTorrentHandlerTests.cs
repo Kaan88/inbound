@@ -115,6 +115,13 @@ public sealed class LinuxTorrentHandlerTests : IDisposable
     }
 
     [Fact]
+    public void Exec_escapes_literal_percent_signs_without_changing_the_uri_placeholder()
+    {
+        var text = Handler("/home/me/100%/%u %F %%/Inbound.AppImage").DesktopFileText();
+        Assert.Contains("Exec=\"/home/me/100%%/%%u %%F %%%%/Inbound.AppImage\" --open-torrent %u\n", text, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Remove_takes_out_only_our_entry_and_ids()
     {
         Assert.True(Handler().Register());

@@ -328,6 +328,10 @@ final class MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNoti
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.createsNewApplicationInstance = true
         configuration.activates = true
+        // Launch Services starts a new process outside the helper's environment.
+        // Keep the selected Host and activation queue together across that boundary.
+        let keys = ["DOWNLOADMANAGER_INSTANCE", "DOWNLOADMANAGER_DATA", "INBOUND_TORRENT_REVIEW_SMOKE"]
+        configuration.environment = ProcessInfo.processInfo.environment.filter { keys.contains($0.key) }
         configuration.arguments = inputs.flatMap { ["--open-torrent", $0] }
         NSWorkspace.shared.openApplication(at: mainAppURL(), configuration: configuration) { _, _ in
             if !self.hosted { DispatchQueue.main.async { NSApp.terminate(nil) } }

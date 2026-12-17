@@ -809,3 +809,45 @@ fn large_activation_is_split_before_review() {
         matches!(ui.lifecycle.queue.front().map(|item| &item.intent),Some(Intent::Torrents(v,true)) if v.len()==1)
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn unix_activation_delivers_magnet_and_queued_file_to_separate_reviews() {
+    let mut ui = Desktop::default();
+    let root = std::env::temp_dir().join(format!("inbound-{}", uuid::Uuid::new_v4()));
+    use std::os::unix::fs::DirBuilderExt;
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&root)
+        .unwrap();
+    ui.lifecycle.root = Some(root.clone());
+    let magnet = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567";
+    let parse = |s: &str| payload::parse(&["--open-torrent".into(), s.into()]).unwrap();
+    ui.lifecycle.queue.push_back(parse(magnet).into());
+    ui.dispatch_activation();
+    assert!(!ui.screens.in_intake());
+    ui.apply(Update::Ready {
+        hello: json!({"hostKind":"linux","capabilities":["torrents"]}),
+        snapshot: json!({"jobs":[]}),
+    });
+    ui.dispatch_activation();
+    assert_eq!(ui.screens.intake.review_text(), magnet);
+    payload::enqueue(
+        &root,
+        &parse("file:///tmp/In%20bound%20%C3%A7%2520.torrent"),
+    )
+    .unwrap();
+    ui.receive_activation(2);
+    ui.dispatch_activation();
+    assert_eq!(ui.screens.intake.review_text(), magnet);
+    assert_eq!(ui.lifecycle.queue.len(), 1);
+    ui.screens.intake = Default::default();
+    ui.dispatch_activation();
+    assert_eq!(
+        ui.screens.intake.review_text(),
+        "/tmp/In bound ç%20.torrent"
+    );
+    assert!(ui.lifecycle.queue.is_empty());
+    assert!(payload::drain(&root).is_empty());
+    std::fs::remove_dir_all(root).unwrap();
+}

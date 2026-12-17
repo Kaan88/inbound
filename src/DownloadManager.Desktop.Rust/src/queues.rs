@@ -43,6 +43,38 @@ enum Tab {
     Limits,
 }
 
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum CompletionHost {
+    #[default]
+    Unavailable,
+    Windows,
+    Linux,
+    Mac,
+}
+
+impl CompletionHost {
+    fn from_hello(hello: &Value) -> Self {
+        if !crate::local_desktop(hello) {
+            Self::Unavailable
+        } else if hello["hostKind"] == "windows" {
+            Self::Windows
+        } else if cfg!(target_os = "macos") {
+            // Both Unix desktops advertise hostKind "linux".
+            Self::Mac
+        } else {
+            Self::Linux
+        }
+    }
+
+    fn supports_force(self, schedule: &Value) -> bool {
+        // Linux only bypasses systemctl inhibitors. loginctl and Mac
+        // loginwindow events ignore the force flag.
+        self == Self::Windows
+            || self == Self::Linux
+                && !text(&schedule["shutdownMode"]).eq_ignore_ascii_case("logoff")
+    }
+}
+
 #[derive(Default)]
 pub struct Queues {
     page: Page,
@@ -51,7 +83,7 @@ pub struct Queues {
     discard: bool,
     discard_for_exit: bool,
     confirmation_focus: view::ConfirmationFocus,
-    local_windows: bool,
+    completion_host: CompletionHost,
     offline: bool,
     uncertain: bool,
     caps: Vec<String>,
@@ -215,7 +247,7 @@ impl Queues {
         !self.offline && !self.uncertain && self.has("settings") && self.has("queueIdentity")
     }
     fn completion_actions(&self) -> bool {
-        self.local_windows && self.has("completionActions")
+        self.completion_host != CompletionHost::Unavailable && self.has("completionActions")
     }
     // A trigger change can arm an existing local action just as surely as
     // checking the box. Match WebSettingsRules.SameTrigger for managed hosts.
@@ -321,7 +353,7 @@ impl Queues {
         *self = Self {
             page,
             parent: page,
-            local_windows: hello["hostKind"] == "windows" && hello["managed"] != true,
+            completion_host: CompletionHost::from_hello(hello),
             caps: list(&hello["capabilities"])
                 .iter()
                 .map(|c| text(c).to_owned())
@@ -474,6 +506,10 @@ impl Queues {
             let mut s = self.draft.clone();
             if let Err(msg) = form::normalize(&mut s, &self.saved) {
                 self.notice = msg.into();
+                return None;
+            }
+            if !self.permits_completion_changes(&s) {
+                self.notice = "Completion permissions changed. Reopen Scheduler.".into();
                 return None;
             }
             return self.send(

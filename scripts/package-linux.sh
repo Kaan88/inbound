@@ -45,6 +45,7 @@ Inbound Download Manager $version (Linux x86_64)
 
 Run ./inbound from this folder. Keep the folder together: the program finds its files beside itself.
 The window needs fontconfig, FreeType, a system font and Wayland or X11 (including Xcursor, Xi, XCB and xkbcommon).
+Opening magnets and .torrent files from other apps needs xdg-utils and shared-mime-info.
 Dragging completed files from the browser popup uses the system GTK 3 library (3.22 or later).
 This build does not update itself and adds no menu entry. For those, use the AppImage or your distribution's
 package from https://github.com/Kaan88/inbound/releases
@@ -133,6 +134,7 @@ overrides:
       - util-linux
     recommends:
       - xdg-utils
+      - shared-mime-info
     suggests:
       - libgtk-3-0t64 | libgtk-3-0
   rpm:
@@ -158,6 +160,7 @@ overrides:
       - util-linux
     recommends:
       - xdg-utils
+      - shared-mime-info
     suggests:
       - gtk3
   archlinux:
@@ -179,6 +182,8 @@ overrides:
       - ttf-dejavu
       - util-linux
     suggests:
+      - "xdg-utils: register magnet and torrent file handlers"
+      - "shared-mime-info: recognize torrent files"
       - "gtk3: drag completed files from the browser popup"
 EOF
   for kind in deb rpm archlinux; do

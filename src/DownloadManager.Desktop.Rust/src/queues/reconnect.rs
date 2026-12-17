@@ -14,7 +14,7 @@ impl Queues {
 
     pub(crate) fn resume(&mut self, hello: &Value, settings: &Value, jobs: &[Value]) {
         self.offline = false;
-        self.local_windows = hello["hostKind"] == "windows" && hello["managed"] != true;
+        self.completion_host = CompletionHost::from_hello(hello);
         self.caps = list(&hello["capabilities"])
             .iter()
             .map(|v| text(v).to_owned())
@@ -99,8 +99,38 @@ impl Queues {
         }
     }
 
+    // A draft may have been staged locally before reconnecting with fewer rights.
+    pub(super) fn permits_completion_changes(&self, settings: &Value) -> bool {
+        let actions = self.completion_actions();
+        if settings["allowSystemCompletionActions"] != self.saved["allowSystemCompletionActions"]
+            && !(actions && self.has("programSettings"))
+        {
+            return false;
+        }
+        if actions {
+            return true;
+        }
+        list(&settings["schedules"]).iter().all(|s| {
+            let before = list(&self.saved["schedules"])
+                .iter()
+                .find(|old| old["id"] == s["id"])
+                .unwrap_or(&Value::Null);
+            // Deletion is allowed, as are renames and remote transfer edits.
+            if self.trigger_locked(s) || self.trigger_locked(before) {
+                return merge::SCHEDULE
+                    .iter()
+                    .all(|&key| matches!(key, "name" | "siteTransfers") || s[key] == before[key]);
+            }
+            s["forceShutdown"] == before["forceShutdown"]
+                && (before.is_null() || s["shutdownMode"] == before["shutdownMode"])
+        })
+    }
+
     pub(crate) fn checked_settings(&self, request: &Value, fresh: &Value) -> Result<Value, String> {
-        if !self.can_schedule() || request["expectedRevision"] != self.saved["revision"] {
+        if !self.can_schedule()
+            || request["expectedRevision"] != self.saved["revision"]
+            || !self.permits_completion_changes(&request["settings"])
+        {
             return Err("Queue permissions changed. Review settings again.".into());
         }
         let settings = merge::merge(&self.saved, &request["settings"], fresh)?;

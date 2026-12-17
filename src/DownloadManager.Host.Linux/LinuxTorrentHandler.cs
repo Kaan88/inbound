@@ -164,6 +164,8 @@ public static class DesktopEntryText
         foreach (var c in argument)
         {
             if (c is '"' or '`' or '$' or '\\') escaped.Append('\\');
+            // Desktop launchers expand field codes even in a quoted executable path.
+            if (c == '%') escaped.Append('%');
             escaped.Append(c);
         }
 

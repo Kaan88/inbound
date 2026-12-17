@@ -32,44 +32,77 @@ internal static class LinuxNativeMessaging
         var launcher = WriteLauncher(dataRoot, target);
         var written = new List<string>();
         var kept = new List<string>();
-        if (OperatingSystem.IsMacOS()) return ApplyMac(home, launcher, written, kept);
-
-        var config = Environment.GetEnvironmentVariable("XDG_CONFIG_HOME");
-        if (string.IsNullOrWhiteSpace(config) || !Path.IsPathRooted(config)) config = Path.Combine(home, ".config");
-
-        foreach (var browser in ChromiumFamily)
+        var mac = OperatingSystem.IsMacOS();
+        var config = ConfigDirectory(home, Environment.GetEnvironmentVariable("XDG_CONFIG_HOME"), mac);
+        foreach (var browser in mac ? MacChromiumFamily : ChromiumFamily)
         {
             var folder = Path.Combine(config, browser);
             if (!Directory.Exists(folder)) continue;
             Place(Path.Combine(folder, "NativeMessagingHosts"), browser, ChromiumManifest(launcher), launcher, written, kept);
         }
 
-        if (Directory.Exists(Path.Combine(home, ".mozilla")))
+        if (mac)
+        {
+            if (Directory.Exists(Path.Combine(config, "Firefox")))
+                Place(Path.Combine(config, "Mozilla", "NativeMessagingHosts"), "firefox", FirefoxManifest(launcher), launcher, written, kept);
+        }
+        else if (Directory.Exists(Path.Combine(home, ".mozilla")))
             Place(Path.Combine(home, ".mozilla", "native-messaging-hosts"), "firefox", FirefoxManifest(launcher), launcher, written, kept);
 
         var text = written.Count == 0 ? "Browser registration: no browser folder found." : $"Browser registration written for {string.Join(", ", written)}.";
         return kept.Count == 0 ? text : text + $" Left another program's registration in place for {string.Join(", ", kept)}.";
     }
 
-    /// <summary>macOS: Chromium-family browsers and Firefox keep their manifests under ~/Library/Application Support.</summary>
     private static readonly string[] MacChromiumFamily =
         ["Google/Chrome", "Google/Chrome Beta", "Google/Chrome Canary", "Chromium", "Microsoft Edge", "Microsoft Edge Beta", "BraveSoftware/Brave-Browser", "Vivaldi"];
 
-    private static string ApplyMac(string home, string launcher, List<string> written, List<string> kept)
+    private static string ConfigDirectory(string home, string? xdgConfigHome, bool mac)
     {
-        var support = Path.Combine(home, "Library", "Application Support");
-        foreach (var browser in MacChromiumFamily)
+        if (mac) return Path.Combine(home, "Library", "Application Support");
+        return !string.IsNullOrWhiteSpace(xdgConfigHome) && Path.IsPathFullyQualified(xdgConfigHome)
+            ? xdgConfigHome : Path.Combine(home, ".config");
+    }
+
+    // The shared status has two slots. Group Chromium variants by store; Firefox has no slot.
+    internal static NativeHostRegistrationState Read(string dataRoot, string home, string? xdgConfigHome, bool mac)
+    {
+        var config = ConfigDirectory(home, xdgConfigHome, mac);
+        var launcher = Path.Combine(dataRoot, "bin", LauncherName);
+        var chrome = NativeHostKeyState.Absent;
+        var edge = NativeHostKeyState.Absent;
+        foreach (var browser in mac ? MacChromiumFamily : ChromiumFamily)
         {
-            var folder = Path.Combine(support, browser);
-            if (!Directory.Exists(folder)) continue;
-            Place(Path.Combine(folder, "NativeMessagingHosts"), browser, ChromiumManifest(launcher), launcher, written, kept);
+            var isEdge = browser.StartsWith(mac ? "Microsoft Edge" : "microsoft-edge", StringComparison.Ordinal);
+            ref var family = ref (isEdge ? ref edge : ref chrome);
+            if (family == NativeHostKeyState.Usable) continue;
+            var path = Path.Combine(config, browser, "NativeMessagingHosts", BrowserBridge.NativeHostName + ".json");
+            if (File.Exists(path)) family = ReadManifest(path, launcher);
         }
 
-        if (Directory.Exists(Path.Combine(support, "Firefox")))
-            Place(Path.Combine(support, "Mozilla", "NativeMessagingHosts"), "firefox", FirefoxManifest(launcher), launcher, written, kept);
+        return new(chrome, edge);
+    }
 
-        var text = written.Count == 0 ? "Browser registration: no browser folder found." : $"Browser registration written for {string.Join(", ", written)}.";
-        return kept.Count == 0 ? text : text + $" Left another program's registration in place for {string.Join(", ", kept)}.";
+    private static NativeHostKeyState ReadManifest(string path, string launcher)
+    {
+        try
+        {
+            var text = File.ReadAllText(path);
+            if (!NativeHostRegistrationState.IsManifestUsable(text)) return NativeHostKeyState.Broken;
+            using var document = JsonDocument.Parse(text);
+            var root = document.RootElement;
+            if (!root.TryGetProperty("name", out var name) || name.GetString() != BrowserBridge.NativeHostName ||
+                !root.TryGetProperty("type", out var type) || type.GetString() != "stdio" ||
+                !root.TryGetProperty("path", out var target) || target.GetString() != launcher ||
+                !Path.IsPathFullyQualified(launcher) || !File.Exists(launcher) ||
+                (!OperatingSystem.IsWindows() && !File.GetUnixFileMode(launcher).HasFlag(UnixFileMode.UserExecute)))
+                return NativeHostKeyState.Broken;
+
+            return NativeHostKeyState.Usable;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException)
+        {
+            return NativeHostKeyState.Broken;
+        }
     }
 
     private static void Place(string folder, string browser, JsonObject manifest, string launcher, List<string> written, List<string> kept)
@@ -151,6 +184,7 @@ internal static class LinuxNativeMessaging
 
     private static void WriteAtomically(string path, string text, UnixFileMode mode)
     {
+        if (OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
         var temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {

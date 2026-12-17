@@ -227,10 +227,14 @@ internal static class Program
             torrentHandler.Apply(service.TorrentsAvailable && currentSettings.TorrentsEnabled && currentSettings.TorrentHandler);
         };
         TryApplyStartup(currentSettings.LaunchAtStartup, log);
+        var browserHome = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        var isolatedData = Environment.GetEnvironmentVariable("DOWNLOADMANAGER_DATA");
+        if (string.IsNullOrWhiteSpace(isolatedData))
+            service.NativeHostState = () => LinuxNativeMessaging.Read(paths.Root, browserHome,
+                Environment.GetEnvironmentVariable("XDG_CONFIG_HOME"), OperatingSystem.IsMacOS());
         try
         {
-            log.Info(LinuxNativeMessaging.Apply(paths.Root, Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-                Environment.GetEnvironmentVariable("DOWNLOADMANAGER_DATA")));
+            log.Info(LinuxNativeMessaging.Apply(paths.Root, browserHome, isolatedData));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {

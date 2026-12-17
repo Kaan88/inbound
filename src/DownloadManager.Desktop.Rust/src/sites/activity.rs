@@ -1,6 +1,10 @@
 //! Transfer bar actions. The Host owns execution; a local shell action is never IPC.
 use super::*;
 
+mod unix;
+#[cfg(unix)]
+use unix::shell;
+
 #[derive(Default)]
 pub(super) struct Activity {
     visit: Option<Visit>,
@@ -150,7 +154,19 @@ pub(super) fn component(n: &str) -> bool {
         })
 }
 
-fn local_root(t: &Value) -> Option<String> {
+fn local_root(t: &Value, unix: bool) -> Option<String> {
+    if unix {
+        let base = text(t, "localFolder");
+        if base.starts_with("//") {
+            return None;
+        }
+        let root = if base == "/" {
+            base
+        } else {
+            base.strip_suffix('/').unwrap_or(base)
+        };
+        return unix::valid(root).then(|| root.to_owned());
+    }
     let base = text(t, "localFolder").replace('/', "\\");
     let bytes = base.as_bytes();
     if !bytes.first()?.is_ascii_alphabetic() || bytes.get(1..3)? != b":\\" {
@@ -160,7 +176,13 @@ fn local_root(t: &Value) -> Option<String> {
     (tail.is_empty() || tail.split('\\').all(component)).then_some(base)
 }
 
-fn can_open(t: &Value, f: Option<&Value>) -> bool {
+fn can_open(t: &Value, f: Option<&Value>, unix: bool) -> bool {
+    if unix {
+        return matches!(text(t, "direction"), "download" | "upload")
+            && t["state"] == "done"
+            && num(t, "filesDone") > 0
+            && f.is_none_or(|item| item["state"] == "done");
+    }
     match text(t, "direction") {
         "upload" => true,
         "download" => match f {
@@ -171,8 +193,11 @@ fn can_open(t: &Value, f: Option<&Value>) -> bool {
     }
 }
 
-fn local_target(t: &Value, f: Option<&Value>, files: &[Value]) -> Option<String> {
-    let base = local_root(t)?;
+fn local_target(t: &Value, f: Option<&Value>, files: &[Value], unix: bool) -> Option<String> {
+    let base = local_root(t, unix)?;
+    if unix && t["pickedCount"] == 1 && !picked(t).is_some_and(component) {
+        return None;
+    }
     let download = t["direction"] == "download";
     let part = if let Some(f) = f {
         relative(f, download)?
@@ -181,17 +206,23 @@ fn local_target(t: &Value, f: Option<&Value>, files: &[Value]) -> Option<String>
             n
         } else {
             // Keep both can rename the selected file. Never guess the original name.
-            let Some(item) = files
-                .iter()
-                .find(|v| can_open(t, Some(v)) && text(v, "path").split('/').next() == Some(n))
-            else {
-                return Some(base);
+            let Some(item) = files.iter().find(|v| {
+                can_open(t, Some(v), unix) && text(v, "path").split('/').next() == Some(n)
+            }) else {
+                return (!unix || files.is_empty()).then_some(base);
             };
-            relative(item, true)?.split('/').next()?
+            let target = relative(item, true)?;
+            if unix && !target.split('/').all(component) {
+                return None;
+            }
+            target.split('/').next()?
         }
     } else {
         return Some(base);
     };
+    if unix {
+        return part.split('/').all(component).then(|| join(&base, part));
+    }
     part.split('/').all(component).then(|| {
         format!(
             "{}\\{}",
@@ -208,6 +239,14 @@ impl Sites {
             .collect()
     }
 
+    fn activity_local(&self) -> bool {
+        self.local_allowed() && self.hello["serverUrl"].is_null()
+    }
+
+    fn unix_host(&self) -> bool {
+        self.hello["hostKind"] == "linux"
+    }
+
     pub(super) fn activity_actions(&self, t: &Value, f: Option<&Value>) -> Vec<Button> {
         let mut out = Vec::new();
         if text(t, "id").trim().is_empty()
@@ -215,10 +254,9 @@ impl Sites {
         {
             return out;
         }
-        if self.local_allowed()
-            && can_open(t, f)
-            && local_root(t).is_some()
-            && f.is_none_or(|f| local_target(t, Some(f), &[]).is_some())
+        if self.activity_local()
+            && can_open(t, f, self.unix_host())
+            && local_target(t, f, &[], self.unix_host()).is_some()
         {
             out.extend([("open", "Open"), ("reveal", "Open folder")]);
         }
@@ -325,7 +363,7 @@ impl Sites {
     }
 
     fn review_open(&mut self, t: &Value, file: Option<&Value>, files: &[Value], reveal: bool) {
-        let Some(path) = local_target(t, file, files) else {
+        let Some(path) = local_target(t, file, files, self.unix_host()) else {
             self.notice = "Cannot open that path on this PC.".into();
             return;
         };
@@ -335,7 +373,7 @@ impl Sites {
             vec![
                 path.clone(),
                 if reveal {
-                    "Show this location in Explorer."
+                    "Show this location in the file manager."
                 } else {
                     "Opening a file can run a program. Only open files you trust."
                 }
@@ -384,15 +422,17 @@ impl Sites {
             } else {
                 self.notice = "Remote or transfer changed. Review it again.".into();
             }
-        } else if self.local_allowed()
-            && can_open(t, None)
+        } else if self.activity_local()
+            && can_open(t, None, self.unix_host())
+            && self.unix_host() == text(&b, "path").starts_with('/')
             && !shell(
                 text(&b, "path"),
                 b["reveal"] == true,
                 t["direction"] == "download",
             )
         {
-            self.notice = "Could not safely open this location. Check the file in Explorer.".into();
+            self.notice =
+                "Could not safely open this location. Check the file in your file manager.".into();
         }
         true
     }
@@ -467,11 +507,11 @@ impl Sites {
         if get && let Some((t, reveal)) = self.activity.opening.take() {
             self.pending = None;
             if self.enabled()
-                && self.local_allowed()
+                && self.activity_local()
                 && kind == "sites.transfer.result"
                 && body["ok"] == true
                 && same_batch(&t, &body["transfer"])
-                && can_open(&body["transfer"], None)
+                && can_open(&body["transfer"], None, self.unix_host())
                 && self.transfers.iter().any(|v| same_batch(&t, v))
             {
                 self.review_open(&t, None, rows(body, "items"), reveal);
@@ -680,7 +720,7 @@ fn shell(path: &str, reveal: bool, downloaded: bool) -> bool {
     result.0 as isize > 32
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, unix)))]
 fn shell(_: &str, _: bool, _: bool) -> bool {
     false
 }
@@ -726,10 +766,38 @@ mod tests {
             "x:stream",
             "x./file",
         ] {
-            assert!(local_target(&t, Some(&json!({"path":path})), &[]).is_none());
+            assert!(local_target(&t, Some(&json!({"path":path})), &[], false).is_none());
         }
         t["localFolder"] = json!(r"\\server\share");
         assert!(!open(&s, &t));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_review_requires_a_local_host_and_can_be_canceled() {
+        let mut s = fixture();
+        s.hello["hostKind"] = json!("linux");
+        s.transfers[0]["localFolder"] = json!("/home/me");
+        let t = s.transfers[0].clone();
+        let f = json!({"state":"done","path":"a.txt","target":"a (1).txt"});
+        s.hello["managed"] = json!(true);
+        assert!(
+            !s.activity_actions(&t, Some(&f))
+                .iter()
+                .any(|(op, _)| matches!(*op, "open" | "reveal"))
+        );
+        s.hello["managed"] = json!(false);
+        assert!(s.activity_action("batch:reveal:job"));
+        assert_eq!(s.next_command().unwrap().0, "sites.transfer.get");
+        s.reply(
+            "sites.transfer.result",
+            &json!({"ok":true,"transfer":t,"items":[f]}),
+        );
+        let review = s.confirm.as_ref().unwrap();
+        assert_eq!(review.lines[0], "/home/me/a (1).txt");
+        assert!(review.cmd.1["reveal"] == true);
+        assert!(!s.activity_action("cancel"));
+        assert!(s.next_command().is_none());
     }
 
     #[test]

@@ -247,6 +247,7 @@ impl Queues {
                             )
                             || system
                                 && arg == "forceShutdown"
+                                && self.completion_host.supports_force(s)
                                 && s["shutdownWhenDone"] == true
                             || sites && arg == "siteTransfers" =>
                     {

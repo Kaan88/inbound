@@ -29,6 +29,7 @@
     <Compile Include="..\..\src\DownloadManager.Host.Linux\LinuxOpenRule.cs" Link="LinuxOpenRule.cs" />
     <Compile Include="..\..\src\DownloadManager.Host.Linux\UnixDesktop.cs" Link="UnixDesktop.cs" />
     <Compile Include="..\..\src\DownloadManager.Host.Linux\LinuxMenuEntry.cs" Link="LinuxMenuEntry.cs" />
+    <Compile Include="..\..\src\DownloadManager.Host.Linux\LinuxNativeMessaging.cs" Link="LinuxNativeMessaging.cs" />
     <Compile Include="..\..\src\DownloadManager.Host.Linux\MacLoginItem.cs" Link="MacLoginItem.cs" />
     <Compile Include="..\..\src\DownloadManager.Host.Linux\MacDesktop.cs" Link="MacDesktop.cs" />
     <Compile Include="..\..\src\DownloadManager.Host.Linux\MacKeychainKeyStore.cs" Link="MacKeychainKeyStore.cs" />
