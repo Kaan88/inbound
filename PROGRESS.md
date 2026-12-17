@@ -4,6 +4,10 @@
 
 Tag and remote main: 5077f62a. [CI](https://github.com/Kaan88/inbound/actions/runs/49955417978) and tagged [Windows](https://github.com/Kaan88/inbound/actions/runs/49960299682), [Linux](https://github.com/Kaan88/inbound/actions/runs/49960299785), [Mac](https://github.com/Kaan88/inbound/actions/runs/49960299945) passed. All 24 anonymous downloads matched the draft, 4 production manifests and signed notes verified, 17 checksums matched. Windows isolated helper with registration and restart disabled: 535 original hashes restored after forced failure; retry matched 429 files. Separate [Docker job](https://github.com/Kaan88/inbound/actions/runs/49964117210/job/154006223965) failed fetching 7-Zip (HTTP 404); no new server image.
 
+## 2026-12-17 - Docker packaging repair
+
+Both 7-Zip 26.06 Linux URLs returned HTTP 404. The official GitHub downloads match both existing pins. Use those assets and permit a main-branch packaging retry only for the latest stable tag with matching application sources. Image and signing verification pending.
+
 ## 2026-12-17 - macOS signing (trial 120)
 
 c04e1372 passed CI, Windows and Linux packaging and Intel macOS. Both arm64 attempts failed replacing the signature on libclrgc.dylib (jobs 153957371725 and 153974024928, 182 seconds despite touch). Preserve strictly verified host dylib signatures and verify each newly signed binary. Native checks pending.

@@ -26,7 +26,7 @@ COPY webui/ ./
 RUN npm run build && test -f dist/index.html && test -f dist/signin/index.html
 
 # ---- 7-Zip for Linux: the official build, checked against its published SHA-256 ------------------------------------
-# Source: https://www.7-zip.org/download.html, files https://www.7-zip.org/a/7z2606-linux-<arch>.tar.xz (7-Zip 26.06).
+# Source: https://www.7-zip.org/download.html, files https://github.com/ip7z/7zip/releases/download/26.06/7z2606-linux-<arch>.tar.xz (7-Zip 26.06).
 # The hashes below were computed on 2026-12-12 from the same files on the official release
 # https://github.com/ip7z/7zip/releases/tag/26.06 (26.04's x64 file, fetched the same way, matched its old pin).
 FROM node-base AS sevenzip
@@ -35,14 +35,15 @@ ARG SEVENZIP_VERSION=2606
 ARG SEVENZIP_SHA256_X64=2b539cf067b2ad48e1baa5093dbaa8818b73542d1222a0ffde9dc5f2922ea62e
 ARG SEVENZIP_SHA256_ARM64=edcc408aacce77da5223728f2eceb5e9f6dc713b8a9df934ad21e2a7f7560627
 # busybox tar can't read 7-Zip's xz filters, so GNU xz unpacks it (the archive itself is checked first).
-RUN apk add --no-cache xz
+RUN apk add --no-cache xz curl
 RUN set -eu; \
     case "$TARGETARCH" in \
       amd64) arch=x64;   sum="$SEVENZIP_SHA256_X64" ;; \
       arm64) arch=arm64; sum="$SEVENZIP_SHA256_ARM64" ;; \
       *) echo "No 7-Zip build is pinned for $TARGETARCH" >&2; exit 1 ;; \
     esac; \
-    wget -q -O /tmp/7z.tar.xz "https://www.7-zip.org/a/7z${SEVENZIP_VERSION}-linux-${arch}.tar.xz"; \
+    release="${SEVENZIP_VERSION%??}.${SEVENZIP_VERSION#??}"; \
+    curl -fsSL --proto =https --retry 3 -o /tmp/7z.tar.xz "https://github.com/ip7z/7zip/releases/download/${release}/7z${SEVENZIP_VERSION}-linux-${arch}.tar.xz"; \
     echo "$sum  /tmp/7z.tar.xz" | sha256sum -c -; \
     mkdir -p /out/tools/7-Zip /tmp/7z; \
     xz -dc /tmp/7z.tar.xz | tar -x -C /tmp/7z; \

@@ -233,7 +233,7 @@ Pinned inputs, all in the `Dockerfile`:
   `dotnet/aspnet:10.0`). Dependabot (`.github/dependabot.yml`) opens a pull request each week when a newer digest
   of the same tag exists; nothing merges by itself. To update one by hand, run
   `docker buildx imagetools inspect <image:tag>` and take the top `Digest` (the multi-architecture index).
-- 7-Zip: `SEVENZIP_VERSION` and the two SHA-256 values, for `https://www.7-zip.org/a/7z<version>-linux-x64.tar.xz`
+- 7-Zip: `SEVENZIP_VERSION` and the two SHA-256 values, for `https://github.com/ip7z/7zip/releases/download/<major.minor>/7z<version>-linux-x64.tar.xz`
   and `-linux-arm64.tar.xz`. Compute them from the downloads and compare them with the `digest` GitHub shows for the
   same files on the official release (`https://github.com/ip7z/7zip/releases`). The build fails when a hash differs.
 
@@ -263,3 +263,7 @@ as `docker images` shows it, of which the ASP.NET base is 342 MB; the server and
 - After an extraction's renames the folder itself is not flushed to disk (Windows does it; Linux skips it), so a
   power cut just then could lose the renames, though not the data.
 - `docker kill` (SIGKILL) gives the server no chance to stop a running `7zz`; `docker stop` does.
+
+### Repairing the latest image
+
+If packaging fails after publication, run **Docker image** from `main` with `rebuild_tag` set to the latest stable tag. The workflow checks the release version and rejects changes outside the Dockerfile, Docker workflow, and tracking or Docker documentation. It leaves the desktop tag intact.
