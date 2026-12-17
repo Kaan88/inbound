@@ -109,6 +109,17 @@ The app keeps these on your computer with the download, the cookies encrypted, u
 The first time you install it, Options opens and explains automatic sending. It is on from install, so you can turn it off there before your first download.
 ```
 
+## Release notes — 0.7.3
+
+For Chrome, Edge and Firefox:
+
+```text
+- Drag completed local files from the toolbar popup on Linux and macOS when the installed Inbound app supports it. On older versions of the app on Linux and macOS, use Open containing folder.
+- Automatic and right-click downloads can use category folders on supported versions of Inbound. An explicitly chosen folder still takes precedence.
+- When a download stays in the browser because the extension lacks site access, the popup links directly to Site access in Options.
+- The popup gives a clearer next step when the app refuses the extension. Options now explains that settings may have been saved even if the reply timed out.
+```
+
 ## Privacy tab
 
 **Single purpose:**

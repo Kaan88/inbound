@@ -2,6 +2,8 @@
 
 ## Current objectives (2026-12-17)
 
+Prepare desktop 0.10.1 and extension 0.7.3 on the QA branch. Verify resizable columns, third-click newest-first ordering and column selection by right-click. The owner will check macOS title appearance after release.
+
 Close the remaining Rust desktop gaps with isolated workflow checks and native Unix package tests. Keep Unix Trash unavailable until operations can exclude overlapping transfers and recover safely.
 
 Keep the private WinUI comparison option separate from the public Rust payload.

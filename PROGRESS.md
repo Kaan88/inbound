@@ -1,5 +1,17 @@
 # Progress - session handoff
 
+## Desktop 0.10.1 candidate
+
+Unix QA, 2026-12-17: [Linux GIO](scripts/smoke-linux-desktop.sh) and [macOS Launch Services](scripts/smoke-macos-handlers.sh) probes check a visible torrent review against a synthetic source digest. Mac checks Open With without changing user defaults. Native results pending. Scope includes [scheduler permissions](src/DownloadManager.Desktop.Rust/src/queues.rs), platform-specific Options, [local Activity](src/DownloadManager.Desktop.Rust/src/sites/activity/unix.rs) and [Chromium manifest status](src/DownloadManager.Host.Linux/LinuxNativeMessaging.cs). Firefox has no dedicated slot in the Host status contract.
+
+2026-12-17, qa/rust-parity-1217. Local Windows CI: 1,068 Rust tests and strict Clippy passed before the final accessibility edits. Linux: 29 list tests passed. [Download list](src/DownloadManager.Desktop.Rust/src/list.rs) and [column widths](src/DownloadManager.Desktop.Rust/src/list/layout.rs): dragging a divider persists widths, double-click resets the column, and the third click clears sorting. The Host supplies newest-first order. [Desktop tests](src/DownloadManager.Desktop.Rust/src/desktop.rs) cover independent sidebar and chip hover and column access on headers, blank space and empty views. The strip button was removed.
+
+[Windows transfer reservation](src/DownloadManager.Runtime/Sites/SiteTransfers.cs): the UI holds a named event from confirmation through local removal. Host admission, retries and cleanup check it. Unconfirmed copies block clearance until confirmed process exit. [Audit tests](tests/DownloadManager.Integration.Tests/SiteTransfersAuditTests.cs); 99 SiteTransfer tests passed. Scope: Remote files batch transfers on the same Host instance. Unix Trash remains disabled.
+
+Extension 0.7.3: both builds and 413 tests passed. Windows candidate built without a Firefox XPI. An isolated signed update test with a disposable key restored 535 original paths and hashes after forced failure, then verified all 429 updated app files. No production feed, restart or store submission. Final package verification pending.
+
+Staged Windows 0.10.0: Proxy revert left the Host revision unchanged, a daily 09:00 schedule saved, and the container Host enforced its 5,000-link limit. One isolated fixture unintentionally enabled clipboard monitoring and received an item; the profile and affected captures were deleted. Follow-ups: UI Automation names for Options, Smart Add input bounds and editing, container modal and selection roles. Narrator, live JDownloader handoff, full scheduling and Wayland remain unverified. 33 selected read-only TorBox checks passed; no matching expired or HTML range fixtures. The owner will verify Mac title appearance after release.
+
 ## 2026-12-17 - Post-release desktop checks
 
 [macOS QA](https://github.com/Kaan88/inbound/actions/runs/50009395848) passed on Intel and Apple Silicon: both fixture parents required physical path expansion. Both packages launched and reactivated, rendered the title fixture, and passed drag tile, pasteboard, dismissal and file replacement checks. Native title appearance and a drop in Finder still need visual verification. [Hosted Linux](https://github.com/Kaan88/inbound/actions/runs/50007842494/job/154149752771) and [packages](https://github.com/Kaan88/inbound/actions/runs/50007948197/job/154150026222) passed. Windows found an outdated ping frame and a race between setting Seeding and the worker receiving the next add. Update the expected frame and check the first subsequent add for this job.

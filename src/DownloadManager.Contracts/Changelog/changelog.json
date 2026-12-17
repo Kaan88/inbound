@@ -1,6 +1,33 @@
 {
   "versions": [
     {
+      "version": "0.10.1",
+      "date": "2026-12-17",
+      "sections": [
+        {
+          "title": "New",
+          "items": [
+            { "text": "Drag a divider to resize a download column. Right-click the header to choose columns. A third click on the same heading restores newest downloads first.", "tags": ["desktop"] },
+            { "text": "On macOS and Linux, select one download and press P to open its progress in a separate window. Pinning is unavailable on Wayland.", "tags": ["macos", "linux"] },
+            { "text": "The desktop app can show a drag tile for finished local downloads when the browser extension offers Drag file. On Linux, this requires GTK 3 and a graphical session.", "tags": ["macos", "linux"] },
+            { "text": "In Remote files, you can pause active transfers from the toolbar without opening the transfers panel.", "tags": ["desktop"] }
+          ]
+        },
+        {
+          "title": "Fixes",
+          "items": [
+            { "text": "Hovering over a sidebar entry no longer highlights the matching filter above the download list.", "tags": ["desktop"] },
+            { "text": "Resuming a torrent uses your latest file priorities. The completed size counts the files you chose, excluding bytes that belong to skipped files.", "tags": ["desktop", "torrents"] },
+            { "text": "Before removing local files in Remote files, Inbound checks active transfers again after you confirm. You can cancel while it checks.", "tags": ["windows"] },
+            { "text": "The app icon and title no longer overlap the macOS window buttons.", "tags": ["macos"] },
+            { "text": "TorBox keeps your file selections through a refresh that temporarily returns no selectable files.", "tags": ["desktop", "torbox"] },
+            { "text": "When you open a download container, Inbound shows preview warnings and explains what will happen before you send the file to JDownloader.", "tags": ["desktop"] },
+            { "text": "Scheduler keeps the time and day controls usable in narrower windows, and Options accepts 0 for an unlimited torrent upload rate.", "tags": ["desktop"] }
+          ]
+        }
+      ]
+    },
+    {
       "version": "0.10.0",
       "date": "2026-12-17",
       "sections": [
