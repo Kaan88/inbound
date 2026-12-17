@@ -8,7 +8,7 @@ mod production {
     pub mod ipc;
 }
 
-use inbound_desktop::{add::Add, servers::Servers};
+use inbound_desktop::{add::Add, servers::Servers, updates};
 use production::ipc::{Client, Update, bridge};
 use serde_json::{Value, json};
 use std::{
