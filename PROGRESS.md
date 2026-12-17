@@ -4,6 +4,10 @@
 
 Owner requested one release including Linux and macOS. The production workflows stage Rust with the platform Host; the private comparison switch stays local. Windows ZIP uses Setup staging. Eight package guard cases passed locally. Unix Host compiled and 24 focused integration tests passed on Windows (Unix-only bodies require native CI). Apple Silicon cargo check passed during porting. Local Linux sync refused legacy source; native package, activation and update checks pending. Separate floating progress and local Recycle remain Windows-only.
 
+Windows 1,015 Rust tests and strict Clippy passed during integration. Both Darwin targets passed cargo check including test targets after the Win32 input fixture was gated. DesktopServerBridge tests: 25 passed on Windows. Review corrections: macOS launcher acknowledgement and DMG checksum, private Unix data root creation under umask 0002, managed Options local channel, and case-sensitive linked folder identity. Native execution and release builds are independent gates.
+
+At 94baac62 Linux CI observed a mapped window connected to the Unix Host. CI then rejected multiple test filters without the libtest separator. Intel macOS built the native worker and window but hdiutil returned Resource busy. Fixed the filters and added bounded DMG retries and verification. Shutdown regression failed before the fix when host.exiting preceded EOF. Nine focused tests now pass, including queue retirement, the managed local subscription and shutdown instead of hello.
+
 ## 2026-12-16 - Comparison toolkit refresh (trial 107)
 
 Updated mdshared-app, mdshared-text and mdshared-ui from 1e060a6a to markdown-shared-rs main 32a974466330d69c79064b4c8ebde711559ae273. Only those three sources changed in Cargo.lock. The staged notices matched independent generation (140 dependencies). Release Rust 1,012 passed / 3 ignored; 150% render 55 passed / 1 ignored; strict Clippy, format, four Release tray tests and six package validation cases passed (artifacts/{rust107,scale107,clippy107,tray107}.log).

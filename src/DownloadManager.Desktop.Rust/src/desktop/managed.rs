@@ -4,6 +4,7 @@ use std::sync::Arc;
 #[derive(Default)]
 pub(super) struct Managed {
     pub(super) epoch: u64,
+    pub(super) local_exit: Option<tokio::sync::oneshot::Sender<()>>,
     pub(super) notify: Option<Arc<dyn Fn(Update) + Send + Sync>>,
     pub(super) ui: crate::servers::Servers,
     pub(super) entries: Vec<Value>,
@@ -137,6 +138,12 @@ impl Desktop {
             let epoch = self.managed.epoch;
             let mut target = Value::Null;
             let path = if let Some(row) = &self.managed.selected {
+                if self.managed.local_exit.is_none()
+                    && let Ok(local) = crate::ipc::local_pipe()
+                {
+                    self.managed.local_exit =
+                        Some(crate::ipc::watch_local_exit(local, notify.clone()));
+                }
                 target = json!({"id":row["id"]});
                 stamp(&mut target, row);
                 None
@@ -506,4 +513,8 @@ fn old_connection_cannot_replace_jobs_or_reenable_local_permissions() {
     assert_eq!(d.jobs[0]["id"], "new");
     assert_eq!(d.hello["serverName"], "B");
     assert_eq!(d.hello["capabilities"], json!(["jobs"]));
+    d.apply(Update::Events(vec![json!({"type":"host.exiting"})]));
+    assert!(!d.lifecycle.exiting);
+    d.apply(Update::LocalHostExiting);
+    assert!(d.lifecycle.exiting);
 }

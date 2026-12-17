@@ -41,6 +41,7 @@ pub enum Update {
     Activate(usize, Option<Box<dyn FnOnce() + Send>>),
     LocalOptions(u64, u64, Box<Update>),
     ExitResult(bool),
+    LocalHostExiting,
     Scoped(u64, Box<Update>),
     Management(u64, String, Value),
     Ready {
@@ -290,14 +291,26 @@ async fn exit_requires_a_correlated_local_acknowledgement() {
     }
 }
 
+async fn local_frame(
+    stream: &mut (impl AsyncRead + Unpin),
+    notify: &impl Fn(Update),
+) -> io::Result<Value> {
+    let frame = read(stream).await?;
+    if frame["type"] == "host.exiting" {
+        notify(Update::LocalHostExiting);
+        return Err(io::ErrorKind::ConnectionAborted.into());
+    }
+    Ok(frame)
+}
+
 async fn session(path: &str, queues: &Queues, notify: &impl Fn(Update)) -> io::Result<()> {
     let (main, slow, hello, snapshot) = timeout(Duration::from_secs(10), async {
         let mut main = open(path).await?;
-        let hello = read(&mut main).await?;
+        let hello = local_frame(&mut main, notify).await?;
         if hello["type"] != "server.hello" {
             return Err(invalid());
         }
-        let snapshot = read(&mut main).await?;
+        let snapshot = local_frame(&mut main, notify).await?;
         if snapshot["type"] != "jobs.snapshot" || !snapshot["payload"]["jobs"].is_array() {
             return Err(invalid());
         }
@@ -307,7 +320,7 @@ async fn session(path: &str, queues: &Queues, notify: &impl Fn(Update)) -> io::R
             &request("client.hello", json!({"events":false,"snapshot":false})),
         )
         .await?;
-        if read(&mut slow).await?["type"] != "server.hello" {
+        if local_frame(&mut slow, notify).await?["type"] != "server.hello" {
             return Err(invalid());
         }
         Ok((main, slow, hello, snapshot))
@@ -320,9 +333,20 @@ async fn session(path: &str, queues: &Queues, notify: &impl Fn(Update)) -> io::R
         hello: hello["payload"].clone(),
         snapshot: snapshot["payload"].clone(),
     });
+    let (halt, stop) = tokio::sync::oneshot::channel();
+    let mut rx = rx;
+    let primary = drive_until(main, &mut rx, notify, Duration::from_secs(60), stop);
+    tokio::pin!(primary);
     tokio::select! {
-        result=drive(main,rx,notify)=>result,
-        result=drive(slow,other_rx,notify)=>result,
+        biased;
+        result=&mut primary=>result,
+        result=drive(slow,other_rx,notify)=>{
+            // The Host closes both lanes after its last notification. Give
+            // the primary reader one bounded chance to deliver the final event.
+            let _=halt.send(());
+            let _=timeout(Duration::from_millis(250), &mut primary).await;
+            result
+        },
     }
 }
 
@@ -379,6 +403,16 @@ async fn drive_with_deadline(
     rx: &mut mpsc::Receiver<Value>,
     notify: &impl Fn(Update),
     limit: Duration,
+) -> io::Result<()> {
+    drive_until(stream, rx, notify, limit, std::future::pending::<()>()).await
+}
+
+async fn drive_until(
+    stream: impl AsyncRead + AsyncWrite + Unpin,
+    rx: &mut mpsc::Receiver<Value>,
+    notify: &impl Fn(Update),
+    limit: Duration,
+    halt: impl std::future::Future,
 ) -> io::Result<()> {
     let (mut r, mut w) = tokio::io::split(stream);
     // Register before writing. Even a response to a very short command
@@ -461,13 +495,27 @@ async fn drive_with_deadline(
                 pending.clear();
             }
             batch.push(msg);
-            if batch.len() >= 256 {
+            if batch.len() >= 256 || batch.last().is_some_and(|e| e["type"] == "host.exiting") {
                 notify(Update::Events(std::mem::take(&mut batch)));
                 pending.clear();
             }
         }
     };
-    tokio::select! {result=writer=>result,result=reader=>result,result=expiry=>result}
+    tokio::pin!(reader);
+    // When the other lane ends, cancel even a partially blocked write,
+    // close the command queue and only drain the existing framed reader.
+    let failure = tokio::select! {
+            biased;
+            _=halt=>Ok(()),
+    outcome=async {tokio::select! {
+                result=&mut reader=>Ok(result),
+                result=writer=>Err(result),
+                result=expiry=>Err(result),
+            }}=>match outcome {Ok(done)=>return done,Err(failed)=>failed},
+        };
+    rx.close();
+    let _ = timeout(Duration::from_millis(250), &mut reader).await;
+    failure
 }
 
 #[tokio::test]
@@ -533,4 +581,141 @@ async fn silent_connected_peer_expires_even_with_partial_header() {
     .unwrap();
     assert_eq!(result.unwrap_err().kind(), io::ErrorKind::TimedOut);
     assert_eq!(read(&mut peer).await.unwrap()["type"], "job.add");
+}
+
+// The paired server cannot speak for the local Host. While displaying a
+// remote server keep a read-only local subscription without a job snapshot.
+pub(crate) fn watch_local_exit(
+    path: String,
+    notify: Arc<dyn Fn(Update) + Send + Sync>,
+) -> tokio::sync::oneshot::Sender<()> {
+    let (stop, end) = tokio::sync::oneshot::channel();
+    std::thread::spawn(move || {
+        let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+        else {
+            return;
+        };
+        rt.block_on(async {
+            let listen = async {
+                let mut backoff = 1;
+                loop {
+                    if let Ok(Ok(mut stream)) =
+                        timeout(Duration::from_secs(10), open(&hello_path(&path))).await
+                        && wait_for_exit(&mut stream).await.is_ok()
+                    {
+                        notify(Update::LocalHostExiting);
+                        return;
+                    }
+                    sleep(Duration::from_secs(backoff)).await;
+                    backoff = (backoff * 2).min(30);
+                }
+            };
+            tokio::select! {_=end=>{},_=listen=>{}}
+        });
+    });
+    stop
+}
+
+async fn wait_for_exit(stream: &mut (impl AsyncRead + AsyncWrite + Unpin)) -> io::Result<()> {
+    let hello = timeout(Duration::from_secs(10), async {
+        write(
+            stream,
+            &request(
+                "client.hello",
+                json!({"snapshot":false,"events":true,"role":"desktop"}),
+            ),
+        )
+        .await?;
+        read(stream).await
+    })
+    .await??;
+    match hello["type"].as_str() {
+        Some("host.exiting") => return Ok(()),
+        Some("server.hello") => {}
+        _ => return Err(invalid()),
+    }
+    loop {
+        if read(stream).await?["type"] == "host.exiting" {
+            return Ok(());
+        }
+    }
+}
+
+#[tokio::test]
+async fn lifecycle_subscription_requires_explicit_local_shutdown() {
+    for sequence in [
+        vec!["server.hello", "job.event"],
+        vec!["host.exiting"],
+        vec!["server.hello", "job.event", "host.exiting"],
+    ] {
+        let (mut client, mut peer) = tokio::io::duplex(4096);
+        let expected = sequence.contains(&"host.exiting");
+        let server = async move {
+            let hello = read(&mut peer).await.unwrap();
+            assert_eq!(
+                hello["payload"],
+                json!({"events":true,"snapshot":false,"role":"desktop"})
+            );
+            for kind in sequence {
+                write(&mut peer, &request(kind, json!({}))).await.unwrap();
+            }
+        };
+        let (result, ()) = tokio::join!(wait_for_exit(&mut client), server);
+        assert_eq!(result.is_ok(), expected);
+    }
+}
+
+#[tokio::test]
+async fn exit_is_delivered_before_immediate_eof() {
+    let (stream, mut peer) = tokio::io::duplex(4096);
+    let (_tx, rx) = mpsc::channel(1);
+    let (send, mut got) = mpsc::unbounded_channel();
+    for kind in ["archive.changed", "host.exiting"] {
+        write(&mut peer, &request(kind, json!({}))).await.unwrap();
+    }
+    drop(peer);
+    let _ = drive(stream, rx, &|u| send.send(u).unwrap()).await;
+    assert!(
+        matches!(got.try_recv(),Ok(Update::Events(batch)) if batch.len()==2 && batch[1]["type"]=="host.exiting")
+    );
+}
+
+#[tokio::test]
+async fn retired_writer_cannot_send_while_draining_exit() {
+    let (stream, mut peer) = tokio::io::duplex(4096);
+    let (tx, mut rx) = mpsc::channel(1);
+    tx.try_send(request("job.remove", json!({}))).unwrap();
+    let (send, mut got) = mpsc::unbounded_channel();
+    write(&mut peer, &request("host.exiting", json!({})))
+        .await
+        .unwrap();
+    peer.shutdown().await.unwrap();
+    let _ = drive_until(
+        stream,
+        &mut rx,
+        &|u| send.send(u).unwrap(),
+        Duration::from_secs(1),
+        std::future::ready(()),
+    )
+    .await;
+    assert!(tx.is_closed());
+    assert!(matches!(got.try_recv(),Ok(Update::Events(batch)) if batch[0]["type"]=="host.exiting"));
+    assert_eq!(peer.read(&mut [0]).await.unwrap(), 0);
+}
+
+#[tokio::test]
+async fn exiting_instead_of_local_hello_closes_the_window() {
+    let (mut client, mut peer) = tokio::io::duplex(4096);
+    write(&mut peer, &request("host.exiting", json!({})))
+        .await
+        .unwrap();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    assert!(
+        local_frame(&mut client, &|u| tx.send(u).unwrap())
+            .await
+            .is_err()
+    );
+    assert!(matches!(rx.try_recv(), Ok(Update::LocalHostExiting)));
 }

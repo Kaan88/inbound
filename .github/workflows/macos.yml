@@ -199,7 +199,7 @@ jobs:
         run: |
           case "$ARCH" in arm64) target=aarch64-apple-darwin ;; x64) target=x86_64-apple-darwin ;; esac
           export MACOSX_DEPLOYMENT_TARGET=12.0
-          cargo test --release --locked --manifest-path src/DownloadManager.Desktop.Rust/Cargo.toml --target "$target" --lib \
+          cargo test --release --locked --manifest-path src/DownloadManager.Desktop.Rust/Cargo.toml --target "$target" --lib -- \
             activation:: ipc::unix:: sites::device_read:: unix_list_ unix_inputs_ local_unix_source_ local_delete_is_hidden unix_linked_folders
           dotnet test tests/DownloadManager.Core.Tests -c Release --filter FullyQualifiedName~DesktopServerBridgeTests
 

@@ -890,6 +890,7 @@ impl Desktop {
                 }
             }
             Update::ExitResult(_) => {}
+            Update::LocalHostExiting => self.lifecycle.exiting = true,
             Update::Activate(code, ack) => {
                 if !self.lifecycle.exiting {
                     self.receive_activation(code);
@@ -1002,6 +1003,9 @@ impl Desktop {
                 mut snapshot,
             } => {
                 self.pairing_ended = false;
+                if !self.managed.remote() {
+                    self.managed.local_exit = None;
+                }
                 self.managed.bind(&mut hello);
                 self.archive.configure(
                     self.managed.remote(),

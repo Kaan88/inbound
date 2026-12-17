@@ -202,7 +202,15 @@ staging="$out/$arch/dmg"
 mkdir -p "$staging"
 ditto "$app" "$staging/Inbound.app"
 ln -s /Applications "$staging/Applications"
-hdiutil create -volname "Inbound $version" -srcfolder "$staging" -ov -format UDZO "$out/$name.dmg" >/dev/null
+# The runner can report "Resource busy" while attaching a temporary image.
+for attempt in 1 2 3; do
+  if hdiutil create -volname "Inbound $version" -srcfolder "$staging" -ov -format UDZO "$out/$name.dmg" >/dev/null; then
+    break
+  fi
+  [ "$attempt" -lt 3 ] || exit 1
+  sleep "$((attempt * 3))"
+done
+hdiutil verify "$out/$name.dmg" >/dev/null
 rm -rf "$staging"
 (cd "$out" && shasum -a 256 "$name.zip" "$name.dmg" > "SHA256SUMS-macos-$arch")
 cat "$out/SHA256SUMS-macos-$arch"

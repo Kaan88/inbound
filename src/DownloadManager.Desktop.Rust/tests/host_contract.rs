@@ -357,7 +357,10 @@ fn both_pipes_round_trip_and_reconnect_to_runtime() {
                 offline = true;
                 ack.send(()).unwrap();
             }
-            Update::Activate(..) | Update::LocalOptions(..) | Update::ExitResult(_) => {
+            Update::Activate(..)
+            | Update::LocalHostExiting
+            | Update::LocalOptions(..)
+            | Update::ExitResult(_) => {
                 panic!("unexpected UI activation")
             }
             Update::Ready { snapshot, .. } => {

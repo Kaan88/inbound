@@ -144,7 +144,7 @@ jobs:
           install -m 755 scripts/linux/AppRun.sh "$appdir/AppRun"
           bash scripts/smoke-linux-desktop.sh "$appdir/AppRun"
           target=x86_64-unknown-linux-gnu
-          cargo test --release --locked --manifest-path src/DownloadManager.Desktop.Rust/Cargo.toml --target "$target" --lib \
+          cargo test --release --locked --manifest-path src/DownloadManager.Desktop.Rust/Cargo.toml --target "$target" --lib -- \
             activation:: ipc::unix:: sites::device_read:: unix_list_ unix_inputs_ local_unix_source_ local_delete_is_hidden unix_linked_folders
           dotnet test tests/DownloadManager.Core.Tests -c Release --filter FullyQualifiedName~DesktopServerBridgeTests
 
