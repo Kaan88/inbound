@@ -67,7 +67,7 @@ jobs:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || github.ref }}
+          ref: 27f68aef6b9ffb11beb933d9cbbf9109ed10ca2c
           persist-credentials: false
 
       - name: Windows Rust toolchain
@@ -243,29 +243,11 @@ jobs:
           if (-not (Test-Path -LiteralPath (Join-Path $env:RELEASE_DIR "hub.txt") -PathType Leaf)) { throw "hub.txt was not written; nothing was released." }
           Get-Content -LiteralPath (Join-Path $env:RELEASE_DIR "hub.txt")
 
-      - name: Put them in a draft release
-        if: env.TAG != ''
-        shell: powershell
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          $files = @(Get-ChildItem -LiteralPath $env:RELEASE_DIR -File | ForEach-Object { $_.FullName })
-          $expected = if ($env:NO_FIREFOX_XPI) { 7 } else { 8 }
-          if ($files.Count -ne $expected) { throw "Expected $expected release files, found $($files.Count)." }
-          $ErrorActionPreference = 'Continue'
-          $state = gh release view $env:TAG -R $env:GITHUB_REPOSITORY --json isDraft --jq '.isDraft' 2>$null
-          $found = $LASTEXITCODE -eq 0
-          $ErrorActionPreference = 'Stop'
-          if ($found) {
-              if ($state -ne 'true') { throw "A published release $env:TAG already exists; its files are not replaced. Delete or re-draft it by hand if that is meant." }
-              gh release upload $env:TAG @files -R $env:GITHUB_REPOSITORY --clobber
-              if ($LASTEXITCODE -ne 0) { throw "Upload to the draft release failed." }
-              Write-Host "Added the release files to the existing draft release $env:TAG. Its notes were left as they are."
-          } else {
-              $notes = Join-Path $env:RUNNER_TEMP "release-notes.md"
-              .\scripts\release-notes.ps1 -Version $env:VERSION -OutFile $notes
-              gh release create $env:TAG @files -R $env:GITHUB_REPOSITORY --draft --verify-tag `
-                  --title "Inbound Download Manager $env:VERSION" --notes-file $notes
-              if ($LASTEXITCODE -ne 0) { throw "The draft release was not created." }
-              Write-Host "Made the draft release $env:TAG with $($files.Count) files. The Linux and macOS builds of this tag attach their files to it when they finish. Finish its notes and publish it; that starts the Docker image."
-          }
+      - name: Stage signed replacements
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: signed-icons-windows
+          path: |
+            ${{ env.RELEASE_DIR }}/*
+          if-no-files-found: error
+          retention-days: 3

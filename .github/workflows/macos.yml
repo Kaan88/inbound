@@ -108,7 +108,7 @@ jobs:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ (inputs.tag || github.event.release.tag_name) && format('refs/tags/{0}', inputs.tag || github.event.release.tag_name) || github.ref }}
+          ref: 27f68aef6b9ffb11beb933d9cbbf9109ed10ca2c
           persist-credentials: false
 
       - name: Version
@@ -443,27 +443,12 @@ jobs:
           fi
           echo "No release $TAG${want:+ with $want}."; exit 1
 
-      - name: Attach to the release
-        if: env.TAG != '' && steps.release.outputs.ready == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          (cd artifacts/macos && shasum -a 256 "Inbound-$VERSION-macos-$ARCH.dmg") >> "$SIGNED/SHA256SUMS-macos-$ARCH"
-          gh release upload "$TAG" "$SIGNED/Inbound-$VERSION-macos-$ARCH.zip" "$SIGNED/manifest-macos-$ARCH.json" \
-            "$SIGNED/SHA256SUMS-macos-$ARCH" "artifacts/macos/Inbound-$VERSION-macos-$ARCH.dmg" -R "$GITHUB_REPOSITORY" --clobber
-          echo "Attached the macOS $ARCH files to $TAG (a draft until it is published)."
-
-      - name: Publish the test update (pre-release macos-update-test)
-        if: env.TEST_VERSION != ''
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          if ! gh release view macos-update-test -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release create macos-update-test -R "$GITHUB_REPOSITORY" --prerelease --target "$GITHUB_SHA" \
-              --title "macOS update test (not a release)" \
-              --notes "Test files for the macOS in-app updater, built by the macOS workflow with test_version. Not a release: never install these by hand. Point a test copy at it with: dm settings set updatemanifest https://github.com/$GITHUB_REPOSITORY/releases/download/macos-update-test/manifest.json" \
-              || gh release view macos-update-test -R "$GITHUB_REPOSITORY" >/dev/null
-          fi
-          gh release upload macos-update-test "$SIGNED/Inbound-$VERSION-macos-$ARCH.zip" "$SIGNED/manifest-macos-$ARCH.json" \
-            "$SIGNED/SHA256SUMS-macos-$ARCH" -R "$GITHUB_REPOSITORY" --clobber
-          echo "Published the $VERSION test update for $ARCH: https://github.com/$GITHUB_REPOSITORY/releases/tag/macos-update-test"
+      - name: Stage signed replacements
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: signed-icons-macos-${{ matrix.rid }}
+          path: |
+            ${{ env.SIGNED }}/*
+            artifacts/macos/Inbound-0.10.2-macos-${{ env.ARCH }}.dmg
+          if-no-files-found: error
+          retention-days: 3

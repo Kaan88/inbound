@@ -89,7 +89,7 @@ jobs:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ (inputs.tag || github.event.release.tag_name) && format('refs/tags/{0}', inputs.tag || github.event.release.tag_name) || github.ref }}
+          ref: 27f68aef6b9ffb11beb933d9cbbf9109ed10ca2c
           persist-credentials: false
 
       - name: Version
@@ -257,14 +257,16 @@ jobs:
           cat "$out/SHA256SUMS-linux"
           echo "SIGNED=$out" >> "$GITHUB_ENV"
 
-      - name: Attach to the release
-        if: env.TAG != '' && steps.release.outputs.ready == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          # manifest-linux-x64.json replaces any earlier one, so Linux installs are offered this version.
-          gh release upload "$TAG" "$SIGNED/$(basename "$APPIMAGE")" "$SIGNED/manifest-linux-x64.json" \
-            "$SIGNED/SHA256SUMS-linux" \
-            artifacts/linux/*.tar.gz artifacts/linux/*.deb artifacts/linux/*.rpm artifacts/linux/*.pkg.tar.zst \
-            artifacts/linux/SHA256SUMS-linux-packages -R "$GITHUB_REPOSITORY" --clobber
-          echo "Attached the AppImage, manifest-linux-x64.json, SHA256SUMS-linux and four packages to $TAG (a draft until it is published)."
+      - name: Stage signed replacements
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: signed-icons-linux
+          path: |
+            ${{ env.SIGNED }}/*
+            artifacts/linux/*.tar.gz
+            artifacts/linux/*.deb
+            artifacts/linux/*.rpm
+            artifacts/linux/*.pkg.tar.zst
+            artifacts/linux/SHA256SUMS-linux-packages
+          if-no-files-found: error
+          retention-days: 3
