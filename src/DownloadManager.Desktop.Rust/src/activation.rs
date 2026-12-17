@@ -81,7 +81,13 @@ pub(crate) fn root() -> std::io::Result<std::path::PathBuf> {
         .create(&root)?;
     let meta = root.symlink_metadata()?;
     if !meta.is_dir() || meta.uid() != uid() || meta.mode() & 0o022 != 0 {
-        return Err(io::ErrorKind::PermissionDenied.into());
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!(
+                "Inbound requires an owned, non-symlink data directory without group or other write access. Check the owner and remove shared write permissions from {}.",
+                root.display()
+            ),
+        ));
     }
     Ok(root)
 }

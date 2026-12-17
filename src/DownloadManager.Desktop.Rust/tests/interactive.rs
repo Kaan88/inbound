@@ -1,4 +1,3 @@
-#![cfg(windows)]
 //! Opt-in human checks for IME placement, monitor changes and Explorer drag.
 //! The wrapper deliberately omits Desktop::start: no IPC or installed Host.
 use inbound_desktop::{desktop::Desktop, ipc::Update};
@@ -43,6 +42,7 @@ impl App for Probe {
         App::draw(&mut self.0, cx, p, r);
     }
     fn timer_fired(&mut self, cx: &mut Cx<'_, Update>, name: &str) {
+        #[cfg(windows)]
         if name == "probe-input" && self.1 {
             use raw_window_handle::{HasWindowHandle, RawWindowHandle};
             let RawWindowHandle::Win32(window) = cx.window().window_handle().unwrap().as_raw()

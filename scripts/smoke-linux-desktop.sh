@@ -18,6 +18,17 @@ cleanup() {
   cli host shutdown >/dev/null
   rm -rf "$tmp"
 }
+# A group-writable umask must not prevent the window opening on first launch.
+umask 0002
+"$launcher" --host --background >"$tmp/host.log" 2>&1 &
+host_pid=$!
+trap 'kill "$host_pid" 2>/dev/null || :; rm -rf "$tmp"' EXIT
+for _ in {1..60}; do
+  cli host status >/dev/null 2>&1 && break
+  sleep 0.25
+done
+cli host status
+[[ $(stat -c %a "$DOWNLOADMANAGER_DATA") == 700 ]]
 "$launcher" &
 ui=$!
 trap cleanup EXIT
@@ -35,6 +46,7 @@ for _ in {1..120}; do
   if xwininfo -name 'Inbound Download Manager' 2>/dev/null | grep 'Map State: IsViewable' >/dev/null && connected; then
     [[ $(readlink "/proc/$ui/exe") == */desktop/inbound-desktop ]]
     cli host status
+    timeout 15s "$launcher" --page settings
     cli list
     connected
     echo "Rust window mapped and connected to the Linux Host."

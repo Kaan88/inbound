@@ -296,6 +296,7 @@ fn unix_list_publish_is_private_and_checks_identity_and_contents() {
     };
     let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
     fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+    let dir = dir.canonicalize().unwrap();
     let file = dir.join("list.json");
     let path = file.to_str().unwrap();
     let link = dir.join("link.json");

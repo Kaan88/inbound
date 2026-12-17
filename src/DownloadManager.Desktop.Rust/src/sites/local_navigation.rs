@@ -53,6 +53,12 @@ fn full_path(path: &str) -> bool {
     }
 }
 
+#[cfg(unix)]
+pub(super) fn same(a: &str, b: &str) -> bool {
+    Path::new(a) == Path::new(b)
+}
+
+#[cfg(not(unix))]
 pub(super) fn same(a: &str, b: &str) -> bool {
     let key = |s: &str| {
         s.trim_end_matches(['/', '\\'])
@@ -374,6 +380,15 @@ mod tests {
     use super::*;
 
     const BASE: &str = if cfg!(windows) { r"C:\Inbox" } else { "/Inbox" };
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_linked_folders_preserve_case_and_backslashes() {
+        assert!(!same("/Reports", "/reports"));
+        assert!(!same(r"/Reports\Q1", "/Reports/Q1"));
+        assert!(same("/Reports/", "/Reports"));
+        assert!(!same("/", ""));
+    }
 
     fn desktop() -> Sites {
         Sites {

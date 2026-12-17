@@ -71,7 +71,8 @@ public sealed class StoragePaths
         {
             try
             {
-                Directory.CreateDirectory(candidate);
+                if (OperatingSystem.IsWindows()) Directory.CreateDirectory(candidate);
+                else Directory.CreateDirectory(candidate, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
                 var probe = Path.Combine(candidate, $".write-probe-{Guid.NewGuid():N}");
                 File.WriteAllText(probe, "probe");
                 File.Delete(probe);

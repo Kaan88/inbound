@@ -1041,7 +1041,6 @@ impl Desktop {
         };
         self.overlay.close();
         self.screens.generation += 1;
-        #[cfg(windows)]
         if page == Options
             && self.managed.remote()
             && let (Some(notify), Ok(path)) =
