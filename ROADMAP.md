@@ -1,6 +1,6 @@
 # Roadmap and executable work
 
-2026-12-17: Release 0.10.0 across Windows, Linux x64 and macOS Intel/Apple Silicon using Rust and the platform Host. Require native CI and review before publishing.
+2026-12-17: Desktop 0.10.0 published on Windows, Linux x64 and macOS Intel/Apple Silicon (PROGRESS, Desktop 0.10.0). Separate Docker image blocked on 7-Zip fetch.
 
 2026-12-16: Private comparison refresh with markdown-shared-rs 32a97446. The earlier CPU measurements apply to 1e060a6a.
 
