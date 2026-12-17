@@ -683,6 +683,10 @@ public sealed partial class RemoteJobCoordinator : IAsyncDisposable
             (var found, spent) = FindTwinLocked(record);
             if (found is { } twin)
             {
+                // A hash match cannot transfer consent between routes or accounts.
+                if (twin.ReviewedWebAccount != record.ReviewedWebAccount)
+                    return new RemoteAddResult { Error = "This link is already listed under a different route or account. Review the existing job." };
+
                 existing = true;
                 saved = twin;
                 if (twin.HeldForApproval && !request.HoldForApproval)
@@ -803,6 +807,8 @@ public sealed partial class RemoteJobCoordinator : IAsyncDisposable
 
     private async Task<(RemoteJobRecord? Record, string? Error, RemoteInputKind? Kind)> BuildRecordAsync(RemoteAddRequest request, CancellationToken cancellationToken)
     {
+        if (request.WebProvider is null && request.ExpectedWebAccount is not null)
+            return (null, "Choose the provider again before sending this link.", null);
         if (request.WebProvider is not null && (!request.ApprovedUncached || request.ExistingItem is not null
             || request.TorrentFile is not null || request.LinkPassword is not null || request.ArchivePassword is not null
             || request.Selection is not (null or RemoteSelectionMode.All) || request.FileIds is not null || request.FilePaths is not null

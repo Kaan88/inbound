@@ -156,6 +156,46 @@ public sealed partial class RuntimeServiceTests
         Assert.Equal(0, rig.Mock.Calls(CreateWeb));
     }
 
+    [Theory]
+    [InlineData(true, null)]
+    [InlineData(false, null)]
+    [InlineData(false, "prior-account")]
+    public async Task RemoteAddTorBoxWebCannotApproveADuplicateWithAnotherReview(bool held, string? prior)
+    {
+        await using var rig = await RemoteRig.CreateAsync(_server, loopbackHosters: false);
+        using (var first = new RemoteCommands(rig.Box.Registry, rig.Jobs, rig.Time))
+            Assert.True((await first.AddAsync(WebRequest(rig))).Ok);
+
+        // Simulate a previously classified hoster job or a review on an older account.
+        var record = Assert.Single(await rig.Store.LoadAllAsync());
+        await rig.Store.SaveAsync(record with
+        {
+            ReviewedWebAccount = prior, ApprovedUncached = false, ApprovalNeeded = true,
+            HeldForApproval = held, NextCheckAt = null,
+        });
+        await rig.RestartCoordinatorOnlyAsync();
+        using var commands = new RemoteCommands(rig.Box.Registry, rig.Jobs, rig.Time);
+        var result = await commands.AddAsync(WebRequest(rig));
+        Assert.False(result.Ok);
+        var kept = Assert.Single(await rig.Store.LoadAllAsync());
+        Assert.Equal(record.Id, kept.Id);
+        Assert.Equal(prior, kept.ReviewedWebAccount);
+        Assert.Equal(held, kept.HeldForApproval);
+        Assert.False(kept.ApprovedUncached);
+        Assert.True(kept.ApprovalNeeded);
+        Assert.Empty(rig.Mock.Submissions);
+    }
+
+    [Fact]
+    public async Task RemoteAddTorBoxWebRefusesAccountWithoutProviderEvenForKnownHoster()
+    {
+        await using var rig = await RemoteRig.CreateAsync(_server, loopbackHosters: false);
+        using var commands = new RemoteCommands(rig.Box.Registry, rig.Jobs, rig.Time);
+        var request = WebRequest(rig, "https://pretend.invalid/hoster/sample.zip");
+        request.WebProvider = null;
+        await AssertWebAddRefusedAsync(rig, commands, request);
+    }
+
     private static async Task AssertWebAddRefusedAsync(RemoteRig rig, RemoteCommands commands, RemoteAddRequestDto request)
     {
         var result = await commands.AddAsync(request);

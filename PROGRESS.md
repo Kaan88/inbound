@@ -1,5 +1,9 @@
 # Progress - session handoff
 
+## 2026-12-17 - Duplicate web consent (trial 119)
+
+Review caught approval crossing a duplicate with a different account binding and unpaired account revisions falling through to ordinary hoster classification. Four regressions failed before the guard; all 29 focused cases passed afterwards. No change to the previous public protocol: this route first ships in 0.10.0.
+
 ## 2026-12-17 - Explicit ordinary-link provider (trial 118)
 
 16b49574 passed Linux packages, both Mac architectures, Windows packaging and Linux CI. Windows job 153941855291 failed the provider neutrality test. The unreleased ordinary-link override now uses webProvider from classification. The provider opts in, the Host rejects mismatched IDs and retains the account check, and Rust only offers the recognized provider. 21 focused integration tests and 95 Add tests passed. Full rerun pending.
