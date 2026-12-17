@@ -355,7 +355,15 @@ impl Desktop {
         }
         if name == KeyName::F(10) && mods.shift {
             if !self.lifecycle.header.is_empty() {
-                self.command("columns");
+                if let Some((r, _)) = self
+                    .hits
+                    .iter()
+                    .find(|(_, id)| *id == self.lifecycle.header)
+                {
+                    self.overlay.columns_at(r.x, r.bottom());
+                } else {
+                    self.command("columns");
+                }
             } else if self.list_focus && self.online && !self.list.selected.is_empty() {
                 let target = self.current_row();
                 if let Some((r, _)) = self.hits.iter().find(|(_, id)| {

@@ -743,6 +743,30 @@ impl Add {
     fn target_name(&self) -> &str {
         self.managed.as_deref().unwrap_or("This PC")
     }
+    pub(crate) fn links_bounds(&self) -> Option<Rect> {
+        self.tab_order
+            .iter()
+            .find_map(|(target, r)| (*target == Target::Editor(0) && !self.busy()).then_some(*r))
+    }
+    pub(crate) fn accessible_links<M: 'static>(
+        &mut self,
+        cx: &mut Cx<'_, M>,
+        value: Option<&str>,
+    ) -> bool {
+        if self.links_bounds().is_none() || self.links.menu_open() {
+            return false;
+        }
+        self.focus(cx, Target::Editor(0));
+        if let Some(value) = value {
+            self.links.set_preedit(None);
+            self.links.set_text(value);
+            self.changed();
+            if let Some(due) = self.due {
+                cx.wake_at(due);
+            }
+        }
+        true
+    }
     pub fn input_text(&self) -> String {
         self.links.text().to_owned()
     }

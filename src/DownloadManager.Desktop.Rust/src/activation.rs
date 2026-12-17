@@ -91,3 +91,32 @@ pub(crate) fn root() -> std::io::Result<std::path::PathBuf> {
     }
     Ok(root)
 }
+
+// Packaged-app smoke test: only a separate, explicitly opted-in instance
+// publishes a receipt. Never write a link or filename, or replace a file.
+#[cfg(unix)]
+pub(crate) fn review_smoke(input: &str) {
+    use sha2::{Digest, Sha256};
+    use std::{env, io::Write, os::unix::fs::OpenOptionsExt};
+    if env::var("INBOUND_TORRENT_REVIEW_SMOKE").as_deref() != Ok("1")
+        || !env::var("DOWNLOADMANAGER_INSTANCE").is_ok_and(|v| !v.trim().is_empty())
+        || !env::var_os("DOWNLOADMANAGER_DATA")
+            .is_some_and(|p| std::path::Path::new(&p).is_absolute())
+    {
+        return;
+    }
+    if let Ok(dir) = root()
+        && let Ok(mut receipt) = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(dir.join("torrent-review-smoke"))
+    {
+        let line = format!(
+            "{} {:x}\n",
+            std::process::id(),
+            Sha256::digest(input.as_bytes())
+        );
+        let _ = receipt.write_all(line.as_bytes());
+    }
+}

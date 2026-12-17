@@ -179,7 +179,8 @@ impl Desktop {
                     || (rates && col == "rate")
                     || (unknown_size && col == "size"))
             {
-                left = left.min(rect.x);
+                // The previous divider owns the first half-grip of this cell.
+                left = left.min((rect.x - crate::list::GRIP_HALF_WIDTH).max(view.x));
             }
         }
         let mut r = Rect::new(left, view.y, view.right() - left, (bottom - view.y).max(0.));

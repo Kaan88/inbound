@@ -930,6 +930,37 @@ fn container_selection_keeps_identically_named_packages_and_loose_links_independ
     assert!(!s.send);
     assert_eq!(s.groups.len(), 3);
     assert_eq!(s.chosen(), 3);
+    {
+        use mdshared_ui::a11y::{Tree, accesskit::Role, id};
+        let mut tree = Tree::new(id("root"));
+        let hits = ["intake.group.0", "intake.row.0.0", "intake.cancel"]
+            .map(|k| (mdshared_ui::gfx::Rect::new(0., 0., 90., 30.), k.to_string()));
+        tree.begin();
+        let focus = crate::access::build(
+            &mut tree,
+            1.,
+            &hits,
+            &[],
+            &crate::list::List::default(),
+            "",
+            crate::access::View {
+                intake: Some(&s),
+                ..Default::default()
+            },
+        );
+        let dialog = tree.get_mut(id("container.dialog")).unwrap();
+        assert!(dialog.is_modal());
+        assert_eq!(dialog.label(), Some("Import Link Container"));
+        for (key, title) in [
+            ("intake.group.0", "Group 1: Mirror"),
+            ("intake.row.0.0", "Group 1, link 1"),
+        ] {
+            let node = tree.get_mut(id(key)).unwrap();
+            assert_eq!(node.role(), Role::CheckBox);
+            assert_eq!(node.label(), Some(title));
+        }
+        tree.end(focus);
+    }
     s.action("intake.group.0");
     s.action("intake.group.1");
     s.action("intake.mode");

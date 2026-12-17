@@ -31,7 +31,11 @@ fn pane(id: &str) -> Option<u8> {
         Some(0)
     } else if id.starts_with("nav:") || id.starts_with("fold:") || id == "rail.toggle" {
         Some(1)
-    } else if row(id) || id.starts_with("sort:") || id.starts_with("archive.") {
+    } else if row(id)
+        || id.starts_with("chip:")
+        || id.starts_with("sort:")
+        || id.starts_with("archive.")
+    {
         Some(2)
     } else if id.starts_with("inspector.") {
         Some(3)

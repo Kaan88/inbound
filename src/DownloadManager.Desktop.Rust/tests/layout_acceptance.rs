@@ -206,9 +206,6 @@ fn wide_default_shows_description_without_overflow_while_preserving_narrow_and_u
             })
         })
         .collect();
-    let col_width = |hits: &HashMap<String, Rect>, key: &str| {
-        hits[&format!("sort:{key}")].w + hits[&format!("list:resize:{key}")].w
-    };
     let pixel_rgb = |bmp: &Bitmap, x: usize, y: usize| -> [u8; 3] {
         let i = (y * bmp.width as usize + x) * 4;
         [bmp.pixels[i + 2], bmp.pixels[i + 1], bmp.pixels[i]]
@@ -219,7 +216,9 @@ fn wide_default_shows_description_without_overflow_while_preserving_narrow_and_u
     let (wide, bmp) = render_sized(&mut list, &jobs[..3], 1022., 420.);
     assert!(wide.contains_key("sort:q"));
     assert!(wide.contains_key("sort:desc"));
-    assert_eq!(col_width(&wide, "desc"), 210.);
+    // The last grip is clipped at the viewport. Its left half has the
+    // same width as the previous grip's, so their left edges track the dividers.
+    assert_eq!(wide["list:resize:desc"].x - wide["list:resize:q"].x, 210.);
     assert!(!wide.contains_key("list:thumb-x"));
     assert_eq!(pixel_rgb(&bmp, 12, 10), [0x26, 0x26, 0x26]);
     assert_eq!(pixel_rgb(&bmp, 12, 28), [0x38, 0x38, 0x38]);

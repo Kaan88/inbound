@@ -21,6 +21,7 @@ pub const ROW: f32 = 36.;
 const ROW_TEXT_FACE: Face = Face::Ui;
 const ROW_TEXT_SIZE: f32 = 12.;
 const TRACK: f32 = 14.;
+pub(crate) const GRIP_HALF_WIDTH: f32 = 5.;
 
 pub struct Column {
     pub key: &'static str,
@@ -485,15 +486,17 @@ impl List {
             let Some(c) = COLUMNS.iter().skip(1).find(|c| c.key == key) else {
                 return false;
             };
-            self.descending = if self.sort == Some(c.key) {
-                !self.descending
-            } else {
-                !matches!(
-                    key,
-                    "name" | "q" | "status" | "ext" | "eta" | "desc" | "seedGoal"
-                )
+            let first_descending = !matches!(
+                key,
+                "name" | "q" | "status" | "ext" | "eta" | "desc" | "seedGoal"
+            );
+            (self.sort, self.descending) = match (self.sort == Some(c.key), self.descending) {
+                (false, _) => (Some(c.key), first_descending),
+                (true, direction) if direction == first_descending => {
+                    (Some(c.key), !first_descending)
+                }
+                _ => (None, false),
             };
-            self.sort = Some(c.key);
             self.scroll_y = 0.;
         } else if let Some(id) = action.strip_prefix("torrent-expand:") {
             return self.toggle_torrent(jobs, id);
@@ -754,6 +757,8 @@ impl List {
             parents: HashMap::new(),
             files: vec![],
         };
+        // The Host sends newest jobs first; the desktop prepends new jobs and
+        // updates existing jobs in place. Clearing the sort restores that order.
         if order.packages.is_empty() && self.sort.is_none() && self.inline.open.is_empty() {
             return order;
         }
@@ -1613,6 +1618,22 @@ fn button_hit(view: Rect, button: Rect, hit: &mut dyn FnMut(Rect, &str), target:
     }
 }
 
+fn resize_hit(header: Rect, edge: f32, key: &str, hit: &mut dyn FnMut(Rect, &str)) {
+    if edge + GRIP_HALF_WIDTH > header.x && edge - GRIP_HALF_WIDTH < header.right() {
+        button_hit(
+            header,
+            Rect::new(
+                edge - GRIP_HALF_WIDTH,
+                header.y,
+                2. * GRIP_HALF_WIDTH,
+                header.h,
+            ),
+            hit,
+            &format!("list:resize:{key}"),
+        );
+    }
+}
+
 pub fn draw(
     p: &mut Painter<'_>,
     bounds: Rect,
@@ -1680,16 +1701,28 @@ pub fn draw(
     list.file_drag_columns.clear();
     let mut visible = vec![];
     let fill = list.filling_key();
+    let fill_width = list.name_fill(min_width);
+    let mut previous_grip = 0.;
     for col in columns {
         let w = list.base_width(col)
-            + if col.key == fill {
-                (view.w - min_width - 1.).max(0.)
+            + if Some(col.key) == fill {
+                fill_width
             } else {
                 0.
             };
         let r = Rect::new(x, bounds.y, w, HEADER);
         x += w;
+        let sort_left = r.x + previous_grip;
+        previous_grip = if col.key == "icon" {
+            0.
+        } else {
+            GRIP_HALF_WIDTH
+        };
         if r.right() <= view.x || r.x >= view.right() {
+            // The cell can be offscreen while part of its boundary grip is visible.
+            if col.key != "icon" {
+                resize_hit(header, r.right(), col.key, hit);
+            }
             continue;
         }
         visible.push((col, r));
@@ -1699,23 +1732,22 @@ pub fn draw(
         if col.key == "icon" {
             continue;
         }
-        let left = r.x.max(view.x);
-        let edge = r.right() - 7.;
-        let right = edge.min(view.right());
-        if right > left {
-            hit(
-                Rect::new(left, r.y, right - left, header.h),
-                &format!("sort:{}", col.key),
-            );
-        }
-        let grip = edge.max(view.x);
-        let end = r.right().min(view.right());
-        if end > grip {
-            hit(
-                Rect::new(grip, r.y, end - grip, header.h),
-                &format!("list:resize:{}", col.key),
-            );
-        }
+        button_hit(
+            header,
+            Rect::new(
+                sort_left,
+                r.y,
+                r.right() - GRIP_HALF_WIDTH - sort_left,
+                header.h,
+            ),
+            hit,
+            &format!("sort:{}", col.key),
+        );
+        resize_hit(header, r.right(), col.key, hit);
+        p.fill(
+            Rect::new(r.right() - 0.5, header.y + 5., 1., (header.h - 10.).max(0.)),
+            line,
+        );
         let sorted = list.sort == Some(col.key);
         let width = w - 16. - if sorted && w > 40. { 12. } else { 0. };
         let dx = if col.right {
@@ -2541,6 +2573,35 @@ mod tests {
         list.reconcile(&jobs[..2]);
         assert_eq!(list.selected, HashSet::from(["b".into()]));
         assert!(list.focus.is_none());
+    }
+
+    #[test]
+    fn third_click_restores_newest_first_and_persists_default() {
+        // The Host orders by creation time even when an older job was updated last.
+        let jobs = [
+            json!({"id":"new","fileName":"middle","createdAt":"2026-12-17T12:00:00Z","totalBytes":20}),
+            json!({"id":"older","fileName":"z-last","createdAt":"2026-12-17T11:00:00Z","totalBytes":5}),
+            json!({"id":"oldest","fileName":"a-first","createdAt":"2026-12-17T10:00:00Z","updatedAt":"2026-12-17T13:00:00Z","totalBytes":50}),
+        ];
+        let mut list = List::default();
+        for (key, first, second) in [
+            ("sort:name", [2, 0, 1], [1, 0, 2]),
+            ("sort:size", [2, 0, 1], [1, 0, 2]),
+        ] {
+            assert!(list.activate(key, &jobs, false, false));
+            assert_eq!(list.order(&jobs, 0.).indices.unwrap(), first);
+            assert!(list.activate(key, &jobs, false, false));
+            assert_eq!(list.order(&jobs, 0.).indices.unwrap(), second);
+            assert!(list.activate(key, &jobs, false, false));
+            assert_eq!((list.sort, list.descending), (None, false));
+            let order = list.order(&jobs, 0.);
+            assert_eq!([order.at(0), order.at(1), order.at(2)], [0, 1, 2]);
+        }
+        let mut reopened = List::default();
+        assert!(reopened.restore_layout(&list.layout()));
+        assert_eq!((reopened.sort, reopened.descending), (None, false));
+        assert!(reopened.activate("sort:name", &jobs, false, false));
+        assert_eq!(reopened.order(&jobs, 0.).indices.unwrap(), [2, 0, 1]);
     }
 
     #[test]

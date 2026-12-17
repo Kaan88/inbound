@@ -1380,6 +1380,15 @@ impl Intake {
             ),
             placeholder,
         );
+        #[cfg(unix)]
+        if source.is_some_and(|r| r.w > 0. && r.h > 0.) && !self.review_drawn {
+            self.review_drawn = true;
+            if let [group] = self.groups.as_slice()
+                && self.editors.source.text() == group.input
+            {
+                crate::activation::review_smoke(&group.input);
+            }
+        }
         ui.locked = locked;
         if self.managed.is_none() {
             ui.button(

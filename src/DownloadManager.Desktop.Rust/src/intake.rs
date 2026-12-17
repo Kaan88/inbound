@@ -619,6 +619,8 @@ enum FolderMemory {
 
 #[derive(Default)]
 pub struct Intake {
+    #[cfg(unix)]
+    review_drawn: bool,
     cleanup_sent: bool,
     source_job: Option<(Uuid, String)>,
     source_guard: bool,
@@ -1322,6 +1324,32 @@ impl Intake {
             }
             _ => {}
         }
+    }
+    #[cfg(all(unix, test))]
+    pub(crate) fn review_text(&self) -> &str {
+        self.editors.source.text()
+    }
+    pub(crate) fn container_visible(&self) -> bool {
+        self.visible && self.container
+    }
+    pub(crate) fn container_check(&self, key: &str) -> Option<(String, Option<bool>)> {
+        if !self.container_visible() {
+            return None;
+        }
+        if let Some(i) = key.strip_prefix("intake.group.") {
+            let i = i.parse::<usize>().ok()?;
+            let g = self.groups.get(i)?;
+            let checked = (!g.chosen() || g.all()).then_some(g.chosen());
+            return Some((format!("Group {}: {}", i + 1, g.name), checked));
+        }
+        let (i, j) = key.strip_prefix("intake.row.")?.split_once('.')?;
+        let (i, j) = (i.parse::<usize>().ok()?, j.parse::<usize>().ok()?);
+        let row = self.groups.get(i)?.rows.get(j)?;
+        // The row name may be a private URL. Identify it by position only.
+        Some((
+            format!("Group {}, link {}", i + 1, j + 1),
+            Some(row.selected()),
+        ))
     }
     pub fn visible(&self) -> bool {
         self.visible

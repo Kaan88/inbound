@@ -43,12 +43,30 @@ impl Drop for Scope {
 pub(crate) struct Feedback {
     traversal: bool,
     point: Option<(f32, f32)>,
-    down: Option<String>,
-    hot: Option<String>,
-    leaving: Option<String>,
+    down: Option<Control>,
+    hot: Option<Control>,
+    leaving: Option<Control>,
 }
 
 type Hit = (Rect, String);
+
+// The same action may appear in the toolbar, a menu and the Inspector.
+// Capture and fades belong only to the rectangle the pointer visited.
+#[derive(Hash, PartialEq, Eq)]
+struct Control(String, [u32; 4]);
+
+fn bounds(r: &Rect) -> [u32; 4] {
+    [r.x, r.y, r.w, r.h].map(f32::to_bits)
+}
+
+impl Control {
+    fn new((r, id): &Hit) -> Self {
+        Self(id.clone(), bounds(r))
+    }
+    fn matches(&self, (r, id): &Hit) -> bool {
+        self.0 == *id && self.1 == bounds(r)
+    }
+}
 
 fn button(hits: &[Hit], point: Option<(f32, f32)>) -> Option<&Hit> {
     let (x, y) = point?;
@@ -111,7 +129,7 @@ impl Feedback {
                 self.point = Some((x, y));
                 self.down = button(hits, self.point)
                     .filter(|_| which == Button::Left)
-                    .map(|(_, id)| id.clone());
+                    .map(Control::new);
             }
             Event::Release {
                 x,
@@ -152,19 +170,22 @@ impl Feedback {
         mut anim: Option<&mut Animator>,
     ) {
         let current = button(hits, self.point)
-            .filter(|(_, id)| self.down.as_ref().is_none_or(|origin| origin == id));
-        let target = current.map(|(_, id)| id.as_str());
-        if self.hot.as_deref() != target {
+            .filter(|hit| self.down.as_ref().is_none_or(|origin| origin.matches(hit)));
+        if !match (&self.hot, current) {
+            (Some(old), Some(hit)) => old.matches(hit),
+            (None, None) => true,
+            _ => false,
+        } {
             self.leaving = self.hot.take();
-            self.hot = target.map(str::to_owned);
+            self.hot = current.map(Control::new);
         }
         // Only fade a control if it is still visible in this layer. Never replay
         // old geometry on top of a dialog, or hold a pressed state after release.
-        if let Some(id) = self.leaving.as_deref() {
+        if let Some(id) = self.leaving.as_ref() {
             if let Some(a) = anim.as_deref_mut()
                 && self.down.is_none()
-                && let Some(hit) = hits.iter().rev().find(|(_, key)| key == id)
-                && let opacity = a.value(("hover", id), 0_f32, document::HOVER)
+                && let Some(hit) = hits.iter().rev().find(|hit| id.matches(hit))
+                && let opacity = a.value(("hover", &id.0, id.1), 0_f32, document::HOVER)
                 && opacity > 0.
             {
                 tint(p, hit, dark, false, opacity);
@@ -175,7 +196,12 @@ impl Feedback {
         if let Some(hit) = current {
             let pressed = self.down.is_some();
             let opacity = anim.map_or(1., |a| {
-                a.value_from(("hover", &hit.1), 0_f32, 1., document::HOVER)
+                a.value_from(
+                    ("hover", &hit.1, bounds(&hit.0)),
+                    0_f32,
+                    1.,
+                    document::HOVER,
+                )
             });
             tint(p, hit, dark, pressed, if pressed { 1. } else { opacity });
         }
@@ -188,12 +214,37 @@ fn tint(p: &mut Painter<'_>, (r, id): &Hit, dark: bool, pressed: bool, opacity: 
         (true, _) => ([255; 3], 0.10),
         (false, _) => ([0; 3], 0.075),
     };
-    let radius = if id.starts_with("nav:") && r.w < 155. {
+    let radius = if id.starts_with("chip:") {
         r.h / 2.
     } else {
         5.
     };
     p.rbox_a_over_chrome(r.inset(0.5), radius, color, alpha * opacity);
+}
+
+#[test]
+fn repeated_commands_do_not_share_capture_or_fade_targets() {
+    let hits = [
+        (Rect::new(0., 0., 80., 30.), "inspector.float".into()),
+        (Rect::new(0., 60., 80., 30.), "inspector.float".into()),
+    ];
+    let mut state = Feedback::default();
+    state.event(
+        &Event::Press {
+            x: 10.,
+            y: 10.,
+            button: Button::Left,
+            clicks: 1,
+        },
+        &hits,
+    );
+    let origin = state.down.unwrap();
+    assert!(origin.matches(&hits[0]));
+    assert!(!origin.matches(&hits[1]));
+    assert!(std::ptr::eq(
+        hits.iter().rev().find(|hit| origin.matches(hit)).unwrap(),
+        &hits[0]
+    ));
 }
 
 #[test]

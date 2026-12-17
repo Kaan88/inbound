@@ -115,6 +115,20 @@ impl SettingsModel {
             .is_some_and(|caps| caps.iter().any(|item| item == capability))
     }
 
+    // Both Unix desktops report hostKind "linux". The Mac clipboard helper
+    // can start after the initial hello, so "tray" isn't a reliable gate.
+    pub(crate) fn supports_desktop_option(&self, key: &str) -> bool {
+        !self.managed
+            && match key {
+                "clipboardMonitoring" | "playCompletionSound" | "eventSoundFiles" => {
+                    cfg!(any(windows, target_os = "macos"))
+                }
+                "pauseOnCostlyNetworkOrLowPower" => self.has("savingPauses"),
+                "autoCheckUpdates" | "updateCheckIntervalHours" => self.has("updater"),
+                _ => false,
+            }
+    }
+
     fn writable(&self) -> bool {
         self.has("settings")
             && self.has("settingsCompareAndSwap")
@@ -150,21 +164,22 @@ impl SettingsModel {
             | "siteLogins"
             | "autoResumeUnfinishedOnStartup" => full,
             "launchAtStartup"
-            | "clipboardMonitoring"
             | "closeWindowCompletely"
             | "browserIntegrationEnabled"
             | "excludedFileExtensions"
             | "excludedHosts"
             | "interceptedFileExtensions"
             | "notifyOnCompletion"
-            | "playCompletionSound"
-            | "eventSoundFiles"
             | "showCompletionDialog"
             | "theme"
             | "allowLocalNetwork"
-            | "preventSleepWhileDownloading"
-            | "pauseOnCostlyNetworkOrLowPower" => local,
-            "autoCheckUpdates" | "updateCheckIntervalHours" => local && self.has("updater"),
+            | "preventSleepWhileDownloading" => local,
+            "clipboardMonitoring"
+            | "playCompletionSound"
+            | "eventSoundFiles"
+            | "pauseOnCostlyNetworkOrLowPower"
+            | "autoCheckUpdates"
+            | "updateCheckIntervalHours" => self.supports_desktop_option(key),
             "postDownloadCommand" => full && self.has("programSettings"),
             "allowSystemCompletionActions" => {
                 full && self.has("programSettings") && self.has("completionActions")

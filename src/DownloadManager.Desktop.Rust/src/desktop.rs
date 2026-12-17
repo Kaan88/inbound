@@ -1490,6 +1490,44 @@ impl Desktop {
             .map(|(_, s)| s.clone())
             .unwrap_or_default()
     }
+    fn leave_pointer(&mut self) {
+        self.hover.clear();
+        self.list.hover = None;
+        // Captured motion can continue outside the window. Never use the
+        // no-pointer sentinel as the previous coordinate for a drag delta.
+        if !self
+            .pressed
+            .as_deref()
+            .is_some_and(|key| key.starts_with("list:resize:") || key.starts_with("list:thumb-"))
+        {
+            self.pointer = (-1., -1.);
+        }
+    }
+
+    fn focus_container_check(&mut self, key: String) -> bool {
+        if self.screens.intake.container_check(&key).is_none()
+            || !self.hits.iter().any(|(_, k)| k == &key)
+        {
+            return false;
+        }
+        self.key_focus = key;
+        self.searching = false;
+        self.pressed = None;
+        true
+    }
+
+    fn header_menu(&mut self, id: &str, x: f32, y: f32) {
+        if id == "list:empty"
+            || id == "list:header"
+            || id == "list:blank"
+            || id.starts_with("sort:")
+            || id.starts_with("list:resize:")
+        {
+            self.focus_pointer(id, x, y);
+            self.overlay.columns_at(x, y);
+        }
+    }
+
     fn shell_file_allowed(&self, job: &Value, open: bool) -> bool {
         self.online
             && !self.managed.remote()
@@ -1528,6 +1566,10 @@ impl Desktop {
         }
     }
     fn activate(&mut self, id: &str, mods: Mods) {
+        // Filter chips share navigation commands, but own their pointer and keyboard targets.
+        if let Some(key) = id.strip_prefix("chip:") {
+            return self.activate(&format!("nav:{key}"), mods);
+        }
         if id == "noop" {
             return;
         }
@@ -2382,7 +2424,11 @@ impl Desktop {
             } else {
                 Tone::Warning
             },
-            hovered: &self.hover,
+            hovered: if self.overlay.visible() {
+                ""
+            } else {
+                &self.hover
+            },
             remotes: &remotes,
             torrent_status: &torrent_status,
             remote_status: &if self.online {
@@ -2507,7 +2553,11 @@ impl Desktop {
                         &filters::DrawOptions {
                             counts: &counts,
                             enabled: Some(&|id| !blocked.contains(&id)),
-                            hovered: &self.hover,
+                            hovered: if self.overlay.visible() {
+                                ""
+                            } else {
+                                &self.hover
+                            },
                         },
                         hit,
                     );
@@ -2664,11 +2714,22 @@ impl Desktop {
                 "no-matches"
             };
             if area.y == records_top {
+                if self.online {
+                    hit(area, "list:empty");
+                }
                 crate::workspace::draw(p, area, state, self.dark, &mut hit);
             }
         } else {
             self.list
                 .scrollbar_state(&self.hover, self.pressed.as_deref());
+            // The icon column and unused header space also open the chooser.
+            hit(
+                Rect {
+                    h: list::HEADER.min(area.h),
+                    ..area
+                },
+                "list:header",
+            );
             list::draw(p, area, &mut self.list, jobs, self.dark, &mut hit);
             if remote_error && self.contrast.is_none() {
                 p.fill_a(area, if self.dark { [23; 3] } else { [255; 3] }, 0.5);
@@ -2896,6 +2957,8 @@ impl host::App for Desktop {
     ) -> mdshared_ui::a11y::accesskit::NodeId {
         let focused = if self.overlay.visible() {
             self.overlay.focused()
+        } else if self.screens.intake.container_visible() {
+            &self.key_focus
         } else if let Some(add) = &self.add {
             add.focus_id()
         } else if self.searching {
@@ -2912,6 +2975,9 @@ impl host::App for Desktop {
             focused,
             crate::access::View {
                 sites: &self.sites,
+                options: Some(&self.screens.options),
+                links: self.add.as_ref().and_then(|a| a.links_bounds()),
+                intake: Some(&self.screens.intake),
                 inspector_tab: self.inspector.tab,
                 search_enabled: self.shell_input(),
                 palette_query: self.overlay.palette_query_bounds(),
@@ -3313,6 +3379,29 @@ impl host::App for Desktop {
         cx.frost(p, title);
     }
     fn event(&mut self, cx: &mut Cx<'_, Update>, event: Event) {
+        use mdshared_ui::cursor::Cursor;
+        match &event {
+            Event::PointerMove { x, y } | Event::Release { x, y, .. } => {
+                let held = matches!(event, Event::PointerMove { .. })
+                    && self
+                        .pressed
+                        .as_deref()
+                        .is_some_and(|id| id.starts_with("list:resize:"));
+                cx.set_cursor(
+                    if self.shell_input()
+                        && (held || self.target(*x, *y).starts_with("list:resize:"))
+                    {
+                        Cursor::ResizeEw
+                    } else {
+                        Cursor::Default
+                    },
+                );
+            }
+            Event::PointerLeave | Event::PressLost { .. } | Event::Focus(false) => {
+                cx.set_cursor(Cursor::Default)
+            }
+            _ => {}
+        }
         if self.priority_input_with(&event, |node| cx.accessibility_accepts(node)) {
             cx.request_redraw_all();
             return;
@@ -3324,9 +3413,13 @@ impl host::App for Desktop {
             event,
             Event::PointerLeave | Event::Focus(false) | Event::Scale(_)
         ) {
-            self.hover.clear();
-            self.list.hover = None;
-            self.pointer = (-1., -1.);
+            if matches!(event, Event::PointerLeave) {
+                self.leave_pointer();
+            } else {
+                self.hover.clear();
+                self.list.hover = None;
+                self.pointer = (-1., -1.);
+            }
         }
         if matches!(event, Event::Resize { .. } | Event::Focus(false))
             && cx.window().is_minimized() == Some(true)
@@ -3386,7 +3479,18 @@ impl host::App for Desktop {
                 _ => None,
             };
             let edited = edit.is_some_and(|value| {
-                if request.target_node == a11y::id("search")
+                if request.target_node == a11y::id("add.links")
+                    && !self.overlay.visible()
+                    && !self.screens.in_intake()
+                    && self.hits.iter().any(|(_, key)| key == "add.cancel")
+                    && let Some(add) = self.add.as_mut()
+                    && add.accessible_links(cx, value)
+                {
+                    if add.take_retired_probe() {
+                        self.retire_probe();
+                    }
+                    true
+                } else if request.target_node == a11y::id("search")
                     && self.shell_input()
                     && self.hits.iter().any(|(_, key)| key == "search")
                 {
@@ -3407,6 +3511,13 @@ impl host::App for Desktop {
                     cx.cancel_ime_composition();
                 }
                 cx.request_redraw_all();
+            } else if request.action == Action::Focus
+                && let Some(key) = crate::access::action(&self.hits, request.target_node)
+                && self.focus_container_check(key)
+            {
+                cx.cancel_ime_composition();
+                cx.set_ime_focus(None);
+                cx.request_redraw_all();
             } else if request.action == Action::Click
                 && let Some(id) = crate::access::action(&self.hits, request.target_node)
             {
@@ -3424,6 +3535,30 @@ impl host::App for Desktop {
                 cx.request_redraw_all();
             }
             return;
+        }
+        if self.key_focus.starts_with("intake.") {
+            if self
+                .screens
+                .intake
+                .container_check(&self.key_focus)
+                .is_none()
+                || !self.hits.iter().any(|(_, key)| key == &self.key_focus)
+                || matches!(event, Event::Press { .. } | Event::Focus(false))
+            {
+                self.key_focus.clear();
+            } else if let Event::Key(k) = &event {
+                if matches!(k.name, Some(KeyName::Space | KeyName::Enter))
+                    && !k.mods.ctrl
+                    && !k.mods.alt
+                {
+                    if !k.repeat {
+                        self.screen_action(&self.key_focus.clone());
+                        cx.request_redraw_all();
+                    }
+                    return;
+                }
+                self.key_focus.clear();
+            }
         }
         if self.managed.ui.visible() {
             let before = self.managed.ui.focus_id().to_owned();
@@ -3644,10 +3779,12 @@ impl host::App for Desktop {
                 x,
                 y,
                 ..
-            } if self.shell_input() && self.online => {
+            } if self.shell_input() => {
                 self.pressed = None;
                 let id = self.target(x, y);
-                if let Some(key) = id.strip_prefix("provider:") {
+                if !self.online {
+                    self.header_menu(&id, x, y);
+                } else if let Some(key) = id.strip_prefix("provider:") {
                     if !self.list.provider_selected.contains(key) {
                         self.select_shell_row(&id, Mods::default());
                     } else {
@@ -3667,9 +3804,8 @@ impl host::App for Desktop {
                         self.overlay.jobs(x, y);
                         self.add_next_command();
                     }
-                } else if id.starts_with("sort:") {
-                    self.set_shell_focus(&id);
-                    self.command("columns");
+                } else {
+                    self.header_menu(&id, x, y);
                 }
             }
             Event::Press {
@@ -3937,6 +4073,129 @@ mod tests {
         ui.apply(list("fresh", json!([new_job])));
         ui.apply(list("old", json!([])));
         assert_eq!(ui.provider, vec![new_job]);
+    }
+
+    #[test]
+    fn captured_grip_keeps_previous_position_on_leave() {
+        let mut ui = Desktop {
+            pointer: (928., 93.),
+            pressed: Some("list:resize:size".into()),
+            ..Default::default()
+        };
+        ui.leave_pointer();
+        assert_eq!(ui.pointer, (928., 93.));
+        ui.pressed = None;
+        ui.leave_pointer();
+        assert_eq!(ui.pointer, (-1., -1.));
+    }
+
+    #[test]
+    fn column_context_menu_opens_at_headers_grips_and_blank_space() {
+        let mut ui = Desktop::default();
+        ui.apply(Update::Ready {
+            hello: json!({"hostKind":"windows"}),
+            snapshot: json!({"jobs":[{"id":"one","state":"paused","fileName":"test"}],"settings":{}}),
+        });
+        let mut gfx = mdshared_ui::gfx::Gfx::new();
+        let mut image = mdshared_text::Bitmap::new(1400, 900);
+        let mut draw = |ui: &mut Desktop| {
+            ui.draw(
+                &mut Painter::new(&mut image, &mut gfx, 1.),
+                Rect::new(0., 0., 1400., 900.),
+            )
+        };
+        draw(&mut ui);
+        assert!(!ui.hits.iter().any(|(_, id)| id == "columns"));
+        for id in ["sort:name", "list:resize:name", "list:header", "list:blank"] {
+            ui.header_menu(id, 350., 120.);
+            draw(&mut ui);
+            let first = ui
+                .hits
+                .iter()
+                .find(|(_, key)| key == "column:size")
+                .unwrap()
+                .0;
+            assert!(
+                (350.0..400.).contains(&first.x) && first.y >= 120.,
+                "{first:?}"
+            );
+            ui.command("cancel");
+        }
+        ui.command("nav:completed");
+        draw(&mut ui);
+        let empty = ui
+            .hits
+            .iter()
+            .find(|(_, key)| key == "list:empty")
+            .unwrap()
+            .0;
+        let point = (empty.x + 10., empty.y + 10.);
+        let id = ui.target(point.0, point.1);
+        assert_eq!(id, "list:empty");
+        ui.header_menu(&id, point.0, point.1);
+        draw(&mut ui);
+        assert!(ui.hits.iter().any(|(_, id)| id == "column:size"));
+        ui.command("cancel");
+        ui.command("nav:all");
+        ui.overlay.jobs(350., 120.);
+        draw(&mut ui);
+        assert!(ui.hits.iter().any(|(_, id)| id == "columns"));
+    }
+
+    #[test]
+    fn rail_and_filter_hover_change_only_the_pointed_control() {
+        let mut ui = Desktop::default();
+        ui.apply(Update::Ready {
+            hello: json!({"hostKind":"windows"}),
+            snapshot: json!({"jobs":[],"settings":{}}),
+        });
+        ui.command("nav:completed");
+        let mut gfx = mdshared_ui::gfx::Gfx::new();
+        let mut render = |ui: &mut Desktop| {
+            let mut image = mdshared_text::Bitmap::new(1600, 1000);
+            ui.draw(
+                &mut Painter::new(&mut image, &mut gfx, 1.),
+                Rect::new(0., 0., 1600., 1000.),
+            );
+            image.pixels
+        };
+        let rest = render(&mut ui);
+        for key in ["unf:active", "unf:queued", "all"] {
+            let targets: Vec<_> = ui
+                .hits
+                .iter()
+                .filter(|(_, id)| {
+                    id.split_once(':')
+                        .is_some_and(|(kind, value)| matches!(kind, "nav" | "chip") && value == key)
+                })
+                .cloned()
+                .collect();
+            assert_eq!(targets.len(), 2, "{key}");
+            for (rect, id) in &targets {
+                ui.hover = id.clone();
+                ui.feedback.event(
+                    &Event::PointerMove {
+                        x: rect.x + 5.,
+                        y: rect.cy(),
+                    },
+                    &ui.hits,
+                );
+                let hot = render(&mut ui);
+                for (other, _) in &targets {
+                    let changed =
+                        (other.y.ceil() as usize..other.bottom().floor() as usize).any(|y| {
+                            let span = (y * 1600 + other.x.ceil() as usize) * 4
+                                ..(y * 1600 + other.right().floor() as usize) * 4;
+                            hot[span.clone()] != rest[span]
+                        });
+                    assert_eq!(
+                        changed,
+                        other.x == rect.x,
+                        "hover {id} at {rect:?} affected {other:?}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

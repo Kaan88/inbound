@@ -338,7 +338,6 @@ const CHIPS: [(&str, &str); 4] = [
 /// without deleting downloaded files on disk.
 pub const REMOVE_COMPLETED: &str = "strip.remove";
 
-const COLUMNS_ICON: &str = "M2 2h12v12H2zM6 2v12M10 2v12";
 const STRIP_H: f32 = 40.;
 const BTN_H: f32 = 27.;
 const ROW_STEP: f32 = 32.;
@@ -628,7 +627,6 @@ fn right_section_width(
     p: &mut Painter<'_>,
     sel_label: Option<&str>,
     actions: &[Action],
-    show_columns: bool,
     compact: bool,
     tight: bool,
 ) -> f32 {
@@ -641,12 +639,6 @@ fn right_section_width(
             w += ACTION_GAP;
         }
         w += action_button_width(p, action, compact, tight);
-    }
-    if !actions.is_empty() && show_columns {
-        w += 9.;
-    }
-    if show_columns {
-        w += ICON_BTN_W;
     }
     w
 }
@@ -703,7 +695,6 @@ struct TierInput<'a> {
     counts: &'a [String; CHIPS.len()],
     sel_text: Option<&'a str>,
     actions: &'a [Action],
-    show_columns: bool,
     room: f32,
 }
 
@@ -748,7 +739,6 @@ fn pick_tiers(p: &mut Painter<'_>, input: &TierInput<'_>) -> (bool, StripTier, S
             p,
             tier.show_selection.then_some(()).and(input.sel_text),
             input.actions,
-            input.show_columns,
             tier.compact_actions,
             tier.tight,
         );
@@ -791,7 +781,6 @@ fn pick_tiers(p: &mut Painter<'_>, input: &TierInput<'_>) -> (bool, StripTier, S
             p,
             tier.show_selection.then_some(()).and(input.sel_text),
             input.actions,
-            input.show_columns,
             tier.compact_actions,
             tier.tight,
         ) <= input.room
@@ -832,9 +821,9 @@ fn draw_chips(
     let gap = 5.;
     let pal = chrome.pal;
     for slot in chips {
-        let nav_id = format!("nav:{}", slot.key);
+        let chip_id = format!("chip:{}", slot.key);
         let on = chrome.active == slot.key;
-        let hot = chrome.hovered == nav_id;
+        let hot = chrome.hovered == chip_id;
         let attn = slot.key == "attention";
         let fill = if on {
             pal.selected_bg
@@ -899,7 +888,7 @@ fn draw_chips(
             );
         }
         if slot.rect.bottom() <= chrome.bar_bottom {
-            hit(slot.rect, &nav_id);
+            hit(slot.rect, &chip_id);
         }
     }
 }
@@ -912,7 +901,6 @@ struct RightStrip<'a> {
     icon_w: f32,
     sel_label: Option<&'a str>,
     actions: &'a [Action],
-    show_columns: bool,
     tier: StripTier,
 }
 
@@ -927,14 +915,7 @@ fn draw_right_strip(
     }
     let pal = chrome.pal;
     let sep_y = strip.y + (BTN_H - 18.) * 0.5;
-    let cols_x = strip.right - strip.icon_w;
-    let actions_limit = if !strip.show_columns {
-        strip.right
-    } else if strip.actions.is_empty() {
-        cols_x
-    } else {
-        cols_x - 9.
-    };
+    let actions_limit = strip.right;
     let mut rx = (strip.right - strip.width).max(strip.left);
 
     if let Some(label) = strip.sel_label {
@@ -942,7 +923,7 @@ fn draw_right_strip(
         if rx + sel_w + 16. <= actions_limit + 0.5 {
             p.text(Ui, 12., rx, strip.y + BTN_H * 0.5, label, pal.muted, sel_w);
             rx += sel_w + 8.;
-            if !strip.actions.is_empty() || strip.show_columns {
+            if !strip.actions.is_empty() {
                 p.fill(Rect::new(rx, sep_y, 1., 18.), pal.line);
             }
             rx += 8.;
@@ -950,7 +931,6 @@ fn draw_right_strip(
     }
 
     let compact = strip.tier.compact_actions || strip.icon_w < ICON_BTN_W;
-    let mut drew_action = false;
     for (i, action) in strip.actions.iter().copied().enumerate() {
         if i > 0 {
             rx += ACTION_GAP;
@@ -991,27 +971,6 @@ fn draw_right_strip(
             );
         }
         hit(r, action.id);
-        drew_action = true;
-    }
-
-    if strip.show_columns {
-        if drew_action && cols_x - 5. >= strip.left {
-            p.fill(Rect::new(cols_x - 5., sep_y, 1., 18.), pal.line);
-        }
-        let cols = Rect::new(cols_x, strip.y, strip.icon_w, BTN_H);
-        if cols.x >= strip.left - 0.5 && cols.right() <= strip.right + 0.5 {
-            let hot = chrome.hovered == "columns";
-            let fg = if hot && chrome.high_contrast {
-                pal.selected_ink
-            } else {
-                pal.ink
-            };
-            if hot {
-                p.frame(cols, 5., pal.hover, pal.hover);
-            }
-            p.icon(COLUMNS_ICON, 13., cols.cx(), cols.cy(), fg);
-            hit(cols, "columns");
-        }
     }
 }
 
@@ -1087,7 +1046,6 @@ pub fn draw_with_options(
         }
     }
     let actions = selection_actions(&state, options.enabled);
-    let show_columns = options.enabled.is_none_or(|check| check("columns"));
     let sel_text = (state.selected > 0).then(|| format!("{} selected", state.selected));
     let pal = palette(dark, list.contrast);
     let left = bounds.x + PAD_X;
@@ -1111,7 +1069,6 @@ pub fn draw_with_options(
             counts: &count_strings,
             sel_text: sel_text.as_deref(),
             actions: &actions,
-            show_columns,
             room,
         },
     );
@@ -1145,22 +1102,16 @@ pub fn draw_with_options(
         p,
         shown_sel,
         &actions,
-        show_columns,
         right_tier.compact_actions,
         right_tier.tight,
     );
     let mut icon_w = ICON_BTN_W;
     if right_w > room {
-        let count = actions.len() + usize::from(show_columns);
+        let count = actions.len();
         if count > 0 {
-            let sep_w = if !actions.is_empty() && show_columns {
-                9.
-            } else {
-                0.
-            };
             let gaps = actions.len().saturating_sub(1) as f32 * ACTION_GAP;
-            icon_w = ((room - sep_w - gaps) / count as f32).clamp(18., ICON_BTN_W);
-            right_w = icon_w * count as f32 + sep_w + gaps;
+            icon_w = ((room - gaps) / count as f32).clamp(18., ICON_BTN_W);
+            right_w = icon_w * count as f32 + gaps;
         }
     }
 
@@ -1202,7 +1153,6 @@ pub fn draw_with_options(
             icon_w,
             sel_label: shown_sel,
             actions: &actions,
-            show_columns,
             tier: right_tier,
         },
         &chrome,
@@ -1465,7 +1415,7 @@ mod tests {
     }
 
     #[test]
-    fn empty_selection_hides_selection_actions_and_keeps_columns() {
+    fn empty_selection_hides_selection_actions_and_columns_button() {
         let jobs = [
             json!({"id":"a","state":"downloading","canPause":true}),
             json!({"id":"b","state":"completed"}),
@@ -1477,11 +1427,10 @@ mod tests {
         assert_eq!(
             ids,
             [
-                "nav:all",
-                "nav:unf:active",
-                "nav:unf:queued",
-                "nav:attention",
-                "columns"
+                "chip:all",
+                "chip:unf:active",
+                "chip:unf:queued",
+                "chip:attention",
             ]
         );
     }
@@ -1559,10 +1508,10 @@ mod tests {
             let (_, _, hits) = render_strip(1000., 120., "all", &jobs, &list, true);
             let ids: Vec<_> = hits.iter().map(|(_, id)| id.as_str()).collect();
             let mut expected = vec![
-                "nav:all",
-                "nav:unf:active",
-                "nav:unf:queued",
-                "nav:attention",
+                "chip:all",
+                "chip:unf:active",
+                "chip:unf:queued",
+                "chip:attention",
             ];
             if let Some(id) = primary {
                 expected.push(id);
@@ -1571,7 +1520,7 @@ mod tests {
             if *expect_remove {
                 expected.push(REMOVE_COMPLETED);
             }
-            expected.push("columns");
+
             assert_eq!(ids, expected, "case {label}");
             assert!(!ids.contains(&"delete"), "static delete leaked in {label}");
         }
@@ -1608,7 +1557,7 @@ mod tests {
         assert!(ids.contains(&REMOVE_COMPLETED));
         assert!(!ids.contains(&"inspector.float"));
         assert!(!ids.contains(&"resume") && !ids.contains(&"stop"));
-        assert!(ids.contains(&"columns"));
+        assert!(!ids.contains(&"columns"));
 
         // Mixed completed + paused + downloading -> bulk Resume & Pause, NO Remove.
         list.selected.insert("c".into());
@@ -1670,7 +1619,7 @@ mod tests {
         let ids: Vec<_> = hits.iter().map(|(_, id)| id.as_str()).collect();
         assert!(!ids.contains(&"inspector.folder"));
         assert!(!ids.contains(&REMOVE_COMPLETED));
-        assert!(ids.contains(&"columns"));
+        assert!(!ids.contains(&"columns"));
 
         let (bmp_hover, _, _) = render_strip_with(
             1000.,
@@ -1682,18 +1631,18 @@ mod tests {
             &DrawOptions {
                 counts: &[("all", 9)],
                 enabled: Some(&enabled),
-                hovered: "columns",
+                hovered: "chip:unf:active",
             },
         );
         let cols = hits
             .iter()
-            .find(|(_, id)| id == "columns")
+            .find(|(_, id)| id == "chip:unf:active")
             .map(|(r, _)| *r)
             .unwrap();
         assert_ne!(
             slice_pixels(&bmp_plain, cols),
             slice_pixels(&bmp_hover, cols),
-            "hovering columns should visibly highlight the button"
+            "hovering Active should visibly highlight the chip"
         );
         assert_non_overlapping(Rect::new(0., 0., 1000., rest.y), &hits, "enabled-options");
     }
@@ -1722,7 +1671,7 @@ mod tests {
             // Needs attention chip paints the amber warning icon on its left side.
             let attn = hits
                 .iter()
-                .find(|(_, id)| id == "nav:attention")
+                .find(|(_, id)| id == "chip:attention")
                 .map(|(r, _)| *r)
                 .unwrap();
             let icon_box = Rect::new(attn.x + 4., attn.y + 4., 22., attn.h - 8.);
@@ -1807,8 +1756,8 @@ mod tests {
                             &format!("{dark}/{state_name}/{active}/{width}"),
                         );
                         assert!(
-                            hits.iter().any(|(_, id)| id == "columns"),
-                            "missing columns at {dark}/{state_name}/{active}/{width}"
+                            !hits.iter().any(|(_, id)| id == "columns"),
+                            "unexpected columns button at {dark}/{state_name}/{active}/{width}"
                         );
                         if active == "all" && width >= 780. {
                             assert_eq!(
@@ -1840,6 +1789,6 @@ mod tests {
         let (_, rest, hits) = render_strip(900., 120., "attention", &jobs, &list, true);
         assert_non_overlapping(Rect::new(0., 0., 900., rest.y), &hits, "high-contrast");
         assert!(hits.iter().any(|(_, id)| id == REMOVE_COMPLETED));
-        assert!(hits.iter().any(|(_, id)| id == "columns"));
+        assert!(!hits.iter().any(|(_, id)| id == "columns"));
     }
 }

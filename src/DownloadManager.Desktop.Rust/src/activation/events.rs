@@ -48,6 +48,17 @@ fn event(name: Option<&str>) -> io::Result<(OwnedHandle, bool)> {
     }
 }
 
+// Existence, not signal state, reserves the Host. The handle moves to the
+// worker and survives a disconnected UI. Process termination releases it.
+pub(crate) fn reserve_local_removal(pipe: &str) -> io::Result<OwnedHandle> {
+    let name = format!(r"Global\Inbound.Sites.Remove.{}", user_key(pipe)?);
+    let (handle, created) = event(Some(&name))?;
+    if !created {
+        return Err(io::ErrorKind::AlreadyExists.into());
+    }
+    Ok(handle)
+}
+
 fn set(event: &OwnedHandle) -> io::Result<()> {
     // SAFETY: the borrowed event remains open throughout SetEvent.
     if unsafe { SetEvent(event.as_raw_handle()) } == 0 {

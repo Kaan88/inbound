@@ -140,7 +140,7 @@ fn chips_and_rail_show_the_same_rows_and_global_counts() {
         ("unf:active", true, &[1, 2, 3, 4]),
         ("all", false, &[0, 1, 2, 3, 4, 5, 6, 7, 8]),
     ] {
-        let id = format!("nav:{key}");
+        let id = format!("{}:{key}", if rail { "nav" } else { "chip" });
         ui.command(frame.target(&id, rail));
         let rows: Vec<_> = indices.iter().map(|&i: &usize| jobs[i].clone()).collect();
         frame = Frame::draw(&mut ui, key, &counts, &rows);

@@ -48,27 +48,25 @@ impl List {
             .unwrap_or(c.width)
     }
 
-    pub(super) fn filling_key(&self) -> &'static str {
-        if self.widths[self.view()].contains_key("name") {
-            COLUMNS
-                .iter()
-                .rev()
-                .find(|c| self.visible(c.key))
-                .map_or("name", |c| c.key)
-        } else {
-            "name"
-        }
+    pub(super) fn filling_key(&self) -> Option<&'static str> {
+        // An untouched Name column fills spare space. After a user resize,
+        // spare space belongs to the viewport, so no grip is pinned to its edge.
+        (!self.widths[self.view()].contains_key("name")).then_some("name")
+    }
+
+    pub(super) fn name_fill(&self, total: f32) -> f32 {
+        (self.viewport.w - total - 1.).clamp(0., MAX_WIDTH - COLUMNS[1].width)
     }
 
     fn actual_width(&self, c: &Column) -> f32 {
         let mut width = self.base_width(c);
-        if c.key == self.filling_key() {
+        if Some(c.key) == self.filling_key() {
             let total: f32 = COLUMNS
                 .iter()
                 .filter(|c| self.visible(c.key))
                 .map(|c| self.base_width(c))
                 .sum();
-            width += (self.viewport.w - total - 1.).max(0.);
+            width += self.name_fill(total);
         }
         width
     }
@@ -84,8 +82,12 @@ impl List {
         if dx == 0. {
             return true;
         }
-        let width = (self.actual_width(&c) + dx).clamp(minimum(c.key), MAX_WIDTH);
-        let name = self.actual_width(&COLUMNS[1]).min(MAX_WIDTH);
+        let current = self.actual_width(&c);
+        let width = (current + dx).clamp(minimum(c.key), MAX_WIDTH);
+        if width == current {
+            return true;
+        }
+        let name = self.actual_width(&COLUMNS[1]);
         let view = self.view();
         let widths = &mut self.widths[view];
         widths.entry("name").or_insert(name);
@@ -285,7 +287,7 @@ mod tests {
         list.reset_column("list:resize:size");
         assert_eq!(list.base_width(&COLUMNS[2]), 78.);
         list.resize_key("sort:name", 0);
-        assert_eq!(list.filling_key(), "name");
+        assert_eq!(list.filling_key(), Some("name"));
         list.toggle_column("q");
         list.torrents = true;
         list.resize_column("seeds", 3000.);
@@ -294,6 +296,49 @@ mod tests {
         assert!(list.widths[1].is_empty());
         list.torrents = false;
         assert!(!list.visible("q"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn boundary_grip_tracks_last_column_width_with_spare_space() {
+        use mdshared_text::Bitmap;
+        use mdshared_ui::gfx::Gfx;
+
+        let bounds = Rect::new(0., 0., 850., 120.);
+        let mut gfx = Gfx::new();
+        let mut bitmap = Bitmap::new(850, 120);
+        let mut list = List::default();
+        let mut draw_hits = |list: &mut List| {
+            let mut hits = HashMap::new();
+            draw(
+                &mut Painter::new(&mut bitmap, &mut gfx, 1.),
+                bounds,
+                list,
+                &[],
+                true,
+                &mut |rect, key| {
+                    hits.insert(key.to_owned(), rect);
+                },
+            );
+            hits
+        };
+
+        let hits = draw_hits(&mut list);
+        let name = hits["list:resize:name"];
+        assert_eq!(name.w, 2. * GRIP_HALF_WIDTH);
+        assert_eq!(hits["sort:name"].right(), name.x);
+        assert_eq!(hits["sort:size"].x, name.right());
+        let edge = hits["sort:q"].right() + GRIP_HALF_WIDTH;
+        assert!(hits["list:resize:q"].contains(edge, HEADER / 2.));
+        assert!(hits["list:resize:q"].right() <= bounds.right());
+
+        assert!(list.drag_thumb("list:resize:q", -40., 0.));
+        let hits = draw_hits(&mut list);
+        assert_eq!(hits["list:resize:q"].cx(), edge - 40.);
+        assert!(list.drag_thumb("list:resize:q", -10., 0.));
+        let hits = draw_hits(&mut list);
+        assert_eq!(hits["list:resize:q"].cx(), edge - 50.);
+        assert_eq!(hits["list:resize:name"], name);
     }
 
     #[test]

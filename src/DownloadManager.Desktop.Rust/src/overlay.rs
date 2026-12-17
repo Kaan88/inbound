@@ -26,6 +26,7 @@ const JOBS: &[Command] = &[
     ("inspector.retry", "Retry", ""),
     ("inspector.refreshUrl", "Refresh download address…", ""),
     ("properties", "Properties…", ""),
+    ("columns", "Choose list columns…", ""),
     ("catalog.show", "Show in My TorBox", ""),
     ("moveRename", "Move or rename…", ""),
     ("redownload", "Redownload…", ""),
@@ -238,6 +239,7 @@ pub struct Overlay {
     limit_error: bool,
     checked: Option<usize>,
     anchor: (f32, f32),
+    column_anchor: Option<(f32, f32)>,
     tab: Option<Rect>,
     limit_title: String,
     glass: MenuSurface,
@@ -319,7 +321,6 @@ impl Overlay {
         let key = match self.kind {
             Kind::Menu if self.queue_menu => "queueMenu",
             Kind::Menu => "menu",
-            Kind::Columns => "columns",
             Kind::Limit if self.limit_x.is_some() => "limit",
             _ => {
                 self.tab = None;
@@ -342,9 +343,6 @@ impl Overlay {
                     p.icon(mdshared_ui::glyph::DOWN, 12., r.cx(), r.cy(), c.text)
                 }
                 Kind::Menu => p.icon(crate::shell::MENU, 13., r.cx(), r.cy(), c.text),
-                Kind::Columns => {
-                    p.icon("M2 2h12v12H2zM6 2v12M10 2v12", 13., r.cx(), r.cy(), c.text)
-                }
                 _ if r.w <= 40. => p.icon(mdshared_ui::glyph::SLIDERS, 13., r.cx(), r.cy(), c.text),
                 _ => {
                     p.text(
@@ -370,6 +368,10 @@ impl Overlay {
     }
     pub(crate) fn showing_jobs(&self) -> bool {
         self.kind == Kind::Jobs
+    }
+    pub(crate) fn columns_at(&mut self, x: f32, y: f32) {
+        self.open("columns");
+        self.column_anchor = Some((x, y));
     }
     pub fn jobs(&mut self, x: f32, y: f32) {
         self.open("jobs");
@@ -1054,7 +1056,14 @@ impl Overlay {
             (anchor - bounds.x).clamp(0., (bounds.w - w).max(0.))
         });
         let h = (viewport + header + 2. * pad).min((bottom - bounds.y - top - 10.).max(0.));
-        let card = if self.kind == Kind::Jobs {
+        let card = if let Some((x, y)) = self.column_anchor {
+            Rect::new(
+                x.clamp(workspace.x, (workspace.right() - w).max(workspace.x)),
+                y.clamp(workspace.y, (workspace.bottom() - h).max(workspace.y)),
+                w,
+                h,
+            )
+        } else if self.kind == Kind::Jobs {
             Rect::new(
                 self.anchor
                     .0
@@ -1079,6 +1088,9 @@ impl Overlay {
             popup(p, bounds, card, self.kind, &c, hit);
         } else {
             outside(bounds, card, hit);
+            if columns && card.w > 0. && card.h > 0. {
+                hit(card, "noop");
+            }
             self.menu_surface(p, card, &c);
         }
         let inside = p.clip(card.inset(1.));

@@ -7,7 +7,7 @@ use crate::{
 use mdshared_ui::{
     a11y::{
         self, Tree,
-        accesskit::{Action, Live, Node, NodeId, Role},
+        accesskit::{Live, Node, NodeId, Role},
         id,
     },
     gfx::Rect,
@@ -21,6 +21,9 @@ type Hit = (Rect, String);
 #[derive(Default)]
 pub struct View<'a> {
     pub sites: &'a [Value],
+    pub options: Option<&'a crate::options::Options>,
+    pub links: Option<Rect>,
+    pub intake: Option<&'a crate::intake::Intake>,
     pub inspector_tab: usize,
     pub search_enabled: bool,
     pub palette_query: Option<Rect>,
@@ -151,7 +154,11 @@ fn targets(hits: &[Hit]) -> impl Iterator<Item = (Rect, &str)> {
             && k != "noop"
             && !matches!(
                 k.as_str(),
-                "inspector.priority.dismiss" | "inspector.priority.menu" | "list:blank"
+                "inspector.priority.dismiss"
+                    | "inspector.priority.menu"
+                    | "list:blank"
+                    | "list:header"
+                    | "list:empty"
             )
             && !k.starts_with("list:thumb-")
             && !k.starts_with("list:resize:")
@@ -183,7 +190,7 @@ fn name(key: &str, list: &List, sites: &[Value], toolbar_bulk: bool) -> String {
             arg.split_once(':').map_or("", |(_, label)| label)
         );
     }
-    if matches!(prefix, "nav" | "fold") {
+    if matches!(prefix, "nav" | "chip" | "fold") {
         let label = match arg {
             "all" => "All downloads",
             "unf" => "Unfinished",
@@ -417,6 +424,11 @@ pub fn build(
     };
     let add = has("add.cancel");
     let popup = has("overlay:backdrop") && confirmation.is_none() && !add;
+    let container = !popup
+        && !add
+        && confirmation.is_none()
+        && view.intake.is_some_and(|s| s.container_visible())
+        && hits.iter().any(|(_, k)| k.starts_with("intake."));
     let palette_query = view.palette_query.filter(|_| popup);
     let palette = palette_query.is_some();
     // The toolbar and the expanded drawer share the same bulk action keys.
@@ -493,14 +505,23 @@ pub fn build(
             }
             let label = match confirmation {
                 Some((_, _, safe)) if key == "cancel" => safe.into(),
-                _ => name(
-                    key,
-                    list,
-                    view.sites,
-                    transfer_header.is_some_and(|top| r.bottom() <= top),
-                ),
+                _ => view
+                    .options
+                    .and_then(|options| options.page_label(key))
+                    .unwrap_or_else(|| {
+                        name(
+                            key,
+                            list,
+                            view.sites,
+                            transfer_header.is_some_and(|top| r.bottom() <= top),
+                        )
+                    }),
             };
-            if key == "search" {
+            if container
+                && let Some((caption, checked)) = view.intake.and_then(|s| s.container_check(key))
+            {
+                a11y::check_box(&caption, key, r, checked, false)
+            } else if key == "search" {
                 search_input("Search downloads", key, r)
             } else if key == "confirm.toggleFiles" {
                 a11y::check_box(&label, key, r, Some(has("confirm.deleteFiles")), false)
@@ -556,9 +577,11 @@ pub fn build(
     }
     let root = tree.root();
     let mut keyboard = focus.or(row_focus).unwrap_or(root);
-    if confirmation.is_some() || add || popup {
+    if confirmation.is_some() || add || popup || container {
         let (author, title) = if let Some((author, title, _)) = confirmation {
             (author, title)
+        } else if container {
+            ("container.dialog", "Import Link Container")
         } else if add {
             ("add.dialog", "Smart Add")
         } else if palette {
@@ -581,10 +604,15 @@ pub fn build(
                 let field = "palette.query";
                 (field, search_input("Search commands", field, bounds))
             } else {
-                let mut input = Node::new(Role::MultilineTextInput);
+                let mut input = if let Some(bounds) = view.links {
+                    content.include(bounds);
+                    a11y::text_input("URLs and numbered ranges", "add.links", bounds, "", false)
+                } else {
+                    Node::new(Role::MultilineTextInput)
+                };
+                input.set_role(Role::MultilineTextInput);
                 input.set_label("URLs and numbered ranges");
                 input.set_author_id("add.links");
-                input.add_action(Action::Focus);
                 ("add.links", input)
             };
             if palette {
@@ -748,6 +776,75 @@ mod tests {
     }
 
     #[test]
+    fn options_buttons_use_the_visible_local_and_managed_page_names() {
+        let mut options = crate::options::Options::default();
+        let mut tree = Tree::new(id("root"));
+        for (managed, titles) in [
+            (
+                false,
+                &[
+                    "General",
+                    "Save to",
+                    "Downloads",
+                    "Connection",
+                    "Proxy",
+                    "Site logins",
+                    "Updates",
+                    "Sounds",
+                    "TorBox account",
+                    "Torrents",
+                    "Extraction",
+                    "Web UI",
+                    "Remote files",
+                ][..],
+            ),
+            (
+                true,
+                &[
+                    "This PC",
+                    "Sounds on this PC",
+                    "Office",
+                    "TorBox account (Office)",
+                    "Extraction (Office)",
+                    "Web UI on this PC",
+                    "Remote files on this PC",
+                ][..],
+            ),
+        ] {
+            options.open(
+                &serde_json::json!({"serverName":"Office"}),
+                &Value::Null,
+                managed,
+            );
+            let buttons: Vec<_> = (0..titles.len())
+                .map(|i| {
+                    (
+                        Rect::new(0., i as f32 * 28., 150., 28.),
+                        format!("options.page:{i}"),
+                    )
+                })
+                .collect();
+            tree.begin();
+            let focus = build(
+                &mut tree,
+                1.,
+                &buttons,
+                &[],
+                &List::default(),
+                "",
+                View {
+                    options: Some(&options),
+                    ..Default::default()
+                },
+            );
+            for ((_, key), title) in buttons.iter().zip(titles) {
+                assert_eq!(tree.get_mut(id(key)).unwrap().label(), Some(*title));
+            }
+            tree.end(focus);
+        }
+    }
+
+    #[test]
     fn inspector_and_palette_have_distinct_focus_and_actions() {
         let mut tree = Tree::new(id("root"));
         let list = List::default();
@@ -830,7 +927,19 @@ mod tests {
             &[],
             &List::default(),
             "add",
-            View::default(),
+            View {
+                links: Some(Rect::new(50., 80., 400., 80.)),
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            tree.get_mut(focus).unwrap().bounds(),
+            Some(a11y::bounds(Rect::new(50., 80., 400., 80.)))
+        );
+        assert!(
+            tree.get_mut(focus)
+                .unwrap()
+                .supports_action(a11y::accesskit::Action::SetValue)
         );
         assert_eq!(
             tree.get_mut(focus).unwrap().role(),

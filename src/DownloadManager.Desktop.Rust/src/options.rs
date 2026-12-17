@@ -335,6 +335,11 @@ impl Options {
             .or_else(|| self.hello["name"].as_str())
             .unwrap_or("Managed server")
     }
+    pub(crate) fn page_label(&self, key: &str) -> Option<String> {
+        let i = key.strip_prefix("options.page:")?.parse::<usize>().ok()?;
+        self.pages().get(i).map(|_| self.title(i))
+    }
+
     fn title(&self, i: usize) -> String {
         if self.managed {
             if i == 2 {
@@ -478,6 +483,12 @@ impl Options {
             }
             _ => true,
         }
+    }
+    fn supports_desktop_option(&self, key: &str) -> bool {
+        self.local
+            .as_ref()
+            .unwrap_or(&self.model)
+            .supports_desktop_option(key)
     }
     fn allowed(&self, key: &str) -> bool {
         if key == "$archive.folder" && self.scoped_extraction() {
@@ -1291,7 +1302,7 @@ impl Options {
                 self.end_browse()
             }
             "back" => self.end_browse(),
-            "file" if !self.managed || self.local_page() => {
+            "file" if (!self.managed || self.local_page()) && self.allowed(key) => {
                 let files = if key == "$sites.ownRclonePath" {
                     platform::pick_files(
                         None,
@@ -2349,7 +2360,7 @@ impl Form<'_, '_> {
             self.hint("Shows this PC's downloads in the window and opens this PC's Options, with its folders, connection and the rest.");
         }
         self.section("Startup");
-        self.check("launchAtStartup", "Start Inbound when I sign in to Windows");
+        self.check("launchAtStartup", "Start Inbound when I sign in");
         if !self.state.managed {
             self.check(
                 "autoResumeUnfinishedOnStartup",
@@ -2362,7 +2373,7 @@ impl Form<'_, '_> {
             "Theme",
             &self.state.display("theme"),
             &[
-                ("System", "Same as Windows"),
+                ("System", "Use system theme"),
                 ("Light", "Light"),
                 ("Dark", "Dark"),
             ],
@@ -2384,10 +2395,12 @@ impl Form<'_, '_> {
             "browserIntegrationEnabled",
             "Accept downloads sent from your browser",
         );
-        self.check(
-            "clipboardMonitoring",
-            "Add links I copy to the download list, without asking",
-        );
+        if self.state.supports_desktop_option("clipboardMonitoring") {
+            self.check(
+                "clipboardMonitoring",
+                "Add links I copy to the download list, without asking",
+            );
+        }
         if self.state.managed {
             self.completion();
             self.section("Updates");
@@ -2448,10 +2461,7 @@ impl Form<'_, '_> {
                 .text_center(Face::Ui, 13., link, "Get it", self.pal.accent);
             self.register(link, &format!("store:{i}"), true)
         }
-        if self.state.hello["hostKind"] == "windows"
-            && self.state.get("preventSleepWhileDownloading").is_boolean()
-            && self.state.allowed("preventSleepWhileDownloading")
-        {
+        if self.state.get("preventSleepWhileDownloading").is_boolean() {
             self.section("Power");
             self.check(
                 "preventSleepWhileDownloading",
@@ -2460,6 +2470,10 @@ impl Form<'_, '_> {
         }
     }
     fn updates(&mut self) {
+        if !self.state.supports_desktop_option("autoCheckUpdates") {
+            self.hint("This installation does not support automatic updates.");
+            return;
+        }
         self.check(
             "autoCheckUpdates",
             "Check for and install updates automatically while no downloads are running",
@@ -2482,7 +2496,7 @@ impl Form<'_, '_> {
                 "For {}, the notification is a line in this window’s status bar, and no sound plays.",
                 self.state.server()
             ))
-        } else {
+        } else if self.state.supports_desktop_option("playCompletionSound") {
             self.check("playCompletionSound", "Play a sound")
         }
     }
@@ -2613,7 +2627,10 @@ impl Form<'_, '_> {
             );
         }
         self.actions(&[("add:connectionProfiles", "Add per-site limit", on && n < 50)]);
-        if self.state.has("savingPauses") {
+        if self
+            .state
+            .supports_desktop_option("pauseOnCostlyNetworkOrLowPower")
+        {
             self.check(
                 "pauseOnCostlyNetworkOrLowPower",
                 "Pause downloads on costly networks or when power is low",
@@ -2776,7 +2793,7 @@ impl Form<'_, '_> {
             "Connection",
             &[
                 ("none", "No proxy"),
-                ("system", "Use the Windows proxy settings"),
+                ("system", "Use the system proxy"),
                 ("manual", "Use this proxy server:"),
             ],
         );
@@ -2837,7 +2854,7 @@ impl Form<'_, '_> {
         self.w = width;
     }
     fn logins(&mut self) {
-        self.hint("Credentials are saved securely by Windows and used for matching downloads. Re-enter the password when changing a saved site’s address or user name. A login without http:// is sent over https only. Write *.example.com to include its subdomains.");
+        self.hint("Inbound encrypts saved passwords on this computer and uses them for matching downloads. Re-enter the password when changing a saved site’s address or user name. A login without http:// is sent over https only. Write *.example.com to include its subdomains.");
         let on = self.state.allowed("siteLogins");
         for i in 0..self.count("siteLogins") {
             let key = format!("siteLogins.{i}");
@@ -2888,6 +2905,12 @@ impl Form<'_, '_> {
         self.actions(&[("add:siteLogins", "Add site login", on)])
     }
     fn sounds(&mut self) {
+        if !self.state.supports_desktop_option("eventSoundFiles") {
+            if cfg!(target_os = "linux") {
+                self.hint("Inbound on Linux supports desktop notifications but does not play event sounds.");
+            }
+            return;
+        }
         if self.state.managed {
             self.check(
                 "playCompletionSound",
@@ -3036,7 +3059,7 @@ impl Form<'_, '_> {
         if self.state.managed {
             self.hint(&format!("This is the account {0} uses, and the key is saved on {0}. These buttons take effect straight away, whichever way this window is closed.", self.state.server()));
         } else {
-            self.hint("These buttons take effect straight away, whichever way this window is closed. The key is kept encrypted for your Windows account.");
+            self.hint("These buttons take effect straight away, whichever way this window is closed. Inbound encrypts the API key on this computer.");
         }
         if saved {
             self.section("Account");
@@ -3098,7 +3121,13 @@ impl Form<'_, '_> {
             "torrentHandler",
             "Open magnet links and .torrent files with Inbound",
         );
-        self.hint("If another app still opens them, choose Inbound in Windows Settings › Apps › Default apps.");
+        self.hint(if cfg!(target_os = "macos") {
+            "macOS asks you to confirm each change. Turn this off to restore the previous apps where Inbound is still the default."
+        } else if cfg!(windows) {
+            "If another app still opens them, choose Inbound in Windows Settings › Apps › Default apps."
+        } else {
+            "Inbound uses xdg-mime to set both defaults. If another app still opens them, check your desktop’s default applications."
+        });
         self.section("Network");
         self.number("torrentListenPort", "Listening port", "Automatic");
         self.hint("Other peers connect to this port while a torrent runs. Nothing listens while no torrent runs.");
@@ -3277,7 +3306,7 @@ impl Form<'_, '_> {
             let port = text(&self.state.extra["runningPort"]);
             if self.state.checked("$web.localOnly") {
                 self.paragraph(
-                    &format!("On, at port {port}, but only this PC can reach it until Windows Firewall allows it."),
+                    &format!("On, at port {port}, but only this computer can reach it."),
                     self.pal.warn,
                     16.,
                 );
@@ -3293,7 +3322,7 @@ impl Form<'_, '_> {
             "nas, nas.example.com",
         );
         self.hint("Names that other devices use for this PC, such as nas or nas.local. Separate them with commas.");
-        self.hint("Apply or OK saves the checkbox, port and names. Firewall changes take effect immediately.");
+        self.hint("Apply or OK saves the checkbox, port and names.");
         self.actions(&[(
             "webOpen",
             "Open in browser",
@@ -3302,12 +3331,17 @@ impl Form<'_, '_> {
         for i in 0..self.count("$web.addresses") {
             self.hint(&self.state.display(&format!("$web.addresses.{i}")))
         }
-        self.section("Windows Firewall");
-        let status = self.state.display("$web.firewall");
-        if !status.is_empty() {
-            self.hint(&format!("Firewall status: {status}"))
+        if cfg!(windows) {
+            self.section("Windows Firewall");
+            self.hint("Firewall changes take effect immediately.");
+            let status = self.state.display("$web.firewall");
+            if !status.is_empty() {
+                self.hint(&format!("Firewall status: {status}"))
+            }
+            self.firewall_controls(true);
+        } else {
+            self.hint("Try an address above from another device on your network. If it cannot connect, check your firewall settings.");
         }
-        self.firewall_controls(true);
         self.actions(&[("webCheck", "Check again", true)]);
     }
     fn sites(&mut self) {
@@ -3726,6 +3760,65 @@ mod tests {
                 o.applied_density,
                 (action != "options.cancel").then_some(true)
             );
+            assert!(!o.dirty());
+        }
+    }
+
+    #[test]
+    fn desktop_controls_follow_the_local_host_even_while_managing_a_server() {
+        let mut o = Options::default();
+        let mut remote = hello();
+        remote["hostKind"] = json!("server");
+        let settings = json!({"revision":1});
+        o.open(&remote, &settings, true);
+        assert!(!o.allowed("torrentHandler"));
+        assert!(!o.supports_desktop_option("autoCheckUpdates"));
+        let mut local = hello();
+        local["hostKind"] = json!(if cfg!(windows) { "windows" } else { "linux" });
+        local["capabilities"]
+            .as_array_mut()
+            .unwrap()
+            .extend([json!("tray"), json!("updater")]);
+        o.attach_local(&local, &settings);
+        o.action("options.page:0");
+        assert!(o.allowed("launchAtStartup"));
+        assert!(o.allowed("autoCheckUpdates"));
+        assert_eq!(
+            o.allowed("clipboardMonitoring"),
+            cfg!(any(windows, target_os = "macos"))
+        );
+        o.action("options.page:1");
+        assert_eq!(
+            o.allowed("eventSoundFiles.completed"),
+            cfg!(any(windows, target_os = "macos"))
+        );
+    }
+
+    #[test]
+    fn desktop_settings_before_the_menu_bar_helper_starts() {
+        let mut o = Options::default();
+        let mut h = hello();
+        h["hostKind"] = json!(if cfg!(windows) { "windows" } else { "linux" });
+        let settings = json!({"revision":1,"clipboardMonitoring":false,"playCompletionSound":true,"torrentsEnabled":true});
+        o.open(&h, &settings, false);
+        for key in [
+            "launchAtStartup",
+            "torrentHandler",
+            "preventSleepWhileDownloading",
+        ] {
+            assert!(o.allowed(key), "{key}");
+        }
+        assert!(!o.allowed("pauseOnCostlyNetworkOrLowPower"));
+        o.action("options.toggle:clipboardMonitoring");
+        assert_eq!(o.dirty(), cfg!(any(windows, target_os = "macos")));
+        if !cfg!(windows) {
+            o.show_torrents();
+            o.action("options.firewall:allow");
+            assert!(!o.firewall.reset_consent());
+        }
+        if cfg!(target_os = "linux") {
+            o.action("options.toggle:playCompletionSound");
+            o.action("options.sound:eventSoundFiles.completed:off");
             assert!(!o.dirty());
         }
     }
