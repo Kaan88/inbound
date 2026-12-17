@@ -838,6 +838,10 @@ impl Sites {
         let Some((k, req)) = self.pending.take() else {
             return;
         };
+        #[cfg(windows)]
+        if self.confirmed_transfer_check(&k, kind, body) {
+            return;
+        }
         if k == "sites.count" {
             self.reset_dialog();
         }
@@ -1114,10 +1118,20 @@ impl Sites {
         if matches!(id, "localDelete" | "localPermanent" | "localDeleteReview") {
             return None;
         }
+        #[cfg(windows)]
+        if id == "cancel" && self.recycle.checking.take().is_some() {
+            self.pending = Some(("obsolete".into(), Value::Null));
+            self.notice = "Local removal canceled.".into();
+            return None;
+        }
         if self.device_action(id) {
             return self.next_command();
         }
         if self.recycle_action(id) {
+            #[cfg(windows)]
+            if self.recycle.checking.is_some() && self.pending.is_none() {
+                return self.next_command();
+            }
             return None;
         }
         if self.activity_action(id) {

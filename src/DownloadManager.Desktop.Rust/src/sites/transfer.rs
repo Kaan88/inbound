@@ -216,6 +216,16 @@ fn enumerate(path: String) -> Result<Pane, String> {
         let Ok(n) = entry.file_name().into_string() else {
             continue;
         };
+        let path = entry.path();
+        #[cfg(windows)]
+        let (local_id, meta) = match recycle::listing(&path) {
+            Some(row) => row,
+            None => {
+                let Ok(meta) = entry.metadata() else { continue };
+                (Value::Null, meta)
+            }
+        };
+        #[cfg(unix)]
         let Ok(meta) = entry.metadata() else { continue };
         #[cfg(windows)]
         if std::os::windows::fs::MetadataExt::file_attributes(&meta) & 0x400 != 0 {
@@ -229,9 +239,6 @@ fn enumerate(path: String) -> Result<Pane, String> {
             .ok()
             .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
             .map(|t| utc(t.as_secs() as i64));
-        let path = entry.path();
-        #[cfg(windows)]
-        let local_id = recycle::stamp(&path);
         // Unix lacks a Host reservation spanning inspection and the final move.
         // Keep rows ineligible even if a stale command bypasses the toolbar.
         #[cfg(unix)]

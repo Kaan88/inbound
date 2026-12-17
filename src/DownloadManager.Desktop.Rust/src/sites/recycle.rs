@@ -6,7 +6,7 @@ use std::path::PathBuf;
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
-pub(super) use self::windows::stamp;
+pub(super) use self::windows::listing;
 
 #[cfg(windows)]
 const STALE: &str = "Local selection changed or is inaccessible. Refresh This PC and review again.";
@@ -34,7 +34,7 @@ struct Selection {
 }
 
 #[cfg(windows)]
-struct Plan {
+pub(super) struct Plan {
     mode: Mode,
     selection: Selection,
     tree: Vec<Entry>,
@@ -70,6 +70,8 @@ pub(super) struct Recycle {
     worker: Option<Worker>,
     #[cfg(windows)]
     review: Option<Plan>,
+    #[cfg(windows)]
+    pub(super) checking: Option<Plan>,
     #[cfg(windows)]
     notice: Option<&'static str>,
 }
@@ -133,6 +135,7 @@ impl Sites {
     pub(super) fn cancel_recycle_review(&mut self) {
         self.recycle.list_focus = false;
         self.recycle.review = None;
+        self.recycle.checking = None;
         if matches!(self.recycle.worker, Some(Worker::Review(_))) {
             self.recycle.worker = None;
         }
@@ -150,6 +153,7 @@ impl Sites {
             && !self.local_follow_pending()
             && !self.recycle_pending()
             && !self.local.picked.is_empty()
+            && self.recycle.checking.is_none()
             && self.local.picked.iter().all(|&i| {
                 self.local
                     .items
@@ -158,8 +162,39 @@ impl Sites {
             })
     }
 
+    // Re-evaluated both before the review and on confirmation. A transfer
+    // can choose a different final name on conflict, so protect its folder.
+    // This is a UI snapshot; it does not reserve paths against other clients.
+    fn overlaps_transfer(&self) -> bool {
+        let normalize = |path: &str| PathBuf::from(path.replace('/', "\\").to_uppercase());
+        let here = normalize(&self.local.path);
+        self.transfers.iter().any(|batch| {
+            let local = text(batch, "localFolder");
+            if local.is_empty()
+                || matches!(text(batch, "state"), "done" | "canceled")
+                || text(batch, "direction") == "between"
+            {
+                return false;
+            }
+            let active = normalize(local);
+            if here.starts_with(&active) {
+                return true;
+            }
+            let Ok(rest) = active.strip_prefix(&here) else {
+                return false;
+            };
+            let child = rest.iter().next();
+            self.local.picked.iter().any(|i| {
+                self.local
+                    .items
+                    .get(*i)
+                    .is_some_and(|v| Some(std::ffi::OsStr::new(&name(v).to_uppercase())) == child)
+            })
+        })
+    }
+
     fn local_selection(&self) -> Option<Selection> {
-        self.can_delete_local().then(|| Selection {
+        (self.can_delete_local() && !self.overlaps_transfer()).then(|| Selection {
             site: identity(&self.site),
             parent: self.local.path.clone().into(),
             rows: self
@@ -184,14 +219,13 @@ impl Sites {
             if let Some(plan) = plan
                 && self.local_selection().as_ref() == Some(&plan.selection)
             {
-                self.notice = "Updating This PC…".into();
-                self.recycle.worker = Some(Worker::Confirmed {
-                    origin: Some(Origin {
-                        site: plan.selection.site.clone(),
-                        parent: plan.selection.parent.clone(),
-                    }),
-                    result: start(move || plan.execute()),
-                });
+                if self.pending.is_some() || !self.queue.is_empty() {
+                    self.notice = STALE.into();
+                } else {
+                    self.notice = "Checking active transfers…".into();
+                    self.recycle.checking = Some(plan);
+                    self.push("sites.transfer.list", json!({}));
+                }
             } else {
                 self.notice = STALE.into();
             }
@@ -202,7 +236,9 @@ impl Sites {
             "localPermanent" => Mode::Permanent,
             _ => return false,
         };
-        if let Some(selection) = self.local_selection() {
+        if self.overlaps_transfer() {
+            self.notice = "A transfer uses this folder. Finish or clear the batch first.".into();
+        } else if let Some(selection) = self.local_selection() {
             self.notice = "Checking local selection…".into();
             self.recycle.worker = Some(Worker::Review(start(move || {
                 Plan::prepare(selection, mode)
@@ -210,6 +246,52 @@ impl Sites {
         } else {
             self.notice = STALE.into();
         }
+        true
+    }
+
+    pub(super) fn confirmed_transfer_check(
+        &mut self,
+        command: &str,
+        kind: &str,
+        body: &Value,
+    ) -> bool {
+        let Some(plan) = self.recycle.checking.take() else {
+            return false;
+        };
+        if command != "sites.transfer.list"
+            || kind != "sites.transfer.listResult"
+            || body["ok"] == false
+            || !body["transfers"].as_array().is_some_and(|ts| {
+                ts.iter().all(|t| {
+                    matches!(text(t, "state"), "done" | "canceled")
+                        || text(t, "direction") == "between"
+                        || !text(t, "localFolder").is_empty()
+                })
+            })
+            || self.modal()
+            || !self.queue.is_empty()
+            || self.local_selection().as_ref() != Some(&plan.selection)
+        {
+            self.notice = "Could not verify active transfers. Refresh and review again.".into();
+            return true;
+        }
+        self.update_transfers(body);
+        if self.overlaps_transfer() {
+            self.notice = "A transfer uses this folder. Finish or clear the batch first.".into();
+            return true;
+        }
+        let batches = self.transfers.clone();
+        self.notice = "Updating This PC…".into();
+        self.recycle.worker = Some(Worker::Confirmed {
+            origin: Some(Origin {
+                site: plan.selection.site.clone(),
+                parent: plan.selection.parent.clone(),
+            }),
+            result: start(move || {
+                plan.check_transfers(&batches)?;
+                plan.execute()
+            }),
+        });
         true
     }
 

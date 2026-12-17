@@ -148,3 +148,74 @@ fn leaving_retires_unconfirmed_reviews() {
     assert!(sites.action("sites.confirm").is_none());
     assert!(!sites.local_pending());
 }
+
+#[test]
+fn a_transfer_starting_during_review_invalidates_the_local_selection() {
+    let mut sites = Sites::default();
+    let path = fixture_path();
+    show_site(&mut sites, "original", &path);
+    let selection = sites.local_selection().unwrap();
+    for state in ["running", "paused", "failed"] {
+        for folder in [
+            path.clone(),
+            path.join("FIXTURE.TXT").join("child"),
+            path.parent().unwrap().to_owned(),
+        ] {
+            sites.transfers = vec![
+                json!({"state":state, "localFolder":folder,"picked":["fixture.txt"], "filesFailed":1}),
+            ];
+            assert!(sites.local_selection().is_none(), "{state}");
+        }
+    }
+    sites.transfers = vec![json!({"state":"running","localFolder":path.join("fixture.txt-other")})];
+    assert!(sites.local_selection().as_ref() == Some(&selection));
+    sites.transfers = vec![json!({"state":"done","localFolder":path})];
+    assert!(sites.local_selection().as_ref() == Some(&selection));
+}
+
+#[test]
+fn confirmation_waits_for_transfer_list_and_fails_closed() {
+    for body in [
+        json!({}),
+        json!({"transfers":[{}]}),
+        json!({"ok":false,"transfers":[]}),
+        json!({"transfers":[{"state":"running","direction":"download","localFolder":std::env::temp_dir()}]}),
+    ] {
+        let mut sites = Sites::default();
+        show_site(&mut sites, "original", &fixture_path());
+        sites.recycle.review = Some(Plan {
+            mode: Mode::Recycle,
+            selection: sites.local_selection().unwrap(),
+            tree: vec![],
+        });
+        sites.ask("Review", vec![], "Recycle", REVIEW, Value::Null);
+        sites.last_page = 0;
+        assert_eq!(
+            sites.action("sites.confirm"),
+            Some(("sites.transfer.list".into(), json!({})))
+        );
+        assert!(sites.recycle.worker.is_none());
+        sites.reply("sites.transfer.listResult", &body);
+        assert!(sites.recycle.worker.is_none());
+        assert!(sites.recycle.checking.is_none());
+        assert!(!sites.notice.is_empty());
+    }
+}
+
+#[test]
+fn cancel_during_transfer_check_retires_permission_before_late_reply() {
+    let mut s = Sites::default();
+    show_site(&mut s, "original", &fixture_path());
+    s.recycle.review = Some(Plan {
+        mode: Mode::Recycle,
+        selection: s.local_selection().unwrap(),
+        tree: vec![],
+    });
+    s.ask("Review", vec![], "Recycle", REVIEW, Value::Null);
+    s.last_page = 0;
+    assert_eq!(s.action("sites.confirm").unwrap().0, "sites.transfer.list");
+    s.action("sites.cancel");
+    s.reply("sites.transfer.listResult", &json!({"transfers":[]}));
+    assert!(s.recycle.worker.is_none());
+    assert!(s.recycle.checking.is_none());
+}

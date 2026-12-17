@@ -16,6 +16,10 @@ fn open(path: &Path, access: u32, share: u32) -> Check<File> {
 }
 
 fn inspect(file: &File) -> Check<(Value, bool)> {
+    inspect_listing(file).map(|(id, meta)| (id, meta.is_dir()))
+}
+
+fn inspect_listing(file: &File) -> Check<(Value, fs::Metadata)> {
     use std::os::windows::fs::MetadataExt;
     let meta = file.metadata().map_err(|_| STALE)?;
     if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
@@ -46,19 +50,19 @@ fn inspect(file: &File) -> Check<(Value, bool)> {
             meta.len(),
             meta.file_attributes()
         ]),
-        meta.is_dir(),
+        meta,
     ))
 }
 
 // Called on the listing thread. Unidentifiable items remain browsable but not deletable.
-pub(in crate::sites) fn stamp(path: &Path) -> Value {
+pub(in crate::sites) fn listing(path: &Path) -> Option<(Value, fs::Metadata)> {
     open(
         path,
         0,
         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
     )
-    .and_then(|f| inspect(&f))
-    .map_or(Value::Null, |(id, _)| id)
+    .and_then(|f| inspect_listing(&f))
+    .ok()
 }
 
 fn valid_name(n: &str) -> bool {
@@ -175,6 +179,57 @@ impl Plan {
             selection,
             tree,
         })
+    }
+
+    // Resolve aliases off the UI thread. This protects against the latest
+    // Host snapshot, not against a new transfer after the snapshot.
+    pub(super) fn check_transfers(&self, batches: &[Value]) -> Check<()> {
+        const UNKNOWN: &str = "Could not verify a transfer folder. Refresh and review again.";
+        const BUSY: &str = "A running, paused or failed transfer uses this folder. Finish or clear the batch first.";
+        let resolve = |p: &Path| -> Check<PathBuf> {
+            if !p.is_absolute() {
+                return Err(UNKNOWN);
+            }
+            let path = fs::canonicalize(p).map_err(|_| UNKNOWN)?;
+            Ok(PathBuf::from(path.to_str().ok_or(UNKNOWN)?.to_uppercase()))
+        };
+        let pins = pin_parent(&self.selection.parent)?;
+        let directory_id = |file: &File| -> Check<Value> {
+            let (id, _) = inspect(file)?;
+            Ok(json!([id[0], id[1]]))
+        };
+        let root_id = directory_id(pins.first().ok_or(UNKNOWN)?)?;
+        let here = resolve(&self.selection.parent)?;
+        for t in batches {
+            if matches!(text(t, "state"), "done" | "canceled") || text(t, "direction") == "between"
+            {
+                continue;
+            }
+            let folder = Path::new(text(t, "localFolder"));
+            // Reject UNC, mapped drives and reparse points before resolving.
+            let active_pins = pin_parent(folder).map_err(|_| UNKNOWN)?;
+            let active_root = directory_id(active_pins.first().ok_or(UNKNOWN)?)?;
+            if active_root[0] == root_id[0] && active_root != root_id {
+                return Err(UNKNOWN);
+            }
+            let active = resolve(folder)?;
+            // Two drive letters can expose the same volume. Refuse an
+            // ambiguous root even if both roots have the same file ID.
+            if active_root[0] == root_id[0]
+                && here.components().next() != active.components().next()
+            {
+                return Err(UNKNOWN);
+            }
+            if here.starts_with(&active) {
+                return Err(BUSY);
+            }
+            for row in &self.selection.rows {
+                if active.starts_with(resolve(&self.selection.parent.join(name(row)))?) {
+                    return Err(BUSY);
+                }
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn execute(&self) -> Check<()> {
@@ -648,7 +703,7 @@ mod tests {
                 parent: self.0.clone(),
                 rows: names.iter().map(|n| {
                     let path = self.0.join(n);
-                    json!({"name":n,"path":path,"isFolder":path.is_dir(),"localId":stamp(&path)})
+                    json!({"name":n,"path":path,"isFolder":path.is_dir(),"localId":listing(&path).unwrap().0})
                 }).collect(),
             }
         }
@@ -690,6 +745,48 @@ mod tests {
         fs::write(&path, b"2").unwrap();
         assert!(fresh().before(0x80, path.clone()).is_err());
         assert_eq!(fs::read(path).unwrap(), b"2");
+    }
+
+    #[test]
+    fn transfer_preflight_refuses_nested_and_unresolvable_paths() {
+        let dir = Fixture::new();
+        let parent = dir.0.join("album");
+        let child = parent.join("songs");
+        fs::create_dir_all(&child).unwrap();
+        let other = dir.0.join("album-other");
+        fs::create_dir(&other).unwrap();
+        let plan = Plan::prepare(dir.selection(&["album"]), Mode::Recycle).unwrap();
+        let batch =
+            |folder: &Path| json!({"state":"paused","direction":"upload","localFolder":folder});
+        assert!(plan.check_transfers(&[batch(&other)]).is_ok());
+        for folder in [&dir.0, &child, &dir.0.join("missing")] {
+            assert!(plan.check_transfers(&[batch(folder)]).is_err());
+        }
+        assert!(
+            plan.check_transfers(&[batch(Path::new(r"\\localhost\C$\alias"))])
+                .is_err()
+        );
+        let alias = dir.0.join("alias");
+        if std::os::windows::fs::symlink_dir(&child, &alias).is_ok() {
+            assert!(plan.check_transfers(&[batch(&alias)]).is_err());
+        }
+        assert!(child.exists());
+    }
+
+    #[test]
+    fn listing_identity_and_display_metadata_refer_to_the_same_file() {
+        let dir = Fixture::new();
+        let path = dir.0.join("item");
+        fs::write(&path, b"original").unwrap();
+        let (id, meta) = listing(&path).unwrap();
+        fs::rename(&path, dir.0.join("before")).unwrap();
+        fs::write(&path, b"new").unwrap();
+        assert_eq!(meta.len(), 8);
+        assert_eq!(id[4], meta.len());
+        let mut selection = dir.selection(&["item"]);
+        selection.rows[0]["localId"] = id;
+        assert!(Plan::prepare(selection, Mode::Recycle).is_err());
+        assert_eq!(fs::read(path).unwrap(), b"new");
     }
 
     #[test]
