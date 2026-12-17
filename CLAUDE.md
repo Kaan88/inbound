@@ -84,7 +84,9 @@ chat light with brief updates, blockers and consolidated results.
 Before merging any implementation, the coordinating agent must review the
 combined diff and verification evidence and resolve blocking findings.
 
-Use Neon for delegated work when available. Assign each worker its files and focused checks. The coordinator owns architecture, concurrency, durability, security, IPC and integration. Fable reviews milestones and releases. A reviewer's verdict does not replace execution evidence.
+For the Rust migration, Astra coordinates and owns architecture, acceptance criteria, concurrency, durability, security, IPC and integration. Use Sol for bounded implementation and Neon for independent reference analysis and test design. Assign each worker specific files and focused checks. Do not route work to GLM. Review the combined diff and reproduce the results before acceptance.
+
+Fable reviews milestones and releases externally. Prepare the base and candidate hashes, diff, evidence and open questions for the owner. Record the returned findings and verify fixes. Keep sign-off pending until the external review arrives. A reviewer's verdict does not replace execution evidence.
 
 ## Known traps
 
