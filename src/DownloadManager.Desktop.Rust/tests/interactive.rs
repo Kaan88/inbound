@@ -1,3 +1,4 @@
+#![cfg(windows)]
 //! Opt-in human checks for IME placement, monitor changes and Explorer drag.
 //! The wrapper deliberately omits Desktop::start: no IPC or installed Host.
 use inbound_desktop::{desktop::Desktop, ipc::Update};

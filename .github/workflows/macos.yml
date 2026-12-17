@@ -369,8 +369,7 @@ jobs:
           "$launcher" --cli list --no-start
 
           # The menu starts another instance with arguments. It must hand off and exit.
-          open -W -n -a "$app" --env DOWNLOADMANAGER_DATA="$DOWNLOADMANAGER_DATA" \
-            --env DOWNLOADMANAGER_INSTANCE="$DOWNLOADMANAGER_INSTANCE" --args --page settings
+          "$launcher" --page settings
           test "$(window_pids)" = "$pid"
           "$RUNNER_TEMP/visible" "$pid"
 
@@ -449,6 +448,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          (cd artifacts/macos && shasum -a 256 "Inbound-$VERSION-macos-$ARCH.dmg") >> "$SIGNED/SHA256SUMS-macos-$ARCH"
           gh release upload "$TAG" "$SIGNED/Inbound-$VERSION-macos-$ARCH.zip" "$SIGNED/manifest-macos-$ARCH.json" \
             "$SIGNED/SHA256SUMS-macos-$ARCH" "artifacts/macos/Inbound-$VERSION-macos-$ARCH.dmg" -R "$GITHUB_REPOSITORY" --clobber
           echo "Attached the macOS $ARCH files to $TAG (a draft until it is published)."

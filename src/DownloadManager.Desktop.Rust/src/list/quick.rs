@@ -500,6 +500,7 @@ pub(super) fn draw_buttons(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(windows)]
     use crate::list::{HEADER, ROW, draw};
     use serde_json::json;
 
