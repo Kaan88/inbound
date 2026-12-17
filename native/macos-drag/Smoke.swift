@@ -9,7 +9,7 @@ import Darwin
 struct Smoke {
     private enum Failure: String, Error {
         case usage, setup, acceptedInvalidInput, missingFileURL, notReady, notVisible, didNotDismiss
-        case rejectedOriginal, acceptedNewHardLink, acceptedReplacement
+        case rejectedPinnedInput, rejectedPinnedURL, rejectedRestoredLinkCount, rejectedOriginal, acceptedNewHardLink, acceptedReplacement
     }
 
     static func main() {
@@ -27,7 +27,14 @@ struct Smoke {
 
     private static func check(helper: URL) throws {
         let files = FileManager.default
-        let directory = files.temporaryDirectory.resolvingSymlinksInPath()
+        // Foundation can shorten /private/var back to /var, a symlink.
+        // Resolve only the test parent; the helper must reject linked inputs.
+        let temporary = files.temporaryDirectory.resolvingSymlinksInPath()
+        guard let resolved = realpath(temporary.path, nil) else { throw Failure.setup }
+        defer { free(resolved) }
+        let physical = String(cString: resolved)
+        print("Fixture parent required physical path expansion: \(physical != temporary.path)")
+        let directory = URL(fileURLWithPath: physical, isDirectory: true)
             .appendingPathComponent("inbound-drag-\(UUID())", isDirectory: true)
         try files.createDirectory(at: directory, withIntermediateDirectories: false)
         defer { try? files.removeItem(at: directory) }
@@ -95,14 +102,13 @@ struct Smoke {
         let link = directory.appendingPathComponent("new-hard-link.txt")
         let fixture = Data("fixture".utf8)
         try fixture.write(to: file)
-        guard let pinned = DragFile.fromInput(encode(file.path)), pinned.urlForDrag()?.path == file.path else {
-            throw Failure.rejectedOriginal
-        }
+        guard let pinned = DragFile.fromInput(encode(file.path)) else { throw Failure.rejectedPinnedInput }
+        guard pinned.urlForDrag()?.path == file.path else { throw Failure.rejectedPinnedURL }
 
         try files.linkItem(at: file, to: link)
         guard pinned.urlForDrag() == nil else { throw Failure.acceptedNewHardLink }
         try files.removeItem(at: link)
-        guard pinned.urlForDrag()?.path == file.path else { throw Failure.rejectedOriginal }
+        guard pinned.urlForDrag()?.path == file.path else { throw Failure.rejectedRestoredLinkCount }
 
         try files.removeItem(at: file)
         try fixture.write(to: file)
