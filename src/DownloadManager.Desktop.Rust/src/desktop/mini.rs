@@ -83,7 +83,7 @@ impl Desktop {
         match action {
             Action::Close => self.floating = None,
             Action::Pin if supports_management => f.pinned = !f.pinned,
-            Action::Pin => return,
+            Action::Pin => (),
             Action::Redraw => f.invalidate(),
             _ => {
                 let Some(job) = self.jobs.iter().find(|j| j["id"] == id) else {
