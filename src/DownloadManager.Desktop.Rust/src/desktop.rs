@@ -1116,7 +1116,7 @@ impl Desktop {
                                     &job,
                                     pos,
                                 );
-                            } else if self.hello["hostKind"] == "windows" {
+                            } else if crate::local_desktop(&self.hello) {
                                 self.finishes.observe(
                                     payload["eventType"].as_str().unwrap_or_default(),
                                     &job,
@@ -1490,7 +1490,7 @@ impl Desktop {
     fn shell_file_allowed(&self, job: &Value, open: bool) -> bool {
         self.online
             && !self.managed.remote()
-            && self.hello["hostKind"] == "windows"
+            && crate::local_desktop(&self.hello)
             && job["fileRemovedAfterExtraction"] != true
             && (!open || job["state"] == "completed")
     }
@@ -1853,7 +1853,6 @@ impl Desktop {
                 "search" => {}
                 "cancel" => {}
                 "exit" if !self.pending_write() && !self.browser.running() => {
-                    #[cfg(windows)]
                     if let Some(notify) = self.managed.notify.clone() {
                         self.lifecycle.exit_pending =
                             crate::ipc::exit_local(move |msg| notify(msg)).is_ok();
@@ -1996,7 +1995,7 @@ impl Desktop {
         let _modality = self.feedback.scope(self.contrast.is_some());
         self.list.contrast = self.contrast;
         self.list.quick_enabled = self.quick_available();
-        self.list.quick_folder = !self.managed.remote() && self.hello["hostKind"] == "windows";
+        self.list.quick_folder = !self.managed.remote() && crate::local_desktop(&self.hello);
         self.list.quick_float = cfg!(windows);
         self.list.archive_actions = self.supports("archives");
         self.cancel_obscured_cleanup();
@@ -2171,7 +2170,7 @@ impl Desktop {
             && self.jobs.iter().any(|j| j["state"] == "completed");
         let pausable = self.online && self.jobs.iter().any(|j| j["canPause"] == true);
         let local_tools =
-            self.online && !self.managed.remote() && self.hello["hostKind"] == "windows";
+            self.online && !self.managed.remote() && crate::local_desktop(&self.hello);
         let archive_file = self.online && self.supports("archives");
         let password_selected = archive_file
             && self.overlay.visible()
@@ -2182,7 +2181,8 @@ impl Desktop {
                 self.list.package.as_deref(),
                 &self.list.selected,
             );
-        let cleanup = local_tools && self.supports("orphanScanGuard");
+        let cleanup =
+            local_tools && self.hello["hostKind"] == "windows" && self.supports("orphanScanGuard");
         let guarded_move = self.supports("moveSourceGuard");
         let repair = self.browser.can_repair();
         let can_exit = !self.pending_write() && !self.browser.running();
@@ -2929,6 +2929,8 @@ impl host::App for Desktop {
             crate::file_icons::start(move || {
                 wake.send(Update::FileIconsReady);
             });
+        }
+        {
             let proxy = cx.proxy();
             self.managed.notify = Some(std::sync::Arc::new(move |u| {
                 proxy.send(u);

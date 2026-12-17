@@ -61,7 +61,9 @@ const PALETTE: &[Command] = &[
     ("stop-all", "Stop All", "Downloads"),
     #[cfg(windows)]
     ("inspector.float", "Pop out progress", "P"),
+    #[cfg(windows)]
     ("material.mica", "Use Mica window backdrop", "Appearance"),
+    #[cfg(windows)]
     (
         "material.acrylic",
         "Use Acrylic window backdrop",

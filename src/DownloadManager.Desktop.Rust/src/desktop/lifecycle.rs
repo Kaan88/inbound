@@ -44,7 +44,13 @@ fn save_bytes(path: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
         return Ok(());
     }
     let temp = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
-    let mut file = std::fs::File::create_new(&temp)?;
+    let mut opts = std::fs::OpenOptions::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut file = opts.create_new(true).write(true).open(&temp)?;
     let result = file.write_all(data).and_then(|()| file.sync_all());
     drop(file);
     let result = result.and_then(|()| std::fs::rename(&temp, path));
@@ -56,7 +62,7 @@ fn save_bytes(path: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
 
 #[derive(Default)]
 pub(super) struct Lifecycle {
-    #[cfg(windows)]
+    #[cfg(any(windows, unix))]
     events: Option<activation::events::Events>,
     queue: VecDeque<Queued>,
     root: Option<std::path::PathBuf>,
@@ -75,9 +81,15 @@ pub(super) struct Lifecycle {
 impl Desktop {
     pub fn launch() -> std::io::Result<Option<Self>> {
         let mut desktop = Self::default();
-        #[cfg(windows)]
+        #[cfg(any(windows, unix))]
         {
-            let args = std::env::args().skip(1).collect::<Vec<_>>();
+            let args = std::env::args_os()
+                .skip(1)
+                .map(|arg| {
+                    arg.into_string()
+                        .map_err(|_| std::io::ErrorKind::InvalidInput)
+                })
+                .collect::<Result<Vec<_>, _>>()?;
             let intent = payload::parse(&args).map_err(std::io::Error::other)?;
             let root = activation::root()?;
             let events = activation::events::Events::acquire()?;
@@ -112,7 +124,7 @@ impl Desktop {
                 cx.restore_place(&value);
             }
         }
-        #[cfg(windows)]
+        #[cfg(any(windows, unix))]
         if let Some(events) = self.lifecycle.events.as_mut() {
             let proxy = cx.proxy();
             if events

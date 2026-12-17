@@ -345,13 +345,13 @@ impl Updates {
         if !was_shown || was_observing {
             self.scroll = 0.;
         }
-        if hello["hostKind"] != "windows"
+        if !crate::local_desktop(hello)
             || !hello["capabilities"]
                 .as_array()
                 .is_some_and(|caps| caps.iter().any(|cap| cap == "updater"))
         {
             self.enter(Step::Unavailable);
-            self.detail = "Check for updates from this PC's Windows Host.".into();
+            self.detail = "This installation does not support in-app updates.".into();
             return false;
         }
         self.installed = display(text(hello, "hostVersion"));
@@ -467,20 +467,7 @@ impl Updates {
                 return Some(("update.install".into(), json!({"force":force})));
             }
             "update.notes" if self.has_notes_link() => {
-                #[cfg(windows)]
-                if let Some(url) = self.release_notes_url() {
-                    use windows::{
-                        Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL},
-                        core::{HSTRING, w},
-                    };
-                    let url = HSTRING::from(url);
-                    // Only a validated numeric release tag can reach this fixed HTTPS origin.
-                    let result =
-                        unsafe { ShellExecuteW(None, w!("open"), &url, None, None, SW_SHOWNORMAL) };
-                    if result.0 as usize <= 32 {
-                        self.notes_error = "Couldn't open the release notes.".into();
-                    }
-                }
+                self.open_notes(mdshared_ui::platform::open_url);
             }
             _ => {}
         }
@@ -791,6 +778,15 @@ impl Updates {
             )
     }
 
+    fn open_notes(&mut self, launch: impl FnOnce(&str) -> bool) {
+        if let Some(url) = self.release_notes_url() {
+            self.notes_error.clear();
+            if !launch(&url) {
+                self.notes_error = "Couldn't open the release notes.".into();
+            }
+        }
+    }
+
     fn release_notes_url(&self) -> Option<String> {
         let tag = display(&self.version);
         if tag.is_empty() || version(&self.version).is_none() {
@@ -816,8 +812,9 @@ impl Updates {
                 .filter_map(Value::as_str)
             {
                 match tag {
-                    "all" | "desktop" | "windows" => local = true,
-                    "linux" | "macos" => other_os = true,
+                    "all" | "desktop" => local = true,
+                    t if t == std::env::consts::OS => local = true,
+                    "windows" | "linux" | "macos" => other_os = true,
                     "extension" => {
                         elsewhere.get_or_insert("the browser extension");
                     }
@@ -1469,6 +1466,23 @@ mod tests {
 
     pub(super) fn hello() -> Value {
         json!({"hostKind":"windows","hostVersion":"0.9.3","capabilities":["updater"]})
+    }
+
+    #[test]
+    fn notes_launch_only_numeric_github_tags_and_clear_failure_on_retry() {
+        let mut u = offer();
+        u.open_notes(|url| {
+            assert_eq!(url, "https://github.com/Kaan88/inbound/releases/tag/v0.9.4");
+            false
+        });
+        assert!(!u.notes_error.is_empty());
+        u.open_notes(|_| true);
+        assert!(u.notes_error.is_empty());
+        for invalid in ["0.9.4/other", "0.9.4?x", "https://example.org", ""] {
+            u.version = invalid.into();
+            assert!(!u.has_notes_link());
+            u.open_notes(|_| panic!("invalid release reached the launcher"));
+        }
     }
 
     pub(super) fn offer() -> Updates {

@@ -3,7 +3,7 @@
 //! Torrent inputs are suggestions for review, never paths to open in this module.
 use std::{
     collections::HashSet,
-    fs::{self, File, OpenOptions},
+    fs::{self, OpenOptions},
     io::{self, Read, Write},
     path::{Component, Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
@@ -57,9 +57,14 @@ fn file_uri(s: &str) -> Option<String> {
             b
         });
     }
-    Some(String::from_utf8(path).ok()?.replace('/', "\\"))
+    let path = String::from_utf8(path).ok()?;
+    #[cfg(unix)]
+    return Some(format!("/{path}"));
+    #[cfg(not(unix))]
+    Some(path.replace('/', "\\"))
 }
 
+#[cfg(not(unix))]
 fn local_component(s: &str) -> bool {
     if s.is_empty()
         || s.ends_with([' ', '.'])
@@ -111,13 +116,24 @@ fn torrent(raw: &str) -> Option<String> {
     if s.encode_utf16().count() > MAX_INPUT {
         return None;
     }
-    let [drive, b':', b'/' | b'\\', ..] = s.as_bytes() else {
-        return None;
-    };
-    (drive.is_ascii_alphabetic()
-        && s[3..].split(['/', '\\']).all(local_component)
+    #[cfg(unix)]
+    return (s.starts_with('/')
+        && !s.starts_with("//")
+        && !s.contains("://")
+        && !s.chars().any(char::is_control)
+        && !s.split('/').any(|c| matches!(c, "." | ".."))
         && s.to_ascii_lowercase().ends_with(".torrent"))
-    .then(|| s.to_owned())
+    .then(|| s.to_owned());
+    #[cfg(not(unix))]
+    {
+        let [drive, b':', b'/' | b'\\', ..] = s.as_bytes() else {
+            return None;
+        };
+        (drive.is_ascii_alphabetic()
+            && s[3..].split(['/', '\\']).all(local_component)
+            && s.to_ascii_lowercase().ends_with(".torrent"))
+        .then(|| s.to_owned())
+    }
 }
 
 pub fn parse(args: &[String]) -> Result<Intent, String> {
@@ -194,7 +210,7 @@ struct Queue {
     dir: PathBuf,
     // Deny rename/delete while resolving and using descendants on Windows.
     #[cfg(windows)]
-    _pins: Vec<File>,
+    _pins: Vec<fs::File>,
 }
 
 impl Queue {
@@ -205,63 +221,91 @@ impl Queue {
         {
             return Err(invalid());
         }
-        let mut dir = PathBuf::new();
-        #[cfg(windows)]
-        let mut pins = Vec::new();
-        for part in root.join("open-requests").components() {
-            dir.push(part);
-            match part {
-                #[cfg(windows)]
-                Component::Prefix(p) if matches!(p.kind(), std::path::Prefix::Disk(_)) => continue,
-                Component::RootDir => {
-                    #[cfg(windows)]
-                    {
-                        use std::os::windows::ffi::OsStrExt;
-                        use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
-                        let drive: Vec<_> = dir.as_os_str().encode_wide().chain([0]).collect();
-                        // SAFETY: `drive` is a live, terminated drive root.
-                        // Removable, fixed or RAM disk only.
-                        if !matches!(unsafe { GetDriveTypeW(drive.as_ptr()) }, 2 | 3 | 6) {
-                            return Err(invalid());
-                        }
-                    }
-                    continue;
-                }
-                Component::Normal(s) if local_component(s.to_str().ok_or_else(invalid)?) => {}
-                _ => return Err(invalid()),
-            }
-            if create
-                && fs::symlink_metadata(&dir).is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
-                && let Err(e) = fs::create_dir(&dir)
-                && e.kind() != io::ErrorKind::AlreadyExists
-            {
-                return Err(e);
-            }
-            #[cfg(windows)]
-            {
-                use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
-                use windows_sys::Win32::Storage::FileSystem::*;
-                let pin = OpenOptions::new()
-                    .access_mode(0)
-                    .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
-                    .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
-                    .open(&dir)?;
-                let meta = pin.metadata()?;
-                if !meta.is_dir() || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-                    return Err(invalid());
-                }
-                pins.push(pin);
-            }
-            #[cfg(not(windows))]
-            if !fs::symlink_metadata(&dir)?.is_dir() {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{MetadataExt, PermissionsExt};
+            let meta = root.symlink_metadata()?;
+            if !meta.is_dir() || meta.uid() != super::uid() || meta.mode() & 0o022 != 0 {
                 return Err(invalid());
             }
+            let dir = root.join("open-requests");
+            // Older Uno installations created this specific queue under the
+            // user's umask. Tighten it only if it was never shared for write.
+            if let Ok(m) = dir.symlink_metadata()
+                && m.is_dir()
+                && m.uid() == super::uid()
+                && m.mode() & 0o022 == 0
+                && m.mode() & 0o077 != 0
+            {
+                fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
+            }
+            super::private_dir(&dir, create)?;
+            Ok(Self { dir })
         }
-        Ok(Self {
-            dir,
+        #[cfg(not(unix))]
+        {
+            let mut dir = PathBuf::new();
             #[cfg(windows)]
-            _pins: pins,
-        })
+            let mut pins = Vec::new();
+            for part in root.join("open-requests").components() {
+                dir.push(part);
+                match part {
+                    #[cfg(windows)]
+                    Component::Prefix(p) if matches!(p.kind(), std::path::Prefix::Disk(_)) => {
+                        continue;
+                    }
+                    Component::RootDir => {
+                        #[cfg(windows)]
+                        {
+                            use std::os::windows::ffi::OsStrExt;
+                            use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
+                            let drive: Vec<_> = dir.as_os_str().encode_wide().chain([0]).collect();
+                            // SAFETY: `drive` is a live, terminated drive root.
+                            // Removable, fixed or RAM disk only.
+                            if !matches!(unsafe { GetDriveTypeW(drive.as_ptr()) }, 2 | 3 | 6) {
+                                return Err(invalid());
+                            }
+                        }
+                        continue;
+                    }
+                    Component::Normal(s) if local_component(s.to_str().ok_or_else(invalid)?) => {}
+                    _ => return Err(invalid()),
+                }
+                if create
+                    && fs::symlink_metadata(&dir)
+                        .is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+                    && let Err(e) = fs::create_dir(&dir)
+                    && e.kind() != io::ErrorKind::AlreadyExists
+                {
+                    return Err(e);
+                }
+                #[cfg(windows)]
+                {
+                    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+                    use windows_sys::Win32::Storage::FileSystem::*;
+                    let pin = OpenOptions::new()
+                        .access_mode(0)
+                        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+                        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+                        .open(&dir)?;
+                    let meta = pin.metadata()?;
+                    if !meta.is_dir() || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+                    {
+                        return Err(invalid());
+                    }
+                    pins.push(pin);
+                }
+                #[cfg(not(windows))]
+                if !fs::symlink_metadata(&dir)?.is_dir() {
+                    return Err(invalid());
+                }
+            }
+            Ok(Self {
+                dir,
+                #[cfg(windows)]
+                _pins: pins,
+            })
+        }
     }
 
     fn publish(&self, name: &str, body: &str) -> io::Result<()> {
@@ -370,7 +414,7 @@ fn read_record(path: &Path, limit: usize) -> io::Result<String> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        if meta.nlink() != 1 {
+        if meta.nlink() != 1 || meta.uid() != super::uid() || meta.mode() & 0o022 != 0 {
             return Err(invalid());
         }
     }
@@ -467,12 +511,19 @@ pub fn drain(root: &Path) -> Vec<Intent> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    const FILE: &str = "/tmp/a.torrent";
+    #[cfg(not(unix))]
+    const FILE: &str = r"C:\a.torrent";
     const ID: &str = "cc706fb2-8c87-43d3-94bc-959bdf34d671";
     const SERVER: &str = "badcafe0000000000000000000000001";
     struct Temp(PathBuf);
     impl Temp {
         fn new() -> Self {
             let path = std::env::temp_dir().join(format!("inbound-{}", Uuid::new_v4()));
+            #[cfg(unix)]
+            super::super::private_dir(&path, true).unwrap();
+            #[cfg(not(unix))]
             fs::create_dir(&path).unwrap();
             Self(path)
         }
@@ -515,6 +566,28 @@ mod tests {
         ] {
             assert!(launch(&["--open-torrent", bad]).is_err());
         }
+        #[cfg(unix)]
+        {
+            for bad in [
+                "file:////host/a.torrent",
+                "file:///tmp/%0a.torrent",
+                "/tmp/../a.torrent",
+                "file:///tmp/%00.torrent",
+            ] {
+                assert!(launch(&["--open-torrent", bad]).is_err());
+            }
+            assert_eq!(
+                launch(&[
+                    "--from-download",
+                    "--open-torrent",
+                    "file:///tmp/one%20two.torrent",
+                    "--open-torrent",
+                    "/tmp/one two.torrent"
+                ]),
+                Ok(Intent::Torrents(vec!["/tmp/one two.torrent".into()], true))
+            );
+        }
+        #[cfg(not(unix))]
         assert_eq!(
             launch(&[
                 "--from-download",
@@ -535,12 +608,12 @@ mod tests {
             .unwrap();
         q.publish(
             &format!("{:020}-{SERVER}.request", ticks()),
-            "from-download\nC:\\a.torrent",
+            &format!("from-download\n{FILE}"),
         )
         .unwrap();
         let items = drain(&root.0);
         assert!(items.contains(&Intent::ShowJob(ID.into())));
-        assert!(items.contains(&Intent::Torrents(vec![r"C:\a.torrent".into()], true)));
+        assert!(items.contains(&Intent::Torrents(vec![FILE.into()], true)));
         for intent in [
             Intent::Package(ID.into(), None),
             Intent::ManualJob(ID.into(), Some(SERVER.into())),
@@ -552,6 +625,25 @@ mod tests {
             assert_eq!(drain(&root.0), vec![intent]);
         }
         assert!(drain(&root.0).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn private_queue_rejects_links_and_shared_writes() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let root = Temp::new();
+        let other = Temp::new();
+        let dir = root.0.join("open-requests");
+        symlink(&other.0, &dir).unwrap();
+        assert!(enqueue(&root.0, &Intent::Progress).is_err());
+        fs::remove_file(&dir).unwrap();
+        fs::create_dir(&dir).unwrap();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o777)).unwrap();
+        assert!(enqueue(&root.0, &Intent::Progress).is_err());
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+        enqueue(&root.0, &Intent::Progress).unwrap();
+        assert_eq!(dir.metadata().unwrap().permissions().mode() & 0o777, 0o700);
+        assert_eq!(drain(&root.0), vec![Intent::Progress]);
     }
 
     #[test]
@@ -576,10 +668,7 @@ mod tests {
         assert_eq!(last, Intent::ShowJob(ID.into()));
         assert_eq!(automatic, Intent::Job(ID.into(), None));
         assert_eq!(manual, Intent::ManualJob(ID.into(), None));
-        let batch = Intent::Torrents(
-            vec!["magnet:?xt=a".into(), r"D:\test\b.torrent".into()],
-            true,
-        );
+        let batch = Intent::Torrents(vec!["magnet:?xt=a".into(), FILE.into()], true);
         enqueue(&root.0, &Intent::ShowJob(Uuid::new_v4().to_string())).unwrap();
         enqueue(&root.0, &automatic).unwrap();
         enqueue(&root.0, &manual).unwrap();

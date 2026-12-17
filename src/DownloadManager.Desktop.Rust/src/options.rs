@@ -1291,7 +1291,11 @@ impl Options {
             "back" => self.end_browse(),
             "file" if !self.managed || self.local_page() => {
                 let files = if key == "$sites.ownRclonePath" {
-                    platform::pick_files(None, "rclone", &["exe"])
+                    platform::pick_files(
+                        None,
+                        "rclone",
+                        if cfg!(windows) { &["exe"] } else { &["*"] },
+                    )
                 } else {
                     platform::pick_files(None, "Wave audio", &["wav"])
                 };

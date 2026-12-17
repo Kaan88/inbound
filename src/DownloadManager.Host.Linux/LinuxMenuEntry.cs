@@ -36,7 +36,7 @@ public sealed class LinuxMenuEntry(
         .Append("Icon=").Append(icon).Append('\n')
         .Append("Terminal=false\n")
         .Append("Categories=Network;FileTransfer;\n")
-        .Append("StartupWMClass=DownloadManager.Desktop.Uno\n")
+        .Append("StartupWMClass=inbound-desktop\n")
         .Append(ManagedKey).Append("=true\n")
         .ToString();
 

@@ -2,7 +2,7 @@
 
   <!--
     The Linux desktop Host (D7 stage 1): the Windows Host's role on a Linux desktop. The same engine and IPC as the
-    Windows Host, over Unix sockets instead of named pipes, without WinForms. The window comes from the Uno build.
+    Windows Host, over Unix sockets instead of named pipes, without WinForms. The window comes from the Rust build.
   -->
   <PropertyGroup>
     <OutputType>Exe</OutputType>
@@ -20,6 +20,8 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Compile Include="..\DownloadManager.Host\DesktopServerBridge.cs" Link="DesktopServerBridge.cs" />
+    <Compile Include="..\DownloadManager.Desktop.WinUI\Servers\ServerStore.cs" Link="Desktop\ServerStore.cs" />
     <!-- Shared with the Windows Host rather than copied: neither uses anything of Windows. -->
     <Compile Include="..\DownloadManager.Host\FileLogger.cs" Link="FileLogger.cs" />
     <Compile Include="..\DownloadManager.Host\HostUpdateMonitor.cs" Link="HostUpdateMonitor.cs" />

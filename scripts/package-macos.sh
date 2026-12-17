@@ -10,7 +10,7 @@
 # Layout:
 #   Contents/MacOS/InboundLauncher       the bundle's program: starts the Host, then becomes the window. Only Mach-O
 #                                        files and scripts may sit in Contents/MacOS, or codesign refuses the bundle.
-#   Contents/Resources/window/           the Uno window (DownloadManager.Desktop.Uno)
+#   Contents/Resources/window/           the Rust window (inbound-desktop) and notices
 #   Contents/Resources/host/             inbound-host, DownloadManager.Cli, DownloadManager.NativeHost,
 #                                        DownloadManager.Server, inbound-torrent (when built)
 #   Contents/Helpers/Inbound Menu.app    the menu-bar icon (native/macos-menu), a bundle of its own so its
@@ -38,10 +38,10 @@ publish src/DownloadManager.Host.Linux "$host"
 publish src/DownloadManager.Cli "$host"
 publish src/DownloadManager.NativeHost "$host"
 publish src/DownloadManager.Server "$host"
-publish src/DownloadManager.Desktop.Uno "$window"
-# Started from Finder the window has the bundle's identity, and Uno's macOS host then reads its ms-appx files (the
-# Fluent icon font, app.png) from Resources/ beside the program (MacOSHost.StartApp). They are beside the program itself.
-ln -s . "$window/Resources"
+bash "$root/scripts/build-unix-desktop.sh" "$rid" "$window"
+case "$arch" in arm64) cpu=arm64 ;; x64) cpu=x86_64 ;; esac
+test -x "$window/inbound-desktop"
+lipo "$window/inbound-desktop" -verify_arch "$cpu"
 
 # The torrent worker (native/torrent-worker) is optional here: without it the app runs with torrents turned off.
 worker="${TORRENT_WORKER:-$root/artifacts/torrent-worker/$rid/inbound-torrent}"
@@ -81,8 +81,8 @@ cat > "$menu_app/Contents/Info.plist" <<EOF
       <key>NSRequiredContext</key><dict/>
     </dict>
   </array>
-  <!-- MAC.5: magnet links and .torrent files, taken here because the window's process (Uno) never gets the Apple events
-       that open them. Rank Alternate: only listed under Open With until Options › Torrents makes Inbound the default. -->
+  <!-- MAC.5: The menu helper receives Apple events for magnet links and .torrent files.
+       Rank Alternate: only listed under Open With until Options › Torrents makes Inbound the default. -->
   <key>CFBundleURLTypes</key>
   <array>
     <dict>
@@ -125,7 +125,7 @@ macos="$(cd "$(dirname "$0")" && pwd)"
 # Plain paths, without MacOS/..: the updater finds the window by its path under the bundle.
 contents="$(cd "$macos/.." && pwd)"
 host="$contents/Resources/host"
-export DOWNLOADMANAGER_UI="$contents/Resources/window/DownloadManager.Desktop.Uno"
+export DOWNLOADMANAGER_UI="$contents/Resources/window/inbound-desktop"
 export DOWNLOADMANAGER_HOST="$host/inbound-host"
 case "$1" in
   --cli) shift; exec "$host/DownloadManager.Cli" "$@" ;;
@@ -193,6 +193,7 @@ find "$app/Contents" -type f | while read -r f; do
 done
 codesign --force --sign - "$menu_app" # a nested bundle before the one around it
 codesign --force --sign - "$app"
+codesign --verify --strict --verbose=2 "$window/inbound-desktop"
 codesign --verify --strict --verbose=2 "$app"
 
 name="Inbound-$version-macos-$arch"

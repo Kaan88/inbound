@@ -1,5 +1,7 @@
 # Roadmap and executable work
 
+2026-12-17: Release 0.10.0 across Windows, Linux x64 and macOS Intel/Apple Silicon using Rust and the platform Host. Require native CI and review before publishing.
+
 2026-12-16: Private comparison refresh with markdown-shared-rs 32a97446. The earlier CPU measurements apply to 1e060a6a.
 
 2026-12-16: Private comparison installer verified with both windows on one Host (PROGRESS, trial 106). Public builds remain Rust-only.

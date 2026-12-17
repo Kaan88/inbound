@@ -211,7 +211,7 @@ impl Sites {
         let b = self.regions[2];
         let pc = !self.has_second()
             && !self.managed()
-            && self.hello["hostKind"] == "windows"
+            && crate::local_desktop(&self.hello)
             && b.w >= 480.;
         let parent = b.w >= 480.
             && b.h >= 212.
@@ -269,7 +269,7 @@ impl Sites {
             active: !self.modal() && self.pending.is_none(),
             toolbar_bulk: "",
             pointer: self.pointer,
-            host: (self.managed() || self.hello["hostKind"] != "windows").then(|| self.machine()),
+            host: (self.managed() || !crate::local_desktop(&self.hello)).then(|| self.machine()),
         };
         let b = bounds;
         let message = if self.pending.is_some() {
@@ -2027,6 +2027,7 @@ impl Ui<'_, '_> {
                     );
                 }
             }
+            #[cfg(windows)]
             if local_star.is_some() && s.can_delete_local() {
                 let y = l.bottom() - 30.;
                 let width = (l.w - 88.).min(194.);

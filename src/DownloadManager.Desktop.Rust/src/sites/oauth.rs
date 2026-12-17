@@ -86,7 +86,7 @@ impl Sites {
     }
 
     fn browser_allowed(&self) -> bool {
-        !self.managed() && self.hello["hostKind"] == "windows"
+        !self.managed() && crate::local_desktop(&self.hello)
     }
 
     /// The shell supplies this only for a correlated local Host response.

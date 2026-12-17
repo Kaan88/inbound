@@ -2,7 +2,7 @@
 #
 # - windows: the whole solution and every test project, the extension and the web UI, through the same scripts used
 #   locally (scripts\build.ps1, scripts\test.ps1). This is the full check.
-# - linux: the programs the Linux build ships (Host, CLI, native host, server, the Uno window), the web UI, the
+# - linux: the programs the Linux build ships (Host, CLI, native host, server, the Rust window), the web UI, the
 #   extension, the test projects that pass on Linux (Engine, TorBox, Containers, Torrents) and the tests about Linux.
 #   Core, Archives, Server and the rest of Integration are not run here: some of their cases are about Windows paths,
 #   commands and the bridge and fail on Linux (31, 10, 13 and 182 on 2026-11-14).
@@ -113,13 +113,40 @@ jobs:
         run: |
           for script in scripts/*.sh; do bash -n "$script"; done
 
+      - name: Rust desktop and Xvfb prerequisites
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          echo "RUSTUP_TOOLCHAIN=stable" >> "$GITHUB_ENV"
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake pkg-config fonts-dejavu-core libfontconfig1-dev libfreetype6-dev \
+            libx11-dev libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
+            libxkbcommon-dev libxkbcommon-x11-dev libx11-xcb-dev libxcursor1 libxi6 \
+            libwayland-dev dbus-daemon xvfb xauth x11-utils iproute2
+
       - name: Build what the Linux build ships
         run: |
-          for project in Host.Linux Cli NativeHost Server Desktop.Uno; do
+          for project in Host.Linux Cli NativeHost Server; do
             echo "::group::$project"
             dotnet build "src/DownloadManager.$project/DownloadManager.$project.csproj" -c Release
             echo "::endgroup::"
           done
+
+      - name: Stage Rust desktop and smoke test with the Linux Host
+        run: |
+          appdir="$RUNNER_TEMP/AppDir"
+          lib="$appdir/usr/lib/inbound"
+          mkdir -p "$lib/desktop"
+          for project in Host.Linux Cli; do
+            dotnet publish "src/DownloadManager.$project" -c Release --no-build -o "$lib"
+          done
+          bash scripts/build-unix-desktop.sh linux-x64 "$lib/desktop"
+          install -m 755 scripts/linux/AppRun.sh "$appdir/AppRun"
+          bash scripts/smoke-linux-desktop.sh "$appdir/AppRun"
+          target=x86_64-unknown-linux-gnu
+          cargo test --release --locked --manifest-path src/DownloadManager.Desktop.Rust/Cargo.toml --target "$target" --lib \
+            activation:: ipc::unix:: sites::device_read:: unix_list_ unix_inputs_ local_unix_source_ local_delete_is_hidden
+          dotnet test tests/DownloadManager.Core.Tests -c Release --filter FullyQualifiedName~DesktopServerBridgeTests
 
       - name: Tests that pass on Linux (Engine, TorBox, Containers, Torrents)
         run: |
@@ -132,4 +159,4 @@ jobs:
       - name: Tests about Linux
         run: |
           dotnet test tests/DownloadManager.Integration.Tests/DownloadManager.Integration.Tests.csproj -c Release \
-            --filter "FullyQualifiedName~DownloadManager.Integration.Tests.Linux"
+            --filter "FullyQualifiedName~DownloadManager.Integration.Tests.Linux|FullyQualifiedName~UnixDesktopTests|FullyQualifiedName~AppImageUpdateTests"

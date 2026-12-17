@@ -23,10 +23,36 @@ pub(super) fn default_path() -> String {
             }
         }
     }
+    #[cfg(unix)]
+    if let Some(home) = std::env::home_dir() {
+        let documents = home.join("Documents");
+        let dir = if documents.is_dir() { documents } else { home };
+        if let Some(path) = dir
+            .join("download-manager-list.json")
+            .to_str()
+            .filter(|s| local(s))
+        {
+            return path.to_owned();
+        }
+    }
     String::new()
 }
 
+#[cfg(unix)]
 pub(super) fn local(path: &str) -> bool {
+    path.strip_prefix('/').is_some_and(|rest| {
+        !rest.contains('\\')
+            && !rest.chars().any(char::is_control)
+            && rest.split('/').all(|s| !matches!(s, "" | "." | ".."))
+    })
+}
+
+#[cfg(not(unix))]
+pub(super) fn local(path: &str) -> bool {
+    windows_path(path)
+}
+
+fn windows_path(path: &str) -> bool {
     let b = path.as_bytes();
     b.len() > 3
         && b[0].is_ascii_alphabetic()
@@ -40,7 +66,7 @@ pub(super) fn local(path: &str) -> bool {
         })
 }
 pub(super) fn part(path: &str) -> bool {
-    if !local(path) {
+    if !windows_path(path) {
         return false;
     }
     let name = path
@@ -100,6 +126,11 @@ fn open(path: &Path) -> io::Result<File> {
         options
             .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
             .share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY);
     }
     let file = options.open(path)?;
     if !file.metadata()?.is_file() {
@@ -168,18 +199,10 @@ fn move_new(from: &Path, to: &Path) -> io::Result<()> {
     }
     Ok(())
 }
-#[cfg(not(windows))]
-fn move_new(_: &Path, _: &Path) -> io::Result<()> {
-    Err(io::Error::other(
-        "List export requires the local Windows Host.",
-    ))
-}
-#[cfg(not(windows))]
-fn identity(_: &File) -> io::Result<()> {
-    Err(io::Error::other(
-        "List export requires the local Windows Host.",
-    ))
-}
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod unix;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(super) use unix::write;
 
 // Keep the previous file, even on success. A second writer may have occupied
 // the destination during the move: never remove it to make rollback possible.
@@ -238,10 +261,10 @@ fn publish_temp(file: &File, path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 pub(super) fn write(_: &str, _: Stamp, _: &[u8]) -> io::Result<Option<PathBuf>> {
     Err(io::Error::other(
-        "List export requires the local Windows Host.",
+        "Safe list export is unavailable on this platform.",
     ))
 }
 

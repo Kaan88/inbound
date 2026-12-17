@@ -3,8 +3,10 @@ use super::{Command, Form, Options, json};
 use std::thread::JoinHandle;
 
 const WEB_RULE: &str = "Inbound Download Manager web UI";
+#[cfg(any(test, windows))]
 const TORRENT_RULE: &str = "Inbound Download Manager torrents";
 const BRIDGE: &str = "DownloadManager.Server.exe";
+#[cfg(any(test, windows))]
 const WORKER: &str = "inbound-torrent.exe";
 
 #[derive(Clone, PartialEq, Eq)]
@@ -19,6 +21,7 @@ enum Change {
     },
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 enum Outcome {
     Conflict,
     Applied,

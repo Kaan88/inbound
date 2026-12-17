@@ -109,6 +109,17 @@ jobs:
           echo "$HOME/.dotnet" >> "$GITHUB_PATH"
           "$HOME/.dotnet/dotnet" --version
 
+      - name: Rust desktop and Xvfb prerequisites
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          echo "RUSTUP_TOOLCHAIN=stable" >> "$GITHUB_ENV"
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake pkg-config fonts-dejavu-core libfontconfig1-dev libfreetype6-dev \
+            libx11-dev libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
+            libxkbcommon-dev libxkbcommon-x11-dev libx11-xcb-dev libxcursor1 libxi6 \
+            libwayland-dev dbus-daemon xvfb xauth x11-utils iproute2
+
       - name: Linux torrent worker (native/torrent-worker/Dockerfile.build)
         run: |
           docker build -f native/torrent-worker/Dockerfile.build --build-arg TARGET=x64 \
@@ -142,6 +153,7 @@ jobs:
           test -f "$f"
           ls -la "$f"; sha256sum "$f"
           echo "APPIMAGE=$f" >> "$GITHUB_ENV"
+          bash scripts/smoke-linux-desktop.sh artifacts/linux/AppDir/AppRun
 
       - name: Build the tar.gz, .deb, .rpm and pacman package
         run: |
@@ -157,12 +169,16 @@ jobs:
       - name: The .deb installs and starts (in a clean Ubuntu container)
         run: |
           deb="$(ls artifacts/linux/inbound_*.deb)"
-          docker run --rm -v "$PWD/artifacts/linux:/pkg:ro" ubuntu:24.04 sh -ec '
+          docker run --rm -v "$PWD/artifacts/linux:/pkg:ro" \
+            -v "$PWD/scripts/smoke-linux-desktop.sh:/smoke.sh:ro" ubuntu:24.04 sh -ec '
             apt-get update -qq
             DEBIAN_FRONTEND=noninteractive apt-get install -y -qq /pkg/'"$(basename "$deb")"' >/dev/null
             test -x /usr/bin/inbound && test -x /usr/lib/inbound/inbound-host
             test -f /usr/share/applications/inbound.desktop
-            /usr/bin/inbound --cli --version'
+            /usr/bin/inbound --cli --version
+            DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+              dbus-daemon xvfb xauth x11-utils iproute2 >/dev/null
+            bash /smoke.sh /usr/bin/inbound'
 
       - name: Keep them as run artifacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

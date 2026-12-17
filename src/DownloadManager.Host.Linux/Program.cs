@@ -30,6 +30,16 @@ internal static class Program
             return 1;
         }
 
+        // Private desktop helpers run even when another process holds the Host lock.
+        // Keep stdout exclusively for the socket path or the framed bridge protocol.
+        if (args is ["--desktop-socket"])
+        {
+            Console.WriteLine(UnixSockets.PathFor(PipeNames.HostPipe()));
+            return 0;
+        }
+        if (args is ["--desktop-server-bridge"])
+            return await DesktopServerBridge.RunAsync(Console.OpenStandardInput(), Console.OpenStandardOutput());
+
         // macOS has no setsid(1): DetachedProcess starts the Host in the background, and the Host leaves its starter's
         // session here, so a browser that ends the native host's process group doesn't end the Host.
         // Only a Host meant for the background: one run by hand from a terminal keeps it, so Ctrl-C still ends it.

@@ -145,15 +145,11 @@ impl Maintenance {
         settings: &Value,
         _jobs: &[Value],
     ) -> Option<Request> {
-        if self.visible()
-            || hello["hostKind"] != "windows"
-            || hello["managed"] == true
-            || !hello["serverUrl"].is_null()
-        {
+        if self.visible() || hello["managed"] == true || !hello["serverUrl"].is_null() {
             return None;
         }
         match id {
-            "clean-orphans" => {
+            "clean-orphans" if hello["hostKind"] == "windows" => {
                 if !hello["capabilities"]
                     .as_array()
                     .is_some_and(|c| c.iter().any(|v| v == "orphanScanGuard"))
@@ -164,6 +160,12 @@ impl Maintenance {
                 self.send("host.status", json!({}), "host.statusResult");
             }
             "export-list" | "import-list" => {
+                // The local macOS Host also uses the Linux path contract.
+                if !(cfg!(windows) && hello["hostKind"] == "windows"
+                    || cfg!(unix) && hello["hostKind"] == "linux")
+                {
+                    return None;
+                }
                 self.remote = hello["capabilities"]
                     .as_array()
                     .is_some_and(|a| a.iter().any(|v| v == "remote"));

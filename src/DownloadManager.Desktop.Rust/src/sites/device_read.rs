@@ -29,7 +29,7 @@ pub(crate) struct DeviceRead {
     expected: u64,
     written: u64,
     part: Option<Part>,
-    _pins: Vec<File>,
+    pins: Pins,
     stream: Option<String>,
     step: Step,
     pending: Option<Uuid>,
@@ -56,14 +56,14 @@ impl DeviceRead {
         }
         let pins = pin_folder(folder)?;
         let destination = folder.join(name);
-        absent(&destination)?;
+        absent(&pins, &destination)?;
         Ok(Self {
             source: json!({"id":site,"path":path}),
             destination,
             expected: size,
             written: 0,
             part: None,
-            _pins: pins,
+            pins,
             stream: None,
             step: Step::Open,
             pending: None,
@@ -90,7 +90,9 @@ impl DeviceRead {
         }
         let (kind, body) = match self.step {
             Step::Open => {
-                match absent(&self.destination).and_then(|()| Part::create(&self.destination)) {
+                match absent(&self.pins, &self.destination)
+                    .and_then(|()| Part::create(&self.pins, &self.destination))
+                {
                     Ok(part) => self.part = Some(part),
                     Err(_) => {
                         self.stop(LOCAL);
@@ -236,7 +238,16 @@ fn local_name(s: &str) -> bool {
     })
 }
 
-fn absent(path: &Path) -> io::Result<()> {
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod unix;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use unix::{Part, Pins, absent, pin_folder};
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+type Pins = Vec<File>;
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn absent(_: &Pins, path: &Path) -> io::Result<()> {
     match path.symlink_metadata() {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(e),
@@ -244,6 +255,7 @@ fn absent(path: &Path) -> io::Result<()> {
     }
 }
 
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 struct Part {
     file: File,
     #[cfg(windows)]
@@ -301,7 +313,7 @@ fn pin_folder(folder: &Path) -> io::Result<Vec<File>> {
 
 #[cfg(windows)]
 impl Part {
-    fn create(destination: &Path) -> io::Result<Self> {
+    fn create(_: &Pins, destination: &Path) -> io::Result<Self> {
         let path = destination.with_file_name(format!(".{}.part", Uuid::new_v4()));
         let file = File::options()
             .write(true)
@@ -385,14 +397,14 @@ impl Drop for Part {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 fn pin_folder(_: &Path) -> io::Result<Vec<File>> {
     Err(io::ErrorKind::Unsupported.into())
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 impl Part {
-    fn create(_: &Path) -> io::Result<Self> {
+    fn create(_: &Pins, _: &Path) -> io::Result<Self> {
         Err(io::ErrorKind::Unsupported.into())
     }
     fn publish(&mut self, _: &Path) -> io::Result<()> {
@@ -400,7 +412,7 @@ impl Part {
     }
 }
 
-#[cfg(all(test, windows))]
+#[cfg(all(test, any(windows, target_os = "linux", target_os = "macos")))]
 mod tests {
     use super::*;
     use std::fs;
@@ -410,10 +422,22 @@ mod tests {
 
     struct Folder(PathBuf);
 
+    fn private_dir(path: &Path) {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            fs::DirBuilder::new().mode(0o700).create(path).unwrap();
+        }
+        #[cfg(windows)]
+        fs::create_dir(path).unwrap();
+    }
+
     impl Folder {
         fn new() -> Self {
             let dir = std::env::temp_dir().join(format!("inbound-read-{}", Uuid::new_v4()));
-            fs::create_dir(&dir).unwrap();
+            private_dir(&dir);
+            #[cfg(unix)]
+            let dir = dir.canonicalize().unwrap();
             Self(dir)
         }
 
@@ -551,6 +575,94 @@ mod tests {
         assert!(DeviceRead::review(SITE, "/file.bin", 1, &folder.0).is_err());
     }
 
+    #[cfg(unix)]
+    fn finish_empty(read: &mut DeviceRead) {
+        let token = request(read, "sites.device.read");
+        assert!(read.reply(
+            token,
+            "sites.device.chunk",
+            &json!({"ok":true,"done":true,"data":""})
+        ));
+        assert_eq!(read.outcome(), Some(Err(LOCAL)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn refuses_symlink_ancestors_and_dangling_destination_even_at_commit() {
+        use std::os::unix::fs::symlink;
+        let folder = Folder::new();
+        let nested = folder.0.join("nested");
+        private_dir(&nested);
+        let link = folder.0.join("alias");
+        symlink(&folder.0, &link).unwrap();
+        assert!(DeviceRead::review(SITE, "/file.bin", 0, &link.join("nested")).is_err());
+
+        let mut read = folder.review(0);
+        open(&mut read, 0);
+        let missing = folder.0.join("missing");
+        symlink(&missing, read.destination()).unwrap();
+        assert!(DeviceRead::review(SITE, "/file.bin", 0, &folder.0).is_err());
+        finish_empty(&mut read);
+        assert_eq!(fs::read_link(read.destination()).unwrap(), missing);
+        assert!(!missing.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn replaced_folder_blocks_open_and_commit_and_cleanup_uses_pin() {
+        for started in [false, true] {
+            let folder = Folder::new();
+            let selected = folder.0.join("selected");
+            let moved = folder.0.join("moved");
+            private_dir(&selected);
+            let mut read = DeviceRead::review(SITE, "/a/file.bin", 0, &selected).unwrap();
+            if started {
+                open(&mut read, 0);
+            }
+            fs::rename(&selected, &moved).unwrap();
+            fs::create_dir(&selected).unwrap();
+            if started {
+                finish_empty(&mut read);
+            } else {
+                assert!(read.next_command().is_none());
+                assert_eq!(read.outcome(), Some(Err(LOCAL)));
+            }
+            for dir in [&selected, &moved] {
+                assert!(fs::read_dir(dir).unwrap().next().is_none());
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn substituted_part_is_neither_published_nor_deleted() {
+        let folder = Folder::new();
+        let mut read = folder.review(0);
+        open(&mut read, 0);
+        let part = fs::read_dir(&folder.0)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        fs::remove_file(&part).unwrap();
+        fs::write(&part, b"other").unwrap();
+        finish_empty(&mut read);
+        assert!(!read.destination().exists());
+        assert_eq!(fs::read(part).unwrap(), b"other");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn refuses_shared_non_sticky_folder() {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = Folder::new();
+        fs::set_permissions(&folder.0, fs::Permissions::from_mode(0o770)).unwrap();
+        assert!(DeviceRead::review(SITE, "/file.bin", 0, &folder.0).is_err());
+        assert!(folder.empty());
+    }
+
+    #[cfg(windows)]
     #[test]
     fn never_follow_a_reparse_ancestor() {
         let folder = Folder::new();

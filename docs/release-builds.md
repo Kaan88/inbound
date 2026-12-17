@@ -173,7 +173,7 @@ retrying.
 
 ## Linux AppImage
 
-The AppImage is built on Linux x86_64 with the .NET 10 SDK and `appimagetool`: `scripts/package-appimage.sh` writes
+The AppImage is built on Linux x86_64 with the .NET 10 SDK, stable Rust, Python 3, fontconfig development files and `appimagetool`: `scripts/package-appimage.sh` writes
 `artifacts/linux/Inbound-<version>-x86_64.AppImage`. It needs the Linux torrent worker first, and stops without it:
 `docker build -f native/torrent-worker/Dockerfile.build --build-arg TARGET=x64 --output artifacts/torrent-worker/linux-x64 native/torrent-worker`,
 or set `TORRENT_WORKER` to a worker built earlier. Any Linux runner with that worker works; the release's own are built
@@ -229,7 +229,7 @@ app runs with torrents off.
 | Inside Inbound.app | What |
 | --- | --- |
 | `Contents/MacOS/InboundLauncher` | The bundle's program: starts the Host, then becomes the window (`--cli`, `--host`, `--background` as AppRun) |
-| `Contents/Resources/window/` | The Uno window. `Resources -> .` beside it, as Uno's macOS host reads its files from there when started from Finder |
+| `Contents/Resources/window/` | The Rust window and dependency notices. |
 | `Contents/Resources/host/` | `inbound-host` (the Linux Host's project, built for macOS), the CLI, the native host, the server and the torrent worker |
 | `Contents/Helpers/Inbound Menu.app` | `inbound-menu` (the menu-bar icon, `native/macos-menu`) as its own LSUIElement app (`local.inbound.menu`), so its notifications are Inbound's and it offers Services > Download with Inbound; signed before the outer bundle |
 

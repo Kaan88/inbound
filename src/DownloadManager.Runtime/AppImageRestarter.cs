@@ -31,7 +31,7 @@ public static class AppImageRestarter
             appImage, reopenWindow ? "--open" : string.Empty];
 
     /// <summary>
-    /// Whether this Host's window is running: a process whose program is the Uno window and whose instance and data
+    /// Whether this Host's window is running: a process whose program is the Rust window and whose instance and data
     /// folder (<c>DOWNLOADMANAGER_INSTANCE</c>, <c>DOWNLOADMANAGER_DATA</c>) are this Host's. A window of another instance
     /// (a test copy, another data folder) doesn't count.
     /// </summary>
@@ -47,7 +47,7 @@ public static class AppImageRestarter
                 try
                 {
                     var target = new FileInfo(Path.Combine(directory, "exe")).LinkTarget;
-                    if (target is null || !Path.GetFileName(target).StartsWith("DownloadManager.Desktop", StringComparison.Ordinal)) continue;
+                    if (target is null || Path.GetFileName(target) != "inbound-desktop") continue;
                     if (SameInstance(File.ReadAllText(Path.Combine(directory, "environ")), instance, data)) return true;
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }

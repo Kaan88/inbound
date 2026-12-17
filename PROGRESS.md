@@ -1,5 +1,9 @@
 # Progress - session handoff
 
+## 2026-12-17 - Rust-only desktop 0.10.0 (trial 108)
+
+Owner requested one release including Linux and macOS. The production workflows stage Rust with the platform Host; the private comparison switch stays local. Windows ZIP uses Setup staging. Eight package guard cases passed locally. Unix Host compiled and 24 focused integration tests passed on Windows (Unix-only bodies require native CI). Apple Silicon cargo check passed during porting. Local Linux sync refused legacy source; native package, activation and update checks pending. Separate floating progress and local Recycle remain Windows-only.
+
 ## 2026-12-16 - Comparison toolkit refresh (trial 107)
 
 Updated mdshared-app, mdshared-text and mdshared-ui from 1e060a6a to markdown-shared-rs main 32a974466330d69c79064b4c8ebde711559ae273. Only those three sources changed in Cargo.lock. The staged notices matched independent generation (140 dependencies). Release Rust 1,012 passed / 3 ignored; 150% render 55 passed / 1 ignored; strict Clippy, format, four Release tray tests and six package validation cases passed (artifacts/{rust107,scale107,clippy107,tray107}.log).

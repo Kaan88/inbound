@@ -5,7 +5,7 @@
 # Layout inside the AppImage:
 #   usr/lib/inbound/          inbound-host, DownloadManager.Cli, DownloadManager.NativeHost, DownloadManager.Server,
 #                             inbound-torrent (the torrent worker)
-#   usr/lib/inbound/desktop/  the Uno window (the Host looks for the window here)
+#   usr/lib/inbound/desktop/  the Rust window (the Host looks for the window here)
 #   AppRun                    --native-host | --cli | --host | --background (Host only) | (nothing: Host, then the window)
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -32,30 +32,13 @@ publish src/DownloadManager.Host.Linux "$lib"
 publish src/DownloadManager.Cli "$lib"
 publish src/DownloadManager.NativeHost "$lib"
 publish src/DownloadManager.Server "$lib"
-publish src/DownloadManager.Desktop.Uno "$lib/desktop"
+(cd "$root" && bash scripts/build-unix-desktop.sh linux-x64 "$lib/desktop")
+test -x "$lib/desktop/inbound-desktop"
 install -m 755 "$worker" "$lib/inbound-torrent"
 # SITES.9: what others made that ships here; the window's About opens the copy next to it.
 install -m 644 "$root/THIRD-PARTY-NOTICES.md" "$lib/THIRD-PARTY-NOTICES.md"
-install -m 644 "$root/THIRD-PARTY-NOTICES.md" "$lib/desktop/THIRD-PARTY-NOTICES.md"
 
-cat > "$appdir/AppRun" <<'EOF'
-#!/bin/sh
-here="$(dirname "$(readlink -f "$0")")"
-lib="$here/usr/lib/inbound"
-export DOWNLOADMANAGER_UI="$lib/desktop/DownloadManager.Desktop.Uno"
-case "$1" in
-  --native-host) shift; exec "$lib/DownloadManager.NativeHost" "$@" ;;
-  --cli) shift; exec "$lib/DownloadManager.Cli" "$@" ;;
-  --host) shift; exec "$lib/inbound-host" "$@" ;;
-  # The sign-in start (the autostart entry's "<AppImage> --background"): only the Host, no window. exec keeps this the
-  # started process and keeps the AppImage mount alive for as long as the Host runs.
-  --background) exec "$lib/inbound-host" "$@" ;;
-esac
-# A second Host asks the running one and exits, so this is safe when it already runs.
-setsid -f "$lib/inbound-host" >/dev/null 2>&1 </dev/null
-exec "$DOWNLOADMANAGER_UI" "$@"
-EOF
-chmod 755 "$appdir/AppRun"
+install -m 755 "$root/scripts/linux/AppRun.sh" "$appdir/AppRun"
 
 cp "$root/assets/inbound-icon.png" "$appdir/inbound.png"
 cat > "$appdir/inbound.desktop" <<EOF
@@ -66,7 +49,7 @@ Comment=Download manager
 Exec=inbound %U
 Icon=inbound
 Categories=Network;FileTransfer;
-StartupWMClass=DownloadManager.Desktop.Uno
+StartupWMClass=inbound-desktop
 EOF
 
 tool="${APPIMAGETOOL:-$(command -v appimagetool || true)}"

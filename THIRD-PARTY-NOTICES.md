@@ -14,10 +14,10 @@ licence text is. Inbound's own licence is in `LICENSE`.
 | OpenSSL | as pinned by the vcpkg baseline in `native/torrent-worker` | Apache License 2.0 | built into `inbound-torrent` (encrypted torrent connections) | https://www.openssl.org/source/license.html |
 | .NET runtime and ASP.NET Core, by Microsoft and the .NET Foundation | 10.0 | MIT | Host, Server and other .NET programs, the Docker base image | https://github.com/dotnet/runtime/blob/main/LICENSE.TXT |
 | Windows App SDK (WinUI 3), by Microsoft | 2.7.2 | MIT | Windows packages with the legacy WinUI frontend only | https://github.com/microsoft/WindowsAppSDK/blob/main/LICENSE |
-| Rust desktop dependencies | See the packaged dependency list | Individual licences in the list | Windows packages with the Rust frontend | [Rust desktop notices](RUST-DESKTOP-NOTICES.md) beside this file in Rust packages |
+| Rust desktop dependencies | See the packaged dependency list | Individual licences in the list | Windows, Linux and macOS desktop packages | [Rust desktop notices](RUST-DESKTOP-NOTICES.md) beside this file in Rust packages |
 | Microsoft Visual C++ Runtime | v14 x64 | Microsoft Visual Studio redistribution terms | Windows Rust desktop (`vcruntime140.dll`) | https://learn.microsoft.com/cpp/windows/redistributing-visual-cpp-files |
-| Uno Platform, with SkiaSharp and HarfBuzzSharp | Uno.Sdk 6.7.49 | Apache License 2.0 (Uno); MIT (SkiaSharp, HarfBuzzSharp); BSD-3-Clause (Skia) | the Linux window (AppImage) | https://github.com/unoplatform/uno/blob/master/License.md |
-| Tmds.DBus.Protocol, by Tom Deseyn | 0.95.2 | MIT | the Linux window and Host (tray, key store, desktop settings) | https://github.com/tmds/Tmds.DBus/blob/main/LICENSE |
+| Uno Platform, with SkiaSharp and HarfBuzzSharp | Uno.Sdk 6.7.49 | Apache License 2.0 (Uno); MIT (SkiaSharp, HarfBuzzSharp); BSD-3-Clause (Skia) | legacy Uno packages only | https://github.com/unoplatform/uno/blob/master/License.md |
+| Tmds.DBus.Protocol, by Tom Deseyn | 0.95.2 | MIT | the Linux Host (tray, key store, desktop settings) | https://github.com/tmds/Tmds.DBus/blob/main/LICENSE |
 | Svelte, by the Svelte contributors | 5.59.2 | MIT | the web UI's script (`wwwroot`) | https://github.com/sveltejs/svelte/blob/main/LICENSE.md |
 | Tailwind CSS, by Tailwind Labs | 4.3.5 | MIT | the web UI's style sheet | https://github.com/tailwindlabs/tailwindcss/blob/main/LICENSE |
 

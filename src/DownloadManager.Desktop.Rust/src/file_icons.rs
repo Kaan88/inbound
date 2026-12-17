@@ -1,6 +1,8 @@
 //! Shell associations, never file contents. The UI asks for a synthetic type
 //! name and keeps drawing a fallback until the shell worker replies.
-use mdshared_ui::gfx::{Painter, Rect};
+use mdshared_ui::gfx::Painter;
+#[cfg(windows)]
+use mdshared_ui::gfx::Rect;
 
 #[cfg(windows)]
 mod windows;

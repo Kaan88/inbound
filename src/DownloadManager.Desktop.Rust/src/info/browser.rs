@@ -272,7 +272,7 @@ impl Browser {
 pub fn open_notices() -> bool {
     std::env::current_exe().is_ok_and(|exe| {
         let file = exe.with_file_name("THIRD-PARTY-NOTICES.md");
-        file.is_file() && open(&file)
+        file.is_absolute() && !file.is_symlink() && mdshared_ui::platform::open_file(&file, &["md"])
     })
 }
 
@@ -435,6 +435,22 @@ mod tests {
                 &[json!({"source":source})],
             );
             assert!(b.done());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn windows_registration_status_cannot_enable_repair_on_unix() {
+        let mut b = Browser::default();
+        for state in [
+            "native host not registered",
+            "on; can't reach Inbound in Edge",
+        ] {
+            b.update(true, &json!({"browserIntegration": state}), &[]);
+            assert!(!b.can_repair());
+            assert!(b.ask().is_err());
+            assert!(!b.confirming());
+            assert!(b.confirm().is_err());
         }
     }
 

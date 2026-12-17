@@ -515,6 +515,7 @@ impl Sites {
         if !self.visible {
             return false;
         }
+        #[cfg(windows)]
         if matches!(
             event,
             Event::Press { .. } | Event::Focus(false) | Event::PressLost { .. }
@@ -537,6 +538,7 @@ impl Sites {
             || self.pane_event(cx, event)
             || self.preview_key(event)
         {
+            #[cfg(windows)]
             if matches!(event, Event::Key(_) | Event::Text(_)) {
                 self.recycle.list_focus = false;
             }
@@ -545,6 +547,7 @@ impl Sites {
         }
         // A selection survives clicks in the other pane. Only a press in the
         // This PC list gives Delete a target; hovering over it is not focus.
+        #[cfg(windows)]
         if !self.modal()
             && self.pending.is_none()
             && self.two

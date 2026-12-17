@@ -11,7 +11,10 @@ public sealed class DesktopServerBridgeTests : IDisposable
     private const string Token = "dmrc_fixture_secret";
     private const string TokenId = "fixture-token-id";
     private const string OtherAddress = "http://127.0.0.1:8081/";
-    private readonly DirectoryInfo _directory = Directory.CreateTempSubdirectory("desktop-bridge-");
+    // Keep the Unix socket name short and avoid macOS's /var and /tmp aliases.
+    private readonly DirectoryInfo _directory = OperatingSystem.IsMacOS()
+        ? Directory.CreateDirectory("/private/tmp/desktop-bridge-" + Guid.NewGuid().ToString("N"), UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute)
+        : Directory.CreateTempSubdirectory("desktop-bridge-");
     private readonly ServerStore _store;
 
     public DesktopServerBridgeTests() =>
@@ -25,15 +28,53 @@ public sealed class DesktopServerBridgeTests : IDisposable
     [InlineData(@"C:\item.txt:hidden.torrent")]
     [InlineData(@"C:\..\item.torrent")]
     [InlineData(@"C:\private.txt")]
+    [InlineData(@"C:\NUL.torrent")]
+    [InlineData("//host/share/item.torrent")]
+    [InlineData("/tmp/../item.torrent")]
+    [InlineData("/tmp//item.torrent")]
+    [InlineData("/tmp/./item.torrent")]
+    [InlineData("/tmp/a\\b.torrent")]
+    [InlineData("/tmp/a\u202eb.torrent")]
+    [InlineData("/dev/zero.torrent")]
+    [InlineData("/proc/self/fd/1.torrent")]
+    [InlineData("/sys/test.torrent")]
     public void ManagedFileInputRefusesNonlocalOrAmbiguousPaths(string path) =>
         Assert.False(DesktopServerBridge.LocalInput(path, false));
+
+    [Fact]
+    public async Task UnixInspectionRejectsLinksDirectoriesAndSocketsBeforeUpload()
+    {
+        if (!OperatingSystem.IsLinux() && !OperatingSystem.IsMacOS()) return;
+        var root = _directory.FullName;
+        var file = Path.Combine(root, "sample.torrent");
+        await File.WriteAllTextAsync(file, "fixture", CancellationToken.None);
+        var link = File.CreateSymbolicLink(Path.Combine(root, "link.torrent"), file);
+        var alias = Directory.CreateSymbolicLink(Path.Combine(root, "alias"), root);
+        var folder = Directory.CreateDirectory(Path.Combine(root, "directory.torrent"));
+        var socket = Path.Combine(root, "socket.torrent");
+        using var listener = new System.Net.Sockets.Socket(System.Net.Sockets.AddressFamily.Unix,
+            System.Net.Sockets.SocketType.Stream, System.Net.Sockets.ProtocolType.Unspecified);
+        listener.Bind(new System.Net.Sockets.UnixDomainSocketEndPoint(socket));
+        var target = ServerTarget.Remote("test", "Fixture", new Uri(OtherAddress), Token, false);
+        foreach (var path in new[] { link.FullName, Path.Combine(alias.FullName, "sample.torrent"), folder.FullName, socket })
+        {
+            Assert.True(DesktopServerBridge.LocalInput(path, false));
+            var frame = IpcMessage.Create("desktop.file", new
+            {
+                command = "torrent.inspect", session = "one", body = new { input = path }
+            });
+            var uploads = new Dictionary<string, string> { ["one\n" + path] = "upload:0123456789abcdef0123456789abcdef" };
+            Assert.Null(await DesktopServerBridge.PrepareFileAsync(frame, target, uploads, CancellationToken.None));
+            Assert.Empty(uploads);
+        }
+    }
 
     [Theory]
     [InlineData("torrent.inspect", "torrent.add", "input", "sample.torrent")]
     [InlineData("remote.container.preview", "remote.container.sendToJd", "path", "sample.dlc")]
     public async Task OnlyReviewedReferenceCrossesTheWireOnSubmission(string inspect, string submit, string field, string name)
     {
-        if (!OperatingSystem.IsWindows()) return;
+        if (!OperatingSystem.IsWindows() && !OperatingSystem.IsLinux() && !OperatingSystem.IsMacOS()) return;
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         var ct = deadline.Token;
         var path = Path.Combine(_directory.FullName, name);

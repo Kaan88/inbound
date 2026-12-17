@@ -1,8 +1,8 @@
 # Inbound Download Manager
 
-A download manager for Windows and Android, in four parts:
+A download manager for Windows, Linux, macOS and Android, in four parts:
 
-- a Windows desktop app (Rust since 0.10.0);
+- a Rust desktop app for Windows, Linux and macOS (since 0.10.0);
 - a background service that owns the downloads and keeps them running from the notification area when the window is closed;
 - a browser extension for Chrome, Edge and Firefox that can send browser downloads to the app;
 - an Android app that downloads on the phone itself and can also control the app on a PC or an Inbound server.
@@ -111,7 +111,7 @@ src/
   DownloadManager.Runtime/         job orchestration, scheduling, dedupe
   DownloadManager.Host/            background host + tray + IPC
   DownloadManager.Tray/            notification-area library
-  DownloadManager.Desktop.Rust/    Windows frontend
+  DownloadManager.Desktop.Rust/    Windows, Linux and macOS frontend
   DownloadManager.Desktop.WinUI/   Retired frontend and shared C# sources
   DownloadManager.NativeHost/      browser native-messaging bridge
   DownloadManager.Cli/             headless control

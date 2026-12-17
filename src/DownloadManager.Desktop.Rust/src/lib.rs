@@ -1,4 +1,11 @@
 //! Inbound desktop client. The Host owns jobs and all durable download state.
+/// Both macOS and Linux use the Unix desktop Host. A managed machine
+/// cannot grant local privileges by advertising a desktop Host kind.
+fn local_desktop(hello: &serde_json::Value) -> bool {
+    hello["managed"] != true
+        && (hello["hostKind"] == "windows" || cfg!(unix) && hello["hostKind"] == "linux")
+}
+
 pub mod access;
 pub mod activation;
 pub mod add;

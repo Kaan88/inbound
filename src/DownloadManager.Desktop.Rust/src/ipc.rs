@@ -1,6 +1,7 @@
 //! The UI receives snapshots, batches of broadcast envelopes and individual replies.
 //! Dropping a connection invalidates both command queues; never replay writes.
 use serde_json::{Value, json};
+#[cfg(windows)]
 use sha2::{Digest, Sha256};
 use std::{
     io,
@@ -14,10 +15,11 @@ use tokio::{
 };
 use uuid::Uuid;
 
-#[cfg(windows)]
 pub(crate) mod bridge;
 #[cfg(windows)]
 mod owner;
+#[cfg(unix)]
+pub(crate) mod unix;
 
 #[cfg(windows)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,6 +53,29 @@ pub enum Update {
     PairingEnded,
 }
 
+#[cfg(unix)]
+pub fn local_pipe() -> io::Result<String> {
+    unix::path()
+}
+fn hello_path(path: &str) -> String {
+    #[cfg(unix)]
+    {
+        format!("{}-hello.sock", path.strip_suffix(".sock").unwrap_or(path))
+    }
+    #[cfg(windows)]
+    {
+        format!("{path}-hello")
+    }
+}
+#[cfg(unix)]
+use unix::open;
+#[cfg(windows)]
+async fn open(path: &str) -> io::Result<tokio::net::windows::named_pipe::NamedPipeClient> {
+    let pipe = tokio::net::windows::named_pipe::ClientOptions::new().open(path)?;
+    owner::verify(&pipe)?;
+    Ok(pipe)
+}
+#[cfg(windows)]
 pub fn local_pipe() -> io::Result<String> {
     let var = |k| std::env::var(k).map_err(|_| io::ErrorKind::NotFound);
     let mut name = format!("{}\\{}", var("USERDOMAIN")?, var("USERNAME")?);
@@ -120,11 +145,9 @@ impl Client {
         Some(id)
     }
 
-    #[cfg(windows)]
     pub fn connect(path: String, notify: impl Fn(Update) + Send + Sync + 'static) -> Self {
         Self::connect_target(Some(path), Value::Null, notify)
     }
-    #[cfg(windows)]
     pub(crate) fn connect_target(
         path: Option<String>,
         target: Value,
@@ -193,7 +216,6 @@ impl Client {
 
 // Exit always targets this PC, including when the workspace shows a server.
 // Use a single verified, event-free connection. Never retry shutdown.
-#[cfg(windows)]
 pub(crate) fn exit_local(notify: impl Fn(Update) + Send + 'static) -> io::Result<()> {
     let path = local_pipe()?;
     std::thread::Builder::new()
@@ -205,9 +227,7 @@ pub(crate) fn exit_local(notify: impl Fn(Update) + Send + 'static) -> io::Result
                 .and_then(|rt| {
                     rt.block_on(async {
                         timeout(Duration::from_secs(5), async {
-                            let mut pipe = tokio::net::windows::named_pipe::ClientOptions::new()
-                                .open(format!("{path}-hello"))?;
-                            owner::verify(&pipe)?;
+                            let mut pipe = open(&hello_path(&path)).await?;
                             shutdown(&mut pipe).await
                         })
                         .await?
@@ -270,12 +290,9 @@ async fn exit_requires_a_correlated_local_acknowledgement() {
     }
 }
 
-#[cfg(windows)]
 async fn session(path: &str, queues: &Queues, notify: &impl Fn(Update)) -> io::Result<()> {
-    use tokio::net::windows::named_pipe::ClientOptions;
     let (main, slow, hello, snapshot) = timeout(Duration::from_secs(10), async {
-        let mut main = ClientOptions::new().open(path)?;
-        owner::verify(&main)?;
+        let mut main = open(path).await?;
         let hello = read(&mut main).await?;
         if hello["type"] != "server.hello" {
             return Err(invalid());
@@ -284,8 +301,7 @@ async fn session(path: &str, queues: &Queues, notify: &impl Fn(Update)) -> io::R
         if snapshot["type"] != "jobs.snapshot" || !snapshot["payload"]["jobs"].is_array() {
             return Err(invalid());
         }
-        let mut slow = ClientOptions::new().open(format!("{path}-hello"))?;
-        owner::verify(&slow)?;
+        let mut slow = open(&hello_path(path)).await?;
         write(
             &mut slow,
             &request("client.hello", json!({"events":false,"snapshot":false})),

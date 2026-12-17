@@ -223,9 +223,13 @@ fn enumerate(path: String) -> Result<Pane, String> {
             .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
             .map(|t| utc(t.as_secs() as i64));
         let path = entry.path();
+        #[cfg(windows)]
+        let local_id = recycle::stamp(&path);
+        #[cfg(not(windows))]
+        let local_id = Value::Null;
         pane.items.push(json!({
             "name":n, "isFolder":meta.is_dir(), "path":path, "size":meta.len(),
-            "modified":modified, "localId":recycle::stamp(&path)
+            "modified":modified, "localId":local_id
         }));
         if pane.items.len() >= 20000 {
             pane.total = 20001;
@@ -268,7 +272,7 @@ impl Sites {
             } else {
                 format!("Host: {name}")
             }
-        } else if self.hello["hostKind"] == "windows" {
+        } else if crate::local_desktop(&self.hello) {
             "This PC".into()
         } else {
             "Host".into()
@@ -336,7 +340,10 @@ impl Sites {
         self.cancel_local_follow();
         let path = path.to_owned();
         let (tx, rx) = mpsc::channel();
-        self.recycle.list_focus = false;
+        #[cfg(windows)]
+        {
+            self.recycle.list_focus = false;
+        }
         self.local = Pane::default();
         self.local_rx = Some(rx);
         std::thread::spawn(move || {
@@ -344,6 +351,7 @@ impl Sites {
         });
     }
     pub(super) fn poll_local(&mut self) -> bool {
+        #[cfg(windows)]
         if self.poll_recycle() {
             return true;
         }

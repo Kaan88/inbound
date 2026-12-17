@@ -40,7 +40,7 @@ public sealed class AppImageUpdateTests
         Assert.Equal("/Applications/.Inbound.app.0.8.0.old", MacAppRestarter.Arguments("/a", 1, false, "/Applications/.Inbound.app.0.8.0.old")[^1]);
         Assert.True(MacAppRestarter.Script.IndexOf("rm -rf", StringComparison.Ordinal) > MacAppRestarter.Script.IndexOf("kill -0", StringComparison.Ordinal));
         // pgrep's pattern: the bundle's dots and brackets are literal.
-        Assert.Equal(@"/Apps \(x\)/Inbound\.app/Contents/Resources/window/DownloadManager\.Desktop\.Uno", MacAppRestarter.Pattern("/Apps (x)/Inbound.app"));
+        Assert.Equal(@"/Apps \(x\)/Inbound\.app/Contents/Resources/window/inbound-desktop", MacAppRestarter.Pattern("/Apps (x)/Inbound.app"));
         Assert.DoesNotContain("My Apps", MacAppRestarter.Script);
     }
 

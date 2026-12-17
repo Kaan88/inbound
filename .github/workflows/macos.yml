@@ -135,6 +135,12 @@ jobs:
           echo "$HOME/.dotnet" >> "$GITHUB_PATH"
           "$HOME/.dotnet/dotnet" --version
 
+      - name: Rust toolchain for the desktop window
+        run: |
+          case "$ARCH" in arm64) target=aarch64-apple-darwin ;; x64) target=x86_64-apple-darwin ;; esac
+          rustup toolchain install stable --profile minimal --no-self-update --target "$target"
+          echo "RUSTUP_TOOLCHAIN=stable" >> "$GITHUB_ENV"
+
       - name: vcpkg packages cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -185,7 +191,17 @@ jobs:
           exit 1
 
       - name: Build Inbound.app, the .zip and the .dmg
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "12.0"
         run: bash scripts/package-macos.sh ${{ matrix.rid }}
+
+      - name: Unix desktop file and activation contracts
+        run: |
+          case "$ARCH" in arm64) target=aarch64-apple-darwin ;; x64) target=x86_64-apple-darwin ;; esac
+          export MACOSX_DEPLOYMENT_TARGET=12.0
+          cargo test --release --locked --manifest-path src/DownloadManager.Desktop.Rust/Cargo.toml --target "$target" --lib \
+            activation:: ipc::unix:: sites::device_read:: unix_list_ unix_inputs_ local_unix_source_ local_delete_is_hidden
+          dotnet test tests/DownloadManager.Core.Tests -c Release --filter FullyQualifiedName~DesktopServerBridgeTests
 
       - name: Darwin-only unit tests (hard-link count for extraction)
         if: matrix.rid == 'osx-arm64'
@@ -305,77 +321,58 @@ jobs:
           echo "$hosts" | grep -q 'Newer/Inbound.app' && ! echo "$hosts" | grep -q "$app/Contents" \
             && echo "--- the older Host stopped and the newer copy's Host serves" || { echo "--- MAC.3 failed"; exit 1; }
 
-      - name: The window draws and its dialogs close (screenshots and trace in the log)
-        continue-on-error: true
+      - name: Launch the packaged Rust window and activate it again
+        timeout-minutes: 4
         run: |
-          set +e
-          app="artifacts/macos/$ARCH/Inbound.app"
-          host="$app/Contents/Resources/host"
-          data="$RUNNER_TEMP/inbound-ui"
-          trace="$data/logs/ui-trace.log"
-          shot() {
-            screencapture -x "$RUNNER_TEMP/$1.png"
-            sips -Z 1200 -s format jpeg -s formatOptions 70 "$RUNNER_TEMP/$1.png" --out "$RUNNER_TEMP/$1.jpg" >/dev/null
-            echo "SCREENSHOT-$1-BEGIN"; base64 -i "$RUNNER_TEMP/$1.jpg" | fold -w 1000; echo "SCREENSHOT-$1-END"
+          set -eu
+          app="$PWD/artifacts/macos/$ARCH/Inbound.app"
+          launcher="$app/Contents/MacOS/InboundLauncher"
+          export DOWNLOADMANAGER_DATA="$RUNNER_TEMP/inbound-ui"
+          export DOWNLOADMANAGER_INSTANCE="mac-ui-$ARCH"
+          pattern="$(printf '%s' "$app/Contents/Resources/window/inbound-desktop" | sed 's/[][\\.()*+?{}|^$]/\\&/g')"
+          window_pids() { pgrep -U "$(id -u)" -f "$pattern" || true; }
+          cleanup() {
+            for pid in $(window_pids); do kill "$pid" 2>/dev/null || true; done
+            "$launcher" --cli host shutdown --no-start || true
+            tail -50 "$RUNNER_TEMP"/ui-*.log || true
           }
-          brew install cliclick >/dev/null 2>&1
-          dotnet tool install -g dotnet-dump >/dev/null 2>&1; export PATH="$PATH:$HOME/.dotnet/tools"
+          trap cleanup EXIT
 
-          # The Host with one download (it fails at once: nothing listens on port 9), so Progress Details has one to show.
-          DOWNLOADMANAGER_DATA="$data" "$host/inbound-host" --background > "$RUNNER_TEMP/host.log" 2>&1 &
-          for i in $(seq 1 30); do DOWNLOADMANAGER_DATA="$data" "$host/DownloadManager.Cli" list --no-start >/dev/null 2>&1 && break; sleep 1; done
-          DOWNLOADMANAGER_DATA="$data" "$host/DownloadManager.Cli" add http://127.0.0.1:9/selftest.bin --dest "$RUNNER_TEMP" --no-start
-          echo "--- host log"; cat "$data"/logs/host-*.log | cut -c1-200 | grep -i -E 'menu|tray|ready' 
+          # Core Graphics exposes window owners and bounds without Screen Recording permission.
+          cat > "$RUNNER_TEMP/visible.swift" <<'SWIFT'
+          import Foundation
+          import CoreGraphics
+          let pid = Int(CommandLine.arguments[1])!
+          let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+          let visible = windows.contains { window in
+              guard window[kCGWindowOwnerPID as String] as? Int == pid,
+                    window[kCGWindowLayer as String] as? Int == 0,
+                    let bounds = window[kCGWindowBounds as String] as? [String: NSNumber] else { return false }
+              return (bounds["Width"]?.intValue ?? 0) >= 600 && (bounds["Height"]?.intValue ?? 0) >= 400
+          }
+          exit(visible ? 0 : 1)
+          SWIFT
+          swiftc "$RUNNER_TEMP/visible.swift" -o "$RUNNER_TEMP/visible"
 
-          # Through LaunchServices, as Finder starts it, so the window runs with the bundle's identity.
-          # DOWNLOADMANAGER_UNO_SELFTEST: About, Progress Details and Options open and close (MainWindow.UnoSelfTest.cs).
-          open -n --env DOWNLOADMANAGER_DATA="$data" --env DOWNLOADMANAGER_UNO_TRACE=1 \
-            --env DOWNLOADMANAGER_UNO_SELFTEST=1 --stdout "$RUNNER_TEMP/ui.log" --stderr "$RUNNER_TEMP/ui.log" "$app"
-          for i in $(seq 1 40); do grep -q 'selftest: opening About' "$trace" 2>/dev/null && break; sleep 1; done
-          shot main
-          clicked=""
+          # Finder launch, including the bundle's own Host startup and Dock identity.
+          open -n --env DOWNLOADMANAGER_DATA="$DOWNLOADMANAGER_DATA" \
+            --env DOWNLOADMANAGER_INSTANCE="$DOWNLOADMANAGER_INSTANCE" \
+            --stdout "$RUNNER_TEMP/ui-out.log" --stderr "$RUNNER_TEMP/ui-err.log" "$app"
           for i in $(seq 1 60); do
-            # Each "click ... at x,y" line once: as a user would, on the point the window gave.
-            grep -o 'selftest: click .* at [0-9-]*,[0-9-]*' "$trace" 2>/dev/null | while read -r line; do
-              case "$clicked" in *"$line"*) continue ;; esac
-              point="${line##* at }"
-              echo "clicking: $line"
-              case "$line" in *About*) shot about ;; *"Progress Details close"*) shot progress ;; esac
-              cliclick "m:$point" "w:200" "c:$point"
-            done
-            clicked="$(grep -o 'selftest: click .* at [0-9-]*,[0-9-]*' "$trace" 2>/dev/null)"
-            if grep -q 'selftest: short window' "$trace" && [ ! -f "$RUNNER_TEMP/short.jpg" ]; then shot short; fi
-            grep -q 'selftest: click main close' "$trace" && [ -n "$(echo "$clicked" | grep 'main close')" ] && break
-            sleep 0.5
+            pid="$(window_pids)"
+            if [[ "$pid" =~ ^[0-9]+$ ]] && "$RUNNER_TEMP/visible" "$pid" && \
+              "$launcher" --cli list --no-start >/dev/null 2>&1; then break; fi
+            sleep 1
           done
-          # The main window was closed by its button (the self-test's last click): its process should end.
-          sleep 6; shot closed
-          pid="$(pgrep -f 'Resources/window/DownloadManager.Desktop.Uno' | head -n1)"
-          last="$(grep 'selftest heartbeat' "$trace" | tail -n1)"
-          echo "--- after closing the main window: last heartbeat: $last"
-          if [ -n "$pid" ]; then
-            echo "--- the window process $pid is still running after its window closed: managed stacks of every thread"
-            dotnet-dump collect -p "$pid" -o "$RUNNER_TEMP/ui.dmp" --type Mini >/dev/null 2>&1
-            dotnet-dump analyze "$RUNNER_TEMP/ui.dmp" -c "clrstack -all" -c exit 2>&1 | head -400
-          else
-            echo "--- the window process ended after its window closed"
-          fi
+          [[ "$pid" =~ ^[0-9]+$ ]]
+          "$RUNNER_TEMP/visible" "$pid"
+          "$launcher" --cli list --no-start
 
-          # Opened again as the menu-bar icon's Open Inbound does now (LinuxHostPlatform.LaunchUi on macOS).
-          open -n -a "$PWD/$app" --env DOWNLOADMANAGER_DATA="$data" --env DOWNLOADMANAGER_UNO_TRACE=1
-          sleep 12; shot reopened
-          echo "--- window processes now: $(pgrep -fl 'DownloadManager.Desktop.Uno' | wc -l)"
-          # The updater's own check (MacAppRestarter.WindowRunning): this user's window, by its path under the bundle.
-          bundle="$(cd "$app" && pwd)"
-          pattern="$(printf '%s' "$bundle/Contents/Resources/window/DownloadManager.Desktop.Uno" | sed 's/[][\\.()*+?{}|^$]/\\&/g')"
-          if pgrep -U "$(id -u)" -f "$pattern" >/dev/null; then echo "--- the updater finds the window by its path"; else echo "::warning::the updater's window check (pgrep -f on the bundle path) found no window"; fi
-          echo "--- menu-bar helper: $(pgrep -fl inbound-menu || echo 'not running')"
-          echo "--- window output"; tail -40 "$RUNNER_TEMP/ui.log"
-          echo "--- ui trace"; grep -v -E 'first chance|selftest heartbeat' "$trace" | tail -40
-          echo "--- heartbeats"; grep 'selftest heartbeat' "$trace" | awk 'NR%4==1' | cut -c12-220
-          echo "--- first-chance exceptions"; grep 'first chance' "$trace" | cut -c1-300 | sort | uniq -c | sort -rn | head -20
-          pkill -f DownloadManager.Desktop.Uno; pkill -f inbound-host
-          exit 0
+          # The menu starts another instance with arguments. It must hand off and exit.
+          open -W -n -a "$app" --env DOWNLOADMANAGER_DATA="$DOWNLOADMANAGER_DATA" \
+            --env DOWNLOADMANAGER_INSTANCE="$DOWNLOADMANAGER_INSTANCE" --args --page settings
+          test "$(window_pids)" = "$pid"
+          "$RUNNER_TEMP/visible" "$pid"
 
       - name: Keep them as run artifacts
         if: always()

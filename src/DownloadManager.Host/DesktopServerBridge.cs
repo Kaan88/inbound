@@ -1,3 +1,5 @@
+using System.Runtime.InteropServices;
+using DownloadManager.Core;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using DownloadManager.Contracts;
@@ -98,11 +100,8 @@ internal static class DesktopServerBridge
             if (uploads.Count >= UploadFolder.MaxFiles) return null;
             try
             {
-                if (new DriveInfo(path[..3]).DriveType is not (DriveType.Fixed or DriveType.Removable)) return null;
-                for (string? item = path; item is not null; item = Path.GetDirectoryName(item))
-                    if (File.GetAttributes(item).HasFlag(FileAttributes.ReparsePoint)) return null;
-                await using var stream = File.OpenRead(path);
-                if (stream.Length is <= 0 or > 16 * 1024 * 1024) return null;
+                await using var stream = OpenLocal(path);
+                if (stream is null || stream.Length is <= 0 or > 16 * 1024 * 1024) return null;
                 var bytes = new byte[(int)stream.Length];
                 await stream.ReadExactlyAsync(bytes, cancellationToken);
                 var upload = field == "path"
@@ -111,7 +110,7 @@ internal static class DesktopServerBridge
                 if (upload.Reference is not { } reference || !UploadFolder.IsReference(reference) || reference != reference.Trim()) return null;
                 uploads[key] = reference;
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException or EntryPointNotFoundException or DllNotFoundException)
             {
                 return null;
             }
@@ -123,12 +122,157 @@ internal static class DesktopServerBridge
         return frame with { Type = kind!, Payload = JsonSerializer.SerializeToElement(args) };
     }
 
-    internal static bool LocalInput(string path, bool container) =>
-        path.Length is > 3 and <= 32767 && char.IsAsciiLetter(path[0]) && path[1] == ':' &&
-        path[2] is '\\' or '/' && !path[2..].Contains(':') && !path.Any(char.IsControl) &&
-        !path[3..].Split('\\', '/').Any(p => p.Length == 0 || p.EndsWith('.') || p.EndsWith(' ')) &&
-        (container ? Path.GetExtension(path).ToLowerInvariant() is ".ccf" or ".dlc" or ".rsdf" :
-            path.EndsWith(".torrent", StringComparison.OrdinalIgnoreCase));
+    internal static bool LocalInput(string path, bool container)
+    {
+        if (path.Length is <= 3 or > 32767 || (path[0] is '\\' or '/' && path[1] is '\\' or '/' or '?') ||
+            path.Any(c => char.IsControl(c) || c is >= '\u202a' and <= '\u202e' or >= '\u2066' and <= '\u2069')) return false;
+        var windows = OperatingSystem.IsWindows();
+        if (windows)
+        {
+            if (!char.IsAsciiLetter(path[0]) || path[1] != ':' || path[2] is not ('\\' or '/')) return false;
+        }
+        else if ((!OperatingSystem.IsLinux() && !OperatingSystem.IsMacOS()) || path[0] != '/' || path.Contains('\\') ||
+            path.StartsWith("/dev/", StringComparison.Ordinal) || path.StartsWith("/proc/", StringComparison.Ordinal) ||
+            path.StartsWith("/sys/", StringComparison.Ordinal)) return false;
+
+        var rest = path[(windows ? 3 : 1)..];
+        if (rest.IndexOfAny([':', '?', '*', '"', '<', '>', '|']) >= 0 ||
+            rest.Split('\\', '/').Any(p => p.Length == 0 || p.EndsWith('.') || p.EndsWith(' ') ||
+                windows && FileNameResolver.IsReservedDeviceName(p))) return false;
+        var extension = Path.GetExtension(path);
+        return container ? UploadFolder.ContainerExtensions.Contains(extension, StringComparer.OrdinalIgnoreCase)
+            : extension.Equals(UploadFolder.TorrentExtension, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static FileStream? OpenLocal(string path)
+    {
+        if (OperatingSystem.IsLinux()) return OpenLinux(path);
+        if (OperatingSystem.IsMacOS()) return OpenMac(path);
+        if (!OperatingSystem.IsWindows() || new DriveInfo(path[..3]).DriveType is not (DriveType.Fixed or DriveType.Removable))
+            return null;
+        for (string? item = path; item is not null; item = Path.GetDirectoryName(item))
+            if ((File.GetAttributes(item) & (FileAttributes.ReparsePoint | FileAttributes.Device)) != 0) return null;
+        return File.OpenRead(path);
+    }
+
+    // Darwin's 64-bit inode ABI uses suffixed entry points on Intel only.
+    // Pin the parent without traversing links, then compare the inspected
+    // directory entry to the open descriptor before handing it to FileStream.
+    private static FileStream? OpenMac(string path)
+    {
+        if (RuntimeInformation.ProcessArchitecture is not (Architecture.Arm64 or Architecture.X64)) return null;
+        var intel = RuntimeInformation.ProcessArchitecture == Architecture.X64;
+        const int atFdcwd = -2, noFollowAny = 0x20000000, directory = 0x100000, closeOnExec = 0x1000000;
+        const int atSymlinkNoFollow = 0x20, noFollow = 0x100, nonBlocking = 4, noCtty = 0x20000;
+        const uint local = 0x1000;
+        var parent = OpenAt(atFdcwd, Path.GetDirectoryName(path)!, directory | noFollowAny | closeOnExec);
+        if (parent < 0) return null;
+        try
+        {
+            var name = Path.GetFileName(path);
+            MacStat before;
+            if ((intel ? MacStatAtIntel(parent, name, out before, atSymlinkNoFollow)
+                       : MacStatAt(parent, name, out before, atSymlinkNoFollow)) != 0 || !before.SingleFile) return null;
+
+            var fd = OpenAt(parent, name, noFollow | nonBlocking | noCtty | closeOnExec);
+            if (fd < 0) return null;
+            var handle = new Microsoft.Win32.SafeHandles.SafeFileHandle((IntPtr)fd, ownsHandle: true);
+            try
+            {
+                MacStat after;
+                MacMount mount;
+                if ((intel ? MacFStatIntel(fd, out after) : MacFStat(fd, out after)) != 0 || !after.SingleFile ||
+                    before.Device != after.Device || before.Inode != after.Inode ||
+                    (intel ? MacMountIntel(fd, out mount) : MacMountInfo(fd, out mount)) != 0 ||
+                    (mount.Flags & local) == 0) return null;
+                var stream = new FileStream(handle, FileAccess.Read);
+                handle = null; // FileStream owns the validated descriptor.
+                return stream;
+            }
+            finally { handle?.Dispose(); }
+        }
+        finally { Close(parent); }
+    }
+
+    [StructLayout(LayoutKind.Explicit, Size = 144)]
+    private struct MacStat
+    {
+        [FieldOffset(0)] public int Device;
+        [FieldOffset(4)] public ushort Mode;
+        [FieldOffset(6)] public ushort Links;
+        [FieldOffset(8)] public ulong Inode;
+        public readonly bool SingleFile => (Mode & 0xf000) == 0x8000 && Links == 1;
+    }
+
+    [StructLayout(LayoutKind.Explicit, Size = 2168)]
+    private struct MacMount
+    {
+        [FieldOffset(64)] public uint Flags;
+    }
+
+    [DllImport("libc", EntryPoint = "fstatat")]
+    private static extern int MacStatAt(int dir, [MarshalAs(UnmanagedType.LPUTF8Str)] string name, out MacStat stat, int flags);
+    [DllImport("libc", EntryPoint = "fstatat$INODE64")]
+    private static extern int MacStatAtIntel(int dir, [MarshalAs(UnmanagedType.LPUTF8Str)] string name, out MacStat stat, int flags);
+    [DllImport("libc", EntryPoint = "fstat")]
+    private static extern int MacFStat(int fd, out MacStat stat);
+    [DllImport("libc", EntryPoint = "fstat$INODE64")]
+    private static extern int MacFStatIntel(int fd, out MacStat stat);
+    [DllImport("libc", EntryPoint = "fstatfs")]
+    private static extern int MacMountInfo(int fd, out MacMount mount);
+    [DllImport("libc", EntryPoint = "fstatfs$INODE64")]
+    private static extern int MacMountIntel(int fd, out MacMount mount);
+
+    // O_PATH pins the inode without opening devices or waiting on FIFOs.
+    // Walk from root by descriptor so replacing an ancestor cannot redirect the read.
+    private static FileStream? OpenLinux(string path)
+    {
+        const int atFdcwd = -100, pathOnly = 0x200000, noFollow = 0x20000, closeOnExec = 0x80000, emptyPath = 0x1000;
+        const uint typeAndLinks = 0x1 | 0x4;
+        var fd = OpenAt(atFdcwd, "/", pathOnly | closeOnExec);
+        if (fd < 0) return null;
+        try
+        {
+            foreach (var part in path[1..].Split('/'))
+            {
+                var next = OpenAt(fd, part, pathOnly | noFollow | closeOnExec);
+                if (next < 0) return null;
+                Close(fd);
+                fd = next;
+            }
+            if (StatX(fd, "", emptyPath, typeAndLinks, out var stat) != 0 || (stat.Mask & typeAndLinks) != typeAndLinks ||
+                (stat.Mode & 0xf000) != 0x8000 || stat.Links != 1) return null;
+            // Same local filesystems as Rust intake: ext, XFS, Btrfs, tmpfs, overlay, F2FS, ZFS, FAT, exFAT, NTFS.
+            if (FileSystem(fd, out var fs) != 0 || unchecked((uint)fs.Type) is not
+                (0xef53 or 0x58465342 or 0x9123683e or 0x01021994 or 0x794c7630 or
+                 0xf2f52010 or 0x2fc12fc1 or 0x4d44 or 0x2011bab0 or 0x5346544e)) return null;
+            return File.OpenRead($"/proc/self/fd/{fd}");
+        }
+        finally { Close(fd); }
+    }
+
+    [StructLayout(LayoutKind.Explicit, Size = 256)]
+    private struct LinuxStat
+    {
+        [FieldOffset(0)] public uint Mask;
+        [FieldOffset(16)] public uint Links;
+        [FieldOffset(28)] public ushort Mode;
+    }
+
+    [StructLayout(LayoutKind.Explicit, Size = 256)]
+    private struct LinuxFileSystem
+    {
+        [FieldOffset(0)] public nint Type;
+    }
+
+    [DllImport("libc", EntryPoint = "openat")]
+    private static extern int OpenAt(int dir, [MarshalAs(UnmanagedType.LPUTF8Str)] string name, int flags);
+    [DllImport("libc", EntryPoint = "close")]
+    private static extern int Close(int fd);
+    [DllImport("libc", EntryPoint = "statx")]
+    private static extern int StatX(int fd, [MarshalAs(UnmanagedType.LPUTF8Str)] string name, int flags, uint mask, out LinuxStat stat);
+    [DllImport("libc", EntryPoint = "fstatfs")]
+    private static extern int FileSystem(int fd, out LinuxFileSystem stat);
 
     private static T Locked<T>(Func<T> action)
     {

@@ -828,6 +828,7 @@ impl Layout<'_, '_> {
                 16.,
                 12.,
             );
+            self.link("Full release notes", "info.releases");
             return;
         }
         let day = entries
@@ -995,6 +996,42 @@ mod tests {
         ui.scrollbar_event(&Event::PointerMove { x: 663., y: 80. });
         assert_eq!(ui.offset, ui.max_scroll);
     }
+    #[test]
+    fn store_actions_are_page_scoped_and_notices_have_an_embedded_fallback() {
+        for (id, _, _, url) in STORES {
+            assert!(url.starts_with("https://"));
+            assert_eq!(Page::Extensions.link(id), Some(url));
+            assert_eq!(Page::News.link(id), None);
+        }
+        let mut ui = Info::default();
+        ui.open("about", &Value::Null, &[]);
+        ui.action("info.notices");
+        assert!(ui.page == Page::Notices);
+        assert!(!NOTICES.trim().is_empty());
+        ui.action("info.back");
+        assert!(ui.page == Page::About);
+    }
+
+    #[test]
+    fn empty_local_changelog_still_offers_full_release_notes() {
+        let mut ui = Info::default();
+        ui.open("whats-new", &Value::Null, &[]);
+        assert!(ui.preview_release(
+            "0.9.3",
+            json!({"versions":[{"version":"0.9.3","sections":[]}]})
+        ));
+        let mut bitmap = mdshared_text::Bitmap::new(800, 420);
+        let mut gfx = mdshared_ui::gfx::Gfx::new();
+        let mut link = false;
+        ui.draw(
+            &mut Painter::new(&mut bitmap, &mut gfx, 1.),
+            Rect::new(0., 0., 800., 420.),
+            true,
+            &mut |_, id| link |= id == "info.releases",
+        );
+        assert!(link);
+    }
+
     #[test]
     fn refresh_only_requests_statistics_while_open() {
         let mut ui = Info::default();

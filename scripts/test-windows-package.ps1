@@ -13,6 +13,8 @@ function Test-PackageCase([string]$case, [string]$expected) {
                 'app/inbound-torrent.exe','app/tools/7-Zip/7z.exe','register-native-host.ps1',
                 'app/hostfxr.dll','app/coreclr.dll','app/app.ico','app/vcruntime140.dll',
                 'app/RUST-DESKTOP-NOTICES.md','app/THIRD-PARTY-NOTICES.md','apply-update.ps1','install.ps1')
+            if ($case -eq 'dual') { $files += 'app/comparison-winui/inbound-comparison.flag' }
+            if ($case -eq 'xaml') { $files += 'app/Microsoft.UI.Xaml.dll' }
             if ($case -eq 'legacy') { $files += 'app/DownloadManager.Desktop.WinUI.pri' }
             if ($case -eq 'duplicate') { $files += 'APP\VCRUNTIME140.DLL' }
             foreach ($name in $files) {
@@ -39,6 +41,8 @@ function Test-PackageCase([string]$case, [string]$expected) {
 Test-PackageCase 'valid' ''
 Test-PackageCase 'missing' 'RUST-DESKTOP-NOTICES.md'
 Test-PackageCase 'empty' 'vcruntime140.dll'
+Test-PackageCase 'dual' 'retired WinUI'
+Test-PackageCase 'xaml' 'retired WinUI'
 Test-PackageCase 'legacy' 'retired WinUI'
 Test-PackageCase 'duplicate' 'Duplicate ZIP entry'
 Test-PackageCase 'version' 'does not declare version'

@@ -16,7 +16,7 @@
 //   to the CLI beside the Host and quits.
 //
 // MAC.5: this bundle also declares magnet links and .torrent files (its Info.plist), because the window's process
-// (Uno) never takes the Apple events that open them. Whichever copy gets one, the Host's or one macOS starts, opens
+// does not handle the Apple events that open them. Whichever copy gets one, the Host's or one macOS starts, opens
 // Inbound.app with --open-torrent, as the Host does for a finished .torrent download (TorrentOpenRequests).
 // Run as "inbound-menu --handler on|off" by the Host, it makes this bundle the default for both, or gives them back
 // (MacTorrentHandler.cs), and ends.

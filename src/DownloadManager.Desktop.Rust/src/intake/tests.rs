@@ -1308,3 +1308,71 @@ fn local_inputs_only_and_no_implicit_picker_in_tests() {
             .is_none()
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn unix_inputs_require_absolute_unambiguous_paths_and_managed_consent() {
+    for path in [
+        "/dev/test.torrent",
+        "/proc/self/fd/1.torrent",
+        "/sys/a.torrent",
+        "//host/a.torrent",
+        "/a//b.torrent",
+        "/a/../b.torrent",
+        "/./a.torrent",
+        "/a\\b.torrent",
+        "/a:b.torrent",
+        "/a\u{202e}.torrent",
+    ] {
+        assert_eq!(route(path), None, "{path}");
+    }
+    for (path, page, command, field) in [
+        (
+            "/home/user/My File.TORRENT",
+            "torrent-add",
+            INSPECT,
+            "input",
+        ),
+        ("/tmp/links.dlc", "container-import", PREVIEW, "path"),
+    ] {
+        assert_eq!(route(path), Some(page));
+        let mut s = Intake::default();
+        assert!(s.open(page, path, &settings(), &managed()).is_none());
+        assert!(s.pending.is_none());
+        let (kind, mut body) = s.action("intake.confirm").unwrap();
+        assert_eq!(kind, command);
+        assert_eq!(body[field], path);
+        assert_eq!(s.resolve_job_input(&[], &kind, &mut body), Ok(false));
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn local_unix_source_rejects_links_and_special_files() {
+    use std::{
+        fs,
+        os::unix::{fs::symlink, net::UnixListener},
+    };
+    let root = if cfg!(target_os = "macos") {
+        std::path::PathBuf::from("/private/tmp")
+    } else {
+        std::env::temp_dir()
+    };
+    let dir = root.join(Uuid::new_v4().to_string());
+    fs::create_dir(&dir).unwrap();
+    let path = dir.join("one.torrent");
+    fs::write(&path, b"fixture").unwrap();
+    let valid = |p: &std::path::Path| local_source(p.to_str().unwrap());
+    assert!(valid(&path));
+    let link = dir.join("link.torrent");
+    symlink(&path, &link).unwrap();
+    assert!(!valid(&link));
+    symlink(&dir, dir.join("alias")).unwrap();
+    assert!(!valid(&dir.join("alias/one.torrent")));
+    let socket = dir.join("socket.torrent");
+    let _listener = UnixListener::bind(&socket).unwrap();
+    assert!(!valid(&socket));
+    fs::hard_link(&path, dir.join("hard.torrent")).unwrap();
+    assert!(!valid(&path));
+    fs::remove_dir_all(dir).unwrap();
+}

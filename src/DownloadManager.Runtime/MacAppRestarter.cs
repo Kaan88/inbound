@@ -67,7 +67,7 @@ public static class MacAppRestarter
     /// <summary>The pgrep pattern (an extended regular expression) for the bundle's window program.</summary>
     public static string Pattern(string bundle)
     {
-        var path = bundle.TrimEnd('/') + "/Contents/Resources/window/DownloadManager.Desktop.Uno";
+        var path = bundle.TrimEnd('/') + "/Contents/Resources/window/inbound-desktop";
         var pattern = new System.Text.StringBuilder(path.Length + 8);
         foreach (var c in path)
         {

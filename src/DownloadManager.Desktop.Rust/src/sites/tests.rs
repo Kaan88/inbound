@@ -176,6 +176,43 @@ fn webdav_review_keeps_the_url_port_once() {
     assert!(endpoint(&server()).contains("nas.example:22"));
 }
 
+#[cfg(not(windows))]
+#[test]
+fn local_delete_is_hidden_and_cannot_dispatch_remote_work() {
+    let mut s = listing();
+    s.two = true;
+    s.local.ready = true;
+    s.local.path = "/tmp".into();
+    s.local.items = vec![json!({"name":"a","localId":"fixture"})];
+    s.local.picked.insert(0);
+    s.remote.picked.insert(0);
+
+    let mut gfx = Gfx::new();
+    let mut bitmap = Bitmap::new(1200, 700);
+    let mut hits = Vec::new();
+    s.draw(
+        &mut Painter::new(&mut bitmap, &mut gfx, 1.),
+        Rect::new(0., 0., 1200., 700.),
+        true,
+        &mut |_, id| hits.push(id.to_owned()),
+    );
+    assert!(hits.iter().any(|id| id == "sites.delete"));
+    for action in [
+        "sites.localDelete",
+        "sites.localPermanent",
+        "sites.localDeleteReview",
+    ] {
+        assert!(!hits.iter().any(|id| id == action));
+        assert!(s.action(action).is_none());
+        assert!(!s.modal() && !s.local_pending() && s.queue.is_empty());
+        s.push("sites.list", json!({}));
+        assert!(s.action(action).is_none());
+        assert_eq!(s.queue.pop_front().unwrap().0, "sites.list");
+    }
+    assert_eq!(s.action("sites.delete").unwrap().0, "sites.count");
+}
+
+#[cfg(windows)]
 #[test]
 fn returning_home_retires_local_delete_actions() {
     let mut s = listing();

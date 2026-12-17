@@ -3,10 +3,15 @@ use std::process::Stdio;
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 
 fn spawn() -> io::Result<(Child, ChildStdout, ChildStdin)> {
+    #[cfg(windows)]
     let path = std::env::current_exe()?.with_file_name("DownloadManager.Host.exe");
-    let mut child = Command::new(path)
+    #[cfg(unix)]
+    let path = super::unix::host_path()?;
+    let mut command = Command::new(path);
+    #[cfg(windows)]
+    command.creation_flags(0x08000000);
+    let mut child = command
         .arg("--desktop-server-bridge")
-        .creation_flags(0x08000000)
         .kill_on_drop(true)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

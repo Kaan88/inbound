@@ -151,8 +151,11 @@ impl Sites {
             return true;
         };
         self.focus_grid(left);
-        self.recycle.list_focus =
-            left && !self.has_second() && self.local_allowed() && self.local.ready;
+        #[cfg(windows)]
+        {
+            self.recycle.list_focus =
+                left && !self.has_second() && self.local_allowed() && self.local.ready;
+        }
         let grid = &grids[left as usize];
         let b = self.grid_region(left);
         let Some(index) = grid.hit(b, x, y) else {

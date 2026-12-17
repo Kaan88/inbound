@@ -6,7 +6,7 @@ using DownloadManager.Runtime.Ipc;
 namespace DownloadManager.Host;
 
 /// <summary>
-/// The Linux desktop: a window to open (the Uno build, found next to the Host), a folder dialog, an exit, and the program
+/// The Linux desktop: a window to open (the Rust build, found next to the Host), a folder dialog, an exit, and the program
 /// settings, for the user who could start those programs anyway (the socket admits only them). The updater only when
 /// running from an AppImage, which replaces itself; a build run any other way is updated by whoever installed it. A tray when the desktop has one (<see cref="TrayAvailable"/>).
 /// </summary>
@@ -25,9 +25,6 @@ public sealed class LinuxHostPlatform(DownloadManagerService service, FileLogger
         SupportsReveal = HasDesktopSession(),
         HostKind = HostKinds.Linux,
     };
-
-    /// <summary>The window program's names, next to the Host or in its <c>desktop</c> folder.</summary>
-    private static readonly string[] UiNames = ["inbound", "DownloadManager.Desktop", "DownloadManager.Desktop.Uno"];
 
     private readonly CancellationTokenSource _exit = new();
     private int _folderPickerOpen;
@@ -164,10 +161,11 @@ public sealed class LinuxHostPlatform(DownloadManagerService service, FileLogger
 
     private void LaunchUi(IReadOnlyList<string> arguments)
     {
-        // macOS: through Inbound.app, as Finder starts it, so the window is the app's (its Dock icon and name). Started
-        // as a program of its own it was another app with Uno's icon. -n starts a new process even while one runs,
-        // which hands the request to the window that is open and ends, as a second launch does on Linux.
-        if (OperatingSystem.IsMacOS() && AppBundle() is { } bundle)
+        // Preserve the Dock identity for the packaged window. A custom UI override
+        // must run directly: the bundle launcher would replace it with its own path.
+        var executable = FindUiExecutable();
+        if (OperatingSystem.IsMacOS() && AppBundle() is { } bundle &&
+            executable == Path.Combine(bundle, "Contents", "Resources", "window", UnixDesktop.Name))
         {
             try
             {
@@ -184,7 +182,6 @@ public sealed class LinuxHostPlatform(DownloadManagerService service, FileLogger
             }
         }
 
-        var executable = FindUiExecutable();
         if (executable is null)
         {
             log.Warn("The window program was not found next to the Host; nothing was opened.");
@@ -217,24 +214,8 @@ public sealed class LinuxHostPlatform(DownloadManagerService service, FileLogger
             : null;
     }
 
-    internal static string? FindUiExecutable()
-    {
-        var overridden = Environment.GetEnvironmentVariable("DOWNLOADMANAGER_UI");
-        if (!string.IsNullOrWhiteSpace(overridden)) return File.Exists(overridden) ? Path.GetFullPath(overridden) : null;
-        var folders = new[]
-        {
-            AppContext.BaseDirectory,
-            Path.Combine(AppContext.BaseDirectory, "desktop"),
-            // macOS: Inbound.app keeps the Host in Contents/Resources/host and the window in Contents/Resources/window.
-            Path.Combine(AppContext.BaseDirectory, "..", "window"),
-            // A build from the source tree (Host and window in their own bin folders).
-            Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "DownloadManager.Desktop.Uno", "bin", "Debug", "net10.0-desktop"),
-            Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "DownloadManager.Desktop.Uno", "bin", "Release", "net10.0-desktop"),
-        };
-        return folders.SelectMany(folder => UiNames.Select(name => Path.Combine(folder, name)))
-            .Select(Path.GetFullPath)
-            .FirstOrDefault(File.Exists);
-    }
+    internal static string? FindUiExecutable() =>
+        UnixDesktop.Find(AppContext.BaseDirectory, Environment.GetEnvironmentVariable("DOWNLOADMANAGER_UI"));
 
     /// <summary>
     /// KDE's own dialog, else GTK's. Both are separate programs, so the Host needs no toolkit of its own.

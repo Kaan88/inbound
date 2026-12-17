@@ -133,6 +133,7 @@ fn preserves_every_existing_action_and_adds_grouped_preview_items_without_stubs(
         "whats-new",
         "update",
         "browser-ext",
+        #[cfg(windows)]
         "browser.repair",
         "browser.diagnostics",
         "about",
@@ -219,6 +220,7 @@ fn wide_layout_renders_two_grouped_columns_with_icons_sections_and_theme_toggle(
         "browser.diagnostics",
         "update",
         "browser-ext",
+        #[cfg(windows)]
         "browser.repair",
         "whats-new",
         "about",

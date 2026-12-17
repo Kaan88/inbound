@@ -146,15 +146,31 @@ fn expiry(s: &str) -> Option<i64> {
 }
 fn file(s: &str, container: bool) -> bool {
     let b = s.as_bytes();
-    b.len() > 3
+    let rest = if let Some(unix) = s.strip_prefix('/') {
+        if !cfg!(unix)
+            || s.starts_with("/dev/")
+            || s.starts_with("/proc/")
+            || s.starts_with("/sys/")
+            || s.contains('\\')
+        {
+            return false;
+        }
+        unix
+    } else if b.len() > 3
         && b[0].is_ascii_alphabetic()
         && b[1] == b':'
         && matches!(b[2], b'\\' | b'/')
-        && !s[2..].contains([':', '?', '*', '"', '<', '>', '|'])
+    {
+        &s[3..]
+    } else {
+        return false;
+    };
+    s.len() <= 32767
+        && !rest.contains([':', '?', '*', '"', '<', '>', '|'])
         && !s
             .chars()
             .any(|c| c.is_control() || matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}'))
-        && !s[3..]
+        && !rest
             .split(['\\', '/'])
             .any(|part| part.is_empty() || part.ends_with(['.', ' ']))
         && s.rsplit_once('.')
@@ -163,6 +179,82 @@ fn file(s: &str, container: bool) -> bool {
                 "dlc" | "ccf" | "rsdf" => container,
                 _ => false,
             })
+}
+// Direct local commands give the Host a path. Managed commands instead use
+// the bridge's inspected reference, even if the original no longer exists.
+#[cfg(unix)]
+fn local_source(path: &str) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let path = std::path::Path::new(path);
+    let Some(parent) = path.parent().filter(|p| p.is_absolute()) else {
+        return false;
+    };
+    let mut directory = std::path::PathBuf::new();
+    for part in parent {
+        directory.push(part);
+        if !directory.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+            return false;
+        }
+    }
+    let Ok(before) = path.symlink_metadata() else {
+        return false;
+    };
+    if !before.is_file() || before.nlink() != 1 || !(1..=16 * 1024 * 1024).contains(&before.len()) {
+        return false;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let Ok(name) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
+            return false;
+        };
+        let mut info = std::mem::MaybeUninit::<libc::statfs>::uninit();
+        // SAFETY: name is NUL terminated and statfs initializes info on success.
+        unsafe {
+            libc::statfs(name.as_ptr(), info.as_mut_ptr()) == 0
+                && matches!(
+                    info.assume_init().f_type as u32,
+                    // ext, XFS, Btrfs, tmpfs, overlay, F2FS, ZFS, FAT, exFAT, NTFS
+                    0xef53
+                        | 0x58465342
+                        | 0x9123683e
+                        | 0x01021994
+                        | 0x794c7630
+                        | 0xf2f52010
+                        | 0x2fc12fc1
+                        | 0x4d44
+                        | 0x2011bab0
+                        | 0x5346544e
+                )
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::{fd::AsRawFd, unix::fs::OpenOptionsExt};
+        let Ok(file) = std::fs::File::options()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW_ANY | libc::O_NONBLOCK | libc::O_NOCTTY)
+            .open(path)
+        else {
+            return false;
+        };
+        if !file.metadata().is_ok_and(|after| {
+            after.is_file()
+                && after.nlink() == 1
+                && before.dev() == after.dev()
+                && before.ino() == after.ino()
+        }) {
+            return false;
+        }
+        let mut mount = std::mem::MaybeUninit::<libc::statfs>::uninit();
+        // SAFETY: file pins this descriptor; fstatfs initializes mount on success.
+        unsafe {
+            libc::fstatfs(file.as_raw_fd(), mount.as_mut_ptr()) == 0
+                && mount.assume_init().f_flags & libc::MNT_LOCAL as u32 != 0
+        }
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    false
 }
 #[cfg(not(test))]
 fn pick(container: bool) -> String {
@@ -1158,6 +1250,20 @@ impl Intake {
             return Err(());
         }
         let Some((id, path)) = &self.source_job else {
+            #[cfg(unix)]
+            if self.managed.is_none() {
+                let container = matches!(kind, PREVIEW | SEND);
+                if container || matches!(kind, INSPECT | CLASSIFY | ADD | PROVIDER) {
+                    let value = body[if container { "path" } else { key }]
+                        .as_str()
+                        .ok_or(())?;
+                    if (container || !magnet(value))
+                        && !(file(value, container) && local_source(value))
+                    {
+                        return Err(());
+                    }
+                }
+            }
             if body[key] == JOB_FILE {
                 return Err(());
             }

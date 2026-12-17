@@ -154,6 +154,7 @@ const SECTIONS: &[Section] = &[
                 "",
                 glyph::WINDOW,
             ),
+            #[cfg(windows)]
             (
                 "browser.repair",
                 "Repair browser integration…",

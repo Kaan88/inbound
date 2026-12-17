@@ -27,6 +27,7 @@
     <Compile Include="..\..\src\DownloadManager.Host\TorrentHandlerRegistration.cs" Link="TorrentHandlerRegistration.cs" />
     <Compile Include="..\..\src\DownloadManager.Host.Linux\LinuxTorrentHandler.cs" Link="LinuxTorrentHandler.cs" />
     <Compile Include="..\..\src\DownloadManager.Host.Linux\LinuxOpenRule.cs" Link="LinuxOpenRule.cs" />
+    <Compile Include="..\..\src\DownloadManager.Host.Linux\UnixDesktop.cs" Link="UnixDesktop.cs" />
     <Compile Include="..\..\src\DownloadManager.Host.Linux\LinuxMenuEntry.cs" Link="LinuxMenuEntry.cs" />
     <Compile Include="..\..\src\DownloadManager.Host.Linux\MacLoginItem.cs" Link="MacLoginItem.cs" />
     <Compile Include="..\..\src\DownloadManager.Host.Linux\MacDesktop.cs" Link="MacDesktop.cs" />
@@ -43,6 +44,8 @@
   </ItemGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\..\src\DownloadManager.Host.Linux\DownloadManager.Host.Linux.csproj"
+                      Condition="'$(OS)' != 'Windows_NT'" ReferenceOutputAssembly="false" />
     <ProjectReference Include="..\..\src\DownloadManager.Core\DownloadManager.Core.csproj" />
     <ProjectReference Include="..\..\src\DownloadManager.Contracts\DownloadManager.Contracts.csproj" />
     <ProjectReference Include="..\..\src\DownloadManager.Engine\DownloadManager.Engine.csproj" />

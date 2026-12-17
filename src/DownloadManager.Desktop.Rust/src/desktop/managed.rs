@@ -133,7 +133,6 @@ impl Desktop {
         }
     }
     pub(super) fn connect_selected(&mut self) {
-        #[cfg(windows)]
         if let Some(notify) = self.managed.notify.clone() {
             let epoch = self.managed.epoch;
             let mut target = Value::Null;
@@ -319,7 +318,6 @@ impl Desktop {
         true
     }
     fn manage(&mut self, kind: String, body: Value) {
-        #[cfg(windows)]
         if let Some(notify) = self.managed.notify.clone() {
             self.managed.pending = Some(kind.clone());
             let epoch = self.managed.epoch;

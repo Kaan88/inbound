@@ -55,7 +55,7 @@ public sealed class LinuxMenuEntryTests : IDisposable
         Assert.Contains("Exec=\"" + InExec(appImage) + "\" %U\n", text, StringComparison.Ordinal);
         Assert.Contains("Terminal=false\n", text, StringComparison.Ordinal);
         Assert.Contains("Categories=Network;FileTransfer;\n", text, StringComparison.Ordinal);
-        Assert.Contains("StartupWMClass=DownloadManager.Desktop.Uno\n", text, StringComparison.Ordinal);
+        Assert.Contains("StartupWMClass=inbound-desktop\n", text, StringComparison.Ordinal);
         Assert.Contains("X-Inbound-Managed=true\n", text, StringComparison.Ordinal);
         Assert.Single(_calls);
         Assert.Equal([Applications], _calls[0]);

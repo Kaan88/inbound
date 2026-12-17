@@ -40,7 +40,7 @@ try {
         }
     }
 
-    if ($entries.ContainsKey("app/DownloadManager.Desktop.WinUI.pri")) {
+    if ($entries.Keys -match '^app/(comparison-winui/|DownloadManager\.Desktop\.WinUI\.(pri|dll)$|Microsoft\.UI\.Xaml\.dll$)') {
         throw "The update ZIP includes the retired WinUI frontend."
     }
     $installEntry = $entries["install.ps1"]

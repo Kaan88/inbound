@@ -253,3 +253,80 @@ fn provider_links_require_separate_review_and_are_never_silently_added() {
     m.reply("remote.addResult", &json!({"ok":true}));
     assert!(m.message.contains("Added 1 of 2"));
 }
+
+#[cfg(unix)]
+#[test]
+fn unix_list_paths_and_local_host_scope() {
+    assert!(files::local("/home/me/My Lists/é.json"));
+    for path in [
+        "//server/list.json",
+        "/a//list.json",
+        "/./list.json",
+        "/a/../list.json",
+        "/a/\nlist.json",
+        r"/a\list.json",
+        "/a/",
+    ] {
+        assert!(!files::local(path));
+    }
+    let local = json!({"hostKind":"linux","capabilities":["orphanScanGuard"]});
+    let mut m = Maintenance::default();
+    assert!(m.open("clean-orphans", &local, &Value::Null, &[]).is_none());
+    assert!(!m.visible());
+    for id in ["export-list", "import-list"] {
+        for hello in [
+            json!({"hostKind":"linux","managed":true}),
+            json!({"hostKind":"linux","serverUrl":"https://example.invalid"}),
+        ] {
+            m.open(id, &hello, &Value::Null, &[]);
+            assert!(!m.visible());
+        }
+        m.open(id, &local, &Value::Null, &[]);
+        assert!(m.view == View::Path);
+        m.action(CLOSE);
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn unix_list_publish_is_private_and_checks_identity_and_contents() {
+    use std::{
+        fs,
+        os::unix::fs::{DirBuilderExt, MetadataExt, symlink},
+    };
+    let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+    fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+    let file = dir.join("list.json");
+    let path = file.to_str().unwrap();
+    let link = dir.join("link.json");
+    let alias = link.to_str().unwrap();
+    symlink(&file, &link).unwrap();
+    assert!(files::write(alias, None, b"wrong").is_err());
+    assert!(files::write(path, None, b"one").unwrap().is_none());
+    assert_eq!(fs::metadata(&file).unwrap().mode() & 0o077, 0);
+    assert!(files::read(alias).is_err());
+    assert!(files::stamp(alias).is_err());
+    assert!(files::write(path, None, b"wrong").is_err());
+    assert_eq!(files::read(path).unwrap(), b"one");
+
+    let stamp = files::stamp(path).unwrap();
+    fs::write(&file, b"two").unwrap();
+    assert!(files::write(path, stamp, b"wrong").is_err());
+    assert_eq!(files::read(path).unwrap(), b"two");
+    let stamp = files::stamp(path).unwrap();
+    let old = dir.join("moved.json");
+    fs::rename(&file, &old).unwrap();
+    files::write(path, None, b"two").unwrap();
+    assert!(files::write(path, stamp, b"wrong").is_err());
+    assert_eq!(files::read(path).unwrap(), b"two");
+    let backup = files::write(path, files::stamp(path).unwrap(), b"three")
+        .unwrap()
+        .unwrap();
+    assert_eq!(fs::read(&backup).unwrap(), b"two");
+    assert_eq!(files::read(path).unwrap(), b"three");
+    // Only the four fixtures in this test's newly created private directory.
+    for fixture in [link, old, backup, file] {
+        fs::remove_file(fixture).unwrap();
+    }
+    fs::remove_dir(dir).unwrap();
+}

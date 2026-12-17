@@ -26,6 +26,8 @@ fail() { echo "$*" >&2; exit 1; }
 
 [ -x "$appdir/AppRun" ] || fail "No AppDir at $appdir. Run scripts/package-appimage.sh first."
 [ -x "$appdir/usr/lib/inbound/inbound-host" ] || fail "The AppDir has no inbound-host."
+[ -x "$appdir/usr/lib/inbound/desktop/inbound-desktop" ] || fail "The AppDir has no Rust desktop."
+grep -qxF 'export DOWNLOADMANAGER_UI="$lib/desktop/inbound-desktop"' "$appdir/AppRun" || fail "Unexpected AppRun desktop path."
 [ -f "$appdir/inbound.desktop" ] && [ -f "$appdir/inbound.png" ] || fail "The AppDir has no inbound.desktop or inbound.png."
 
 # ---- tar.gz: the AppDir as a folder, with AppRun named inbound (it finds its files beside itself) ----
@@ -41,6 +43,7 @@ cat > "$work/$portable/README.txt" <<EOF
 Inbound Download Manager $version (Linux x86_64)
 
 Run ./inbound from this folder. Keep the folder together: the program finds its files beside itself.
+The window needs fontconfig, FreeType, a system font and Wayland or X11 (including Xcursor, Xi, XCB and xkbcommon).
 This build does not update itself and adds no menu entry. For those, use the AppImage or your distribution's
 package from https://github.com/Kaan88/inbound/releases
 EOF
@@ -99,7 +102,7 @@ contents:
     dst: /usr/share/pixmaps/inbound.png
   - src: $root/LICENSE
     dst: /usr/share/licenses/inbound/LICENSE
-# What the self-contained .NET programs and the window load from the system: ICU, OpenSSL, X11 and fontconfig.
+# What the self-contained .NET programs and the window load from the system: ICU, OpenSSL, X11, Wayland and fonts.
 # Listed from what .NET and the window need in general; not yet checked package by package on each distribution.
 overrides:
   deb:
@@ -111,10 +114,23 @@ overrides:
       - libssl3t64 | libssl3
       - libicu76 | libicu75 | libicu74 | libicu72 | libicu71 | libicu70 | libicu67
       - libx11-6
+      - libx11-xcb1
+      - libxcursor1
+      - libxi6
+      - libxcb1
+      - libxcb-render0
+      - libxcb-shape0
+      - libxcb-xfixes0
+      - libxkbcommon0
+      - libxkbcommon-x11-0
+      - libwayland-client0
+      - libwayland-cursor0
       - libfontconfig1
+      - libfreetype6
+      - fonts-dejavu-core
+      - util-linux
     recommends:
       - xdg-utils
-      - libgl1
   rpm:
     depends:
       - glibc
@@ -124,7 +140,18 @@ overrides:
       - openssl-libs
       - libicu
       - libX11
+      - libX11-xcb
+      - libXcursor
+      - libXi
+      - libxcb
+      - libxkbcommon
+      - libxkbcommon-x11
+      - libwayland-client
+      - libwayland-cursor
       - fontconfig
+      - freetype
+      - dejavu-sans-fonts
+      - util-linux
     recommends:
       - xdg-utils
   archlinux:
@@ -135,7 +162,16 @@ overrides:
       - openssl
       - icu
       - libx11
+      - libxcursor
+      - libxi
+      - libxcb
+      - libxkbcommon
+      - libxkbcommon-x11
+      - wayland
       - fontconfig
+      - freetype2
+      - ttf-dejavu
+      - util-linux
 EOF
   for kind in deb rpm archlinux; do
     before="$(ls -1 "$out")"

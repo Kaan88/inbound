@@ -9,6 +9,9 @@ pub(super) struct Space {
 
 fn path(settings: &Value) -> Option<&str> {
     let path = settings["defaultDownloadDirectory"].as_str()?;
+    if cfg!(unix) && path.starts_with('/') && !path.starts_with("//") {
+        return Some(path);
+    }
     let drive = path.as_bytes();
     (drive.len() >= 3
         && drive[0].is_ascii_alphabetic()
@@ -20,9 +23,9 @@ fn path(settings: &Value) -> Option<&str> {
 impl Desktop {
     // A snapshot on connect, settings changes and completion. No idle timer.
     pub(super) fn measure_footer(&mut self) {
-        let Some(folder) = path(&self.settings).filter(|_| {
-            self.online && !self.managed.remote() && self.hello["hostKind"] == "windows"
-        }) else {
+        let Some(folder) = path(&self.settings)
+            .filter(|_| self.online && !self.managed.remote() && crate::local_desktop(&self.hello))
+        else {
             self.disk = Space::default();
             return;
         };
@@ -67,8 +70,12 @@ impl Space {
             && let Some(bytes) = row["freeBytes"].as_u64()
         {
             self.text = format!(
-                "{} {} free",
-                &self.folder[..2],
+                "{}{} free",
+                if self.folder.starts_with('/') {
+                    String::new()
+                } else {
+                    format!("{} ", &self.folder[..2])
+                },
                 crate::list::format_bytes(bytes as f64, false)
             );
         }

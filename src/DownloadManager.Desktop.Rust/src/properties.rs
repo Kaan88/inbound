@@ -499,7 +499,11 @@ impl Properties {
             (Page::Edit, "properties.browse")
                 if self.editable() && !self.scope.managed && self.form.program == 2 =>
             {
-                let files = platform::pick_files(None, "Executable", &["exe"]);
+                let files = platform::pick_files(
+                    None,
+                    "Executable",
+                    if cfg!(windows) { &["exe"] } else { &["*"] },
+                );
                 if let [file] = files.as_slice() {
                     self.field.field_mut().set_text(&file.to_string_lossy());
                 } else if files.len() > 1 {

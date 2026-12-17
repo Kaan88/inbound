@@ -74,7 +74,7 @@ internal sealed partial class SandboxHost : IAsyncDisposable
         return host;
     }
 
-    private static string Executable(string project, string framework)
+    private static string Executable(string project, string framework, string? executable = null)
     {
         var directory = new DirectoryInfo(AppContext.BaseDirectory);
         var configuration = directory.Parent!.Name;
@@ -83,9 +83,11 @@ internal sealed partial class SandboxHost : IAsyncDisposable
             directory = directory.Parent ?? throw new InvalidOperationException("Could not find the repository root.");
         }
 
-        var path = Path.Combine(directory.FullName, "src", project, "bin", configuration, framework, project + ".exe");
+        var path = Path.Combine(directory.FullName, "src", project, "bin", configuration, framework, executable ?? project + ".exe");
         return File.Exists(path) ? path : throw new FileNotFoundException($"{project} has not been built: {path}");
     }
+
+    public static string UnixHostExecutable => Executable("DownloadManager.Host.Linux", "net10.0", "inbound-host");
 
     public static string HostExecutable => Executable("DownloadManager.Host", "net10.0-windows");
 

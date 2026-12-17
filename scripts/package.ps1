@@ -1,10 +1,12 @@
-﻿[CmdletBinding()]
+[CmdletBinding()]
 param(
     [string]$Version = "0.10.0",
     # The native torrent worker, passed on to publish.ps1 (default: artifacts\torrent-worker\win-x64\inbound-torrent.exe).
     [string]$TorrentWorker,
     # Local preview only; keep both the publish tree and zip out of release paths.
-    [switch]$RustDesktop
+    [switch]$RustDesktop,
+    # CI: package the same clean staging tree compiled into Setup.
+    [switch]$FromInstaller
 )
 
 $ErrorActionPreference = "Stop"
@@ -16,6 +18,7 @@ $versions = $props.SelectNodes('/Project/PropertyGroup/Version')
 if ($versions.Count -ne 1 -or $Version -cne $versions[0].InnerText.Trim()) {
     throw "Package version must match Directory.Build.props."
 }
+if ($FromInstaller -and $RustDesktop) { throw "Preview builds require their own staging area." }
 if ($RustDesktop) {
     $preview = Join-Path $root "artifacts\rust-preview\package"
     $packageRoot = Join-Path $preview "Inbound-RustPreview-$Version-windows-x64"
@@ -30,14 +33,18 @@ if ($RustDesktop) {
 } else {
     $packageRoot = Join-Path $root "artifacts\package\Inbound-$Version-windows-x64"
     $appOut = Join-Path $root "artifacts\app"
-    & (Join-Path $PSScriptRoot "build.ps1") -Configuration Release
+    if ($FromInstaller) {
+        $appOut = Join-Path $root "artifacts\installer-app"
+        $desktop = Get-Item -LiteralPath (Join-Path $appOut "DownloadManager.Desktop.WinUI.exe")
+        if ($desktop.VersionInfo.ProductVersion -cne $Version -or (Test-Path (Join-Path $appOut "comparison-winui"))) { throw "Wrong installer payload." }
+    } else { & (Join-Path $PSScriptRoot "build.ps1") -Configuration Release }
 }
 $packageFile = "$packageRoot.zip"
 
 # Self-contained like Setup: an update replaces the whole app folder, so it must not start
 # depending on a runtime that Setup never asked the PC to have.
 if ($TorrentWorker) { $workerArgs.TorrentWorker = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($TorrentWorker) }
-& (Join-Path $PSScriptRoot "publish.ps1") -Configuration Release -SelfContained @workerArgs
+if (!$FromInstaller) { & (Join-Path $PSScriptRoot "publish.ps1") -Configuration Release -SelfContained @workerArgs }
 
 if (-not $RustDesktop -and (Test-Path $packageRoot)) { Remove-Item $packageRoot -Recurse -Force }
 New-Item -ItemType Directory -Path $packageRoot -Force:(!$RustDesktop) | Out-Null

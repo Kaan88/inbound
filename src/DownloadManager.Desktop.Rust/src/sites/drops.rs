@@ -13,7 +13,7 @@ const LINK: &str = "Drag the original files or folders, not links or paths throu
 struct Listing {
     site: Value,
     path: String,
-    token: String,
+    listing_revision: String,
 }
 
 #[derive(Default)]
@@ -133,7 +133,7 @@ impl Sites {
         Some(Listing {
             site: identity(&self.site),
             path: path.clone(),
-            token: self.remote.listing.clone(),
+            listing_revision: self.remote.listing.clone(),
         })
     }
 

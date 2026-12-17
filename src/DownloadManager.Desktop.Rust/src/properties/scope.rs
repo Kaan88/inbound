@@ -30,7 +30,8 @@ impl Scope {
         // Managed.bind marks even a Windows bridge. A remote:// job on this PC
         // is unrelated to the connection's authority.
         let managed = hello["managed"] == true
-            || matches!(hello["hostKind"].as_str(), Some("server" | "linux"));
+            || hello["hostKind"] == "server"
+            || cfg!(windows) && hello["hostKind"] == "linux";
         let allows = |cap: &str| {
             !managed
                 || hello["capabilities"]
@@ -73,6 +74,7 @@ impl Scope {
             }
         } else {
             let path = std::path::Path::new(value);
+            #[cfg(windows)]
             if !path.is_absolute()
                 || !path
                     .extension()
@@ -80,6 +82,17 @@ impl Scope {
                 || !path.is_file()
             {
                 return Err("Choose an absolute path to an existing .exe file.");
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                if !path.is_absolute()
+                    || !path
+                        .metadata()
+                        .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+                {
+                    return Err("Choose an existing executable file using its full path.");
+                }
             }
         }
         Ok(())

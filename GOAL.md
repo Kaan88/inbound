@@ -4,7 +4,7 @@
 
 Keep the private WinUI comparison option separate from the public Rust payload.
 
-Prepare Windows 0.10.0 with the existing signed Firefox 0.7.2 add-on. Validate the release binaries, signed local update and rollback before production signing.
+Release Rust-only Windows, Linux and macOS 0.10.0 with the existing signed Firefox 0.7.2 add-on. Validate the release binaries, signed local update and rollback before production signing.
 
 Keep changing-rate CPU within the paired WinUI budget with the shared live chart (toolkit 32a97446). Verify workflow and visual parity on the installed Rust preview. Keep the grouped menu, contextual strip, torrent file priority picker and live HTTP Inspector aligned with usability-preview.html. Verify free space against the local default destination without idle polling.
 

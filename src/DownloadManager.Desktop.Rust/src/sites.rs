@@ -26,6 +26,7 @@ mod gestures;
 mod home;
 mod local_navigation;
 mod mutation;
+#[cfg(windows)]
 mod recycle;
 mod second;
 mod setup;
@@ -353,6 +354,7 @@ pub struct Sites {
     home: home::Home,
     gestures: gestures::Gestures,
     device: Option<device::Transfer>,
+    #[cfg(windows)]
     recycle: recycle::Recycle,
     activity: activity::Activity,
     drops: drops::Drops,
@@ -510,11 +512,14 @@ impl Sites {
         self.set_field(key, value);
     }
     pub fn local_pending(&self) -> bool {
+        #[cfg(windows)]
+        if self.recycle_pending() {
+            return true;
+        }
         self.local_rx.is_some()
             || self.local_follow_pending()
             || self.preview_pending()
             || self.drop_pending()
-            || self.recycle_pending()
     }
     pub fn modal(&self) -> bool {
         self.dialog != Dialog::None
@@ -527,7 +532,7 @@ impl Sites {
     }
     fn local_allowed(&self) -> bool {
         self.hello["managed"] != true
-            && self.hello["hostKind"] == "windows"
+            && crate::local_desktop(&self.hello)
             && has(&self.hello, "folderPicker")
     }
     fn enabled(&self) -> bool {
@@ -539,6 +544,7 @@ impl Sites {
         }
         self.count_id = None;
         self.device = None;
+        #[cfg(windows)]
         self.cancel_recycle_review();
         self.oauth = Default::default();
         self.setup = setup::Setup::default();
@@ -1097,7 +1103,19 @@ impl Sites {
         if !self.visible || !has(&self.hello, "sites") {
             return None;
         }
-        if self.device_action(id) || self.recycle_action(id) || self.activity_action(id) {
+        // A stale local action must never dispatch a queued Host command.
+        #[cfg(not(windows))]
+        if matches!(id, "localDelete" | "localPermanent" | "localDeleteReview") {
+            return None;
+        }
+        if self.device_action(id) {
+            return self.next_command();
+        }
+        #[cfg(windows)]
+        if self.recycle_action(id) {
+            return self.next_command();
+        }
+        if self.activity_action(id) {
             return self.next_command();
         }
         if id == "cancel" && self.dialog == Dialog::SignIn {
@@ -1124,6 +1142,7 @@ impl Sites {
                     self.visible = false
                 } else {
                     self.cancel_local_follow();
+                    #[cfg(windows)]
                     self.cancel_recycle_review();
                     self.local.picked.clear();
                     self.local_rx = None;
