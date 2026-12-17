@@ -74,7 +74,8 @@ jobs:
       !cancelled() && github.repository == 'Kaan88/inbound' &&
       (github.event_name != 'release' || startsWith(github.event.release.tag_name, 'v')) &&
       (needs.attached.result != 'success' || needs.attached.outputs.done != 'true')
-    runs-on: ubuntu-latest
+    # Match the clean install below: Ubuntu 26.04 links libm symbols absent on 24.04.
+    runs-on: ubuntu-24.04
     # The build takes about ten minutes; a pushed tag's run can then wait up to two hours for the Windows draft.
     timeout-minutes: 240
     permissions:

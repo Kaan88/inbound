@@ -1,5 +1,10 @@
 # Progress - session handoff
 
+## 2026-12-17 - Cross-platform candidate checks (trials 116–117)
+
+3a3b66d6: Windows strict lint and 1,023 Rust tests passed. Setup staging and update ZIP have identical desktop SHA-256 DC9A53F41978B7BC8C572F33ADDFA8749A8EF36501CDA4AFEC0411340265D6B0. Isolated update-helper exercise with disposable signing key, registration omitted and -NoStart: forced metadata staging failure restored all 535 paths/hashes, retained failed payload matched, retry matched all 429 app files. Shutdown re-review cleared both races.
+Linux job 153930112169: Ubuntu 26.04 build required GLIBC_2.43 on clean 24.04, so pin the package builder to 24.04. Apple Silicon job 153935657599: codesign rejected a 182-second timestamp difference on libclrgc.dylib; refresh staged Mach-O mtimes. Both changes pending native rerun.
+
 ## 2026-12-17 - Rust-only desktop 0.10.0 (trial 108)
 
 Owner requested one release including Linux and macOS. The production workflows stage Rust with the platform Host; the private comparison switch stays local. Windows ZIP uses Setup staging. Eight package guard cases passed locally. Unix Host compiled and 24 focused integration tests passed on Windows (Unix-only bodies require native CI). Apple Silicon cargo check passed during porting. Local Linux sync refused legacy source; native package, activation and update checks pending. Separate floating progress and local Recycle remain Windows-only.

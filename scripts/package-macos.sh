@@ -189,7 +189,11 @@ EOF
 # Ad-hoc signatures: every Mach-O file inside out, then the bundle. The .NET runtime needs JIT; with no hardened runtime
 # an ad-hoc signature needs no entitlements.
 find "$app/Contents" -type f | while read -r f; do
-  if file -b "$f" | grep -q 'Mach-O'; then codesign --force --sign - "$f"; fi
+  if file -b "$f" | grep -q 'Mach-O'; then
+    # Staged runtime files can carry build-machine timestamps. Sign a fresh local mtime.
+    touch -m "$f"
+    codesign --force --sign - "$f"
+  fi
 done
 codesign --force --sign - "$menu_app" # a nested bundle before the one around it
 codesign --force --sign - "$app"
