@@ -126,6 +126,10 @@ public sealed partial class HostCommandDispatcherTests
         await store.SaveAsync(stored);
 
         var next = await TorrentServiceAsync();
+        // A pending rename intent must also freeze the choice between runs, with no worker attached.
+        var edit = await next.SetTorrentFilesAsync(new TorrentSetFilesRequest { JobId = job.Id, FileIndexes = [files[0].Index] });
+        Assert.False(edit.Ok);
+        Assert.Contains("finished", edit.Error);
         var removed = await next.RemoveAsync(job.Id, deleteFile: true);
         Assert.True(removed.Ok, removed.Error);
         Assert.All(renamed, file => Assert.Equal(layout != "renamed", File.Exists(file.Path)));

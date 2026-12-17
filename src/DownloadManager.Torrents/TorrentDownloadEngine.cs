@@ -71,23 +71,38 @@ public sealed partial class TorrentDownloadEngine : ITorrentDownloadEngine, IAsy
 
     public TorrentNetworkStatus Network => _supervisor.Network;
 
+    private readonly System.Runtime.CompilerServices.ConditionalWeakTable<TorrentJobInfo, SemaphoreSlim> _fileGates = new();
+
+    public async ValueTask<IDisposable> LockFileChoiceAsync(TorrentJobInfo info, CancellationToken cancellationToken)
+    {
+        var gate = _fileGates.GetValue(info, static _ => new SemaphoreSlim(1, 1));
+        await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        return new FileChoiceLease(gate);
+    }
+
+    private sealed class FileChoiceLease(SemaphoreSlim gate) : IDisposable
+    {
+        public void Dispose() => gate.Release();
+    }
+
     public bool IsFinishing(Guid jobId) => _finishing.ContainsKey(jobId);
 
     public async Task<TorrentFileChoiceOutcome> ApplyFileChoiceAsync(Guid jobId, IReadOnlyList<TorrentFile> files, CancellationToken cancellationToken)
     {
         if (_finishing.ContainsKey(jobId)) return TorrentFileChoiceOutcome.Finishing;
         if (!_running.TryGetValue(jobId, out var session)) return TorrentFileChoiceOutcome.NotRunning;
-        var priorities = new JsonArray(TorrentLayout.PrioritiesOf(files).Select(p => (JsonNode)p).ToArray());
         try
         {
-            await session.SendAsync("setFilePriorities", new JsonObject { ["priorities"] = priorities }, cancellationToken).ConfigureAwait(false);
+            await _supervisor.SetFilePrioritiesAsync(session, TorrentLayout.PrioritiesOf(files), cancellationToken).ConfigureAwait(false);
             return TorrentFileChoiceOutcome.Applied;
         }
         catch (Exception e) when (e is TorrentEngineExitedException or TorrentCommandException)
         {
-            // The stored choice is sent with the next add.
+            // A detached torrent takes the stored choice at its next add. A live refusal must not
+            // be acknowledged to the caller as if the worker had taken the edit.
             _log?.Invoke($"Torrent {jobId:N}: the file choice was not sent: {e.Message}");
-            return TorrentFileChoiceOutcome.NotRunning;
+            return e is TorrentCommandException { Reason: not "unknown torrent" }
+                ? TorrentFileChoiceOutcome.Refused : TorrentFileChoiceOutcome.NotRunning;
         }
     }
 
@@ -275,7 +290,10 @@ public sealed partial class TorrentDownloadEngine : ITorrentDownloadEngine, IAsy
         TorrentSession session;
         try
         {
+            // Edits before the gate are picked up by AddArgumentsAsync. Later edits find this session.
+            using var attaching = await LockFileChoiceAsync(info, cancellationToken).ConfigureAwait(false);
             session = await _supervisor.AttachAsync(jobId.ToString("N"), AddArgumentsAsync, cancellationToken).ConfigureAwait(false);
+            _running[jobId] = session;
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -296,18 +314,17 @@ public sealed partial class TorrentDownloadEngine : ITorrentDownloadEngine, IAsy
             return Failed(job, FailureKind.Unknown, $"The torrent engine could not start: {e.Message}", retryable: true);
         }
 
-        if (recheck)
-        {
-            // Asked once per start. The job's flag is cleared only when the worker says the check is queued; an older
-            // worker ignores the field, and the flag then stays for a worker that can.
-            recheck = false;
-            if (session.RecheckQueued) _sink?.RecheckStarted(jobId);
-            else _log?.Invoke($"Torrent {jobId:N}: the worker did not queue the file check asked for with the add.");
-        }
-
-        _running[jobId] = session;
         try
         {
+            if (recheck)
+            {
+                // Asked once per start. The job's flag is cleared only when the worker says the check is queued; an older
+                // worker ignores the field, and the flag then stays for a worker that can.
+                recheck = false;
+                if (session.RecheckQueued) _sink?.RecheckStarted(jobId);
+                else _log?.Invoke($"Torrent {jobId:N}: the worker did not queue the file check asked for with the add.");
+            }
+
             return await RunAsync(job, session, destination, files, progress, cancellationToken).ConfigureAwait(false);
         }
         finally
@@ -345,6 +362,7 @@ public sealed partial class TorrentDownloadEngine : ITorrentDownloadEngine, IAsy
                 {
                     case "metadata":
                     {
+                        using var metadata = await LockFileChoiceAsync(job.Torrent, CancellationToken.None).ConfigureAwait(false);
                         var held = message["held"]?.GetValue<bool>() == true;
                         // L4: the first file list of this job (a magnet's size was unknown when it was added).
                         var firstList = !job.Torrent.HasMetadata;
@@ -360,8 +378,7 @@ public sealed partial class TorrentDownloadEngine : ITorrentDownloadEngine, IAsy
                         {
                             try
                             {
-                                var priorities = new JsonArray(TorrentLayout.PrioritiesOf(choice).Select(p => (JsonNode)p).ToArray());
-                                await session.SendAsync("setFilePriorities", new JsonObject { ["priorities"] = priorities }).ConfigureAwait(false);
+                                await _supervisor.SetFilePrioritiesAsync(session, TorrentLayout.PrioritiesOf(choice), CancellationToken.None).ConfigureAwait(false);
                                 files = choice;
                                 held = false;
                             }
@@ -520,17 +537,53 @@ public sealed partial class TorrentDownloadEngine : ITorrentDownloadEngine, IAsy
         return new InterruptedFinalize(renamed, null);
     }
 
+    private static async Task<bool> SelectionCompleteAsync(string id, TorrentSession.WorkerSelection selection,
+        IReadOnlyList<TorrentFile> files)
+    {
+        if (!files.Any(file => file.Wanted)) return false;
+        // No explicit priorities on add means every non-pad file. Compare by worker index, not
+        // aggregate wanted bytes: two different choices can have exactly the same size.
+        if (selection.Priorities is { } priorities
+            ? !priorities.SequenceEqual(TorrentLayout.PrioritiesOf(files))
+            : files.Any(file => !file.Wanted)) return false;
+        if (files.Count == 1) return true; // no alternative selection, including on older workers
+
+        try
+        {
+            var reply = await selection.Worker.SendAsync("files", new JsonObject { ["id"] = id }).ConfigureAwait(false);
+            var done = ReadFileProgress(reply);
+            return done is not null && files.All(file => !file.Wanted ||
+                ((uint)file.Index < (uint)done.Count && done[file.Index] == file.Size));
+        }
+        catch (TorrentCommandException)
+        {
+            return false;
+        }
+    }
+
     private async Task<DownloadResult> FinishAsync(DownloadJob job, TorrentSession session, string destination,
         IReadOnlyList<TorrentFile>? files, long wanted)
     {
         var jobId = job.Id;
+        using var finishing = await LockFileChoiceAsync(job.Torrent!, CancellationToken.None).ConfigureAwait(false);
         _finishing[jobId] = 0;
         try
         {
             var list = await _store.LoadFilesAsync(jobId, CancellationToken.None).ConfigureAwait(false) ?? files ?? [];
             var info = job.Torrent!;
             var rootName = info.RootName;
-            var finalize = new JsonObject();
+            var selection = session.Selection;
+            if (!info.Finalized && !await SelectionCompleteAsync(session.Id, selection, list).ConfigureAwait(false))
+            {
+                // A completed event may already have been queued for the old choice. The native worker
+                // pauses at completion, so a retry must re-add it with the latest saved choice.
+                await PauseAndRemoveAsync(session, jobId).ConfigureAwait(false);
+                return Failed(job, FailureKind.Unknown, "The torrent engine could not confirm the selected files. Retry the download.",
+                    retryable: true, job.ReceivedBytes, info.WantedBytes);
+            }
+            var finalize = new JsonObject { ["id"] = session.Id };
+            if (!info.Finalized)
+                finalize["expectedPriorities"] = new JsonArray(TorrentLayout.PrioritiesOf(list).Select(p => (JsonNode)p).ToArray());
             // The top-level name is picked now, when it is known which names are taken; a torrent finalized before keeps its own.
             if (!info.Finalized && list.Count > 0 && _sink is { } chooser)
             {
@@ -564,14 +617,14 @@ public sealed partial class TorrentDownloadEngine : ITorrentDownloadEngine, IAsy
             }
             try
             {
-                await session.SendAsync("finalize", finalize).ConfigureAwait(false);
+                await selection.Worker.SendAsync("finalize", finalize).ConfigureAwait(false);
             }
             catch (TorrentCommandException e)
             {
-                // "already there" is said before any rename, so the files keep their part names, as the next attempt
+                // Selection mismatches and name collisions are reported before any rename, so the files keep their part names, as the next attempt
                 // expects. Any other refusal comes after some renames may have run: the mark stays, and the next start
                 // finishes what it can.
-                if (marked && e.Reason.StartsWith("already there", StringComparison.Ordinal))
+                if (marked && (e.Reason == "file selection changed" || e.Reason.StartsWith("already there", StringComparison.Ordinal)))
                     await _sink!.FinalizingAsync(jobId, null, false, CancellationToken.None).ConfigureAwait(false);
                 await PauseAndRemoveAsync(session, jobId).ConfigureAwait(false);
                 return Failed(job, FailureKind.Permission, $"The finished files could not be given their names: {e.Reason}", retryable: true, wanted, wanted);

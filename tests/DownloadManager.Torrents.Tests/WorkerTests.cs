@@ -155,7 +155,12 @@ public sealed class WorkerTests(ITestOutputHelper output) : IDisposable
         Assert.True(File.Exists(part), "the file was not written under its part name");
         Assert.False(File.Exists(Path.Combine(get, "film.bin")));
 
-        await leecher.Process.SendAsync("finalize", new JsonObject { ["id"] = "t" });
+        var mismatch = await Assert.ThrowsAsync<TorrentCommandException>(() => leecher.Process.SendAsync("finalize",
+            new JsonObject { ["id"] = "t", ["expectedPriorities"] = new JsonArray(0) }));
+        Assert.Equal("file selection changed", mismatch.Reason);
+        Assert.True(File.Exists(part));
+        Assert.False(File.Exists(Path.Combine(get, "film (2).bin")));
+        await leecher.Process.SendAsync("finalize", new JsonObject { ["id"] = "t", ["expectedPriorities"] = new JsonArray(4) });
         Assert.False(File.Exists(part));
         Assert.Equal(SHA256.HashData(payload), SHA256.HashData(await File.ReadAllBytesAsync(Path.Combine(get, "film (2).bin"))));
         // A second finalize has nothing left to rename and says so at once.

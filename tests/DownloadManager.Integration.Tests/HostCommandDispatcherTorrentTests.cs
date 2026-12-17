@@ -19,7 +19,7 @@ public sealed partial class HostCommandDispatcherTests
 
     private async Task<DownloadManagerService> TorrentServiceAsync(bool enabled = true, int filesPerTorrent = 1, Task? holdSeedAdds = null, string? singleFileName = null,
         IReadOnlySet<string>? lacks = null, Action<AppSettings>? settings = null, bool ignoresAddRecheck = false, TimeProvider? timeProvider = null,
-        bool ignoresAddRepair = false)
+        bool ignoresAddRepair = false, Func<string, Task?>? holdCommand = null)
     {
         var saved = new AppSettings { TorrentsEnabled = enabled };
         settings?.Invoke(saved);
@@ -29,7 +29,7 @@ public sealed partial class HostCommandDispatcherTests
         _engine = new HttpDownloadEngine(new EngineOptions { MaxAttempts = 1, AllowLocalNetwork = true }, checkpoints: checkpoints);
         var supervisor = new TorrentWorkerSupervisor(() =>
         {
-            var worker = new FakeTorrentEngine { FilesPerTorrent = filesPerTorrent, HoldSeedAdds = holdSeedAdds, SingleFileName = singleFileName, Lacks = lacks ?? new HashSet<string>(), IgnoresAddRecheck = ignoresAddRecheck, IgnoresAddRepair = ignoresAddRepair };
+            var worker = new FakeTorrentEngine { FilesPerTorrent = filesPerTorrent, HoldCommand = holdCommand, HoldSeedAdds = holdSeedAdds, SingleFileName = singleFileName, Lacks = lacks ?? new HashSet<string>(), IgnoresAddRecheck = ignoresAddRecheck, IgnoresAddRepair = ignoresAddRepair };
             lock (_torrentWorkers) _torrentWorkers.Add(worker);
             return worker;
         }, new TorrentSupervisorOptions { DrainDelay = TimeSpan.FromMilliseconds(100) });
@@ -120,6 +120,87 @@ public sealed partial class HostCommandDispatcherTests
         Assert.True(stopped.Ok, stopped.Error);
         Assert.False(service.GetSnapshot().Jobs.Single(j => j.Id == job.Id).Torrent!.Seeding);
         await UntilAsync(() => worker.Exited.IsCompleted ? worker : null); // the worker closes once nothing runs
+    }
+
+    [Fact]
+    public async Task AWorkerRefusalKeepsThePreviousSelectionThroughFinalization()
+    {
+        var (service, _, job, worker) = await RunningMagnetAsync(filesPerTorrent: 2, lacks: new HashSet<string> { "setFilePriorities" });
+        var edit = await service.SetTorrentFilesAsync(new TorrentSetFilesRequest { JobId = job.Id, FileIndexes = [1] });
+        Assert.False(edit.Ok);
+        for (var i = 0; i < 4; i++) worker.Advance();
+        var done = await UntilAsync(() => service.GetSnapshot().Jobs.FirstOrDefault(item => item.Id == job.Id && item.State == "completed"));
+        Assert.Equal(2, done.Torrent!.WantedCount);
+        var files = await service.GetTorrentFilesAsync(new TorrentFilesRequest { JobId = job.Id });
+        Assert.Equal(2, files.Files.Count);
+        Assert.All(files.Files, file => Assert.True(file.Wanted));
+    }
+
+    [Theory]
+    [InlineData("add")]
+    [InlineData("finalize")]
+    public async Task AFileEditDuringAttachmentOrFinalizationCannotChangeOwnershipBehindTheWorker(string delay)
+    {
+        var waiting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var service = await TorrentServiceAsync(filesPerTorrent: 2, holdCommand: command =>
+        {
+            if (command != delay) return null;
+            waiting.TrySetResult();
+            return release.Task;
+        });
+        var path = Path.Combine(_root, "pack.torrent");
+        var (bytes, _) = TorrentOf("pack", [("a.bin", new byte[2048]), ("b.bin", new byte[2048])], []);
+        await File.WriteAllBytesAsync(path, bytes);
+        var destination = Path.Combine(_root, "down");
+        var added = (await AskAsync(Dispatcher(service), Session(), TorrentMessageTypes.Add, new TorrentAddRequest
+        {
+            Input = path, Destination = destination, Files = "chosen", FileIndexes = [0],
+        })).GetPayload<TorrentAddResult>();
+        Assert.True(added.Ok, added.Error);
+        var id = added.Job!.Id;
+        var worker = await UntilAsync(() => _torrentWorkers.FirstOrDefault());
+        Task<TorrentActionResult> edit;
+        try
+        {
+            if (delay == "finalize")
+            {
+                await UntilAsync(() => worker.Torrents.Count == 1 ? worker : null);
+                for (var i = 0; i < 4; i++) worker.Advance();
+            }
+            await waiting.Task.WaitAsync(WorkerWait);
+            edit = service.SetTorrentFilesAsync(new TorrentSetFilesRequest { JobId = id, FileIndexes = [1] });
+            if (delay == "add") Assert.False(edit.IsCompleted);
+            else Assert.False((await edit.WaitAsync(WorkerWait)).Ok);
+        }
+        finally
+        {
+            release.TrySetResult();
+        }
+
+        var result = await edit.WaitAsync(WorkerWait);
+        Assert.Equal(delay == "add", result.Ok);
+        Assert.Equal([4, 0], worker.Adds.First()["filePriorities"]!.AsArray().Select(p => p!.GetValue<int>()));
+        if (delay == "add")
+        {
+            var sent = Assert.Single(worker.Sent, item => item.Command == "setFilePriorities");
+            Assert.Equal([0, 4], sent.Arguments["priorities"]!.AsArray().Select(p => p!.GetValue<int>()));
+            for (var i = 0; i < 4; i++) worker.Advance();
+        }
+        else Assert.DoesNotContain(worker.Sent, item => item.Command == "setFilePriorities");
+
+        await UntilAsync(() => service.GetSnapshot().Jobs.FirstOrDefault(job => job.Id == id && job.State == "completed"));
+        var files = (await service.GetTorrentFilesAsync(new TorrentFilesRequest { JobId = id })).Files;
+        var delivered = delay == "add" ? 1 : 0;
+        var finalize = Assert.Single(worker.Sent, item => item.Command == "finalize");
+        Assert.Equal(delivered == 1 ? new[] { 0, 4 } : new[] { 4, 0 },
+            finalize.Arguments["expectedPriorities"]!.AsArray().Select(p => p!.GetValue<int>()));
+        Assert.Equal(delivered, Assert.Single(files, file => file.Wanted).Index);
+        var unrelated = Path.Combine(destination, files[1 - delivered].Path);
+        Directory.CreateDirectory(Path.GetDirectoryName(unrelated)!);
+        await File.WriteAllTextAsync(unrelated, "unrelated");
+        Assert.True((await service.RemoveAsync(id, deleteFile: true)).Ok);
+        Assert.Equal("unrelated", await File.ReadAllTextAsync(unrelated));
     }
 
     [Fact]

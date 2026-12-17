@@ -391,12 +391,17 @@ public enum TorrentFileChoiceOutcome
     NotRunning,
     /// <summary>The torrent is giving its files their names; the choice can't change now.</summary>
     Finishing,
+    /// <summary>An attached worker explicitly refused the edit. Keep the previous choice.</summary>
+    Refused,
 }
 
 /// <summary>The torrent engine as the service sees it beyond <see cref="IDownloadEngine"/>.</summary>
 public interface ITorrentDownloadEngine : IDownloadEngine
 {
     void SetSink(ITorrentJobSink sink);
+
+    /// <summary>Serialize the Host's full file edit with attachment, metadata and final naming for this job.</summary>
+    ValueTask<IDisposable> LockFileChoiceAsync(TorrentJobInfo info, CancellationToken cancellationToken);
 
     /// <summary>Whether the job's torrent is giving its finished files their names now.</summary>
     bool IsFinishing(Guid jobId);

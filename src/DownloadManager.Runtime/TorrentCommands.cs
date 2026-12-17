@@ -439,10 +439,18 @@ public sealed partial class DownloadManagerService
         lock (_sync) _jobs.TryGetValue(request.JobId, out runtime);
         if (runtime?.Job.Torrent is not { } info) return new TorrentActionResult { Error = "That torrent is not in the list." };
         if (caller is not null && HeldBy(request.JobId, caller) == false) return new TorrentActionResult { Error = CallerScope.OutsideJobRefused };
-        DownloadState state;
-        lock (_sync) state = runtime.Job.State;
-        if (state is DownloadState.Completed or DownloadState.Cancelled || info.Finalized || _torrentEngine?.IsFinishing(request.JobId) == true)
-            return new TorrentActionResult { Error = "This torrent has finished; its files can't change now." };
+        const string finished = "This torrent has finished; its files can't change now.";
+        var engine = _torrentEngine;
+        if (engine?.IsFinishing(request.JobId) == true) return new TorrentActionResult { Error = finished };
+        using var edit = engine is null ? null : await engine.LockFileChoiceAsync(info, cancellationToken).ConfigureAwait(false);
+        lock (_sync)
+        {
+            if (!_jobs.TryGetValue(request.JobId, out var current) || current != runtime || runtime.CancelledForRemoval)
+                return new TorrentActionResult { Error = "That torrent is not in the list." };
+            // A previous run may have left a durable rename intent. Its file list is frozen until recovery too.
+            if (runtime.Job.State is DownloadState.Completed or DownloadState.Cancelled || info.Finalized || info.Finalizing)
+                return new TorrentActionResult { Error = finished };
+        }
         var files = await TorrentStore.LoadFilesAsync(request.JobId, cancellationToken).ConfigureAwait(false);
         if (files is null || !info.HasMetadata) return new TorrentActionResult { Error = "The file list is not in yet." };
         var chosen = (request.FileIndexes ?? []).ToHashSet();
@@ -466,6 +474,19 @@ public sealed partial class DownloadManagerService
 
         await TorrentStore.SaveFilesAsync(request.JobId, updated, cancellationToken).ConfigureAwait(false);
 
+        // Once the choice is durable, finish sending it even if the caller disconnects. The gate keeps
+        // finalization from observing a tentative choice or racing a rollback.
+        var outcome = engine is null ? TorrentFileChoiceOutcome.NotRunning
+            : await engine.ApplyFileChoiceAsync(request.JobId, updated, CancellationToken.None).ConfigureAwait(false);
+        if (outcome is TorrentFileChoiceOutcome.Finishing or TorrentFileChoiceOutcome.Refused)
+        {
+            await TorrentStore.SaveFilesAsync(request.JobId, files, CancellationToken.None).ConfigureAwait(false);
+            return new TorrentActionResult
+            {
+                Error = outcome == TorrentFileChoiceOutcome.Finishing ? finished : "The torrent engine refused the file choice.",
+            };
+        }
+
         bool wasWaiting;
         lock (_sync)
         {
@@ -485,23 +506,6 @@ public sealed partial class DownloadManagerService
             }
 
             runtime.Job.Touch();
-        }
-
-        // A running torrent takes the new choice at once. One that began finishing meanwhile keeps what it had.
-        if (_torrentEngine is { } engine &&
-            await engine.ApplyFileChoiceAsync(request.JobId, updated, cancellationToken).ConfigureAwait(false) == TorrentFileChoiceOutcome.Finishing)
-        {
-            await TorrentStore.SaveFilesAsync(request.JobId, files, CancellationToken.None).ConfigureAwait(false);
-            lock (_sync)
-            {
-                info.WantedCount = files.Count(file => file.Wanted);
-                info.WantedBytes = files.Where(file => file.Wanted).Sum(file => file.Size);
-                runtime.Job.TotalBytes = info.WantedBytes;
-            }
-
-            await PersistAsync(runtime, CancellationToken.None).ConfigureAwait(false);
-            Raise(runtime, "updated");
-            return new TorrentActionResult { Error = "This torrent has finished; its files can't change now." };
         }
 
         await PersistAsync(runtime, CancellationToken.None).ConfigureAwait(false);

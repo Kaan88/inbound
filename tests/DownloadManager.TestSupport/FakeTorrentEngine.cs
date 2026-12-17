@@ -83,8 +83,16 @@ public sealed class FakeTorrentEngine : ITorrentEngine
     /// <summary>Tests: while this task is not done, an <c>add</c> to seed waits for it before it is taken.</summary>
     public Task? HoldSeedAdds { get; init; }
 
+    /// <summary>Delay a command after the Host prepared its arguments (race tests).</summary>
+    public Func<string, Task?>? HoldCommand { get; init; }
+
+    /// <summary>Override the worker's per-index byte counts to simulate a stale completion.</summary>
+    public long[]? FileProgress { get; init; }
+
     public Task<JsonObject> SendAsync(string command, JsonObject? arguments = null, CancellationToken cancellationToken = default)
     {
+        if (HoldCommand?.Invoke(command) is { IsCompleted: false } pending)
+            return AfterHoldAsync(pending, command, arguments ?? new JsonObject(), cancellationToken);
         if (command == "add" && HoldSeedAdds is { IsCompleted: false } hold && arguments?["seed"]?.GetValue<bool>() == true)
             return AfterHoldAsync(hold, command, arguments, cancellationToken);
         if (_exited.Task.IsCompleted) throw new TorrentEngineExitedException("The fake engine has stopped.");
@@ -172,6 +180,16 @@ public sealed class FakeTorrentEngine : ITorrentEngine
                     // A graceful pause hands over resume data, as the worker's does.
                     if (command == "pause") Emit(new JsonObject { ["event"] = "resumeBlob", ["id"] = id, ["data"] = Convert.ToBase64String(System.Text.Encoding.ASCII.GetBytes("fake:" + t.Done)) });
                     break;
+                }
+                case "files":
+                {
+                    if (!_torrents.TryGetValue(Id(), out var t)) throw new TorrentCommandException(command, "unknown torrent");
+                    var done = FileProgress ?? Enumerable.Repeat(t.Done / FilesPerTorrent, FilesPerTorrent).ToArray();
+                    return Task.FromResult(new JsonObject
+                    {
+                        ["event"] = "reply", ["ok"] = true,
+                        ["done"] = new JsonArray(done.Select(bytes => (JsonNode)bytes).ToArray()),
+                    });
                 }
                 case "finalize":
                     if (!_torrents.ContainsKey(Id())) throw new TorrentCommandException(command, "unknown torrent");

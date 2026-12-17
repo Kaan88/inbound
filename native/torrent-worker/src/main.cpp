@@ -719,6 +719,20 @@ private:
         auto const& fs = ti->layout();
         int pending = 0;
         if (!suffix.empty() && !finalized_.count(id)) {
+            // Compare the exact snapshot used by the rename loop. A priority
+            // command can be acknowledged before libtorrent applies the edit.
+            if (cmd.if_contains("expectedPriorities")) {
+                auto const expected = get_priorities(cmd, "expectedPriorities");
+                for (auto const i : fs.file_range()) {
+                    if (fs.pad_file_at(i)) continue;
+                    auto const idx = static_cast<std::size_t>(static_cast<int>(i));
+                    bool const wanted = idx >= prios.size() || prios[idx] != lt::dont_download;
+                    if (idx >= expected.size() || wanted != (expected[idx] != lt::dont_download)) {
+                        reply(cmd, false, "file selection changed");
+                        return;
+                    }
+                }
+            }
             auto const old_root = root_name_.find(id) == root_name_.end() ? std::string() : root_name_[id];
             if (!new_root.empty()) root_name_[id] = new_root;
             // torrent_file() keeps the names from the metadata (libtorrent 2 does not write renames back into it), so

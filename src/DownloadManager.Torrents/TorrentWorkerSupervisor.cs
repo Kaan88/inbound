@@ -347,6 +347,7 @@ public sealed class TorrentWorkerSupervisor : IAsyncDisposable
             {
                 arguments["id"] = id;
                 var added = await engine.SendAsync("add", arguments, cancellationToken).ConfigureAwait(false);
+                session.NoteAdd(engine, arguments);
                 // T3: a worker from 0.4.0-t3 says it queued the file check asked for with the add (a 0.3 one ignores it).
                 session.RecheckQueued = added["recheckQueued"] is JsonValue queued && queued.TryGetValue<bool>(out var yes) && yes;
                 // T2 repair: a worker from 0.4.1-t3 says it took the repair asked for (an older one ignores the field).
@@ -410,6 +411,29 @@ public sealed class TorrentWorkerSupervisor : IAsyncDisposable
             session.Removing = true;
         var engine = _engine ?? throw new TorrentEngineExitedException("The torrent worker is not running.");
         return engine.SendAsync(command, arguments, cancellationToken);
+    }
+
+    // A restart rebuilds the add under this same gate. An edit that arrives during that add must
+    // reach the replacement worker after it has taken the torrent.
+    internal async Task SetFilePrioritiesAsync(TorrentSession session, int[] priorities, CancellationToken cancellationToken)
+    {
+        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            if (_engine is not { } engine || !_sessions.TryGetValue(session.Id, out var current) || current != session)
+                throw new TorrentEngineExitedException("The torrent is no longer attached.");
+            var command = new JsonObject
+            {
+                ["id"] = session.Id,
+                ["priorities"] = new JsonArray(priorities.Select(p => (JsonNode)p).ToArray()),
+            };
+            await engine.SendAsync("setFilePriorities", command, cancellationToken).ConfigureAwait(false);
+            session.Selection = new TorrentSession.WorkerSelection(engine, priorities);
+        }
+        finally
+        {
+            _gate.Release();
+        }
     }
 
     internal async Task DetachAsync(TorrentSession session)
@@ -760,6 +784,7 @@ public sealed class TorrentWorkerSupervisor : IAsyncDisposable
                     var arguments = await session.AddArguments(CancellationToken.None).ConfigureAwait(false);
                     arguments["id"] = session.Id;
                     await restarted.SendAsync("add", arguments, CancellationToken.None).ConfigureAwait(false);
+                    session.NoteAdd(restarted, arguments);
                 }
                 catch (Exception e)
                 {
@@ -834,6 +859,15 @@ public sealed class TorrentSession : IAsyncDisposable
     public string Id { get; }
 
     internal Func<CancellationToken, Task<JsonObject>> AddArguments { get; }
+
+    // The last acknowledged choice belongs to one worker instance. Never use a completion from
+    // one process to rename a different selection on its replacement.
+    internal sealed record WorkerSelection(ITorrentEngine Worker, int[]? Priorities);
+
+    internal volatile WorkerSelection Selection = null!; // set before AttachAsync returns
+
+    internal void NoteAdd(ITorrentEngine worker, JsonObject arguments)
+        => Selection = new WorkerSelection(worker, (arguments["filePriorities"] as JsonArray)?.Select(p => p!.GetValue<int>()).ToArray());
 
     /// <summary>A <c>remove</c> was sent: a restart does not add it back and detaching sends none.</summary>
     internal volatile bool Removing;

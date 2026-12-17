@@ -70,6 +70,41 @@ public sealed partial class EngineTests(ITestOutputHelper output) : IDisposable
         Assert.Equal(job.Id.ToString("N") + ".bin.renamed", sink.Finalized[job.Id].Root);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AStaleCompletionCannotMarkAnUnconfirmedSelectionForRename(bool workerTookEdit)
+    {
+        var store = new MemoryStore();
+        var fake = new FakeTorrentEngine
+        {
+            FilesPerTorrent = 2,
+            // Even a report that both files have all their pieces cannot prove which will be renamed.
+            FileProgress = workerTookEdit ? [2048, 0] : [2048, 2048],
+        };
+        await using var supervisor = new TorrentWorkerSupervisor(() => fake);
+        var engine = new TorrentDownloadEngine(supervisor, store, Log);
+        var sink = new Sink();
+        engine.SetSink(sink);
+        var job = Job("stale");
+        job.Torrent!.HasMetadata = true;
+        store.Files[job.Id] = [new TorrentFile(0, "pack/a", 2048, true), new TorrentFile(1, "pack/b", 2048, false)];
+        var run = engine.ExecuteAsync(job, null, null, CancellationToken.None);
+        await WaitForAsync(() => sink.Metadata.ContainsKey(job.Id) ? fake : null, "the file list");
+        var changed = store.Files[job.Id].Select(file => file with { Wanted = file.Index == 1 }).ToList();
+        store.Files[job.Id] = changed;
+        if (workerTookEdit)
+            Assert.Equal(TorrentFileChoiceOutcome.Applied, await engine.ApplyFileChoiceAsync(job.Id, changed, CancellationToken.None));
+        for (var i = 0; i < 4; i++) fake.Advance();
+
+        var result = await run.WaitAsync(Long);
+        Assert.False(result.Success);
+        Assert.Empty(sink.FinalizingCalls);
+        Assert.Empty(sink.Finalized);
+        Assert.DoesNotContain(fake.Sent, sent => sent.Command == "finalize");
+        Assert.Empty(fake.Torrents);
+    }
+
     [Fact]
     public async Task AFinalizeMarkThatCannotBeSavedSendsNoFinalizeAndFailsForARetry()
     {
@@ -95,10 +130,10 @@ public sealed partial class EngineTests(ITestOutputHelper output) : IDisposable
     [Fact]
     public async Task AFinalizeAKillInterruptedIsFinishedAtTheNextStartAndCheckedNotDownloaded()
     {
-        // The worker renamed one of two files when the Host was killed: Finalizing is on disk, Finalized is not.
+        // The worker renamed one of two wanted files when the Host was killed; the third is skipped.
         var store = new MemoryStore();
         FakeTorrentEngine? fake = null;
-        await using var supervisor = new TorrentWorkerSupervisor(() => fake = new FakeTorrentEngine());
+        await using var supervisor = new TorrentWorkerSupervisor(() => fake = new FakeTorrentEngine { FilesPerTorrent = 3 });
         var engine = new TorrentDownloadEngine(supervisor, store, Log);
         var sink = new Sink();
         engine.SetSink(sink);
@@ -269,9 +304,8 @@ public sealed partial class EngineTests(ITestOutputHelper output) : IDisposable
     [Fact]
     public async Task AWorkerWithoutTheFilesCommandGivesNoFileProgressAndIsNotAskedAgain()
     {
-        // The in-memory engine answers "files" as an older worker does: unknown command.
         FakeTorrentEngine? fake = null;
-        await using var supervisor = new TorrentWorkerSupervisor(() => fake = new FakeTorrentEngine(),
+        await using var supervisor = new TorrentWorkerSupervisor(() => fake = new FakeTorrentEngine { Lacks = new HashSet<string> { "files" } },
             new TorrentSupervisorOptions { DrainDelay = TimeSpan.FromSeconds(30) });
         var lines = new List<string>();
         var engine = new TorrentDownloadEngine(supervisor, new MemoryStore(), line => { lock (lines) lines.Add(line); });
