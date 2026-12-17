@@ -571,7 +571,12 @@ private:
         }
 
         atp.save_path = save_path;
-        if (!prios.empty()) atp.file_priorities = std::move(prios);
+        if (!prios.empty()) {
+            atp.file_priorities = std::move(prios);
+            // libtorrent applies saved piece priorities after deriving them from file priorities.
+            // Discard that override when the Host supplies the authoritative file selection.
+            atp.piece_priorities.clear();
+        }
         // The Host owns queueing: nothing is auto-managed, and a duplicate is an error, not a merge.
         atp.flags &= ~lt::torrent_flags::auto_managed;
         atp.flags |= lt::torrent_flags::duplicate_is_error;

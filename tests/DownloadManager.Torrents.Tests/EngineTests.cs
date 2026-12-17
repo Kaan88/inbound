@@ -699,6 +699,9 @@ public sealed partial class EngineTests(ITestOutputHelper output) : IDisposable
         var result = await run.WaitAsync(Long);
         Assert.True(result.Success, result.Failure?.Message);
         Assert.Equal([true, false, true], store.Files[job.Id].Select(file => file.Wanted));
+        var selectedBytes = store.Files[job.Id].Where(file => file.Wanted).Sum(file => file.Size);
+        Assert.Equal(selectedBytes, result.TotalBytes);
+        Assert.Equal(selectedBytes, result.BytesWritten);
     }
 
     [Fact]

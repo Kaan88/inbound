@@ -245,6 +245,42 @@ public sealed class WorkerTests(ITestOutputHelper output) : IDisposable
     }
 
     [WorkerFact]
+    public async Task NewFilePrioritiesOverrideSavedPiecePriorities()
+    {
+        const int size = 1024 * 1024;
+        var torrent = TestTorrent.Create("skip-after-restart.bin", new byte[size]);
+        var savePath = Path.Combine(_root, "get");
+        string? blob;
+        await using (var first = Worker.Start(output, "before"))
+        {
+            await first.ListenOnLoopbackAsync();
+            var add = Add("t", torrent, savePath);
+            add["filePriorities"] = new JsonArray(1);
+            await first.Process.SendAsync("add", add);
+            await first.WaitForProgressAsync("t", row => row["state"]?.GetValue<string>() == "downloading"
+                && row["wanted"]?.GetValue<long>() == size, Long, "all pieces wanted at low priority");
+            Assert.True(await first.Process.CloseAsync(TimeSpan.FromSeconds(15)));
+            blob = first.Blob("t");
+        }
+        Assert.NotNull(blob);
+
+        // The saved picker wanted every piece. On the next add the Host's choice wins.
+        await using var restarted = Worker.Start(output, "after");
+        await restarted.ListenOnLoopbackAsync();
+        await restarted.Process.SendAsync("setProgressInterval", new JsonObject { ["ms"] = 200 });
+        await restarted.Process.SendAsync("add", new JsonObject
+        {
+            ["id"] = "t", ["savePath"] = savePath, ["resume"] = blob,
+            ["filePriorities"] = new JsonArray(0),
+        });
+        var progress = await restarted.WaitForProgressAsync("t",
+            row => row["state"]?.GetValue<string>() is "downloading" or "seeding" or "paused",
+            Long, "loaded torrent");
+        Assert.Equal(0, progress["wanted"]!.GetValue<long>());
+        Assert.Equal(0, progress["done"]!.GetValue<long>());
+    }
+
+    [WorkerFact]
     public async Task FilesSaysHowFarEachFileIs()
     {
         var (_, torrent) = Payload("each.bin", 2 * 1024 * 1024 + 77, seedDir: "seed");

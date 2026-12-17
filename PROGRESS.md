@@ -2,6 +2,8 @@
 
 ## 2026-12-17 - Post-release desktop checks
 
+Windows loopback swarm: [UI probe](src/DownloadManager.Desktop.Rust/tests/live_swarm.rs) with the rebuilt Host and pinned libtorrent 2.1.3 worker. The released worker reused obsolete piece priorities after a Low → Skip edit. The [regression](tests/DownloadManager.Torrents.Tests/WorkerTests.cs) failed before and passed after clearing saved piece priorities when the Host supplies file choices. Completion now counts the delivered files, excluding the 1,000 bytes shared with a skipped file. Total, received and wanted each showed 126,170,120 bytes; 4/4 SHA-256 matches, both skipped final paths absent, partial data retained. Seeding start/stop and recheck passed. 71 focused .NET tests passed. The trackerless fixture cannot verify tracker responses.
+
 macOS: reserve 88 points for AppKit controls, then show the bundle icon and title. Use the same inset for floating progress. The [pixel test](src/DownloadManager.Desktop.Rust/src/desktop/mac_title.rs) passed at 1x and 2x on Windows; native appearance still requires comparison.
 
 Docker packaging repair cb6c8867: [image](https://github.com/Kaan88/inbound/actions/runs/50000307744/job/154124717641) and [signing](https://github.com/Kaan88/inbound/actions/runs/50000307744/job/154127781425) passed; GHCR 0.10.0 and latest resolve to sha256:9ef656b28e6f345d3331a0e272d51e47358f707f3bc7cafe932f504de26d6e77, matching build output. Verified manifest signature, version, repository and seven signed notes.

@@ -588,7 +588,10 @@ public sealed partial class TorrentDownloadEngine : ITorrentDownloadEngine, IAsy
             if (!await TorrentLayout.DeletePartsFileAsync(destination, info.InfoHash).ConfigureAwait(false))
                 _log?.Invoke($"Torrent {jobId:N}: its hidden parts file is still in use and stays.");
             var finalPath = TorrentLayout.FinalPathOf(destination, list, rootName ?? info.Name);
-            return DownloadResult.Ok(wanted, wanted, finalPath, null, null, null);
+            // Piece totals can include skipped bytes at file boundaries, or reflect
+            // an older selection. Count only the files this finalization delivered.
+            var delivered = list.Count == 0 ? wanted : list.Where(file => file.Wanted).Sum(file => file.Size);
+            return DownloadResult.Ok(delivered, delivered, finalPath, null, null, null);
         }
         finally
         {
