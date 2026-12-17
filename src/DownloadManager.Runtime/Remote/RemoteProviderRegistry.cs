@@ -51,6 +51,14 @@ public sealed class RemoteProviderRegistry : IRemoteSecretMatcher
     public RemoteProviderEntry? Find(string? providerId)
         => providerId is not null && _entries.TryGetValue(providerId, out var entry) ? entry : null;
 
+    // A single optional route is offered. Never resolve ambiguity by registry order.
+    internal RemoteProviderEntry? OrdinaryWebProvider()
+    {
+        var matches = All.Where(entry => entry.Provider.AcceptsOrdinaryWebLinks
+            && entry.Capabilities.HasFlag(RemoteCapabilities.WebDownloads) && entry.Submitter is not null).Take(2).ToArray();
+        return matches.Length == 1 ? matches[0] : null;
+    }
+
     public bool Holds(string? text) => _entries.Values.Any(entry => entry.Account?.Holds(text) == true);
 
     public string Mask(string text)

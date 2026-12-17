@@ -1388,7 +1388,7 @@ mod tests {
     fn compact_first_step_renders_prominent_routes_summary_and_more_without_overlap() {
         let mut add = classify_single(
             WEB,
-            json!({"ok": true, "kind": "ordinaryLink", "checkIncomplete": false, "webAccountRevision": "r1"}),
+            json!({"ok": true, "kind": "ordinaryLink", "checkIncomplete": false, "webProvider":"torbox","webAccountRevision": "r1"}),
         );
         add.reply(
             "jobs.snapshot",
@@ -1637,7 +1637,7 @@ mod tests {
         // 2. Checked ordinary web link: never fakes cached, switches directly between This PC and TorBox.
         let mut web = classify_single(
             WEB,
-            json!({"ok": true, "kind": "ordinaryLink", "checkIncomplete": false, "webAccountRevision": "rev"}),
+            json!({"ok": true, "kind": "ordinaryLink", "checkIncomplete": false, "webProvider":"torbox","webAccountRevision": "rev"}),
         );
         let r0 = web.single_routes();
         assert!(r0.local.pressed && r0.local.enabled);
@@ -1656,7 +1656,7 @@ mod tests {
         assert!(web.action("add.routeTorbox").is_none());
         let (kind, body) = web.action("add.start").unwrap();
         assert_eq!(kind, "remote.add");
-        assert_eq!(body["tryTorBoxWeb"], true);
+        assert_eq!(body["webProvider"], "torbox");
         assert_eq!(body["expectedWebAccount"], "rev");
 
         // 3. Checked cached magnet: green cached state, switching to local & back preserves fileIds.
@@ -1742,7 +1742,7 @@ mod tests {
         // HTTP Basic auth: expands More options when enabled, blocks TorBox routing, re-expands on bad submit.
         let mut auth = classify_single(
             WEB,
-            json!({"ok": true, "kind": "ordinaryLink", "checkIncomplete": false, "webAccountRevision": "r1"}),
+            json!({"ok": true, "kind": "ordinaryLink", "checkIncomplete": false, "webProvider":"torbox","webAccountRevision": "r1"}),
         );
         assert!(auth.can_single_route());
         auth.action("add.auth");
@@ -1771,7 +1771,7 @@ mod tests {
         assert_eq!(dup.action("add.check").unwrap().0, "remote.classify");
         dup.reply(
             "remote.classifyResult",
-            &json!({"ok": true, "kind": "ordinaryLink", "checkIncomplete": false, "webAccountRevision": "r1"}),
+            &json!({"ok": true, "kind": "ordinaryLink", "checkIncomplete": false, "webProvider":"torbox","webAccountRevision": "r1"}),
         );
         dup.action("add.review.done");
         assert!(!dup.rows[0].selected);

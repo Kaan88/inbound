@@ -50,6 +50,7 @@ public sealed class TorBoxClient :
     public string Id => ProviderId;
     public string DisplayName => "TorBox";
 
+    public bool AcceptsOrdinaryWebLinks => true;
     public RemoteCapabilities Capabilities =>
         RemoteCapabilities.Account | RemoteCapabilities.Catalog | RemoteCapabilities.Torrents |
         RemoteCapabilities.WebDownloads | RemoteCapabilities.Usenet | RemoteCapabilities.CacheCheck |

@@ -71,7 +71,7 @@ fn ordinary_reply() -> Value {
         "ok": true,
         "kind": "ordinaryLink",
         "checkIncomplete": false,
-        "webAccountRevision": "rev-1"
+        "webProvider":"torbox","webAccountRevision": "rev-1"
     })
 }
 
@@ -159,7 +159,7 @@ fn no_made_up_web_cache_and_non_mixed_or_unreviewed_batches_are_ineligible() {
         ROUTES,
         true,
         &[
-            json!({"ok": true, "kind": "ordinaryLink", "cached": true, "webAccountRevision": "r"}),
+            json!({"ok": true, "kind": "ordinaryLink", "cached": true, "webProvider":"torbox","webAccountRevision": "r"}),
             ordinary_reply(),
         ],
     );
@@ -297,7 +297,7 @@ fn per_row_manual_override_and_reapply_preserve_choices() {
     let (kind, third) = a.action("add.next").unwrap();
     assert_eq!(kind, "remote.add");
     assert_eq!(third["input"], WEB_A);
-    assert_eq!(third["tryTorBoxWeb"], true);
+    assert_eq!(third["webProvider"], "torbox");
     assert_eq!(third["approveUncached"], true);
 }
 

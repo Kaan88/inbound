@@ -99,7 +99,7 @@ fn local_magnet_keeps_local_submission_and_refreshes_cache_hint() {
 
 #[test]
 fn ordinary_retry_keeps_choice_and_allows_switching_after_failure() {
-    let ordinary = json!({"ok":true,"kind":"ordinaryLink","webAccountRevision":"reviewed"});
+    let ordinary = json!({"ok":true,"kind":"ordinaryLink","webProvider":"torbox","webAccountRevision":"reviewed"});
     for choice in ["add.choice.0", "add.choice.1"] {
         let mut a = chosen(WEB, &ordinary, choice);
         retry(&mut a, &ordinary);
@@ -116,7 +116,7 @@ fn ordinary_retry_keeps_choice_and_allows_switching_after_failure() {
         }
         let (kind, body) = a.action("add.start").unwrap();
         assert_eq!(kind, "remote.add");
-        assert_eq!(body["tryTorBoxWeb"], true);
+        assert_eq!(body["webProvider"], "torbox");
     }
 }
 

@@ -26,7 +26,8 @@ fn smart_add(input: &str, capabilities: &[&str], result: Value) -> Add {
     assert_eq!(kind, "remote.classify");
     assert_eq!(request["text"], input);
     let mut result = result;
-    if result["kind"] == "ordinaryLink" {
+    if result["kind"] == "ordinaryLink" && result.get("webProvider").is_none() {
+        result["webProvider"] = json!("torbox");
         result["webAccountRevision"] = json!("reviewed");
     }
     a.reply("remote.classify", &result);
@@ -111,7 +112,7 @@ fn smart_add_local_magnet_asks_for_files_and_switching_back_restores_torbox_ids(
             assert_eq!(kind, "remote.add");
             assert_eq!(body["selection"], "chosen");
             assert_eq!(body["fileIds"], json!(["17"]));
-            assert!(body.get("tryTorBoxWeb").is_none());
+            assert!(body.get("webProvider").is_none());
         } else {
             assert_eq!(kind, "torrent.add");
             assert_eq!(body["files"], "askWhenReady");
@@ -138,7 +139,7 @@ fn ordinary_redownload_can_switch_to_provider_with_the_original_folder() {
     assert_eq!(a.action("add.review.check").unwrap().0, "remote.classify");
     a.reply(
         "remote.classify",
-        &json!({"ok":true,"kind":"ordinaryLink","webAccountRevision":"r"}),
+        &json!({"ok":true,"kind":"ordinaryLink","webProvider":"torbox","webAccountRevision":"r"}),
     );
     a.action("add.review.done");
     assert!(a.rows[0].allow_duplicate && a.can_route(0));
@@ -147,6 +148,20 @@ fn ordinary_redownload_can_switch_to_provider_with_the_original_folder() {
     assert_eq!(kind, "remote.add");
     assert_eq!(body["destination"], "C:/original");
     assert_eq!(body["expectedWebAccount"], "r");
+}
+
+#[test]
+fn unrecognized_web_provider_never_offers_torbox() {
+    for provider in [Value::Null, json!("other")] {
+        let mut a = smart_add(
+            WEB,
+            ROUTES,
+            json!({"ok":true,"kind":"ordinaryLink","webProvider":provider,"webAccountRevision":"r"}),
+        );
+        a.action("add.review.done");
+        assert!(!a.can_route(0));
+        assert_eq!(a.action("add.start").unwrap().0, "job.add");
+    }
 }
 
 #[test]
@@ -164,13 +179,13 @@ fn smart_add_ordinary_web_requires_explicit_torbox_choice() {
         if choice == Some("add.choice.1") {
             assert_eq!(kind, "remote.add");
             assert_eq!(body["input"], WEB);
-            assert_eq!(body["tryTorBoxWeb"], true);
+            assert_eq!(body["webProvider"], "torbox");
             assert_eq!(body["expectedWebAccount"], "reviewed");
             assert_eq!(body["approveUncached"], true);
         } else {
             assert_eq!(kind, "job.add");
             assert_eq!(body["url"], WEB);
-            assert!(body.get("tryTorBoxWeb").is_none());
+            assert!(body.get("webProvider").is_none());
         }
     }
 }
@@ -188,7 +203,7 @@ fn smart_add_refuses_overrides_for_ineligible_links_and_missing_capabilities() {
         choose_route(&mut a, choice);
         let (kind, body) = a.action("add.start").unwrap();
         assert_eq!(kind, expected, "{class}");
-        assert_ne!(body["tryTorBoxWeb"], true);
+        assert_ne!(body["webProvider"], "torbox");
     }
 }
 

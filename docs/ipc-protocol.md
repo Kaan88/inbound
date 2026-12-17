@@ -1154,10 +1154,10 @@ this input. By default an ordinary link gets `ok: false`: those go through `job.
 intent, and the Host does the work afterwards, so watch `remote.changed`.
 
 When the Host advertises `remoteOrdinaryWeb`, a client may set the optional
-`tryTorBoxWeb=true` on `remote.add` only after the user explicitly reviews the
+`webProvider` (the exact provider ID from `remote.classify`, currently `torbox`) on `remote.add` only after the user explicitly reviews the
 ordinary public file URL in `input` and chooses to send it to TorBox. This requires
 `approveUncached=true` and `expectedWebAccount` copied from the ordinary link's
-`remote.classify` reply (`webAccountRevision`). Without a revision the override
+`remote.classify` reply (`webAccountRevision`). Without a recognized provider ID and revision the override
 is unavailable. The Host checks the account again when it submits the saved
 intent; changing keys requires a fresh review. Both `linkPassword` and
 `archivePassword` are forbidden.

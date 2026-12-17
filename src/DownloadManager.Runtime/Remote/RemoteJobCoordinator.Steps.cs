@@ -368,7 +368,7 @@ public sealed partial class RemoteJobCoordinator
         var entry = work.Entry;
         if (record.ReviewedWebAccount is { } revision && entry.Account?.Revision != revision)
         {
-            await FailAsync(record.Id, RemoteFailureKind.Rejected, "TorBox account changed. Review the link again.").ConfigureAwait(false);
+            await FailAsync(record.Id, RemoteFailureKind.Rejected, "Provider account changed. Review the link again.").ConfigureAwait(false);
             return;
         }
         if (entry.AccountProblem() is { } accountProblem)

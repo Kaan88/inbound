@@ -1,5 +1,9 @@
 # Progress - session handoff
 
+## 2026-12-17 - Explicit ordinary-link provider (trial 118)
+
+16b49574 passed Linux packages, both Mac architectures, Windows packaging and Linux CI. Windows job 153941855291 failed the provider neutrality test. The unreleased ordinary-link override now uses webProvider from classification. The provider opts in, the Host rejects mismatched IDs and retains the account check, and Rust only offers the recognized provider. 21 focused integration tests and 95 Add tests passed. Full rerun pending.
+
 ## 2026-12-17 - Cross-platform candidate checks (trials 116–117)
 
 3a3b66d6: Windows strict lint and 1,023 Rust tests passed. Setup staging and update ZIP have identical desktop SHA-256 DC9A53F41978B7BC8C572F33ADDFA8749A8EF36501CDA4AFEC0411340265D6B0. Isolated update-helper exercise with disposable signing key, registration omitted and -NoStart: forced metadata staging failure restored all 535 paths/hashes, retained failed payload matched, retry matched all 429 app files. Shutdown re-review cleared both races.

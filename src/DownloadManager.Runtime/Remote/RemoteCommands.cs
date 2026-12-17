@@ -268,19 +268,20 @@ public sealed class RemoteCommands : IDisposable
 
     public async Task<RemoteClassifyResult> ClassifyAsync(RemoteClassifyRequest request, CancellationToken cancellationToken = default, byte[]? source = null)
     {
-        var web = _providers.Find("torbox");
+        var web = _providers.OrdinaryWebProvider();
         var reviewed = web?.Account?.Revision;
         var classified = source is not null ? await _jobs.ClassifySourceAsync(source, cancellationToken).ConfigureAwait(false) : request.WithFiles
             ? await _jobs.ClassifyWithFilesAsync(request.Text, cancellationToken, _jobRoots).ConfigureAwait(false)
             : await _jobs.ClassifyAsync(request.Text, cancellationToken).ConfigureAwait(false);
+        var offerWeb = classified.Kind == RemoteInputKind.OrdinaryLink && !classified.CheckIncomplete
+            && reviewed is not null && web?.Account?.Revision == reviewed
+            && RemoteJobCoordinator.PublicWebFile(request.Text);
         return new RemoteClassifyResult
         {
             Ok = true,
             Kind = Word(classified.Kind),
-            WebAccountRevision = classified.Kind == RemoteInputKind.OrdinaryLink && !classified.CheckIncomplete
-                && reviewed is not null && web?.Account?.Revision == reviewed
-                && web.Capabilities.HasFlag(RemoteCapabilities.WebDownloads)
-                && RemoteJobCoordinator.PublicWebFile(request.Text) ? reviewed : null,
+            WebProvider = offerWeb ? web!.Id : null,
+            WebAccountRevision = offerWeb ? reviewed : null,
             Provider = classified.Provider,
             ProviderName = classified.ProviderName,
             ItemKind = classified.ItemKind is { } kind ? RemoteKinds.ToWord(kind) : null,
@@ -303,9 +304,9 @@ public sealed class RemoteCommands : IDisposable
 
     public async Task<RemoteAddResultDto> AddAsync(RemoteAddRequestDto request, CancellationToken cancellationToken = default, byte[]? source = null)
     {
-        if (request.TryTorBoxWeb && (source is not null || request.FromJobId is not null || request.SourceToken is not null
+        if (request.WebProvider is not null && (source is not null || request.FromJobId is not null || request.SourceToken is not null
             || request.Provider is not null || request.ItemKind is not null || request.ItemId is not null))
-            return new RemoteAddResultDto { Error = "Choose an ordinary file link for TorBox." };
+            return new RemoteAddResultDto { Error = "Choose an ordinary file link for this provider." };
         if (!TryReadSelection(request, out var selection))
         {
             return new RemoteAddResultDto { Error = "The selection has to be ask, all or chosen." };
@@ -335,7 +336,7 @@ public sealed class RemoteCommands : IDisposable
         var result = await _jobs.AddAsync(new Remote.RemoteAddRequest
         {
             Input = source is null ? request.Input : null,
-            TryTorBoxWeb = request.TryTorBoxWeb,
+            WebProvider = request.WebProvider,
             ExpectedWebAccount = request.ExpectedWebAccount,
             TorrentFile = source,
             ExistingItem = existing,

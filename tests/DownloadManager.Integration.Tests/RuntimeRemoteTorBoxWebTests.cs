@@ -12,7 +12,7 @@ public sealed partial class RuntimeServiceTests
 
     private static RemoteAddRequestDto WebRequest(RemoteRig rig, string input = OrdinaryWebFile) => new()
     {
-        Input = input, Destination = rig.Destination, TryTorBoxWeb = true, ApproveUncached = true,
+        Input = input, Destination = rig.Destination, WebProvider = "torbox", ApproveUncached = true,
         ExpectedWebAccount = WebRevision(rig),
     };
 
@@ -25,15 +25,18 @@ public sealed partial class RuntimeServiceTests
         using var commands = new RemoteCommands(rig.Box.Registry, rig.Jobs, rig.Time);
         var classified = await commands.ClassifyAsync(new RemoteClassifyRequest { Text = link });
         Assert.True(classified.Ok);
+        Assert.Equal("torbox", classified.WebProvider);
         Assert.False(string.IsNullOrWhiteSpace(classified.WebAccountRevision));
         Assert.Equal(WebRevision(rig), classified.WebAccountRevision);
 
         // Approval alone must not change the route of an ordinary direct download.
         var request = WebRequest(rig, link);
-        request.TryTorBoxWeb = false;
+        request.WebProvider = null;
         await AssertWebAddRefusedAsync(rig, commands, request);
 
-        request.TryTorBoxWeb = true;
+        request.WebProvider = "other";
+        await AssertWebAddRefusedAsync(rig, commands, request);
+        request.WebProvider = "torbox";
         var result = await commands.AddAsync(request);
         Assert.True(result.Ok, result.Error);
         var job = Assert.IsType<RemoteJobDto>(result.Job);

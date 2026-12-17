@@ -67,6 +67,7 @@ public sealed class RemoteClassifyRequest
 
 public sealed class RemoteClassifyResult
 {
+    public string? WebProvider { get; set; }
     public string? WebAccountRevision { get; set; }
     public string? SourceToken { get; set; }
     public bool Ok { get; set; }
@@ -110,7 +111,7 @@ public sealed class RemoteClassifyResult
 public sealed class RemoteAddRequestDto
 {
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
-    public bool TryTorBoxWeb { get; set; }
+    public string? WebProvider { get; set; }
     public string? ExpectedWebAccount { get; set; }
     public Guid? FromJobId { get; set; }
     public string? SourceToken { get; set; }

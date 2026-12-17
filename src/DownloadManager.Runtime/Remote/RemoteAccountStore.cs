@@ -37,7 +37,7 @@ public sealed class RemoteAccountStore : IRemoteSecretMatcher
         try
         {
             if (Revision != revision)
-                throw new RemoteProviderException(RemoteFailureKind.Rejected, null, "TorBox account changed. Review the link again.");
+                throw new RemoteProviderException(RemoteFailureKind.Rejected, null, "Provider account changed. Review the link again.");
             return await submitter.SubmitAsync(submission, ct).ConfigureAwait(false);
         }
         finally { _gate.Release(); }

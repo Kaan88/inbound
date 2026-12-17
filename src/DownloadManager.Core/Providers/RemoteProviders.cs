@@ -209,6 +209,8 @@ public sealed record RemoteTransferPolicy
 /// <summary>Everything a provider has. Optional abilities are separate interfaces it may also implement.</summary>
 public interface IRemoteProvider
 {
+    /// <summary>Explicitly accepts ordinary public file links outside its hoster list.</summary>
+    bool AcceptsOrdinaryWebLinks => false;
     string Id { get; }
     string DisplayName { get; }
     RemoteCapabilities Capabilities { get; }

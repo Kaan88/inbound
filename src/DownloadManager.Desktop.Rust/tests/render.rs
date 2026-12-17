@@ -1035,7 +1035,7 @@ fn smart_add_checked_routes() {
                     "relativePath":"tears-of-steel-4k.mkv","size":(18.4*GB) as u64,
                     "selectable":true,"infected":false}]})
         } else {
-            json!({"ok":true,"kind":"ordinaryLink","checkIncomplete":false,"webAccountRevision":"reviewed"})
+            json!({"ok":true,"kind":"ordinaryLink","checkIncomplete":false,"webProvider":"torbox","webAccountRevision":"reviewed"})
         };
         add.reply("remote.classifyResult", &reply);
     }

@@ -603,6 +603,7 @@ impl Add {
         let ordinary = route == Route::Direct && field("kind") == Some("ordinaryLink");
         let torbox_web = row.via == Route::TorBoxWeb;
         let revision = field("webAccountRevision")
+            .filter(|_| field("webProvider") == Some("torbox"))
             .filter(|r| !r.is_empty())
             .map(str::to_owned);
         let changed_web =
@@ -702,7 +703,7 @@ impl Add {
         match &row.via {
             Route::TorBoxWeb => {
                 body["input"] = json!(row.url);
-                body["tryTorBoxWeb"] = json!(true);
+                body["webProvider"] = json!("torbox");
                 body["expectedWebAccount"] = json!(row.web_account);
             }
             Route::Folder(provider, kind, id) => {
