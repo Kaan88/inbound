@@ -30,7 +30,7 @@ confirmations. Rendered synthetic fixtures only; neither group closed.
 
 The tables below describe the original acceptance exercises. The source
 audit now spans G01–36 and PR-01–09. Evidence is partial; these are not
-blanket passes. See [progress](../../../PROGRESS.md) for the Windows VM runs.
+blanket passes. See the [historical log](https://github.com/Kaan88/inbound/blob/27f68aef/PROGRESS.md) for the Windows VM runs.
 
 G04/G17/G18: `tests/{rail,connections,package}_acceptance.rs` cover
 rendered filter/navigation, exact byte changes and Back after completion.
@@ -114,7 +114,7 @@ confirmation, password and standalone bulk actions remain open.
 
 ## Mandatory audit overrides
 
-WinUI is evidence of the problem in these rows. Use [inventory §8](inventory.md) and [December audit decisions](../../../ROADMAP.md) for expected behavior.
+WinUI is evidence of the problem in these rows. Use [inventory §8](inventory.md) and [December audit decisions](https://github.com/Kaan88/inbound/blob/27f68aef/ROADMAP.md#L181-L208) for expected behavior.
 
 | ID / finding | Historical WinUI → scene evidence | Acceptance exercise | 0.10.0 evidence and remaining checks |
 |---|---|---|---|

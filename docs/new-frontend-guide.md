@@ -5,7 +5,7 @@ engine, persistence, scheduler and tray. A frontend is a client of it, as the Ru
 UI are. This page says what a new GUI has to do and which rules it must keep. It links to the other docs
 instead of repeating them.
 
-Read first: `CLAUDE.md`, `docs/architecture.md`, `docs/ipc-protocol.md`, `docs/design-guidelines.md`.
+Read first: [contributor notes](../CLAUDE.md), [architecture](architecture.md), [IPC](ipc-protocol.md) and the [approved desktop redesign](plans/mdshared-port-antigravity/usability-preview.html).
 
 ## 1. What a frontend is, and is not
 
@@ -15,15 +15,13 @@ Read first: `CLAUDE.md`, `docs/architecture.md`, `docs/ipc-protocol.md`, `docs/d
   Host, so `IHostPlatform` decides what this machine can do. `server.hello` lists capabilities; look a name up in
   that set, do not rely on its position. Hide or grey what the Host says it cannot do.
 - Closing the window must not stop downloads. The Host keeps running.
-- Reuse the C# client code when the toolkit is .NET: `DownloadManager.Contracts` (DTOs, `MessageTypes`,
-  `IpcClient`) and the UI-free rule classes in `DownloadManager.Desktop.WinUI` (for example `FileMenuRules`,
-  `SelectionCommands.cs`, `DurationText`, `UiFormat`). The Uno build compiles the whole WinUI folder
-  (`src/DownloadManager.Desktop.Uno`), so these are already proven off Windows. Outside .NET, mirror the
-  Contracts DTOs and follow the protocol doc.
+- The [Rust client](../src/DownloadManager.Desktop.Rust/src/ipc.rs) implements the current desktop transport.
+  Use `DownloadManager.Contracts` for wire types and message names. The retired WinUI rule classes
+  (`FileMenuRules`, `SelectionCommands`, `DurationText`, `UiFormat`) remain useful for behavior comparisons.
 
 ## 2. The connection
 
-1. Connect (named pipe on Windows; the Linux Host and the server have their own transports, see the protocol doc).
+1. Connect by named pipe on Windows or Unix socket on Linux and macOS. For a managed server, use the desktop server bridge.
 2. The Host sends `server.hello` (protocol version, capabilities, `hostKind`), then `jobs.snapshot`.
 3. After that you get `job.event` and other broadcasts for everyone, plus replies to your own requests
    (`replyTo` carries your request's `id`). Ignore message types you don't know; protocol version is 1.
@@ -72,25 +70,23 @@ Use the [desktop parity checklist](plans/mdshared-port-antigravity/parity-gaps.m
   delete after counting), transfers between a remote and the computer Inbound runs on (`sites.transfer.*`, with pause,
   resume, cancel, retry, clear), and, for a frontend that runs somewhere else, files to and from its own device
   (`sites.device.*`, or the server's `/api/sites/device`). The kinds and their fields come from `sites.kinds`; don't
-  hard-code them. The WinUI window and the web UI are the two references.
+  hard-code them. Compare the Rust window and web UI with the [approved Remote files layout](plans/sites-mockups/4-agreed-design.html).
 - **Servers:** managing another Inbound server (see `docs/docker.md` and the sign-in flow in the protocol doc).
 - **Accessibility:** names and live regions for status changes, keyboard reachable everything.
 
-A frontend may ship without some of these only if the gap is written down in `PROGRESS.md` as `partial`.
+Record unverified flows in `PROGRESS.md`. Obtain owner approval for any design omissions before shipping.
 
 ## 4. Rules
 
 - **No stubs and no do-nothing settings.** An unfinished control is hidden or says why it is off.
-- **Windows-only options stay out on other platforms.** Examples: sleep prevention, shell integration,
-  native-host repair, Windows service behaviour. The Linux window needed this fix in 0.6.6; ask the Host's
-  capabilities, not the OS name alone.
+- **Respect platform capabilities.** Gate native-host repair, shell integration and sleep prevention
+  on the selected Host's capabilities and the operations available to the current client.
 - **Never show secrets.** Show the address a job carries as the Host sends it (`pageUrl` as a site alone, hidden
   addresses by `addressHidden`). Don't log cookies, passwords, API keys or URLs with keys in them. Store a server
   password only with the platform's secret store (DPAPI, Secret Service) as the existing code does.
 - **Theme before first frame.** Read the system theme at start, so a dark desktop never flashes light.
 - **Single instance.** A second launch activates the existing window instead of opening another.
-- **Own branding and assets only.** Follow `docs/design-guidelines.md` for colour tokens, spacing and the
-  per-window rules, adapted to the toolkit's own look.
+- **Own branding and assets only.** Follow the approved desktop scenes for spacing, colours and controls.
 - **Async and cancellable I/O.** No `.Result` or `.Wait()` on I/O; the UI thread never waits on the Host.
 - **Nothing durable in the frontend** except its own layout and view state (`UiStateStore` is the example).
 

@@ -8,6 +8,12 @@ Desktop artwork was rebuilt at `27f68aef` under the same version. Replacement ha
 
 Firefox and Edge shipped 0.7.3. Chrome 0.7.3 was submitted; the public listing still showed 0.7.2 on 18 December.
 
+## Repository cleanup
+
+The active tree covers desktop, browser and server products. The [previous tree](https://github.com/Kaan88/inbound/tree/27f68aef) preserves the retired client and historical records. The [S3 conditional upload tests](tests/DownloadManager.Integration.Tests/SiteS3ConditionalUploadTests.cs) now use a [shared loopback fixture](tools/TestServer/s3-conditional-upload-fixture.py). The [lost-acknowledgement regression](tests/DownloadManager.Integration.Tests/HostCommandDispatcherCapturedAdmissionTests.cs) uses the shared IPC request directly.
+
+The [December checks](https://github.com/Kaan88/inbound/blob/27f68aef/PROGRESS.md#desktop-0101-candidate) include 33 read-only TorBox checks and a packaged Windows swarm with four matching file hashes and zero bytes needed on offline recheck. Outstanding verification is grouped by milestone in the [roadmap](ROADMAP.md#deferred-work-and-verification).
+
 ## Next handoff
 
 The Rust **window** is in production. The C# Host remains authoritative. The [migration](docs/plans/rust-migration.md) is planned; the [reference runner](docs/plans/rust-host-acceptance.md#first-comparison-to-implement-http-01) is first. The working scope is 38 C# projects and 937 C# files. No replacement Host or cross-resume results yet.

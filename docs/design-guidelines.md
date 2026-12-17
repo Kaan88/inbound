@@ -1,7 +1,8 @@
-# UI design guidelines
+# WinUI design reference
 
-How the WinUI frontend should look and behave. The goal is a dense
-utility that looks the same in dark and light mode. Follow these rules when adding windows or controls.
+These guidelines describe the retired WinUI client. For the shipping Rust desktop, use the
+[approved redesign](plans/mdshared-port-antigravity/usability-preview.html) and the
+[acceptance checklist](plans/mdshared-port-antigravity/parity-gaps.md).
 
 Words: every label, message and tooltip uses the names in [`glossary.md`](glossary.md) (UI.R39): Stop and Stopped,
 Resume, Completed, Failed, Delete, Options, server, This PC, "send" for the browser extension, and so on. The

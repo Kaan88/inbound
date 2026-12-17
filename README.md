@@ -4,7 +4,8 @@ A download manager for Windows, Linux and macOS:
 
 - a Rust desktop app for Windows, Linux and macOS (since 0.10.0);
 - a background service that owns the downloads and keeps them running from the notification area when the window is closed;
-- a browser extension for Chrome, Edge and Firefox that can send browser downloads to the app.
+- a browser extension for Chrome, Edge and Firefox that can send browser downloads to the app;
+- an optional headless server with a web UI for a home server or NAS.
 
 It splits downloads into segments, resumes them after interruptions and restarts, and supports queues, schedules, proxies and site logins.
 
@@ -74,10 +75,9 @@ Prerequisites:
 
 ```powershell
 .\scripts\build.ps1 -Configuration Release
-cd extensions\chrome; npm ci; npm run build; npm run build:firefox
 ```
 
-Run the tests with `scripts\test.ps1`. To publish and install a development build:
+The build includes the web UI and Chromium extension. For Firefox, also run `npm run build:firefox` in `extensions\chrome`. Run the tests from the repository root with `scripts\test.ps1`. To publish and install a development build:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\install.ps1
@@ -94,16 +94,21 @@ src/
   DownloadManager.Engine/          HTTP engine, resume, segmentation
   DownloadManager.Persistence/     durable jobs/settings/history
   DownloadManager.Runtime/         job orchestration, scheduling, dedupe
-  DownloadManager.Host/            background host + tray + IPC
+  DownloadManager.Host/            Windows Host, tray and IPC
+  DownloadManager.Host.Linux/      Linux and macOS Host
   DownloadManager.Tray/            notification-area library
   DownloadManager.Desktop.Rust/    Windows, Linux and macOS frontend
   DownloadManager.Desktop.WinUI/   Retired frontend and shared C# sources
+  DownloadManager.Desktop.Uno/     Retired frontend reference
   DownloadManager.NativeHost/      browser native-messaging bridge
   DownloadManager.Cli/             headless control
   DownloadManager.Server/          headless server for Linux/Docker
   DownloadManager.Archives/        archive extraction
-  DownloadManager.Containers/      link container files (CCF, DLC)
+  DownloadManager.Containers/      link containers (CCF, RSDF, DLC handoff)
   DownloadManager.Providers.TorBox/ TorBox provider
+  DownloadManager.Sites/           Remote files and rclone
+  DownloadManager.Torrents/        torrent engine integration
+native/torrent-worker/             libtorrent worker
 extensions/chrome/                 our MV3 TypeScript extension (Chrome, Edge, Firefox)
 webui/                             web UI for the server
 docker/                            Docker compose example and container scripts
