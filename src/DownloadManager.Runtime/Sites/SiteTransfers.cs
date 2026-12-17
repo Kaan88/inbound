@@ -232,9 +232,67 @@ public sealed class SiteTransfers : IAsyncDisposable
 
     // ---- Commands ------------------------------------------------------------------------------------------
 
+    // UI creates this non-inheritable named event before requesting its snapshot
+    // and closes it only after the Shell operation. The name is fixed by the
+    // same instance as the Host pipe; no client supplies names or paths here.
+    internal string RemovalEventName { get; init; } = $@"Global\Inbound.Sites.Remove.{PipeNames.CurrentUserKey()}";
+    private const string Removing = "Local files are being removed or cannot be reserved. Review the transfer again.";
+    private int _localChanges;
+    private readonly HashSet<Task> _uncertainCopies = [];
+
+    private void UnconfirmedCopy(Task? exit)
+    {
+        if (exit is null || !OperatingSystem.IsWindows()) return;
+        lock (_sync)
+        {
+            _uncertainCopies.RemoveWhere(t => t.IsCompletedSuccessfully);
+            _uncertainCopies.Add(exit);
+        }
+    }
+
+    private bool? RemovalPending()
+    {
+        if (!OperatingSystem.IsWindows()) return false;
+        try
+        {
+            if (!EventWaitHandle.TryOpenExisting(RemovalEventName, out var handle)) return false;
+            handle.Dispose();
+            return true;
+        }
+        catch (Exception e) when (e is UnauthorizedAccessException or IOException or WaitHandleCannotBeOpenedException)
+        {
+            return null;
+        }
+    }
+
+    // Work not yet (or no longer) represented in the snapshot: enumeration,
+    // durable admission and cleanup. Do not hold _sync across I/O.
+    private sealed class LocalChange(SiteTransfers owner) : IDisposable
+    {
+        public void Dispose() { lock (owner._sync) owner._localChanges--; }
+    }
+
+    private LocalChange? BeginLocalChange()
+    {
+        lock (_sync)
+        {
+            if (RemovalPending() != false) return null;
+            _localChanges++;
+            return new LocalChange(this);
+        }
+    }
+
     public SiteTransfersDto List()
     {
-        lock (_sync) return SnapshotLocked();
+        lock (_sync)
+        {
+            var result = SnapshotLocked();
+            result.LocalRemovalReady = !_disposed && !_drainingExecution && _uncertainCopies.All(t => t.IsCompletedSuccessfully) &&
+                _localChanges == 0 && RemovalPending() == true &&
+                !_batches.Any(b => b.Record.Direction != SiteTransferDirections.Between &&
+                    (b.Active.Count != 0 || b.Sweeping || b.Record.State == SiteTransferStates.Running));
+            return result;
+        }
     }
 
     /// <summary>The folder on this computer a batch reads or writes; null when there is no such batch.</summary>
@@ -381,6 +439,8 @@ public sealed class SiteTransfers : IAsyncDisposable
         if (site.NeedsHostKey)
             return new SiteTransferResultDto { Ok = false, Problem = SiteProblems.HostKeyNotAccepted, Message = "The server's key has not been accepted yet." };
 
+        using var admission = between ? null : BeginLocalChange();
+        if (!between && admission is null) return Fail(Removing);
         var names = request.Names.Select(n => n.Name).Distinct(StringComparer.Ordinal).ToList();
         List<SiteTransferItem> items;
         try
@@ -419,13 +479,15 @@ public sealed class SiteTransfers : IAsyncDisposable
     /// <summary>
     /// SITES.13, a one-way sync (<c>sites.sync.run</c>): the files a plan found, as one batch that replaces changed files.
     /// </summary>
-    public Task<SiteTransferResultDto> StartSyncAsync(SiteRecord site, string direction, string remoteFolder, string localFolder, List<SiteTransferItem> items,
+    public async Task<SiteTransferResultDto> StartSyncAsync(SiteRecord site, string direction, string remoteFolder, string localFolder, List<SiteTransferItem> items,
         bool waitForSchedule = false)
     {
-        if (direction is not (SiteTransferDirections.Download or SiteTransferDirections.Upload)) return Task.FromResult(Fail("Choose download or upload."));
-        if (!Path.IsPathFullyQualified(localFolder)) return Task.FromResult(Fail("Choose a folder on this PC."));
-        if (IsInside(Path.GetFullPath(localFolder), _stateDirectory)) return Task.FromResult(Fail("Files can't be placed in Inbound's own data folder; choose another folder."));
-        return StartListedAsync(site, direction, remoteFolder, Path.GetFullPath(localFolder), SiteTransferConflicts.Replace, items, null, null, waitForSchedule);
+        if (direction is not (SiteTransferDirections.Download or SiteTransferDirections.Upload)) return Fail("Choose download or upload.");
+        if (!Path.IsPathFullyQualified(localFolder)) return Fail("Choose a folder on this PC.");
+        if (IsInside(Path.GetFullPath(localFolder), _stateDirectory)) return Fail("Files can't be placed in Inbound's own data folder; choose another folder.");
+        using var admission = BeginLocalChange();
+        if (admission is null) return Fail(Removing);
+        return await StartListedAsync(site, direction, remoteFolder, Path.GetFullPath(localFolder), SiteTransferConflicts.Replace, items, null, null, waitForSchedule).ConfigureAwait(false);
     }
 
     private async Task<SiteTransferResultDto> StartListedAsync(SiteRecord site, string direction, string remoteFolder, string localFolder, string conflict,
@@ -523,6 +585,7 @@ public sealed class SiteTransfers : IAsyncDisposable
         {
             if (Find(id) is not { } found) return Fail("That transfer is no longer listed.");
             batch = found;
+            if (batch.Record.Direction != SiteTransferDirections.Between && RemovalPending() != false) return Fail(Removing);
             if (batch.Record.State != SiteTransferStates.Paused && !StoppedLocked(batch))
                 return batch.Record.State == SiteTransferStates.Running ? Ok(batch) : Fail("Only a paused transfer can be resumed.");
             batch.Record.State = SiteTransferStates.Running;
@@ -549,6 +612,7 @@ public sealed class SiteTransfers : IAsyncDisposable
         {
             if (Find(id) is not { } found) return Fail("That transfer is no longer listed.");
             batch = found;
+            if (batch.Record.Direction != SiteTransferDirections.Between && RemovalPending() != false) return Fail(Removing);
             if (batch.Record.State == SiteTransferStates.Canceled) return Fail("A canceled transfer can't be retried; start it again.");
             var any = false;
             foreach (var item in batch.Record.Items.Where(i => i.State == SiteTransferItemStates.Failed))
@@ -632,6 +696,7 @@ public sealed class SiteTransfers : IAsyncDisposable
         {
             if (Find(id) is not { } found) return Fail("That transfer is no longer listed.");
             batch = found;
+            if (batch.Record.Direction != SiteTransferDirections.Between && RemovalPending() != false) return Fail(Removing);
             if (batch.Record.State == SiteTransferStates.Canceled) return Fail("A canceled transfer can't be started again; start it anew.");
             if (batch.Record.Items.FirstOrDefault(i => i.Path == path) is not { } item) return Fail("That file is not in this transfer.");
             if (item.State is not (SiteTransferItemStates.Stopped or SiteTransferItemStates.Failed)) return Ok(batch);
@@ -666,6 +731,8 @@ public sealed class SiteTransfers : IAsyncDisposable
     /// <summary>Removes one finished batch, or every finished batch for an empty id. The files moved stay where they are.</summary>
     public async Task<SiteTransferResultDto> ClearAsync(string id)
     {
+        using var cleanup = BeginLocalChange();
+        if (cleanup is null) return Fail(Removing);
         List<Batch> gone;
         lock (_sync)
         {
@@ -850,7 +917,7 @@ public sealed class SiteTransfers : IAsyncDisposable
         }
         catch (Exception e) when (e is OperationCanceledException or RcloneCallException or RcloneUnavailableException)
         {
-            // Nothing of the group is running, or rclone is gone, which stopped it too.
+            // The individual copy tracks uncertain I/O through process exit.
         }
     }
 
@@ -867,7 +934,7 @@ public sealed class SiteTransfers : IAsyncDisposable
         }
         catch (Exception e) when (e is OperationCanceledException or RcloneCallException or RcloneUnavailableException)
         {
-            // Nothing of the group is running, or rclone is gone, which stopped it too.
+            // The individual copy tracks uncertain I/O through process exit.
         }
     }
 
@@ -1088,6 +1155,15 @@ public sealed class SiteTransfers : IAsyncDisposable
         lock (_sync)
         {
             if (_disposed || !_enabled() || !_executionAllowed || _drainingExecution) return;
+            // Covers automatic retries and a replacement Host restoring work
+            // while a detached desktop worker still holds the reservation.
+            if (_batches.Any(b => b.Record.Direction != SiteTransferDirections.Between &&
+                b.Record.State == SiteTransferStates.Running) && RemovalPending() != false)
+            {
+                _retryTimer?.Dispose();
+                _retryTimer = _time.CreateTimer(_ => Pump(), null, TimeSpan.FromSeconds(1), Timeout.InfiniteTimeSpan);
+                return;
+            }
             var now = _time.GetUtcNow();
             var limit = _limit();
             DateTimeOffset? nextRetry = null;
@@ -1636,7 +1712,7 @@ public sealed class SiteTransfers : IAsyncDisposable
                 lock (_sync) staged = record.StagedComplete;
                 if (!staged || !File.Exists(temporary))
                 {
-                    await CopyFileAsync(client, CopyTo(temporaryName), batch.Group, token).ConfigureAwait(false);
+                    await CopyFileAsync(client, between ? null : lease.Exited, CopyTo(temporaryName), batch.Group, token).ConfigureAwait(false);
                     lock (_sync) record.StagedComplete = true;
                     await SaveAsync(batch, token).ConfigureAwait(false);
                 }
@@ -1650,7 +1726,7 @@ public sealed class SiteTransfers : IAsyncDisposable
             }
         }
 
-        await CopyFileAsync(client, CopyTo(to), batch.Group, token).ConfigureAwait(false);
+        await CopyFileAsync(client, between ? null : lease.Exited, CopyTo(to), batch.Group, token).ConfigureAwait(false);
         return SiteTransferItemStates.Done;
     }
 
@@ -1707,32 +1783,36 @@ public sealed class SiteTransfers : IAsyncDisposable
         }
     }
 
-    private async Task CopyFileAsync(RcloneClient client, JsonObject copy, string group, CancellationToken token)
+    private async Task CopyFileAsync(RcloneClient client, Task? exit, JsonObject copy, string group, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         var stopsBefore = _groupStops.GetValueOrDefault(group);
         // Not on the stop token: a stop that cut this call after rclone had made the job would leave the job running with
         // no id to stop it by. The answer is read in full, and a stop that came meanwhile stops the job in WaitForJobAsync.
-        JsonObject job;
+        long jobId;
         try
         {
             using var answer = new CancellationTokenSource(_copyAnswerTimeout);
-            job = await client.CallAsync("operations/copyfile", copy, answer.Token).ConfigureAwait(false);
+            var job = await client.CallAsync("operations/copyfile", copy, answer.Token).ConfigureAwait(false);
+            jobId = job["jobid"] is JsonValue id && id.TryGetValue<long>(out var value) ? value
+                : throw new RcloneCallException("operations/copyfile", 200, "rclone gave no job id.");
         }
-        catch (OperationCanceledException) when (!token.IsCancellationRequested)
+        catch (Exception e)
         {
-            // rclone accepted the copy but never answered, so no job id is known: the job it may have started is stopped by
-            // its group, and the file is a connection failure (retryable), not a permanent one.
+            // The reply can be lost even after a cancellation request. stopgroup
+            // asks jobs to stop; its reply does not prove they have finished.
+            UnconfirmedCopy(exit);
             _groupStops.AddOrUpdate(group, 1, (_, stops) => stops + 1);
             await StopGroupJobsAsync(client, group).ConfigureAwait(false);
-            throw new CopyHang("rclone did not answer the copy; it was stopped, so the file can be tried again.");
+            token.ThrowIfCancellationRequested();
+            if (e is OperationCanceledException)
+                throw new CopyHang("rclone did not answer the copy; the file can be tried again.");
+            throw;
         }
 
-        var jobId = job["jobid"] is JsonValue id && id.TryGetValue<long>(out var value) ? value
-            : throw new RcloneCallException("operations/copyfile", 200, "rclone gave no job id.");
         try
         {
-            await WaitForJobAsync(client, jobId, token).ConfigureAwait(false);
+            await WaitForJobAsync(client, exit, jobId, token).ConfigureAwait(false);
         }
         catch (RcloneCallException) when (!token.IsCancellationRequested && _groupStops.GetValueOrDefault(group) != stopsBefore)
         {
@@ -1746,7 +1826,7 @@ public sealed class SiteTransfers : IAsyncDisposable
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, int> _groupStops = new(StringComparer.Ordinal);
 
     /// <summary>Waits for an rclone job; a stop asks rclone to stop it (which removes its partial file) and waits for that.</summary>
-    private async Task WaitForJobAsync(RcloneClient client, long jobId, CancellationToken token)
+    private async Task WaitForJobAsync(RcloneClient client, Task? exit, long jobId, CancellationToken token)
     {
         var delay = TimeSpan.FromMilliseconds(50);
         try
@@ -1763,16 +1843,17 @@ public sealed class SiteTransfers : IAsyncDisposable
                 throw new RcloneCallException("operations/copyfile", 500, client.Redact(text));
             }
         }
-        catch (Exception e) when (e is OperationCanceledException or RcloneUnavailableException
-                                      || (e is RcloneCallException call && call.Command != "operations/copyfile"))
+        catch (Exception e) when (e is not RcloneCallException { Command: "operations/copyfile" })
         {
             // Stopped, or the job could not be followed: it must not go on unseen and write the file later.
-            await StopJobAsync(client, jobId).ConfigureAwait(false);
+            var stopped = false;
+            try { stopped = await StopJobAsync(client, jobId).ConfigureAwait(false); }
+            finally { if (!stopped) UnconfirmedCopy(exit); }
             throw;
         }
     }
 
-    private static async Task StopJobAsync(RcloneClient client, long jobId)
+    private static async Task<bool> StopJobAsync(RcloneClient client, long jobId)
     {
         using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         try
@@ -1781,14 +1862,15 @@ public sealed class SiteTransfers : IAsyncDisposable
             while (!limit.IsCancellationRequested)
             {
                 var status = await client.CallAsync("job/status", new JsonObject { ["jobid"] = jobId }, limit.Token).ConfigureAwait(false);
-                if (status["finished"] is JsonValue finished && finished.TryGetValue<bool>(out var done) && done) return;
+                if (status["finished"] is JsonValue finished && finished.TryGetValue<bool>(out var done) && done) return true;
                 await Task.Delay(100, limit.Token).ConfigureAwait(false);
             }
         }
         catch (Exception e) when (e is OperationCanceledException or RcloneCallException or RcloneUnavailableException)
         {
-            // rclone already ended the job, forgot it, or is gone: either way nothing is moving.
+            // A forgotten job and a lost reply are indistinguishable here.
         }
+        return false;
     }
 
     private static async Task<bool> ExistsAsync(SiteTransferRecord record, RcloneClient client, JsonObject fs, string relative, CancellationToken token)

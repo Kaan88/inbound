@@ -443,6 +443,9 @@ public sealed class RcloneLease : IDisposable
 
     public int ProcessId => _instance.ProcessId;
 
+    // Identifies this exact process lifetime even after a restart reuses its PID.
+    public Task Exited => _instance.Exited;
+
     public void Dispose()
     {
         if (Interlocked.Exchange(ref _released, 1) == 0) _owner.Release(_instance);

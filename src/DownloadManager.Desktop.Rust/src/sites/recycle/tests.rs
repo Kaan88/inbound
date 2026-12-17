@@ -169,6 +169,8 @@ fn a_transfer_starting_during_review_invalidates_the_local_selection() {
     }
     sites.transfers = vec![json!({"state":"running","localFolder":path.join("fixture.txt-other")})];
     assert!(sites.local_selection().as_ref() == Some(&selection));
+    sites.transfers = vec![json!({"state":"done","filesStopped":1,"localFolder":path})];
+    assert!(sites.local_selection().is_none());
     sites.transfers = vec![json!({"state":"done","localFolder":path})];
     assert!(sites.local_selection().as_ref() == Some(&selection));
 }
@@ -176,10 +178,11 @@ fn a_transfer_starting_during_review_invalidates_the_local_selection() {
 #[test]
 fn confirmation_waits_for_transfer_list_and_fails_closed() {
     for body in [
-        json!({}),
-        json!({"transfers":[{}]}),
-        json!({"ok":false,"transfers":[]}),
-        json!({"transfers":[{"state":"running","direction":"download","localFolder":std::env::temp_dir()}]}),
+        json!({"transfers":[]}),
+        json!({"localRemovalReady":true}),
+        json!({"localRemovalReady":true,"transfers":[{}]}),
+        json!({"ok":false,"localRemovalReady":true,"transfers":[]}),
+        json!({"localRemovalReady":true,"transfers":[{"state":"running","direction":"download","localFolder":std::env::temp_dir()}]}),
     ] {
         let mut sites = Sites::default();
         show_site(&mut sites, "original", &fixture_path());
@@ -215,7 +218,29 @@ fn cancel_during_transfer_check_retires_permission_before_late_reply() {
     s.last_page = 0;
     assert_eq!(s.action("sites.confirm").unwrap().0, "sites.transfer.list");
     s.action("sites.cancel");
-    s.reply("sites.transfer.listResult", &json!({"transfers":[]}));
+    s.reply(
+        "sites.transfer.listResult",
+        &json!({"localRemovalReady":true,"transfers":[]}),
+    );
     assert!(s.recycle.worker.is_none());
     assert!(s.recycle.checking.is_none());
+}
+
+#[test]
+fn reservation_is_exclusive_and_follows_the_worker() {
+    let pipe = format!(
+        r"\\.\pipe\DownloadManager-{:016x}",
+        uuid::Uuid::new_v4().as_u128() as u64
+    );
+    let reserve = || crate::activation::events::reserve_local_removal(&pipe);
+    let guard = reserve().unwrap();
+    let (tx, rx) = mpsc::channel();
+    let done = start(move || {
+        let _guard = guard;
+        rx.recv().unwrap();
+    });
+    assert!(reserve().is_err());
+    tx.send(()).unwrap();
+    done.recv().unwrap();
+    assert!(reserve().is_ok());
 }

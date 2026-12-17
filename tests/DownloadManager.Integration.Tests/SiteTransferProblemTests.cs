@@ -79,6 +79,39 @@ public sealed class SiteTransferProblemTests : IAsyncLifetime
         Assert.Null(waiting.Problem);
     }
 
+    [Fact]
+    public async Task DesktopReservationBlocksOtherClientsFromStartingOrRestartingLocalWork()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var transfers = Open(SignInRefused);
+        var site = Site();
+        var request = Upload(site.Id);
+        request.WaitForSchedule = true;
+        var paused = await transfers.StartAsync(request, CancellationToken.None);
+        Assert.True(paused.Ok, paused.Message);
+        var id = paused.Transfer!.Id;
+        Assert.False(transfers.List().LocalRemovalReady);
+        using (var guard = new EventWaitHandle(false, EventResetMode.AutoReset, transfers.RemovalEventName))
+        {
+            Assert.True(transfers.List().LocalRemovalReady);
+            Assert.False((await transfers.StartAsync(request, CancellationToken.None)).Ok);
+            Assert.False((await transfers.StartSyncAsync(site, SiteTransferDirections.Upload, "/", Inbox,
+                [new SiteTransferItem { Path = "a.txt" }], waitForSchedule: true)).Ok);
+            Assert.False((await transfers.ResumeAsync(id)).Ok);
+            Assert.False((await transfers.RetryAsync(id)).Ok);
+            Assert.False((await transfers.StartFileAsync(id, "a.txt")).Ok);
+            Assert.False((await transfers.ClearAsync("")).Ok);
+            await transfers.ResumeForScheduleAsync();
+            Assert.Equal(SiteTransferStates.Paused, Assert.Single(transfers.List().Transfers).State);
+        }
+
+        Assert.False(transfers.List().LocalRemovalReady);
+        _fixed = true;
+        Assert.True((await transfers.ResumeAsync(id)).Ok);
+        using var second = new EventWaitHandle(false, EventResetMode.AutoReset, transfers.RemovalEventName);
+        Assert.False(transfers.List().LocalRemovalReady);
+    }
+
     private SiteTransfers Open(string failure)
     {
         var transfers = new SiteTransfers(State,
@@ -91,7 +124,7 @@ public sealed class SiteTransferProblemTests : IAsyncLifetime
             enabled: () => true,
             limit: () => 2,
             log: _ => { },
-            firstRetryDelay: TimeSpan.FromMilliseconds(50));
+            firstRetryDelay: TimeSpan.FromMilliseconds(50)) { RemovalEventName = @"Local\Inbound.Test." + Guid.NewGuid().ToString("N") };
         _open.Add(transfers);
         return transfers;
     }

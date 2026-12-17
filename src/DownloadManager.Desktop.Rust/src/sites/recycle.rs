@@ -71,9 +71,17 @@ pub(super) struct Recycle {
     #[cfg(windows)]
     review: Option<Plan>,
     #[cfg(windows)]
-    pub(super) checking: Option<Plan>,
+    pub(super) checking: Option<(Plan, std::os::windows::io::OwnedHandle)>,
     #[cfg(windows)]
     notice: Option<&'static str>,
+}
+
+#[cfg(windows)]
+fn retired(batch: &Value) -> bool {
+    text(batch, "state") == "canceled"
+        || (text(batch, "state") == "done"
+            && batch["filesStopped"].as_u64().unwrap_or_default() == 0
+            && batch["filesFailed"].as_u64().unwrap_or_default() == 0)
 }
 
 #[cfg(windows)]
@@ -164,16 +172,13 @@ impl Sites {
 
     // Re-evaluated both before the review and on confirmation. A transfer
     // can choose a different final name on conflict, so protect its folder.
-    // This is a UI snapshot; it does not reserve paths against other clients.
+    // The final snapshot is taken under the Host reservation held through removal.
     fn overlaps_transfer(&self) -> bool {
         let normalize = |path: &str| PathBuf::from(path.replace('/', "\\").to_uppercase());
         let here = normalize(&self.local.path);
         self.transfers.iter().any(|batch| {
             let local = text(batch, "localFolder");
-            if local.is_empty()
-                || matches!(text(batch, "state"), "done" | "canceled")
-                || text(batch, "direction") == "between"
-            {
+            if local.is_empty() || retired(batch) || text(batch, "direction") == "between" {
                 return false;
             }
             let active = normalize(local);
@@ -222,8 +227,22 @@ impl Sites {
                 if self.pending.is_some() || !self.queue.is_empty() {
                     self.notice = STALE.into();
                 } else {
+                    #[cfg(not(test))]
+                    let pipe = crate::ipc::local_pipe();
+                    #[cfg(test)]
+                    let pipe: std::io::Result<_> = Ok(format!(
+                        r"\\.\pipe\DownloadManager-{:016x}",
+                        uuid::Uuid::new_v4().as_u128() as u64
+                    ));
+                    let Ok(reservation) =
+                        pipe.and_then(|p| crate::activation::events::reserve_local_removal(&p))
+                    else {
+                        self.notice =
+                            "Could not reserve local files. Wait and review again.".into();
+                        return true;
+                    };
                     self.notice = "Checking active transfers…".into();
-                    self.recycle.checking = Some(plan);
+                    self.recycle.checking = Some((plan, reservation));
                     self.push("sites.transfer.list", json!({}));
                 }
             } else {
@@ -255,15 +274,19 @@ impl Sites {
         kind: &str,
         body: &Value,
     ) -> bool {
-        let Some(plan) = self.recycle.checking.take() else {
+        let Some((plan, reservation)) = self.recycle.checking.take() else {
             return false;
         };
+        if body["localRemovalReady"] != true {
+            self.notice = "The Host could not reserve local files. Finish transfers or update the Host, then review again.".into();
+            return true;
+        }
         if command != "sites.transfer.list"
             || kind != "sites.transfer.listResult"
             || body["ok"] == false
             || !body["transfers"].as_array().is_some_and(|ts| {
                 ts.iter().all(|t| {
-                    matches!(text(t, "state"), "done" | "canceled")
+                    retired(t)
                         || text(t, "direction") == "between"
                         || !text(t, "localFolder").is_empty()
                 })
@@ -288,6 +311,7 @@ impl Sites {
                 parent: plan.selection.parent.clone(),
             }),
             result: start(move || {
+                let _reservation = reservation;
                 plan.check_transfers(&batches)?;
                 plan.execute()
             }),

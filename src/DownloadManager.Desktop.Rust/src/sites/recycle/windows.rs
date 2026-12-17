@@ -181,8 +181,7 @@ impl Plan {
         })
     }
 
-    // Resolve aliases off the UI thread. This protects against the latest
-    // Host snapshot, not against a new transfer after the snapshot.
+    // Resolve aliases off the UI thread while the Host reservation is held.
     pub(super) fn check_transfers(&self, batches: &[Value]) -> Check<()> {
         const UNKNOWN: &str = "Could not verify a transfer folder. Refresh and review again.";
         const BUSY: &str = "A running, paused or failed transfer uses this folder. Finish or clear the batch first.";
@@ -201,8 +200,7 @@ impl Plan {
         let root_id = directory_id(pins.first().ok_or(UNKNOWN)?)?;
         let here = resolve(&self.selection.parent)?;
         for t in batches {
-            if matches!(text(t, "state"), "done" | "canceled") || text(t, "direction") == "between"
-            {
+            if retired(t) || text(t, "direction") == "between" {
                 continue;
             }
             let folder = Path::new(text(t, "localFolder"));

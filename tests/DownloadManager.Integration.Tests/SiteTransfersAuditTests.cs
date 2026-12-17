@@ -8,7 +8,7 @@ using DownloadManager.Sites;
 namespace DownloadManager.Integration.Tests;
 
 /// <summary>
-/// SITES.10 follow-ups (4) and (7) with a stand-in rclone: a hung copy is retried and its rclone job stopped, and the
+/// SITES.10 follow-ups (4) and (7) with a stand-in rclone: a hung copy is retried and a group stop requested, and the
 /// connection wait schedule totals about ten minutes. No rclone process, no real ten-minute waits.
 /// </summary>
 public sealed class SiteTransfersAuditTests : IAsyncLifetime
@@ -58,7 +58,35 @@ public sealed class SiteTransfersAuditTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task AHungCopyIsRetriedAndItsJobIsStopped()
+    public async Task CancelDuringLostStartReplyBlocksRemovalEvenAfterSuccessfulGroupStop()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var sent = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var handler = new FakeHandler(async (command, _, ct) =>
+        {
+            if (command == "operations/copyfile")
+            {
+                sent.TrySetResult();
+                await Task.Delay(Timeout.Infinite, ct);
+            }
+            return new JsonObject();
+        });
+        await using var harness = OpenHarness(handler, copyAnswerTimeout: TimeSpan.FromSeconds(1));
+        var transfers = harness.Transfers;
+        var started = await StartAsync(transfers);
+        await sent.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.True((await transfers.CancelAsync(started.Transfer!.Id)).Ok);
+        Assert.True(handler.StopGroupCalls > 0);
+        Assert.True((await transfers.ClearAsync(started.Transfer.Id)).Ok);
+        using var guard = new EventWaitHandle(false, EventResetMode.AutoReset, transfers.RemovalEventName);
+        Assert.Empty(transfers.List().Transfers);
+        Assert.False(transfers.List().LocalRemovalReady);
+        await harness.StopInstanceAsync();
+        Assert.True(transfers.List().LocalRemovalReady);
+    }
+
+    [Fact]
+    public async Task AHungCopyIsRetriedAndItsGroupIsAskedToStop()
     {
         // rclone accepts the copy but never answers: the answer-token timeout fires and the file must be retried, not fail.
         var handler = new FakeHandler(async (command, _, ct) =>
@@ -81,7 +109,7 @@ public sealed class SiteTransfersAuditTests : IAsyncLifetime
         Assert.Equal(SiteTransferItemStates.Waiting, item.State);
         Assert.Equal(0, item.Tries);
 
-        // The job rclone may have started (no id is known) was stopped by its group before the file was retried.
+        // The job rclone may have started (no id is known) received a group stop request.
         Assert.True(handler.StopGroupCalls > 0, "job/stopgroup was never called for a hung copy.");
     }
 
@@ -176,7 +204,7 @@ public sealed class SiteTransfersAuditTests : IAsyncLifetime
             _ => Task.FromResult<IRcloneInstance>(new FakeInstance(handler, Interlocked.Increment(ref _nextPid))),
             null, null, TimeProvider.System);
         var transfers = new SiteTransfers(State, (_, _) => Task.FromResult<SiteRecord?>(Site), ct => supervisor.AcquireAsync(ct),
-            () => true, () => limit, _ => { }, connectionDelays: ShortDelays, copyAnswerTimeout: copyAnswerTimeout);
+            () => true, () => limit, _ => { }, connectionDelays: ShortDelays, copyAnswerTimeout: copyAnswerTimeout) { RemovalEventName = @"Local\Inbound.Test." + Guid.NewGuid().ToString("N") };
         return new Harness(transfers, supervisor);
     }
 
@@ -196,6 +224,8 @@ public sealed class SiteTransfersAuditTests : IAsyncLifetime
     private sealed class Harness(SiteTransfers transfers, RcloneSupervisor supervisor) : IAsyncDisposable
     {
         public SiteTransfers Transfers { get; } = transfers;
+
+        public async Task StopInstanceAsync() => await supervisor.StopAsync();
 
         public async ValueTask DisposeAsync()
         {

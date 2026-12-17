@@ -252,5 +252,9 @@ public sealed class SiteTransferResultDto
 
 public sealed class SiteTransfersDto
 {
+    // Set only on a fresh list while the Windows desktop holds the matching reservation.
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool LocalRemovalReady { get; set; }
+
     public List<SiteTransferDto> Transfers { get; set; } = [];
 }

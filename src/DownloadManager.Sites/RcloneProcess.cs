@@ -14,7 +14,7 @@ public interface IRcloneInstance : IAsyncDisposable
     RcloneClient Client { get; }
     int ProcessId { get; }
 
-    /// <summary>Completes when the process has ended, for any reason.</summary>
+    /// <summary>Completes successfully only when the process is confirmed to have ended.</summary>
     Task Exited { get; }
 
     /// <summary>Asks rclone to quit (<c>core/quit</c>), waits up to <paramref name="grace"/>, then kills it. True when it quit by itself.</summary>
@@ -52,17 +52,19 @@ public sealed class RcloneProcess : IRcloneInstance
     private readonly Process _process;
     private readonly ChildLifetime _lifetime;
     private readonly string _pidFile;
-    private readonly TaskCompletionSource _exited = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly TaskCompletionSource _exited;
     private readonly Queue<string> _recentLines = new();
     private readonly Action<string>? _log;
 
-    private RcloneProcess(Process process, ChildLifetime lifetime, RcloneClient client, string pidFile, Action<string>? log)
+    private RcloneProcess(Process process, ChildLifetime lifetime, RcloneClient client, string pidFile,
+        Action<string>? log, TaskCompletionSource exited)
     {
         _log = log;
         _process = process;
         _lifetime = lifetime;
         Client = client;
         _pidFile = pidFile;
+        _exited = exited;
     }
 
     public RcloneClient Client { get; }
@@ -178,28 +180,22 @@ public sealed class RcloneProcess : IRcloneInstance
         }
 
         var lifetime = ChildLifetime.Tie(process);
-        var exitedFlag = 0;
+        var exited = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         // Android's native handler can throw "Socket closed" when an optional request is
         // canceled. Use the managed handler for rclone's loopback control requests.
         var handler = OperatingSystem.IsAndroid() ? new SocketsHttpHandler { UseProxy = false } : null;
         var client = new RcloneClient(new Uri($"http://127.0.0.1:{port.ToString(CultureInfo.InvariantCulture)}/"), user, password,
-            () => Volatile.Read(ref exitedFlag) == 1, handler);
+            () => exited.Task.IsCompletedSuccessfully, handler);
         client.AddSecret(user);
         client.CertificatesDirectory = Path.Combine(stateDirectory, CertificatesFolderName);
         client.SharedCaCertInUse = info.ArgumentList.Contains("--ca-cert");
-        var rclone = new RcloneProcess(process, lifetime, client, pidFile, log)
+        var rclone = new RcloneProcess(process, lifetime, client, pidFile, log, exited)
         {
             TiedByKernel = setpriv is not null || lifetime.InJob,
         };
         _ = rclone.PumpAsync(process.StandardError, log);
         _ = rclone.PumpAsync(process.StandardOutput, log);
-        _ = Task.Run(async () =>
-        {
-            try { await process.WaitForExitAsync().ConfigureAwait(false); }
-            catch (Exception) { }
-            Volatile.Write(ref exitedFlag, 1);
-            rclone._exited.TrySetResult();
-        }, CancellationToken.None);
+        _ = Task.Run(() => ObserveExitAsync(process, exited, () => process.WaitForExitAsync()), CancellationToken.None);
 
         try
         {
@@ -224,6 +220,31 @@ public sealed class RcloneProcess : IRcloneInstance
         }
     }
 
+    private static async Task ObserveExitAsync(Process process, TaskCompletionSource exited, Func<Task> waitForExit)
+    {
+        try
+        {
+            await waitForExit().ConfigureAwait(false);
+        }
+        catch (Exception)
+        {
+            // Failure to wait is not evidence of exit. Keep checking so StopAsync can still request or force a stop.
+            while (true)
+            {
+                if (exited.Task.IsCompleted) return;
+                try
+                {
+                    if (process.HasExited) break;
+                }
+                catch (Exception e) when (e is InvalidOperationException or Win32Exception or NotSupportedException) { }
+
+                await Task.WhenAny(exited.Task, Task.Delay(TimeSpan.FromMilliseconds(250))).ConfigureAwait(false);
+            }
+        }
+
+        exited.TrySetResult();
+    }
+
     private async Task WaitReadyAsync(TimeSpan timeout, CancellationToken cancellationToken)
     {
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -231,7 +252,7 @@ public sealed class RcloneProcess : IRcloneInstance
         var delay = TimeSpan.FromMilliseconds(10);
         while (true)
         {
-            if (_exited.Task.IsCompleted)
+            if (Exited.IsCompletedSuccessfully)
             {
                 var lines = RecentLines();
                 if (lines.Contains("address already in use", StringComparison.OrdinalIgnoreCase)
@@ -277,7 +298,7 @@ public sealed class RcloneProcess : IRcloneInstance
 
     public async Task<bool> StopAsync(TimeSpan grace)
     {
-        var quit = _exited.Task.IsCompleted;
+        var quit = Exited.IsCompletedSuccessfully;
         try
         {
             if (!quit && grace > TimeSpan.Zero)
@@ -292,7 +313,8 @@ public sealed class RcloneProcess : IRcloneInstance
                     // Anything: it may close the connection as it quits. The wait below decides, and the kill follows.
                 }
 
-                quit = await Task.WhenAny(_exited.Task, Task.Delay(grace)).ConfigureAwait(false) == _exited.Task;
+                await Task.WhenAny(Exited, Task.Delay(grace)).ConfigureAwait(false);
+                quit = Exited.IsCompletedSuccessfully;
             }
         }
         finally
@@ -301,11 +323,12 @@ public sealed class RcloneProcess : IRcloneInstance
             {
                 try { _process.Kill(entireProcessTree: true); }
                 catch (Exception e) when (e is InvalidOperationException or Win32Exception) { }
-                if (await Task.WhenAny(_exited.Task, Task.Delay(TimeSpan.FromSeconds(10))).ConfigureAwait(false) != _exited.Task)
+                await Task.WhenAny(Exited, Task.Delay(TimeSpan.FromSeconds(10))).ConfigureAwait(false);
+                if (!Exited.IsCompletedSuccessfully)
                     _log?.Invoke($"rclone (pid {_process.Id}) did not end 10 s after it was killed.");
             }
 
-            DeletePidFile();
+            if (Exited.IsCompletedSuccessfully) DeletePidFile();
         }
 
         return quit;
@@ -326,6 +349,7 @@ public sealed class RcloneProcess : IRcloneInstance
         }
         finally
         {
+            _exited.TrySetCanceled();
             _lifetime.Dispose();
             Client.Dispose();
             _process.Dispose();
