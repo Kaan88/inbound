@@ -726,6 +726,10 @@ public sealed partial class EngineTests(ITestOutputHelper output) : IDisposable
         var job = Job("saved");
         job.Torrent!.ChooseFilesWhenReady = true;
         job.Torrent.PendingFileIndexes = [0, 2];
+        job.Torrent.InfoHash = "0123456789abcdef0123456789abcdef01234567";
+        Directory.CreateDirectory(job.DestinationDirectory);
+        var parts = TorrentLayout.PartsFileOf(job.DestinationDirectory, job.Torrent.InfoHash)!;
+        await File.WriteAllTextAsync(parts, "boundary data");
         var run = engine.ExecuteAsync(job, null, null, CancellationToken.None);
         await WaitForAsync(() => sink.Metadata.ContainsKey(job.Id) ? fake : null, "the file list");
         Assert.False(sink.Metadata[job.Id]); // not waiting for a choice
@@ -733,6 +737,7 @@ public sealed partial class EngineTests(ITestOutputHelper output) : IDisposable
         var result = await run.WaitAsync(Long);
         Assert.True(result.Success, result.Failure?.Message);
         Assert.Equal([true, false, true], store.Files[job.Id].Select(file => file.Wanted));
+        Assert.Equal("boundary data", await File.ReadAllTextAsync(parts));
         var selectedBytes = store.Files[job.Id].Where(file => file.Wanted).Sum(file => file.Size);
         Assert.Equal(selectedBytes, result.TotalBytes);
         Assert.Equal(selectedBytes, result.BytesWritten);

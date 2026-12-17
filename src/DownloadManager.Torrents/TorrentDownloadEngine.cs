@@ -637,8 +637,10 @@ public sealed partial class TorrentDownloadEngine : ITorrentDownloadEngine, IAsy
 
             // The resume data after the renames, so a later add finds the files under their own names.
             await PauseAndRemoveAsync(session, jobId).ConfigureAwait(false);
-            // libtorrent keeps the pieces shared with files left out in a hidden file; the download is done, so it goes.
-            if (!await TorrentLayout.DeletePartsFileAsync(destination, info.InfoHash).ConfigureAwait(false))
+            // Skipped files can share pieces with delivered files. Keep their boundary bytes
+            // for offline verification and seeding until the job is removed.
+            if (list.Count > 0 && list.All(file => file.Wanted) &&
+                !await TorrentLayout.DeletePartsFileAsync(destination, info.InfoHash).ConfigureAwait(false))
                 _log?.Invoke($"Torrent {jobId:N}: its hidden parts file is still in use and stays.");
             var finalPath = TorrentLayout.FinalPathOf(destination, list, rootName ?? info.Name);
             // Piece totals can include skipped bytes at file boundaries, or reflect

@@ -63,7 +63,7 @@ public sealed partial class HostCommandDispatcherTests
     }
 
     [TorrentWorkerFact]
-    public async Task AMultiFileTorrentKeepsItsOwnNameAndLeavesNoPartsFileAfterSkippedFiles()
+    public async Task AMultiFileTorrentKeepsItsOwnNameAndRechecksOfflineWithSkippedFiles()
     {
         // Pieces of 16 KiB, so a skipped file shares pieces with its neighbours and libtorrent keeps them in its parts file.
         await using var loop = await LoopbackAsync("Inbound pack", [("video/film.mkv", 300_001), ("subs/en.srt", 20_003), ("cover.jpg", 30_005), ("readme.txt", 1_007)], 0);
@@ -83,7 +83,7 @@ public sealed partial class HostCommandDispatcherTests
         var files = (await AskAsync(dispatcher, Session(), TorrentMessageTypes.Files, new TorrentFilesRequest { JobId = id })).GetPayload<TorrentFilesResult>().Files;
         Assert.Contains(files, file => file.Path == "Inbound pack/video/film.mkv");
 
-        var keep = files.Where(file => !file.Path.EndsWith("en.srt", StringComparison.Ordinal)).Select(file => file.Index).ToList();
+        var keep = files.Where(file => !file.Path.EndsWith("en.srt", StringComparison.Ordinal) && !file.Path.EndsWith("readme.txt", StringComparison.Ordinal)).Select(file => file.Index).ToList();
         var chosen = (await AskAsync(dispatcher, Session(), TorrentMessageTypes.SetFiles, new TorrentSetFilesRequest { JobId = id, FileIndexes = keep }))
             .GetPayload<TorrentActionResult>();
         Assert.True(chosen.Ok, chosen.Error);
@@ -93,8 +93,20 @@ public sealed partial class HostCommandDispatcherTests
         Assert.Equal(Path.Combine(destination, "Inbound pack"), done.FinalFilePath);
         Assert.Equal(loop.Payloads["video/film.mkv"], await File.ReadAllBytesAsync(Path.Combine(destination, "Inbound pack", "video", "film.mkv")));
         Assert.False(File.Exists(Path.Combine(destination, "Inbound pack", "subs", "en.srt")));
-        Assert.False(File.Exists(Path.Combine(destination, $".{loop.Hash}.parts")));
-        Assert.Empty(Directory.EnumerateFiles(destination, "*.parts", SearchOption.AllDirectories));
+        Assert.False(File.Exists(Path.Combine(destination, "Inbound pack", "readme.txt")));
+        var parts = new FileInfo(Path.Combine(destination, $".{loop.Hash}.parts"));
+        Assert.True(parts.Exists && parts.Length > 0, "Missing shared piece data");
+        // A missing boundary fragment would now leave repair waiting for a peer.
+        await loop.Seeder.CloseAsync(TimeSpan.FromSeconds(10));
+        var check = (await AskAsync(dispatcher, Session(), TorrentMessageTypes.Recheck, new TorrentJobRequest { JobId = id }))
+            .GetPayload<TorrentActionResult>();
+        Assert.True(check.Ok, check.Error);
+        var checkedJob = await UntilAsync(() => service.GetSnapshot().Jobs.FirstOrDefault(j =>
+            j.Id == id && !j.Torrent!.Repairing), TimeSpan.FromSeconds(15));
+        Assert.Equal("completed", checkedJob.State);
+        Assert.DoesNotContain("Repair stopped", checkedJob.StatusNote ?? "");
+        Assert.Equal(loop.Payloads["cover.jpg"], await File.ReadAllBytesAsync(Path.Combine(destination, "Inbound pack", "cover.jpg")));
+        Assert.False(File.Exists(Path.Combine(destination, "Inbound pack", "subs", "en.srt")));
     }
 
     [TorrentWorkerFact]

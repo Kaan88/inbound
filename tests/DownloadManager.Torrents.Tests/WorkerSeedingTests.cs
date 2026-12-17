@@ -33,6 +33,8 @@ public sealed class WorkerSeedingTests(ITestOutputHelper output) : IDisposable
         // Added without seeding: complete on disk, so it is paused at once.
         await seeder.Process.SendAsync("add", new JsonObject
         {
+            // Limit the initial transfer so a loopback client cannot finish before peer inspection.
+            ["uploadLimit"] = 256 * 1024,
             ["id"] = "t", ["savePath"] = seedDir, ["torrent"] = Convert.ToBase64String(torrent),
         });
         await seeder.WaitForAsync(e => e["event"]?.GetValue<string>() == "state" && e["state"]?.GetValue<string>() == "paused", Long, "pause (seeding off)");
@@ -60,17 +62,11 @@ public sealed class WorkerSeedingTests(ITestOutputHelper output) : IDisposable
         await leecher.Process.SendAsync("add", new JsonObject
         {
             ["id"] = "t", ["savePath"] = Path.Combine(_root, "get"),
-            // Keep the peer connected through inspection even on fast loopback.
-            ["hold"] = true,
             ["magnet"] = $"magnet:?xt=urn:btih:{hash}&tr=http%3A%2F%2F127.0.0.1%3A9%2Fannounce",
         });
         await leecher.Process.SendAsync("addPeer", new JsonObject { ["id"] = "t", ["address"] = "127.0.0.1", ["port"] = port });
-        await leecher.WaitForEventAsync("metadata", "t", Long);
-        var tracker = Assert.Single((await leecher.Process.SendAsync("trackers", new JsonObject { ["id"] = "t" }))["trackers"]!.AsArray())!.AsObject();
-        Assert.Equal("http://127.0.0.1:9/announce", tracker["url"]!.GetValue<string>());
-        Assert.NotEqual("working", tracker["status"]!.GetValue<string>());
-
-        // While connected, each side lists the other.
+        // Inspect the incoming peer as soon as its handshake completes. Waiting for
+        // metadata and a tracker round trip can miss the whole connection.
         JsonObject? peer = null;
         var deadline = DateTime.UtcNow + Long;
         while (peer is null && DateTime.UtcNow < deadline)
@@ -83,7 +79,12 @@ public sealed class WorkerSeedingTests(ITestOutputHelper output) : IDisposable
         Assert.NotNull(peer);
         Assert.Equal("127.0.0.1", peer["address"]!.GetValue<string>());
         Assert.Contains("incoming", peer["flags"]!.AsArray().Select(f => f!.GetValue<string>()));
-        await leecher.Process.SendAsync("setFilePriorities", new JsonObject { ["id"] = "t", ["priorities"] = new JsonArray(4) });
+        await seeder.Process.SendAsync("setTorrentLimits", new JsonObject { ["id"] = "t", ["upload"] = 0 });
+        await leecher.WaitForEventAsync("metadata", "t", Long);
+        var tracker = Assert.Single((await leecher.Process.SendAsync("trackers", new JsonObject { ["id"] = "t" }))["trackers"]!.AsArray())!.AsObject();
+        Assert.Equal("http://127.0.0.1:9/announce", tracker["url"]!.GetValue<string>());
+        Assert.NotEqual("working", tracker["status"]!.GetValue<string>());
+
         await leecher.WaitForEventAsync("completed", "t", Long);
         var seeding = await seeder.WaitForProgressAsync("t", r => r["uploaded"]!.GetValue<long>() >= payload.Length, Long, "everything uploaded");
         Assert.True(seeding["ratio"]!.GetValue<double>() >= 1.0);

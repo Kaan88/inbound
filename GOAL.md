@@ -4,7 +4,7 @@
 
 [Eliminate C# across Inbound](docs/plans/rust-migration.md), including the Host, Android, server, test infrastructure and tooling. Require equal or better behavior in every function against the C# reference. This is a separate program from the pending patch release.
 
-Prepare desktop 0.10.1 and extension 0.7.3 on the QA branch. Verify resizable columns, third-click newest-first ordering and column selection by right-click. The owner will check macOS title appearance after release.
+Release desktop 0.10.1 with extension 0.7.3 after native drag, update and rollback checks. Verify resizable columns, third-click newest-first ordering and column selection by right-click. The owner will check macOS title appearance after release.
 
 Close the remaining Rust desktop gaps with isolated workflow checks and native Unix package tests. Keep Unix Trash unavailable until operations can exclude overlapping transfers and recover safely.
 
