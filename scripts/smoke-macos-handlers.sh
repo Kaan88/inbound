@@ -5,7 +5,7 @@ set -euo pipefail
 [[ ${GITHUB_ACTIONS:-} == true && ${INBOUND_RUNNER_ENVIRONMENT:-} == github-hosted && $(uname) == Darwin ]]
 exec python3 - "${1:?expected packaged Inbound.app}" <<'PY'
 from contextlib import closing, contextmanager
-import hashlib, json, os, pathlib, select, signal, subprocess, sys, tempfile, time
+import fcntl, hashlib, json, os, pathlib, select, signal, subprocess, sys, tempfile, time
 
 Path = pathlib.Path
 contents = Path(sys.argv[1]).resolve(strict=True) / "Contents"
@@ -56,6 +56,16 @@ def run_case(root, mode, kind, source):
     env = {**os.environ, **overrides}
     def cli(*args, stderr=None):
         return subprocess.check_output([launcher, "--cli", *args, "--no-start"], env=env, timeout=15, stderr=stderr)
+    if mode == "running":
+        # Mimic the interval after the Host has closed IPC but still owns state.
+        def probe():
+            return subprocess.run([host, "--desktop-lock-available"], env=env, timeout=15).returncode
+        with (data / "host.lock").open("xb") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            if probe() != 3:
+                raise RuntimeError("An unreachable but locked profile must stay blocked")
+        if probe() != 0:
+            raise RuntimeError("Profile did not become available after shutdown")
     if processes():
         raise RuntimeError("Expected a clean packaged application before launch")
     try:

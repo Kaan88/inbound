@@ -143,13 +143,40 @@ case "$1" in -psn_*) shift ;; esac
 # MAC.3: the Host keeps running after its window closes, so a copy of Inbound.app put in place of an older one would
 # be served by the older Host. One of another version is asked to stop first (its downloads go on with the new one).
 mine="$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$contents/Info.plist" 2>/dev/null)"
-running="$("$host/DownloadManager.Cli" host status --no-start 2>/dev/null | sed -n 's/^host \([^ ]*\) .*/\1/p')"
+status() { "$host/DownloadManager.Cli" host status --no-start 2>/dev/null | awk '$1 == "host" {print $2; exit}'; }
+running="$(status)"
+if [ -z "$running" ]; then
+  # Another launch may still be starting. Do not mistake a held profile
+  # with no reachable endpoint for permission to start a second writer.
+  i=0
+  while [ $i -lt 3 ] && ! "$host/inbound-host" --desktop-lock-available; do
+    sleep 0.3
+    running="$(status)"
+    [ -n "$running" ] && break
+    i=$((i + 1))
+  done
+fi
+blocked() {
+  echo "Inbound could not acquire the background app's data folder." >&2
+  /usr/bin/osascript -e 'display alert "Inbound could not reconnect" message "If Inbound is still quitting, wait a moment. Otherwise, choose Quit Inbound from the menu bar, then reopen the app. If the problem continues, check that your account can write to the Inbound data folder." as warning' >/dev/null 2>&1
+  exit 3
+}
 if [ -n "$mine" ] && [ -n "$running" ] && [ "$running" != "$mine" ]; then
   "$host/DownloadManager.Cli" host shutdown --no-start >/dev/null 2>&1
+  # The Host closes IPC before archives and transfers finish draining.
   i=0
-  while [ $i -lt 50 ] && "$host/DownloadManager.Cli" host status --no-start >/dev/null 2>&1; do sleep 0.2; i=$((i + 1)); done
+  until "$host/inbound-host" --desktop-lock-available; do
+    [ $i -lt 50 ] || blocked
+    sleep 0.3
+    i=$((i + 1))
+  done
+  running=""
+elif [ -z "$running" ] && [ "$i" -eq 3 ] && ! "$host/inbound-host" --desktop-lock-available; then
+  blocked
 fi
-"$host/inbound-host" --background >/dev/null 2>&1 </dev/null &
+if [ -z "$running" ]; then
+  "$host/inbound-host" --background >/dev/null 2>&1 </dev/null &
+fi
 exec "$DOWNLOADMANAGER_UI" "$@"
 EOF
 chmod 755 "$macos/InboundLauncher"

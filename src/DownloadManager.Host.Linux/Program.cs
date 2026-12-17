@@ -63,6 +63,10 @@ internal static class Program
 
         // One Host per data folder, as the Windows Host's mutex gives it. .NET takes an exclusive flock() here.
         using var instanceLock = InstanceLock.TryAcquire(paths.Root);
+        // The Mac launcher must distinguish a free profile from a Host
+        // that is still shutting down or cannot be reached by its socket.
+        if (OperatingSystem.IsMacOS() && args is ["--desktop-lock-available"])
+            return instanceLock is null ? 3 : 0;
         if (instanceLock is null)
         {
             return await AskRunningHostAsync(open).ConfigureAwait(false) ? 0 : 3;
