@@ -76,12 +76,19 @@ def run_case(root, mode, kind, source):
             wait_for(lambda: len(pids(helper)) == 1, "Host's menu helper")
             # Seeing the window and helper does not prove the CLI can connect.
             # Retry only HostUnavailable, before dispatching the input once.
-            original_host, = pids(host)
             original_helper, = pids(helper)
+            # inbound-host also runs short-lived --desktop-socket queries
+            # and competing startup attempts. The menu's parent owns state.
+            original_host = int(subprocess.check_output(
+                ["ps", "-p", str(original_helper), "-o", "ppid="], text=True))
+            if original_host <= 1 or original_host not in pids(host):
+                raise RuntimeError("Menu helper has no live packaged Host parent")
             def ready():
-                if (pids(window) != [owner] or pids(host) != [original_host]
+                if (pids(window) != [owner] or original_host not in pids(host)
                         or pids(helper) != [original_helper]):
                     raise RuntimeError("Original package processes changed before delivery")
+                if pids(host) != [original_host]:
+                    return False
                 try:
                     cli("host", "status", stderr=subprocess.PIPE)
                     return True
@@ -115,7 +122,7 @@ def run_case(root, mode, kind, source):
                 subprocess.Popen([launcher], env=env)
             previous = owner
             owner = wait_for(connected_window, "reopened Rust window connected to both sockets")
-            if owner == previous or not ready():
+            if owner == previous or not wait_for(ready, "original Host alone after reopen", 20):
                 raise RuntimeError("Reopening changed the Host or helper")
             print(f"Reopened UI {previous} -> {owner} with original Host {original_host} and menu {original_helper}", flush=True)
         if receipt.exists() or any(queue.iterdir()):
