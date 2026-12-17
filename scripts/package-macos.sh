@@ -3,7 +3,7 @@
 # runner): codesign and hdiutil are macOS tools. Usage: scripts/package-macos.sh [osx-arm64|osx-x64]
 # Output: artifacts/macos/Inbound-<version>-macos-<arch>.zip and .dmg
 #
-# Not signed with a Developer ID and not notarized: every Mach-O file is signed ad hoc (Apple Silicon runs nothing
+# Not signed with a Developer ID and not notarized: the app is signed ad hoc (Apple Silicon runs nothing
 # unsigned), so Gatekeeper refuses the first open: then System Settings > Privacy & Security > Open Anyway, or:
 # xattr -dr com.apple.quarantine /Applications/Inbound.app
 #
@@ -186,13 +186,16 @@ cat > "$app/Contents/Info.plist" <<EOF
 </plist>
 EOF
 
-# Ad-hoc signatures: every Mach-O file inside out, then the bundle. The .NET runtime needs JIT; with no hardened runtime
+# Sign from the inside out, retaining verified runtime library signatures. The .NET runtime needs JIT; with no hardened runtime
 # an ad-hoc signature needs no entitlements.
 find "$app/Contents" -type f | while read -r f; do
   if file -b "$f" | grep -q 'Mach-O'; then
-    # Staged runtime files can carry build-machine timestamps. Sign a fresh local mtime.
-    touch -m "$f"
+    if [[ "$f" == "$host/"*.dylib ]] && codesign --verify --strict "$f" 2>/dev/null; then
+      echo "Verified packaged library: ${f##*/}"
+      continue
+    fi
     codesign --force --sign - "$f"
+    codesign --verify --strict "$f"
   fi
 done
 codesign --force --sign - "$menu_app" # a nested bundle before the one around it

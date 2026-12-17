@@ -1,5 +1,9 @@
 # Progress - session handoff
 
+## 2026-12-17 - macOS signing (trial 120)
+
+c04e1372 passed CI, Windows and Linux packaging and Intel macOS. Both arm64 attempts failed replacing the signature on libclrgc.dylib (jobs 153957371725 and 153974024928, 182 seconds despite touch). Preserve strictly verified host dylib signatures and verify each newly signed binary. Native checks pending.
+
 ## 2026-12-17 - Duplicate web consent (trial 119)
 
 Review caught approval crossing a duplicate with a different account binding and unpaired account revisions falling through to ordinary hoster classification. Four regressions failed before the guard; all 29 focused cases passed afterwards. No change to the previous public protocol: this route first ships in 0.10.0.
