@@ -21,18 +21,18 @@ mod owner;
 #[cfg(unix)]
 pub(crate) mod unix;
 
-#[cfg(windows)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FloatingAction {
     Pin,
     Locate,
     Close,
     Primary,
+    #[cfg(unix)]
+    PrimaryAt(u64),
     Redraw,
 }
 
 pub enum Update {
-    #[cfg(windows)]
     Floating(uuid::Uuid, FloatingAction),
     FileIconsReady,
     /// A replacement transport cannot publish its command queues before the UI

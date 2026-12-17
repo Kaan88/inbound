@@ -154,7 +154,10 @@ impl Screens {
         {
             cx.timer_at("sites.oauth", at);
         }
-        if self.page() == Some(Sites) && self.sites.local_pending() && !self.local_timer {
+        if !self.local_timer
+            && ((self.page() == Some(Sites) && self.sites.local_pending())
+                || self.sites.recycle_pending())
+        {
             self.local_timer = true;
             cx.timer_at(
                 "sites.localListing",
@@ -169,6 +172,10 @@ impl Screens {
         }
         if name == "sites.localListing" {
             self.local_timer = false;
+            if self.page() != Some(Sites) && self.sites.recycle_pending() && self.sites.poll_local()
+            {
+                cx.request_redraw_all();
+            }
         }
         match self.page() {
             Some(Tools) => self.tools.timer(cx, name),
@@ -678,7 +685,10 @@ impl Desktop {
         }
     }
     pub(super) fn disconnect_screens(&mut self) {
-        if self.screens.page() == Some(Options) && self.managed.remote() {
+        // Retain only confirmed local work across a lost connection, even under another page.
+        let page_before_disconnect = self.screens.page();
+        self.screens.sites.leave_host();
+        if page_before_disconnect == Some(Options) && self.managed.remote() {
             self.screens.options.server_online(false);
             if self.screens.local_pending.is_none() {
                 self.screens.options.reply(
@@ -697,13 +707,16 @@ impl Desktop {
                     self.screens.requests.get(id) == Some(&(Queue, self.screens.generation))
                 });
             self.screens.queues.suspend(reading);
-        } else if let Some(page) = self.screens.page() {
+        } else if let Some(page) = page_before_disconnect {
             self.screens.deliver(page,"error",&json!({"ok":false,"error":"Connection lost. Verify the result before repeating the action."}));
             if page != Options {
                 let mut prefs = json!({});
                 self.screens.sites.save_local_navigation(&mut prefs);
                 let table = std::mem::take(&mut self.screens.provider.table);
-                self.screens = Default::default();
+                self.screens = Screens {
+                    sites: std::mem::take(&mut self.screens.sites),
+                    ..Default::default()
+                };
                 self.screens.provider.table = table;
                 self.screens.sites.restore_local_navigation(&prefs, "");
             }
@@ -804,7 +817,7 @@ impl Desktop {
                     {
                         let mut prefs = json!({});
                         self.screens.sites.save_local_navigation(&mut prefs);
-                        self.screens.sites = Default::default();
+                        self.screens.sites.leave_workspace();
                         self.screens.sites.restore_local_navigation(&prefs, "");
                         self.screens.provider.close();
                         self.screens.generation += 1;

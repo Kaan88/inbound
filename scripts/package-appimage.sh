@@ -35,6 +35,7 @@ publish src/DownloadManager.Server "$lib"
 (cd "$root" && bash scripts/build-unix-desktop.sh linux-x64 "$lib/desktop")
 test -x "$lib/desktop/inbound-desktop"
 install -m 755 "$worker" "$lib/inbound-torrent"
+bash "$root/native/linux-drag/build.sh" "$lib/inbound-drag"
 # SITES.9: what others made that ships here; the window's About opens the copy next to it.
 install -m 644 "$root/THIRD-PARTY-NOTICES.md" "$lib/THIRD-PARTY-NOTICES.md"
 

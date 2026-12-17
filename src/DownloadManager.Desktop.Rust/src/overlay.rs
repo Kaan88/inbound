@@ -20,7 +20,6 @@ const JOBS: &[Command] = &[
     ("open", "Open", "Enter"),
     ("torrent.openJob", "Open as Torrent…", ""),
     ("inspector.folder", "Open folder", ""),
-    #[cfg(windows)]
     ("inspector.float", "Pop out progress", "P"),
     ("resume", "Resume", ""),
     ("stop", "Stop", ""),
@@ -59,7 +58,6 @@ const PALETTE: &[Command] = &[
     ("whats-new", "What's New…", "Help"),
     ("limit", "Download limits…", "Throttle"),
     ("stop-all", "Stop All", "Downloads"),
-    #[cfg(windows)]
     ("inspector.float", "Pop out progress", "P"),
     #[cfg(windows)]
     ("material.mica", "Use Mica window backdrop", "Appearance"),
@@ -494,6 +492,26 @@ impl Overlay {
             _ => self.rows.get(self.focus).map_or("", |r| r.id.as_str()),
         }
     }
+    pub(crate) fn palette_query_bounds(&self) -> Option<Rect> {
+        self.field_area
+            .filter(|_| self.kind == Kind::Palette)
+            .map(|area| area.frame())
+            .filter(|rect| rect.w > 0. && rect.h > 0.)
+    }
+
+    pub(crate) fn edit_palette_query(&mut self, value: Option<&str>) -> bool {
+        if self.palette_query_bounds().is_none() {
+            return false;
+        }
+        self.keyboard = false;
+        self.editor.cancel();
+        if let Some(value) = value {
+            self.query.set_text(value);
+            self.first();
+        }
+        true
+    }
+
     pub fn open(&mut self, id: &str) {
         if id == "confirm.toggleFiles" && self.kind == Kind::Delete {
             if self.completed_only {
@@ -1093,7 +1111,8 @@ impl Overlay {
         }
         if palette || self.kind == Kind::LimitEdit {
             let frame = if palette {
-                Rect::new(card.x + 1., card.y + 1., w - 2., 45.)
+                let inner = card.inset(1.);
+                Rect::new(inner.x, inner.y, inner.w, inner.h.min(45.))
             } else {
                 let r = Rect::new(card.x + 12., card.y + 33., w - 24., 34.);
                 p.frame(r, 5., c.card, c.accent);

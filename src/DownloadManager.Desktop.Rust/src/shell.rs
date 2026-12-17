@@ -655,7 +655,7 @@ impl Chrome<'_, '_> {
         let add_w = if small {
             30.
         } else {
-            (self.p.measure(Semibold, 12.5, "Add") + 38.).max(68.)
+            (self.p.measure(Semibold, 12.5, "Add") + 54.).max(79.)
         };
         let add = Rect::new(menu.right() + TOOLBAR_GAP, y, add_w, TOOLBAR_BTN_H);
         self.button(add, "add", glyph::PLUS, if small { "" } else { "Add" });
@@ -701,7 +701,7 @@ impl Chrome<'_, '_> {
         let wide_limit = wide_all || avail >= mid_right + min_middle;
         for (id, icon, text, w, expanded) in [
             ("server", glyph::SYSTEM, s.server, server_w, wide_all),
-            ("options", glyph::GEAR, "", 30., false),
+            ("options", glyph::SLIDERS, "", 30., false),
             ("inspector", glyph::SPLIT, "Inspector", insp_w, wide_all),
             ("torbox", CLOUD, "My TorBox", torbox_w, wide_all),
             ("limit", limit_icon, limit.as_str(), limit_w, wide_limit),
@@ -747,7 +747,7 @@ impl Chrome<'_, '_> {
             - queue_control
                 .as_ref()
                 .map_or(0., |(_, _, _, mw)| *mw + QUEUE_MENU_W + TOOLBAR_GAP))
-        .min(520.);
+        .min(490.);
         let pill = Rect::new(left, y, w, TOOLBAR_BTN_H);
         if let Some((text, action, running, main_w)) = queue_control {
             self.queue_split(
@@ -842,14 +842,14 @@ impl Chrome<'_, '_> {
     }
 
     fn rail_heading(&mut self, mut x: f32, cy: f32, label: &str) {
-        // Both uppercase section headings use 0.04em letter spacing.
+        // The preview uses 0.055em tracking on the uppercase headings.
         for ch in label.chars() {
             let mut buf = [0; 4];
             let glyph = ch.encode_utf8(&mut buf);
             x += self
                 .p
                 .text(Semibold, 11., x, cy, glyph, self.muted, f32::INFINITY)
-                + 0.44;
+                + 0.605;
         }
     }
 
@@ -868,20 +868,25 @@ impl Chrome<'_, '_> {
                     || s.active == key
                     || s.count(key).unwrap_or(0) > 0
             });
-        let rows =
-            12 + if compact {
-                0
-            } else {
-                1 + s.queues.len() + usize::from(!s.categories.is_empty())
-            } + s.remotes.len()
-                + if open("all") { s.categories.len() } else { 0 }
-                + if open("unf") { 3 } else { 0 }
-                + if open("tor") {
-                    torrents.clone().count()
-                } else {
-                    0
-                };
-        let height = 40. + 27. * rows as f32 + if compact { 0. } else { 54. };
+        let row_height = if compact { 27. } else { 30. };
+        let heading_height = 31.;
+        let row_top = 33.;
+        let mut rows = 12 + s.remotes.len();
+        let mut headings = 0;
+        if !compact {
+            rows += s.queues.len();
+            headings = 3 + usize::from(!s.categories.is_empty());
+        }
+        if open("all") {
+            rows += s.categories.len();
+        }
+        if open("unf") {
+            rows += 3;
+        }
+        if open("tor") {
+            rows += torrents.clone().count();
+        }
+        let height = row_top + row_height * rows as f32 + heading_height * headings as f32 + 7.;
         navigation.max = (height - r.h).max(0.);
         navigation.scroll = navigation.scroll.clamp(0., navigation.max);
         let origin = r.y - navigation.scroll;
@@ -917,7 +922,7 @@ impl Chrome<'_, '_> {
                 self.button(toggle, "rail.toggle", "", if compact { "»" } else { "«" });
             }
         }
-        y += 25.;
+        y = origin + row_top;
         enum Graphic<'a> {
             Icon,
             Remote(&'a Remote<'a>),
@@ -928,8 +933,19 @@ impl Chrome<'_, '_> {
                 Graphic::Remote(item) => Some(item),
                 _ => None,
             };
-            let rect = Rect::new(r.x + 6., y, r.w - 13., 26.);
-            y += 27.;
+            let is_heading = id.is_empty() || id == "categories";
+            let height = if is_heading {
+                heading_height
+            } else {
+                row_height
+            };
+            let rect = Rect::new(
+                r.x + 7.,
+                y,
+                r.w - 15.,
+                if compact { height - 1. } else { height },
+            );
+            y += height;
             let group = !compact && matches!(id, "tor" | "unf");
             if id == "categories" {
                 register("fold:all", rect);
@@ -984,11 +1000,11 @@ impl Chrome<'_, '_> {
             };
             self.p.rbox(rect, 6., bg);
             if active {
-                let mark = 8. + 6. * navigation.accent_progress.unwrap_or(1.);
+                let mark = 8. + (rect.h - 20.) * navigation.accent_progress.unwrap_or(1.);
                 self.p.rbox(
-                    Rect::new(rect.x + 2., rect.y + 13. - mark * 0.5, 3., mark),
+                    Rect::new(rect.x, rect.cy() - mark * 0.5, 3., mark),
                     1.5,
-                    self.accent,
+                    s.contrast.map_or(self.accent, |c| c.highlight_text),
                 );
             }
             let fade = |c| {
@@ -1024,13 +1040,13 @@ impl Chrome<'_, '_> {
             let child = id.starts_with("cat:") || id.starts_with("unf:") || id.starts_with("tor:");
             match graphic {
                 Graphic::Remote(item) => {
-                    let cx = if compact { rect.cx() } else { x + 3.5 };
+                    let cx = if compact { rect.cx() } else { x + 7. };
                     self.p.rbox(
-                        Rect::new(cx - 3.5, cy - 3.5, 7., 7.),
-                        3.5,
+                        Rect::new(cx - 3., cy - 3., 6., 6.),
+                        3.,
                         fade(s.ink(item.tone)),
                     );
-                    x += 15.;
+                    x += 21.;
                     if item.progress > 0. {
                         self.p.rbox(
                             Rect::new(
@@ -1072,19 +1088,10 @@ impl Chrome<'_, '_> {
             let mut end = rect.right() - 9.;
             let face = if active { Semibold } else { Ui };
             if let Some(item) = remote {
-                let w = (self.p.measure(Ui, 10., item.kind) + 12.).min(67.);
+                let w = self.p.measure(Ui, 11.5, item.kind).min(67.);
                 end -= w;
                 self.p
-                    .frame(Rect::new(end, cy - 7.5, w, 16.), 8., bg, self.line);
-                self.p.text(
-                    Ui,
-                    10.,
-                    end + 6.,
-                    cy + 1.,
-                    item.kind,
-                    fade(self.muted),
-                    w - 12.,
-                );
+                    .text(Ui, 11.5, end, cy, item.kind, fade(self.muted), w + 1.);
                 if !item.activity.is_empty() {
                     let w = self.p.measure(Ui, 11., item.activity).min(40.);
                     end -= w + 3.;
@@ -1179,35 +1186,40 @@ impl Chrome<'_, '_> {
         self.p.restore(clip);
     }
 
-    fn plot(&mut self, r: Rect, expanded: bool) {
+    fn sparkline(&mut self, r: Rect) {
         let samples = self.s.history;
         if samples.len() < 2 || r.w <= 0. {
             return;
         }
-        let peak = samples.iter().fold(1f32, |m, &(d, u)| {
-            m.max(d).max(if expanded { u } else { 0. })
-        });
-        for upload in [false, true] {
-            if upload && !expanded {
-                break;
-            }
+        let peak = samples.iter().fold(1f32, |m, &(d, u)| m.max(d).max(u)) * 1.15;
+        let clip = self.p.clip(r);
+        for (upload, color) in [(false, self.accent), (true, self.upload)] {
             let mut path = Path::new();
+            let mut previous = None;
             for (i, &(d, u)) in samples.iter().enumerate() {
                 let x = r.x + r.w * i as f32 / (samples.len() - 1) as f32;
-                let y = r.bottom() - 2. - (r.h - 4.) * (if upload { u } else { d }).max(0.) / peak;
-                path = if i == 0 {
-                    path.move_to(x, y)
-                } else {
-                    path.line_to(x, y)
+                let rate = if upload { u } else { d };
+                let y = r.bottom() - 2. - (r.h - 5.) * rate.max(0.) / peak;
+                path = match previous {
+                    None => path.move_to(x, y),
+                    Some((px, py)) => {
+                        let mid = (x + px) * 0.5;
+                        path.curve_to((mid, py), (mid, y), x, y)
+                    }
                 };
+                previous = Some((x, y));
             }
-            self.p.stroke_path(
-                &path,
-                if expanded && !upload { 2. } else { 1.6 },
-                if upload { self.upload } else { self.accent },
-                1.,
-            );
+            if self.s.contrast.is_none() {
+                let fill = path
+                    .clone()
+                    .line_to(r.right(), r.bottom())
+                    .line_to(r.x, r.bottom())
+                    .close();
+                self.p.fill_path(&fill, color, 0.16);
+            }
+            self.p.stroke_path(&path, 1.25, color, 1.);
         }
+        self.p.restore(clip);
     }
 
     fn status(&mut self, r: Rect) {
@@ -1265,10 +1277,11 @@ impl Chrome<'_, '_> {
         }
         let rates = [("↓", s.download, self.accent), ("↑", s.upload, self.upload)];
         let mut labels = Vec::new();
-        // Each rate already includes its trailing gap. The fixed portion is
-        // two padded edges, the plot, its trailing gap and the chevron.
-        const SPARK_BASE: f32 = 2. * 9. + 48. + 8. + 6.375;
-        let mut width = SPARK_BASE;
+        let wide = r.w >= 930.;
+        let plot_width = if wide { 107. } else { 48. };
+        // Horizontal padding, the chart, gap before the first rate and chevron.
+        let base_width = 2. * 7. + plot_width + 7. + 14.;
+        let mut width = base_width;
         for (arrow, rate, color) in rates {
             if rate.is_empty() {
                 continue;
@@ -1281,29 +1294,26 @@ impl Chrome<'_, '_> {
             width += w;
             labels.push((label, w, color));
         }
-        // Keep the summary stationary when live rates become unavailable.
-        // Reserve the reference rate slots only when both fit.
+        // Reserve stable rate slots when there is room for both.
         if labels.len() == 2 {
-            let down = labels[0].1.max(67.125 + 8.);
-            let up = labels[1].1.max(54.328125 + 8.);
-            let reserved = SPARK_BASE + down + up;
+            let down = labels[0].1.max(if wide { 90. + 7. } else { 67. + 8. });
+            let up = labels[1].1.max(if wide { 81. + 7. } else { 54. + 8. });
+            let reserved = base_width + down + up;
             if reserved <= end - x {
                 labels[0].1 = down;
+                labels[1].1 = up;
                 width = reserved;
             }
         }
         if width <= end - x {
-            let spark = Rect::new(end - width, cy - 10., width, 20.);
+            let spark = Rect::new(end - width, cy - 12.5, width, 25.);
             let enabled = self.target(spark, "speed");
             let hot = enabled && s.hovered == "speed";
-            self.p.frame(
-                spark,
-                5.,
-                self.card,
-                if hot { self.accent } else { self.line },
-            );
-            self.plot(Rect::new(spark.x + 9., cy - 7., 48., 14.), false);
-            let mut x = spark.x + 65.;
+            if hot {
+                self.p.frame(spark, 5., self.hover, self.accent);
+            }
+            self.sparkline(Rect::new(spark.x + 7., cy - 10.5, plot_width, 21.));
+            let mut x = spark.x + 14. + plot_width;
             for (label, w, color) in labels {
                 self.p.text(Ui, 11.5, x, cy, &label, color, w);
                 x += w;

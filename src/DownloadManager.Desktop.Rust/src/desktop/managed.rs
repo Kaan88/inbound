@@ -175,6 +175,8 @@ impl Desktop {
         // confirmation and pending response together, before starting the new reader.
         self.browser.update(false, &Value::Null, &[]);
         self.server_notice.disconnect();
+        self.screens.sites.leave_host();
+        let sites = std::mem::take(&mut self.screens.sites);
         *self = Self {
             browser: std::mem::take(&mut self.browser),
             server_notice: std::mem::take(&mut self.server_notice),
@@ -185,6 +187,7 @@ impl Desktop {
             managed,
             ..Self::default()
         };
+        self.screens.sites = sites;
         self.info.set_managed(self.managed.remote());
         self.restore_view();
         self.connect_selected();

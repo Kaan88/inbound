@@ -1146,15 +1146,17 @@ impl Queues {
             )
         };
         check(ui, 257.5, "enabled", "Enable schedule", timing);
+        let time_width = ((a.w - 46.) / 2.).clamp(1., 140.);
+        let stop_x = time_width + 8.;
         for (dx, key, label) in [
             (0., "startTime", "Start time"),
-            (148., "stopTime", "Stop time (optional)"),
+            (stop_x, "stopTime", "Stop time (optional)"),
         ] {
-            ui.label(r(dx, 286., 140.), label, false);
-            ui.input(self, r(dx, 313., 140.), key, timing);
+            ui.label(r(dx, 286., time_width), label, false);
+            ui.input(self, r(dx, 313., time_width), key, timing);
         }
         ui.button(
-            Rect::new(a.x + 296., a.y + 317., 30., 26.),
+            Rect::new(a.x + stop_x + time_width + 8., a.y + 317., 30., 26.),
             "clearStop",
             "×",
             false,
@@ -1162,9 +1164,15 @@ impl Queues {
         );
         ui.label(row(347.), "Days", false);
         let day_width = ((a.w - 70.) / 7.).min(54.4);
+        let day_gap = (day_width - 28.).clamp(2., 8.);
         for (i, d) in DAYS.iter().enumerate() {
             ui.button(
-                Rect::new(a.x + day_width * i as f32, a.y + 374., day_width - 8., 25.),
+                Rect::new(
+                    a.x + day_width * i as f32,
+                    a.y + 374.,
+                    day_width - day_gap,
+                    25.,
+                ),
                 &format!("day:{d}"),
                 d,
                 days.split(',').any(|v| v.trim() == *d),

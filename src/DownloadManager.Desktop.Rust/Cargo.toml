@@ -17,6 +17,8 @@ uuid = { version = "1", features = ["v4"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+serde = { version = "1", features = ["derive"] }
+winit = { version = "0.30.13", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
 winit = { version = "0.30.13", default-features = false }

@@ -5,6 +5,7 @@ use mdshared_ui::{
 };
 
 const FILE_PAGE: usize = 500;
+pub(super) const COMPACT_WIDTH: f32 = 720.;
 
 impl Sites {
     pub(super) fn layout_transfers(&mut self, bounds: Rect, gap: f32) -> f32 {
@@ -20,10 +21,16 @@ impl Sites {
             bounds.w,
             (bounds.h - gap).max(0.),
         );
-        let default = (bounds.h * 0.42).clamp(135., 300.);
+        // Compact drawers stack bulk controls above the first 67 px batch.
+        let min_drawer = if bounds.w < COMPACT_WIDTH && !self.bulk_actions().is_empty() {
+            165.
+        } else {
+            135.
+        };
+        let default = (bounds.h * 0.42).clamp(min_drawer, 300.);
         let wanted = self.transfer_height.filter(|h| h.is_finite() && *h > 0.);
         let mut split = Splitter::new(Hold::B(wanted.unwrap_or(default)))
-            .min((area.h - default).clamp(0., 160.), 135.);
+            .min((area.h - default).clamp(0., 160.), min_drawer);
         if let Some((_, previous)) = self.transfer_split
             && previous.dragging()
             && !self.modal()
@@ -225,7 +232,9 @@ fn enumerate(path: String) -> Result<Pane, String> {
         let path = entry.path();
         #[cfg(windows)]
         let local_id = recycle::stamp(&path);
-        #[cfg(not(windows))]
+        // Unix lacks a Host reservation spanning inspection and the final move.
+        // Keep rows ineligible even if a stale command bypasses the toolbar.
+        #[cfg(unix)]
         let local_id = Value::Null;
         pane.items.push(json!({
             "name":n, "isFolder":meta.is_dir(), "path":path, "size":meta.len(),
@@ -340,18 +349,14 @@ impl Sites {
         self.cancel_local_follow();
         let path = path.to_owned();
         let (tx, rx) = mpsc::channel();
-        #[cfg(windows)]
-        {
-            self.recycle.list_focus = false;
-        }
+        self.recycle.list_focus = false;
         self.local = Pane::default();
         self.local_rx = Some(rx);
         std::thread::spawn(move || {
             let _ = tx.send(enumerate(path));
         });
     }
-    pub(super) fn poll_local(&mut self) -> bool {
-        #[cfg(windows)]
+    pub(crate) fn poll_local(&mut self) -> bool {
         if self.poll_recycle() {
             return true;
         }
@@ -805,7 +810,10 @@ impl Sites {
             }
             return;
         }
-        self.expanded = true;
+        // Pausing from the toolbar does not open a collapsed drawer.
+        if k != "sites.transfer.pause" {
+            self.expanded = true;
+        }
         if matches!(
             k,
             "sites.transfer.start"
@@ -858,6 +866,12 @@ mod managed_tests {
         assert_eq!(s.layout_transfers(bounds, 0.), 400.);
         s.transfer_height = None;
         assert_eq!(s.layout_transfers(small, 0.), 168.);
+
+        s.transfers = vec![json!({"id":"a","state":"running"})];
+        s.transfer_height = Some(135.);
+        assert_eq!(s.layout_transfers(Rect::new(0., 0., 500., 400.), 0.), 165.);
+        assert_eq!(s.layout_transfers(small, 0.), 135.);
+        assert_eq!(s.transfer_height, Some(135.));
     }
 
     #[test]

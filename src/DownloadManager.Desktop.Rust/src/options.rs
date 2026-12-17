@@ -586,17 +586,17 @@ impl Options {
                 json!(format!("{}://{s}", self.scheme()))
             }
             "globalSpeedLimitBytesPerSecond" | "torrentUploadLimit" => {
-                if s.is_empty() {
+                let n = s.parse::<f64>().ok();
+                if s.is_empty() || (key == "torrentUploadLimit" && n == Some(0.)) {
                     if key == "torrentUploadLimit" {
                         json!(0)
                     } else {
                         Value::Null
                     }
-                } else if let Ok(n) = s.parse::<f64>()
-                    && n > 0.
-                    && n * 1024. < i64::MAX as f64
+                } else if let Some(bytes) = n.map(|n| (n * 1024.).round())
+                    && (1. ..i64::MAX as f64).contains(&bytes)
                 {
-                    json!((n * 1024.).round() as i64)
+                    json!(bytes as i64)
                 } else {
                     self.invalid.insert(key.into(), invalid());
                     return;
@@ -1016,7 +1016,9 @@ impl Options {
             self.saved_targets.clear();
         }
         if let Some((page, message)) = self.first_problem() {
-            self.select_page(page);
+            if page != self.page {
+                self.select_page(page);
+            }
             self.notice = message;
             return None;
         }

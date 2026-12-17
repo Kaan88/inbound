@@ -33,6 +33,8 @@ interface Status {
   autoIntercept?: boolean;
   automaticSending?: boolean;
   connected?: boolean;
+  /** True or false from the local Host; absent for older releases. */
+  fileDrag?: boolean;
   lastError?: string;
   pauseUntil?: number;
   settings?: Settings;
@@ -70,6 +72,20 @@ const CLEARED_KEY = "clearedFinished";
 let groupsOk: Partial<Record<"local" | "server", boolean>> = {};
 let leftOpen = false;
 let checking = true;
+let legacyDragTileAvailable = false;
+
+// Older Hosts do not advertise a drag source through the native bridge.
+// Keep the Windows tile for those releases and the folder action everywhere.
+const platformInfo = (async () => {
+  try {
+    const info = await chrome.runtime.getPlatformInfo?.();
+    legacyDragTileAvailable = info?.os === undefined || info.os === "win";
+  } catch { /* Keep the folder action when the platform check fails. */ }
+})();
+
+function dragTileAvailable(): boolean {
+  return status?.fileDrag ?? legacyDragTileAvailable;
+}
 
 /**
  * The server's name as the user knows it (EXT.R9): the name Settings or the server gave it ("Home NAS"), else the
@@ -329,7 +345,9 @@ function drawList(): void {
     return;
   }
   const shown = renderPopupRows(list, jobs, listView(), {
-    onAction: runJobAction, onOpen: openJob, onReveal: (job) => void revealJob(job), onDrag: (job, row, pointer) => void dragJob(job, row, pointer), onMenu: openRowMenu,
+    onAction: runJobAction, onOpen: openJob, onReveal: (job) => void revealJob(job),
+    onDrag: dragTileAvailable() ? (job, row, pointer) => void dragJob(job, row, pointer) : undefined,
+    onMenu: openRowMenu,
   });
   if (shown === 0 && !checking) {
     list.classList.add("hidden");
@@ -551,7 +569,7 @@ function openRowMenu(job: JobSummary, row: HTMLElement, at?: { x: number; y: num
   // Flipped upward it sits above the row (its top edge), not over the row itself.
   const above = at ? undefined : rect.top;
   at ??= { x: rect.left + 24, y: rect.bottom };
-  openMenu(row, rowMenuEntries(job).map((entry) => ({
+  openMenu(row, rowMenuEntries(job, dragTileAvailable()).map((entry) => ({
     label: entry.label,
     disabled: !entry.enabled,
     title: entry.title,
@@ -682,7 +700,10 @@ async function pollJobs(): Promise<void> {
 
 async function refresh(): Promise<void> {
   try {
-    const answer = await chrome.runtime.sendMessage({ type: "dm.status" }) as Status;
+    const [answer] = await Promise.all([
+      chrome.runtime.sendMessage({ type: "dm.status" }) as Promise<Status>,
+      platformInfo,
+    ]);
     status = answer?.ok ? answer : { ok: false };
     if (answer?.ok) {
       applyTheme(answer.settings?.theme);

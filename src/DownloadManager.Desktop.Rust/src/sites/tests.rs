@@ -178,7 +178,7 @@ fn webdav_review_keeps_the_url_port_once() {
 
 #[cfg(not(windows))]
 #[test]
-fn local_delete_is_hidden_and_cannot_dispatch_remote_work() {
+fn unix_local_trash_keeps_permanent_delete_hidden_and_cannot_dispatch_remote_work() {
     let mut s = listing();
     s.two = true;
     s.local.ready = true;
@@ -209,6 +209,11 @@ fn local_delete_is_hidden_and_cannot_dispatch_remote_work() {
         assert!(s.action(action).is_none());
         assert_eq!(s.queue.pop_front().unwrap().0, "sites.list");
     }
+    s.local.items[0]["localId"] = Value::Null;
+    s.push("sites.list", json!({}));
+    assert!(s.action("sites.localDelete").is_none());
+    assert_eq!(s.queue.pop_front().unwrap().0, "sites.list");
+    assert!(!s.local_pending());
     assert_eq!(s.action("sites.delete").unwrap().0, "sites.count");
 }
 

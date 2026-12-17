@@ -1,12 +1,18 @@
 # Progress - session handoff
 
+## 2026-12-17 - Post-release desktop checks
+
+Docker packaging repair cb6c8867: [image](https://github.com/Kaan88/inbound/actions/runs/50000307744/job/154124717641) and [signing](https://github.com/Kaan88/inbound/actions/runs/50000307744/job/154127781425) passed; GHCR 0.10.0 and latest resolve to sha256:9ef656b28e6f345d3331a0e272d51e47358f707f3bc7cafe932f504de26d6e77, matching build output. Verified manifest signature, version, repository and seven signed notes.
+
+[Release baseline](docs/plans/mdshared-port-antigravity/parity-gaps.md) reconciled. Local follow-up: Options limits, Scheduler layout, Remote files controls, TorBox choices, container confirmation, shell and accessibility. Windows intermediate run: 1,045 Rust tests, 413 extension tests, 14 focused Host checks. Unix progress and native drag need package checks. Unix Trash remains disabled: no Host reservation across active and resumable transfers, macOS native restore unverified. No live TorBox credentials available.
+
 ## 2026-12-17 - [Desktop 0.10.0 published](https://github.com/Kaan88/inbound/releases/tag/v0.10.0)
 
-Tag and remote main: 5077f62a. [CI](https://github.com/Kaan88/inbound/actions/runs/49955417978) and tagged [Windows](https://github.com/Kaan88/inbound/actions/runs/49960299682), [Linux](https://github.com/Kaan88/inbound/actions/runs/49960299785), [Mac](https://github.com/Kaan88/inbound/actions/runs/49960299945) passed. All 24 anonymous downloads matched the draft, 4 production manifests and signed notes verified, 17 checksums matched. Windows isolated helper with registration and restart disabled: 535 original hashes restored after forced failure; retry matched 429 files. Separate [Docker job](https://github.com/Kaan88/inbound/actions/runs/49964117210/job/154006223965) failed fetching 7-Zip (HTTP 404); no new server image.
+Tag and remote main: 5077f62a. [CI](https://github.com/Kaan88/inbound/actions/runs/49955417978) and tagged [Windows](https://github.com/Kaan88/inbound/actions/runs/49960299682), [Linux](https://github.com/Kaan88/inbound/actions/runs/49960299785), [Mac](https://github.com/Kaan88/inbound/actions/runs/49960299945) passed. All 24 anonymous downloads matched the draft, 4 production manifests and signed notes verified, 17 checksums matched. Windows isolated helper with registration and restart disabled: 535 original hashes restored after forced failure; retry matched 429 files. Separate [Docker job](https://github.com/Kaan88/inbound/actions/runs/49964117210/job/154006223965) failed fetching 7-Zip (HTTP 404); the packaging retry is recorded above.
 
 ## 2026-12-17 - Docker packaging repair
 
-Both 7-Zip 26.06 Linux URLs returned HTTP 404. The official GitHub downloads match both existing pins. Use those assets and permit a main-branch packaging retry only for the latest stable tag with matching application sources. Image and signing verification pending.
+Both 7-Zip 26.06 Linux URLs returned HTTP 404. The official GitHub downloads match both existing pins. Use those assets and permit a main-branch packaging retry only for the latest stable tag with matching application sources. Image and signing verified above.
 
 ## 2026-12-17 - macOS signing (trial 120)
 

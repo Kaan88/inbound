@@ -21,6 +21,9 @@ pub(crate) struct Tree {
     pub selectable: usize,
     pub scroll: f32,
     drag: Option<Drag>,
+    // A refresh can temporarily omit the file list or mark every file unavailable.
+    // Keep the preceding choices until there are selectable files again.
+    last_choices: Option<HashSet<String>>,
 }
 struct Drag {
     anchor: (f32, f32),
@@ -71,9 +74,13 @@ impl Tree {
         true
     }
     pub fn new(files: &[Value], previous: Option<&Self>) -> Self {
-        let keep = previous
-            .filter(|t| t.selectable > 0)
-            .map(|t| t.chosen().into_iter().collect::<HashSet<_>>());
+        let keep = previous.and_then(|tree| {
+            if tree.selectable > 0 {
+                Some(tree.chosen().into_iter().map(str::to_owned).collect())
+            } else {
+                tree.last_choices.clone()
+            }
+        });
         let mut tree = Self::default();
         let mut paths = files
             .iter()
@@ -142,6 +149,9 @@ impl Tree {
                 checked: safe && keep.as_ref().is_none_or(|ids| ids.contains(key)),
                 note: note.into(),
             });
+        }
+        if tree.selectable == 0 {
+            tree.last_choices = keep;
         }
         tree
     }

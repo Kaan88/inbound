@@ -1810,12 +1810,12 @@ impl Ui<'_, '_> {
         if wide {
             buttons.push(("refresh", "↻ Refresh", false));
         }
-        if wide && s.expanded {
+        if wide || !s.expanded {
             let bulk = s.bulk_actions();
             if bulk.iter().any(|(op, _)| *op == "pause") {
                 buttons.push(("bulk:pause", "Pause transfers", false));
                 self.toolbar_bulk = "pause";
-            } else if bulk.iter().any(|(op, _)| *op == "resume") {
+            } else if s.expanded && bulk.iter().any(|(op, _)| *op == "resume") {
                 buttons.push(("bulk:resume", "Resume transfers", false));
                 self.toolbar_bulk = "resume";
             }
@@ -2027,12 +2027,15 @@ impl Ui<'_, '_> {
                     );
                 }
             }
-            #[cfg(windows)]
             if local_star.is_some() && s.can_delete_local() {
                 let y = l.bottom() - 30.;
                 let width = (l.w - 88.).min(194.);
                 let x = l.right() - 81. - width;
+                #[cfg(unix)]
+                self.btn(r(x, y, width, 24.), "localDelete", "Move to Trash", false);
+                #[cfg(windows)]
                 self.btn(r(x, y, width * 0.36, 24.), "localDelete", "Recycle", false);
+                #[cfg(windows)]
                 self.btn(
                     r(x + width * 0.36 + 4., y, width * 0.64 - 4., 24.),
                     "localPermanent",
@@ -2839,21 +2842,23 @@ impl Ui<'_, '_> {
         let batches = s.filters.batches(&s.transfers);
         let tabs = batches.buttons();
         let mut bulk = s.bulk_actions();
-        bulk.retain(|(op, _)| {
-            *op != self.toolbar_bulk
-                && (b.w >= 720.
-                    || match *op {
-                        "pause" | "resume" => tabs[0].2,
-                        "retry" => tabs[1].2,
-                        "clear" => tabs[2].2,
-                        _ => false,
-                    })
-        });
+        bulk.retain(|(op, _)| *op != self.toolbar_bulk);
         let strip = r(b.x + 10., b.y + 37., b.w - 20., 26.);
-        let available = self.activity_buttons(strip, "bulk", "", &bulk);
+        let stacked = b.w < transfer::COMPACT_WIDTH;
+        let stacked_bulk = stacked && !bulk.is_empty();
+        let available = if stacked_bulk {
+            self.activity_buttons(
+                r(strip.x, strip.y + 30., strip.w, strip.h),
+                "bulk",
+                "",
+                &bulk,
+            );
+            strip
+        } else {
+            self.activity_buttons(strip, "bulk", "", &bulk)
+        };
         self.chips(r(available.x, available.y + 1., available.w, 25.), tabs);
         let wide = b.w >= 1100.;
-        let stacked = b.w < 720.;
         let step = if wide {
             31.
         } else if stacked {
@@ -2861,7 +2866,13 @@ impl Ui<'_, '_> {
         } else {
             39.
         };
-        let start = if wide { 96. } else { 68. };
+        let start = if wide {
+            96.
+        } else if stacked_bulk {
+            98.
+        } else {
+            68.
+        };
         if wide {
             self.transfer_header(r(b.x, b.y + 68., b.w, 28.));
         }

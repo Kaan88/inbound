@@ -55,7 +55,7 @@ impl Desktop {
                                 && queue_menu::waiting_note(&self.settings, job).is_some()
                         }
                         "inspector.folder" => self.shell_file_allowed(job, false),
-                        "inspector.float" => cfg!(windows),
+                        "inspector.float" => self.mini_target().is_some(),
                         _ => self.supports("jobs") && !self.pending_write(),
                     }
             }

@@ -538,7 +538,7 @@ fn summary(jobs: &[Value], list: &List) -> Summary {
             && plain_job_selection
         {
             result.primary = single_primary_action(job, list);
-            result.pop_out = cfg!(windows);
+            result.pop_out = true;
         }
     }
     result
@@ -1567,9 +1567,7 @@ mod tests {
             if let Some(id) = primary {
                 expected.push(id);
             }
-            if cfg!(windows) {
-                expected.push("inspector.float");
-            }
+            expected.push("inspector.float");
             if *expect_remove {
                 expected.push(REMOVE_COMPLETED);
             }

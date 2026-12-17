@@ -12,7 +12,7 @@
 #                                        files and scripts may sit in Contents/MacOS, or codesign refuses the bundle.
 #   Contents/Resources/window/           the Rust window (inbound-desktop) and notices
 #   Contents/Resources/host/             inbound-host, DownloadManager.Cli, DownloadManager.NativeHost,
-#                                        DownloadManager.Server, inbound-torrent (when built)
+#                                        DownloadManager.Server, inbound-drag, inbound-torrent (when built)
 #   Contents/Helpers/Inbound Menu.app    the menu-bar icon (native/macos-menu), a bundle of its own so its
 #                                        notifications are Inbound's and it offers Services > Download with Inbound
 set -euo pipefail
@@ -51,8 +51,14 @@ else
   echo "No torrent worker at $worker: packing without torrents."
 fi
 
-# The menu-bar icon (native/macos-menu): the tray's counterpart, started by the Host (MacMenuBar.cs).
 case "$arch" in arm64) swift_target=arm64-apple-macos12 ;; *) swift_target=x86_64-apple-macos12 ;; esac
+
+# Outbound file drag tile, started by the Host when requested from the browser popup.
+swiftc -O -target "$swift_target" -o "$host/inbound-drag" \
+  "$root/native/macos-drag/main.swift" "$root/native/macos-drag/DragFile.swift"
+lipo "$host/inbound-drag" -verify_arch "$cpu"
+
+# The menu-bar icon (native/macos-menu): the tray's counterpart, started by the Host (MacMenuBar.cs).
 menu_app="$app/Contents/Helpers/Inbound Menu.app"
 mkdir -p "$menu_app/Contents/MacOS" "$menu_app/Contents/Resources"
 swiftc -O -target "$swift_target" -o "$menu_app/Contents/MacOS/inbound-menu" "$root/native/macos-menu/main.swift"

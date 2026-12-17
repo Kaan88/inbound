@@ -1,6 +1,9 @@
 //! The host begins and ends each tree. Use the same clipped logical rectangles and
 //! stable action keys as pointer dispatch, including after a sort or modal change.
-use crate::list::{COLUMNS, List};
+use crate::{
+    filters::TORRENT_VIEWS,
+    list::{COLUMNS, List},
+};
 use mdshared_ui::{
     a11y::{
         self, Tree,
@@ -14,6 +17,14 @@ use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 type Hit = (Rect, String);
+
+#[derive(Default)]
+pub struct View<'a> {
+    pub sites: &'a [Value],
+    pub inspector_tab: usize,
+    pub search_enabled: bool,
+    pub palette_query: Option<Rect>,
+}
 
 /// Keep one per window; reset when switching hosts. Only fixed phrases and
 /// counts reach UIA. In particular, never interpolate a server error or job ID.
@@ -130,22 +141,20 @@ impl Announcements {
     }
 }
 
-// Outside-dismiss rectangles and drag-only scroll thumbs aren't controls.
+// Keep the footer button when a confirmation has a second, title-bar Cancel hit.
+// Pointer-only surfaces cannot be invoked through the accessibility dispatcher.
 fn targets(hits: &[Hit]) -> impl Iterator<Item = (Rect, &str)> {
-    let cancel = if hits.iter().any(|(_, k)| k == "confirm.toggleFiles") {
-        hits.iter().rposition(|(_, k)| k == "cancel")
-    } else {
-        None
-    };
+    let cancel = hits.iter().rposition(|(_, k)| k == "cancel");
     hits.iter().enumerate().filter_map(move |(i, (r, k))| {
         (!k.is_empty()
             && k != "overlay:backdrop"
             && k != "noop"
             && !matches!(
                 k.as_str(),
-                "inspector.priority.dismiss" | "inspector.priority.menu"
+                "inspector.priority.dismiss" | "inspector.priority.menu" | "list:blank"
             )
             && !k.starts_with("list:thumb-")
+            && !k.starts_with("list:resize:")
             && (k != "cancel" || Some(i) == cancel))
             .then_some((*r, k.as_str()))
     })
@@ -154,11 +163,11 @@ fn targets(hits: &[Hit]) -> impl Iterator<Item = (Rect, &str)> {
 /// Resolve only against current hits, never an index cached from an older frame.
 pub fn action(hits: &[Hit], node: NodeId) -> Option<String> {
     targets(hits)
-        .find(|(_, key)| id(key) == node)
+        .find(|(_, key)| *key != "search" && id(key) == node)
         .map(|(_, key)| key.to_owned())
 }
 
-fn name(key: &str) -> String {
+fn name(key: &str, list: &List, sites: &[Value], toolbar_bulk: bool) -> String {
     if key == "queueMenu" {
         return "Queue controls and scheduler".into();
     }
@@ -178,9 +187,37 @@ fn name(key: &str) -> String {
         let label = match arg {
             "all" => "All downloads",
             "unf" => "Unfinished",
+            "unf:active" => "Active",
+            "unf:queued" => "Queued",
+            "unf:failed" => "Failed",
+            "attention" => "Needs attention",
+            "completed" => "Completed",
+            "extractions" => "Extractions",
             "pwd" => "Needs password",
             "tor" => "Torrents",
+            "torbox" => "My TorBox",
+            "waitTB" | "waiting" => "Waiting for TorBox",
+            "fromTB" => "From TorBox",
+            "sites-home" => "All remotes",
+            "sites-transfers" => "Transfers",
+            "queues" => "Queues",
             "cat" => "Categories",
+            arg if arg.starts_with("queue:") => {
+                let queue_id = arg.split(':').nth(1).and_then(|s| s.parse().ok());
+                queue_id
+                    .and_then(|id| list.queue_names.get(&id))
+                    .map_or("Queue", String::as_str)
+            }
+            arg if arg.starts_with("remote:") => sites
+                .iter()
+                .find(|site| site["id"].as_str() == arg.strip_prefix("remote:"))
+                .and_then(|site| site["name"].as_str())
+                .filter(|name| !name.is_empty())
+                .unwrap_or("Remote"),
+            arg if arg.starts_with("tor:") => TORRENT_VIEWS
+                .iter()
+                .find(|(id, _)| *id == arg)
+                .map_or("Torrents", |(_, label)| *label),
             _ => arg.split_once(':').map_or(arg, |(_, s)| s),
         };
         return if prefix == "fold" {
@@ -214,6 +251,26 @@ fn name(key: &str) -> String {
         "theme" => "Toggle dark or light mode",
         "palette" => "Command palette (Ctrl+K)",
         "add" => "Smart Add (Ctrl+N)",
+        "torbox" => "My TorBox",
+        "limit" => "Download speed limit",
+        "browser-ext" => "Get the browser extension",
+        "browser.dismiss" => "Dismiss browser extension message",
+        "whats-new" => "What's new",
+        "container-import" => "Import link container",
+        "import-list" => "Import download list",
+        "export-list" => "Export download list",
+        "delete-completed" => "Delete completed downloads",
+        "stop-all" => "Stop all downloads",
+        "sites-add" => "Add a remote",
+        "sites.bulk" => match arg {
+            "pause" if toolbar_bulk => "Pause transfers",
+            "resume" if toolbar_bulk => "Resume transfers",
+            "pause" => "Pause all",
+            "resume" => "Resume all",
+            "retry" => "Retry all",
+            "clear" => "Clear done",
+            _ => "Transfer action",
+        },
         "quick" => match arg.split(':').next().unwrap_or_default() {
             "pause" => "Pause download",
             "resume" => "Resume download",
@@ -257,6 +314,9 @@ fn name(key: &str) -> String {
         "confirm.toggleFiles" => "Also delete files from disk",
         "confirm.remove" => "Remove from list",
         "confirm.deleteFiles" => "Delete files and remove from list",
+        "confirm.cancelJob" => "Cancel download",
+        "confirm.cancelPackage" => "Cancel package",
+        "confirm.discardOptions" => "Discard",
         "add.start" => "Start now",
         "add.later" => "Queue for later",
         "add.check" => "Check link",
@@ -286,6 +346,14 @@ fn name(key: &str) -> String {
     .into()
 }
 
+fn search_input(label: &str, key: &str, bounds: Rect) -> Node {
+    // Search text can contain private filenames or links. Advertise Value for
+    // replacing the query, while keeping the committed text out of the tree.
+    let mut node = a11y::text_input(label, key, bounds, "", false);
+    node.set_role(Role::SearchInput);
+    node
+}
+
 #[derive(Default)]
 struct Group {
     children: Vec<NodeId>,
@@ -294,6 +362,10 @@ struct Group {
 impl Group {
     fn push(&mut self, child: NodeId, r: Rect) {
         self.children.push(child);
+        self.include(r);
+    }
+
+    fn include(&mut self, r: Rect) {
         self.bounds = Some(match self.bounds {
             None => r,
             Some(b) => {
@@ -317,19 +389,41 @@ pub fn build(
     jobs: &[Value],
     list: &List,
     focused: &str,
-    tab: usize,
+    view: View<'_>,
 ) -> NodeId {
     let has = |key: &str| hits.iter().any(|(_, k)| k == key);
-    let delete = has("confirm.toggleFiles");
+    let confirmation = if has("confirm.discardOptions") {
+        Some(("discard.dialog", "Discard changes?", "Keep"))
+    } else if has("confirm.cancelPackage") {
+        Some((
+            "cancel-package.dialog",
+            "Cancel package?",
+            "Keep downloading",
+        ))
+    } else if has("confirm.cancelJob") {
+        Some(("cancel-download.dialog", "Cancel download?", "Keep it"))
+    } else if has("confirm.toggleFiles") || has("confirm.deleteFiles") {
+        Some(("delete.dialog", "Delete selected downloads?", "Cancel"))
+    } else if has("confirm.remove") {
+        Some((
+            "delete.dialog",
+            "Remove completed downloads from the list?",
+            "Cancel",
+        ))
+    } else if hits.iter().filter(|(_, k)| k == "cancel").count() > 1 && has("overlay:backdrop") {
+        Some(("delete.dialog", "Delete selected downloads?", "Cancel"))
+    } else {
+        None
+    };
     let add = has("add.cancel");
-    let popup = has("overlay:backdrop") && !delete && !has("cancel");
-    let palette = popup
-        && (focused == "palette"
-            || focused == "palette.query"
-            || (!has("palette")
-                && !hits
-                    .iter()
-                    .any(|(_, k)| k.starts_with("column:") || k == "theme")));
+    let popup = has("overlay:backdrop") && confirmation.is_none() && !add;
+    let palette_query = view.palette_query.filter(|_| popup);
+    let palette = palette_query.is_some();
+    // The toolbar and the expanded drawer share the same bulk action keys.
+    // Only the toolbar controls are above the drawer's header hit.
+    let transfer_header = hits
+        .iter()
+        .find_map(|(r, k)| (k == "sites.transfers").then_some(r.y));
     let tabs: &[&str] = if has("inspector.tab:3") {
         &[
             "Overview", "Files", "Peers", "Trackers", "Pieces", "Options",
@@ -348,6 +442,9 @@ pub fn build(
     let mut row_focus = None;
     let mut by_id = None;
     for (r, key) in targets(hits) {
+        if key == "search" && !view.search_enabled {
+            continue;
+        }
         let nid = id(key);
         if !seen.insert(nid) {
             continue;
@@ -367,8 +464,8 @@ pub fn build(
             n.set_role(Role::ListBoxOption);
             n.set_position_in_set(rows.children.len());
             n.set_selected(list.selected.contains(job_id));
-            if let Some(state) = job.and_then(|j| j["state"].as_str()) {
-                n.set_description(state);
+            if let Some(job) = job.filter(|j| j["state"].is_string()) {
+                n.set_description(status(job));
             }
             if list.focus.as_deref() == Some(job_id) {
                 row_focus = Some(nid);
@@ -384,7 +481,7 @@ pub fn build(
                 tabs.get(i).copied().unwrap_or("Inspector"),
                 key,
                 r,
-                i == tab,
+                i == view.inspector_tab,
                 i,
             )
         } else {
@@ -394,8 +491,18 @@ pub fn build(
             } else {
                 content.push(nid, r);
             }
-            let label = name(key);
-            if key == "confirm.toggleFiles" {
+            let label = match confirmation {
+                Some((_, _, safe)) if key == "cancel" => safe.into(),
+                _ => name(
+                    key,
+                    list,
+                    view.sites,
+                    transfer_header.is_some_and(|top| r.bottom() <= top),
+                ),
+            };
+            if key == "search" {
+                search_input("Search downloads", key, r)
+            } else if key == "confirm.toggleFiles" {
                 a11y::check_box(&label, key, r, Some(has("confirm.deleteFiles")), false)
             } else if let Some(column) = key.strip_prefix("column:").filter(|s| *s != "reset") {
                 a11y::check_box(&label, key, r, Some(list.visible(column)), false)
@@ -409,10 +516,7 @@ pub fn build(
                 a11y::check_box(&label, key, r, None, false)
             } else {
                 let mut n = a11y::button(&label, key, r, false);
-                if key == "search" {
-                    n.set_role(Role::SearchInput);
-                    n.set_label("Search downloads");
-                } else if palette && !chrome {
+                if palette && !chrome {
                     n.set_role(Role::ListBoxOption);
                     n.set_position_in_set(content.children.len() - 1);
                     n.set_selected(false);
@@ -452,9 +556,9 @@ pub fn build(
     }
     let root = tree.root();
     let mut keyboard = focus.or(row_focus).unwrap_or(root);
-    if delete || add || popup {
-        let (author, title) = if delete {
-            ("delete.dialog", "Delete selected downloads?")
+    if confirmation.is_some() || add || popup {
+        let (author, title) = if let Some((author, title, _)) = confirmation {
+            (author, title)
         } else if add {
             ("add.dialog", "Smart Add")
         } else if palette {
@@ -462,36 +566,35 @@ pub fn build(
         } else {
             ("menu.popup", "Menu")
         };
-        let r = content.bounds.unwrap_or_default();
-        if delete {
-            keyboard = match focused {
-                "confirm.toggleFiles" | "confirm.remove" | "confirm.deleteFiles"
-                    if has(focused) =>
-                {
-                    id(focused)
-                }
-                _ if has("cancel") => id("cancel"),
-                _ => id(author),
-            };
+        if confirmation.is_some() {
+            keyboard = if focused == "cancel" || focused.starts_with("confirm.") {
+                focus
+            } else {
+                None
+            }
+            .or_else(|| has("cancel").then(|| id("cancel")))
+            .unwrap_or(id(author));
         } else if palette || add {
             // Editors handle input directly rather than through pointer actions.
             // Keep their contents (including private URLs) out of the tree.
-            let (field, label, role) = if add {
-                (
-                    "add.links",
-                    "URLs and numbered ranges",
-                    Role::MultilineTextInput,
-                )
+            let (field, mut input) = if let Some(bounds) = palette_query {
+                let field = "palette.query";
+                (field, search_input("Search commands", field, bounds))
             } else {
-                ("palette.query", "Search commands", Role::SearchInput)
+                let mut input = Node::new(Role::MultilineTextInput);
+                input.set_label("URLs and numbered ranges");
+                input.set_author_id("add.links");
+                input.add_action(Action::Focus);
+                ("add.links", input)
             };
-            let mut input = Node::new(role);
-            input.set_label(label);
-            input.set_author_id(field);
-            input.add_action(Action::Focus);
             if palette {
                 input.set_controls(vec![id("palette.results")]);
-                let mut results = a11y::group("Commands", "palette.results", r, content.children);
+                let mut results = a11y::group(
+                    "Commands",
+                    "palette.results",
+                    content.bounds.unwrap_or_default(),
+                    content.children,
+                );
                 results.set_role(Role::ListBox);
                 results.set_size_of_set(results.children().len());
                 if let Some(&active) = results
@@ -513,6 +616,10 @@ pub fn build(
         } else if focus.is_none() {
             keyboard = content.children.first().copied().unwrap_or(id(author));
         }
+        if let Some(rect) = palette_query {
+            content.include(rect);
+        }
+        let r = content.bounds.unwrap_or_default();
         let mut dialog = a11y::dialog(title, author, r, true, content.children);
         if popup && !palette {
             dialog.set_role(Role::Menu);
@@ -550,7 +657,7 @@ mod tests {
         notice: &str,
     ) -> Vec<(Live, String)> {
         tree.begin();
-        let focus = build(tree, 1., &[], jobs, &List::default(), "", 0);
+        let focus = build(tree, 1., &[], jobs, &List::default(), "", View::default());
         live.attach(tree, jobs, online, !online, notice);
         tree.end(focus)
             .nodes
@@ -623,7 +730,7 @@ mod tests {
         for keys in [["row:a", "row:b"], ["row:b", "row:a"]] {
             let hits = hits(&keys);
             tree.begin();
-            let focus = build(&mut tree, 1.5, &hits, &jobs, &list, "", 0);
+            let focus = build(&mut tree, 1.5, &hits, &jobs, &list, "", View::default());
             assert_eq!(focus, id("row:b"));
             assert_eq!(action(&hits, focus).as_deref(), Some("row:b"));
             let row = tree.get_mut(focus).unwrap();
@@ -651,7 +758,11 @@ mod tests {
             "inspector.tab:2",
         ]);
         tree.begin();
-        let focus = build(&mut tree, 1., &main, &[], &list, "inspector.tab:1", 1);
+        let view = View {
+            inspector_tab: 1,
+            ..Default::default()
+        };
+        let focus = build(&mut tree, 1., &main, &[], &list, "inspector.tab:1", view);
         let tab = tree.get_mut(focus).unwrap();
         assert_eq!(tab.role(), Role::Tab);
         assert_eq!(tab.label(), Some("Connections"));
@@ -659,7 +770,11 @@ mod tests {
         tree.end(focus);
         tree.begin();
         let popup = hits(&["overlay:backdrop", "overlay:backdrop", "add", "columns"]);
-        let query = build(&mut tree, 1., &popup, &[], &list, "columns", 1);
+        let view = View {
+            palette_query: Some(Rect::new(20., 50., 400., 45.)),
+            ..Default::default()
+        };
+        let query = build(&mut tree, 1., &popup, &[], &list, "columns", view);
         assert_eq!(tree.get_mut(query).unwrap().role(), Role::SearchInput);
         assert_eq!(
             tree.get_mut(query).unwrap().active_descendant(),
@@ -676,7 +791,19 @@ mod tests {
         let mut tree = Tree::new(id("root"));
         tree.begin();
         let popup = hits(&["overlay:backdrop", "overlay:backdrop", "window.close"]);
-        let query = build(&mut tree, 1., &popup, &[], &List::default(), "palette", 0);
+        let view = View {
+            palette_query: Some(Rect::new(20., 50., 400., 45.)),
+            ..Default::default()
+        };
+        let query = build(
+            &mut tree,
+            1.,
+            &popup,
+            &[],
+            &List::default(),
+            "palette",
+            view,
+        );
         assert_eq!(query, id("palette.query"));
         assert_eq!(
             tree.get_mut(id("window.close")).unwrap().role(),
@@ -696,7 +823,15 @@ mod tests {
         let mut tree = Tree::new(id("root"));
         tree.begin();
         let form = hits(&["add.skip", "add.start", "add.cancel"]);
-        let focus = build(&mut tree, 1., &form, &[], &List::default(), "add", 0);
+        let focus = build(
+            &mut tree,
+            1.,
+            &form,
+            &[],
+            &List::default(),
+            "add",
+            View::default(),
+        );
         assert_eq!(
             tree.get_mut(focus).unwrap().role(),
             Role::MultilineTextInput
@@ -716,7 +851,15 @@ mod tests {
         ] {
             let dialog = hits(&["cancel", "cancel", "confirm.toggleFiles", primary, "cancel"]);
             tree.begin();
-            let focus = build(&mut tree, 1., &dialog, &[], &List::default(), "delete", 0);
+            let focus = build(
+                &mut tree,
+                1.,
+                &dialog,
+                &[],
+                &List::default(),
+                "delete",
+                View::default(),
+            );
             assert_eq!(focus, id("cancel"));
             assert_eq!(
                 tree.get_mut(focus).unwrap().bounds(),

@@ -237,11 +237,11 @@ export function showsDragButton(job: JobSummary): boolean {
  * The right-click menu of a row, in order. "Show in app" and the folder only for this PC: a server's downloads have no
  * app window on this screen (its web page is the row's own click).
  */
-export function rowMenuEntries(job: JobSummary): RowMenuEntry[] {
+export function rowMenuEntries(job: JobSummary, dragTileAvailable = true): RowMenuEntry[] {
   const entries: RowMenuEntry[] = [];
   if (onThisPc(job)) entries.push({ id: "show", label: "Show in app", enabled: true });
   if (onThisPc(job)) entries.push({ id: "reveal", label: "Open containing folder", enabled: true });
-  if (showsDragButton(job)) entries.push({ id: "drag", label: "Drag file", enabled: true });
+  if (dragTileAvailable && showsDragButton(job)) entries.push({ id: "drag", label: "Drag file", enabled: true });
   entries.push({ id: "copyLink", label: "Copy download link", enabled: hasUsableLink(job),
     title: hasUsableLink(job) ? undefined : "This download has no link that can be copied." });
   entries.push({ id: "redownload", label: "Redownload", enabled: canRedownload(job), title: REDOWNLOAD_NOTE });

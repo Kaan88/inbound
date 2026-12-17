@@ -187,7 +187,7 @@ impl Desktop {
             if action == "check" {
                 format!("{name}: checking its files.")
             } else {
-                format!("{name}: asking the trackers for peers.")
+                format!("{name}: announce request accepted.")
             }
         } else {
             self.announcements.error();
@@ -493,6 +493,9 @@ fn probe_is_scoped_to_empty_job_and_rejections_explain_the_action() {
     assert_eq!(ui.inspector.torrent_controls, Some(true));
     assert!(ui.torrent_action("inspector.announce"));
     assert!(ui.notice.contains("isn't running"));
+    let accepted = json!({"type":"torrent.actionResult","payload":{"ok":true}});
+    assert!(ui.torrent_control_reply("torrent.announce", Some("a"), &accepted));
+    assert_eq!(ui.notice, "Example: announce request accepted.");
     let failed = json!({"type":"torrent.actionResult","payload":{"ok":false,"error":"Tracker unavailable."}});
     assert!(ui.torrent_control_reply("torrent.announce", Some("a"), &failed));
     assert_eq!(

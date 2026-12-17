@@ -1,4 +1,4 @@
-﻿using System.Diagnostics;
+using System.Diagnostics;
 using DownloadManager.Contracts;
 using DownloadManager.Runtime;
 using DownloadManager.Runtime.Ipc;
@@ -23,11 +23,16 @@ public sealed class LinuxHostPlatform(DownloadManagerService service, FileLogger
         SupportsCompletionActions = true,
         // EXT.R11 review: only with a desktop to show a file manager on. A Host without a display has nowhere to open it.
         SupportsReveal = HasDesktopSession(),
+        SupportsFileDrag = HasDesktopSession() && UnixDragTile.Available,
         HostKind = HostKinds.Linux,
     };
 
     private readonly CancellationTokenSource _exit = new();
     private int _folderPickerOpen;
+    private readonly UnixDragTile _tile = new();
+
+    public Task ShowDragTileAsync(Guid jobId, string path, DragTileRow? row, CancellationToken cancellationToken) =>
+        _tile.ShowAsync(path, cancellationToken, ExitRequested);
 
     /// <summary>Set once the tray icon has registered; the hello lists <c>tray</c> only then.</summary>
     public bool TrayAvailable { get; set; }

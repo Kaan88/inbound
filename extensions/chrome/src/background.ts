@@ -2114,8 +2114,11 @@ async function handleRuntimeMessage(message: any, sender?: chrome.runtime.Messag
       // each time, at the same time: it has no connection to keep open.
       // The bridge can stay open while the app behind it has stopped, so an open port alone is not "connected": the app
       // has to answer the ping.
-      const [hostAnswered] = await Promise.all([
-        sendNative("host.ping", {}, 3000, 0).then((reply) => reply?.ok !== false, () => false),
+      const [hostProbe] = await Promise.all([
+        sendNative("host.ping", {}, 3000, 0).then((reply) => ({
+          answered: reply?.ok !== false,
+          fileDrag: reply?.ok === true && typeof reply.fileDrag === "boolean" ? reply.fileDrag : undefined,
+        }), () => ({ answered: false, fileDrag: undefined })),
         server?.send("host.ping", {}, 3000).catch(() => undefined),
       ]);
       updateBadge();
@@ -2125,7 +2128,8 @@ async function handleRuntimeMessage(message: any, sender?: chrome.runtime.Messag
         enabled: settings.enabled,
         autoIntercept: settings.autoIntercept,
         automaticSending: automaticSendingActive(),
-        connected: native.connected && hostAnswered,
+        connected: native.connected && hostProbe.answered,
+        fileDrag: hostProbe.fileDrag,
         lastError: native.lastError,
         localMissing: localMissing(),
         server: serverStatus(),

@@ -116,6 +116,31 @@ fn has_hit(hits: &[String], id: &str) -> bool {
 }
 
 #[test]
+fn torrent_upload_limit_accepts_explicit_unlimited_but_rejects_a_sub_byte_limit() {
+    let mut o = Options::default();
+    let mut initial = base_settings();
+    initial["torrentUploadLimit"] = json!(2048);
+    o.open(&full_hello(), &initial, false);
+    o.action("options.page:9");
+    draw_hits(&mut o);
+    o.scroll_by(235.);
+    draw_hits(&mut o);
+
+    assert!(o.input_text("torrentUploadLimit", "0.0001"));
+    assert!(o.action("options.apply").is_none());
+    assert_eq!(o.page_name(), "Torrents");
+    assert!(!o.notice().is_empty());
+
+    draw_hits(&mut o);
+    assert!(o.input_text("torrentUploadLimit", "0"));
+    assert_eq!(o.action("options.apply").unwrap().0, "settings.get");
+    o.reply("settings.result", &json!({"ok": true, "settings": initial}));
+    let (kind, body) = o.take_request().unwrap();
+    assert_eq!(kind, "settings.update");
+    assert_eq!(body["settings"]["torrentUploadLimit"], 0);
+}
+
+#[test]
 fn g22_proxy_forget_password_blank_keeps_and_identity_change_requires_reentry() {
     let mut o = Options::default();
     let initial = base_settings();

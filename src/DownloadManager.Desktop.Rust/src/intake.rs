@@ -28,6 +28,8 @@ const CLASSIFY: &str = "remote.classify";
 const PROVIDER: &str = "remote.add";
 const FOLDER: &str = "host.pickFolder";
 const SPACE: &str = "folders.space";
+const SETTINGS_GET: &str = "settings.get";
+const SETTINGS_UPDATE: &str = "settings.update";
 const JOB_FILE: &str = "[Completed torrent download]";
 const PRIORITIES: [&str; 4] = ["Skip", "Normal", "High", "Low"];
 const MODES: [(&str, &str); 3] = [
@@ -281,6 +283,7 @@ struct Row {
     path: String,
     name: String,
     detail: String,
+    container_note: String,
     size: Option<u64>,
     enabled: bool,
     selected: bool,
@@ -551,6 +554,69 @@ enum Review {
     Send,
 }
 
+#[derive(Clone, Copy, Default)]
+enum FolderStyle {
+    LocalWindows,
+    Windows,
+    Unix,
+    #[default]
+    Either,
+}
+impl FolderStyle {
+    fn for_host(hello: &Value, default_folder: &str) -> Self {
+        let managed = hello["managed"] == true;
+        let kind = text(&hello["hostKind"]);
+        if !managed && kind == "windows" {
+            return Self::LocalWindows;
+        }
+        if managed && Self::Unix.accepts(default_folder) {
+            return Self::Unix;
+        }
+        if managed && Self::Windows.accepts(default_folder) {
+            return Self::Windows;
+        }
+        match kind {
+            "windows" => Self::Windows,
+            "linux" | "macos" | "server" => Self::Unix,
+            _ => Self::Either,
+        }
+    }
+
+    fn accepts(self, path: &str) -> bool {
+        if path.chars().any(char::is_control) {
+            return false;
+        }
+        let unix = path.starts_with('/') && !path.starts_with("//");
+        let windows = matches!(path.as_bytes(), [drive, b':', b'/' | b'\\', ..] if drive.is_ascii_alphabetic());
+        match self {
+            Self::Unix => unix,
+            Self::Windows => windows,
+            Self::Either => unix || windows,
+            Self::LocalWindows => {
+                windows
+                    || path.strip_prefix(r"\\").is_some_and(|tail| {
+                        let mut parts = tail.split(['\\', '/']);
+                        parts.next().is_some_and(|server| !server.is_empty())
+                            && parts.next().is_some_and(|share| !share.is_empty())
+                    })
+            }
+        }
+    }
+
+    fn example(self) -> &'static str {
+        match self {
+            Self::Unix => "/downloads",
+            Self::Windows | Self::LocalWindows => r"D:\Downloads",
+            Self::Either => r"/downloads or D:\Downloads",
+        }
+    }
+}
+
+enum FolderMemory {
+    Read,
+    Write(Value),
+}
+
 #[derive(Default)]
 pub struct Intake {
     cleanup_sent: bool,
@@ -583,7 +649,11 @@ pub struct Intake {
     editors: Editors,
     favorites: Vec<String>,
     default_folder: String,
+    folder_style: FolderStyle,
+    remember_folder: bool,
+    folder_memory: Option<FolderMemory>,
     package_count: usize,
+    container_notes: Vec<String>,
     link_limit_exceeded: bool,
     can_combine_packages: Option<bool>,
     // Remember the user's opt-out across fresh previews of this file.
@@ -668,6 +738,8 @@ impl Intake {
                 self.expires.clear();
                 self.groups.clear();
                 self.package_count = 0;
+                self.container_notes.clear();
+                self.link_limit_exceeded = false;
                 self.can_combine_packages = None;
                 self.notice = "TorBox account changed. Read the file again.".into();
             }
@@ -791,7 +863,9 @@ impl Intake {
             self.review = Some(review);
             self.scroll = 0;
             self.editors.caret = None;
-            self.notice.clear();
+            if review != Review::Send {
+                self.notice.clear();
+            }
             return None;
         }
         self.release(review)
@@ -853,13 +927,18 @@ impl Intake {
     fn preview(&mut self, b: &Value) {
         self.link_limit_exceeded = b["ok"] == true && b["linkLimitExceeded"] == true;
         self.send = b["canSendToJd"] == true && b["previewId"].is_null();
+        self.container_notes = items(&b["problems"])
+            .iter()
+            .map(|note| label(note, ""))
+            .filter(|note| !note.is_empty())
+            .collect();
         if b["ok"] != true {
-            self.notice = if b["notSupported"] == true {
+            let fallback = if b["notSupported"] == true {
                 "This container format isn't supported."
             } else {
                 "Couldn't read this container. Check the file and try again."
-            }
-            .into();
+            };
+            self.notice = label(&b["error"], fallback);
             return;
         }
         self.preview = b["previewId"].as_str().map(str::to_owned);
@@ -872,7 +951,12 @@ impl Intake {
             if let Some(id) = index(&p["index"]) {
                 let mut name = label(&p["name"], "Package");
                 if p["hasArchivePassword"] == true {
-                    name.push_str(" · Archive password supplied")
+                    name.push_str(" · This container states an archive password.")
+                }
+                let comment = label(&p["comment"], "");
+                if !comment.is_empty() {
+                    name.push_str(" · ");
+                    name.push_str(&comment);
                 }
                 groups.insert(
                     id,
@@ -911,17 +995,12 @@ impl Intake {
             let chosen = enabled
                 && kind != "undetermined"
                 && !(kind == "hosterLink" && !text(&e["reason"]).is_empty());
-            let mut name = label(&e["displayName"], &label(&e["displayHost"], "Link"));
-            let reason = label(&e["reason"], "");
-            if !reason.is_empty() {
-                name.push_str(" · ");
-                name.push_str(&reason)
-            }
             g.enabled |= enabled;
             g.rows.push(Row {
                 id: id.unwrap_or(-1),
-                name,
+                name: label(&e["displayName"], &label(&e["displayHost"], "Link")),
                 detail: word.into(),
+                container_note: label(&e["reason"], ""),
                 size: e["size"].as_u64(),
                 enabled,
                 selected: chosen,
@@ -934,8 +1013,6 @@ impl Intake {
             .collect();
         self.notice = if account_problem {
             "Check the provider account in Options, then read the file again.".into()
-        } else if let Some(problem) = items(&b["problems"]).first() {
-            label(problem, "Container has warnings.")
         } else if self.groups.is_empty() {
             "No links found.".into()
         } else {
@@ -965,8 +1042,15 @@ impl Intake {
                     })
                 })
         {
-            self.notice =
-                "No links added. Check the account and destination, then try again.".into();
+            for row in self.groups.iter_mut().flat_map(|g| &mut g.rows) {
+                if let Some(outcome) = results.get(&row.id) {
+                    row.container_note = label(&outcome["error"], "");
+                }
+            }
+            self.notice = label(
+                &b["error"],
+                "No links added. Check the account and destination, then try again.",
+            );
             return;
         }
         self.preview = None;
@@ -978,6 +1062,9 @@ impl Intake {
             .filter(|r| r.selected())
         {
             let outcome = results.get(&r.id);
+            r.container_note = outcome.map_or_else(String::new, |o| {
+                label(&o[if o["ok"] == true { "note" } else { "error" }], "")
+            });
             r.detail = match outcome.and_then(|o| o["ok"].as_bool()) {
                 Some(true) if outcome.is_some_and(|o| o["existing"] == true) => {
                     existing += 1;
@@ -999,6 +1086,13 @@ impl Intake {
             .into();
         }
         self.finished = true;
+        if self.remember_folder
+            && b["ok"] == true
+            && added + existing > 0
+            && self.destination().is_some()
+        {
+            self.folder_memory = Some(FolderMemory::Read);
+        }
         self.notice = format!(
             "{added} added · {existing} already listed · {failed} failed · {unknown} unconfirmed. Check the download list."
         );
@@ -1019,6 +1113,7 @@ impl Intake {
             SEND => "remote.container.sendResult",
             FOLDER => "host.folderPicked",
             SPACE => "folders.spaceResult",
+            SETTINGS_GET | SETTINGS_UPDATE => "settings.result",
             _ => return,
         };
         if kind != command && kind != result && kind != "error" {
@@ -1089,12 +1184,28 @@ impl Intake {
             {
                 self.preview = None;
                 self.package_count = 0;
+                self.container_notes.clear();
+                self.link_limit_exceeded = false;
                 self.can_combine_packages = None;
                 self.groups.clear();
                 self.expires.clear();
                 self.notice = "No links added. Read the file again to refresh the preview.".into();
             }
             IMPORT => self.outcomes(body),
+            SETTINGS_GET => {
+                let fresh = &body["settings"];
+                if body["ok"] == true
+                    && let Some(revision) = fresh["revision"].as_u64()
+                    && let Some(folder) = self.destination()
+                    && fresh["lastDestinationDirectory"] != folder
+                {
+                    let mut settings = fresh.clone();
+                    settings["lastDestinationDirectory"] = json!(folder);
+                    self.folder_memory = Some(FolderMemory::Write(
+                        json!({"settings":settings,"expectedRevision":revision}),
+                    ));
+                }
+            }
             SPACE => {
                 if !self.space_dirty && body["ok"] == true {
                     let dest = self.destination().map(str::to_owned);
@@ -1128,13 +1239,15 @@ impl Intake {
                 let status = text(&body["status"]);
                 self.send = kind != "error"
                     && body["ok"] == false
-                    && matches!(status, "notRunning" | "rejected" | "invalidInput");
+                    && matches!(status, "notRunning" | "rejected");
                 self.finished = !self.send;
                 self.notice = match status {
                     "sent" if body["ok"] == true => "JDownloader accepted the file.",
                     "notRunning" if self.send => "Start JDownloader before sending the file.",
                     "rejected" if self.send => "JDownloader declined the file. You can try again.",
-                    "invalidInput" if self.send => "Check the container file and try again.",
+                    "invalidInput" if body["ok"] == false => {
+                        "JDownloader could not use this file. Close and choose another container."
+                    }
                     "timedOut" => "Timed out. Check JDownloader before sending again.",
                     _ => "No confirmation. Check JDownloader before sending again.",
                 }
@@ -1420,6 +1533,11 @@ impl Intake {
                 && self.torrent_account
                 && settings["torrentRoute"] == "provider",
             default_folder: label(&settings["defaultDownloadDirectory"], ""),
+            folder_style: FolderStyle::for_host(hello, text(&settings["defaultDownloadDirectory"])),
+            // Web-scoped settings writes preserve the Host's own folder history.
+            remember_folder: hello["managed"] != true
+                && has("settings")
+                && has("settingsCompareAndSwap"),
             favorites: items(&settings["favoriteFolders"])
                 .iter()
                 .map(|folder| label(&folder["path"], ""))
@@ -1445,6 +1563,11 @@ impl Intake {
         } else if !self.remote {
             self.notice = "Host does not support container imports.".into();
             return None;
+        } else {
+            let last = text(&settings["lastDestinationDirectory"]);
+            if self.folder_style.accepts(last) {
+                self.editors.dest.field_mut().set_text(last);
+            }
         }
         if self.container && input.trim().is_empty() {
             if self.managed.is_some() && !self.uploads {
@@ -1479,6 +1602,7 @@ impl Intake {
             }
             self.path = lines[0].into();
             self.link_limit_exceeded = false;
+            self.container_notes.clear();
             self.can_combine_packages = None;
             self.grouping_locked = false;
             self.groups.clear();
@@ -1545,6 +1669,12 @@ impl Intake {
     fn destination(&self) -> Option<&str> {
         let s = self.editors.dest.text().trim();
         (!s.is_empty()).then_some(s)
+    }
+    fn invalid_container_destination(&self) -> bool {
+        self.container
+            && self
+                .destination()
+                .is_some_and(|path| !self.folder_style.accepts(path))
     }
     fn destination_changed(&mut self) {
         if self.container {
@@ -1629,6 +1759,13 @@ impl Intake {
             self.reset();
             return None;
         }
+        if id == "intake.next" && self.finished && self.pending.is_none() {
+            // Import is already complete. Save only against fresh settings on this Host.
+            return match self.folder_memory.take()? {
+                FolderMemory::Read => self.request(SETTINGS_GET, 0, json!({})),
+                FolderMemory::Write(settings) => self.request(SETTINGS_UPDATE, 0, settings),
+            };
+        }
         if id == "intake.stop" && matches!(self.pending, Some((SEND, _))) {
             self.retire();
             self.finished = true;
@@ -1673,7 +1810,11 @@ impl Intake {
             return None;
         }
         if let Some(review) = self.review {
-            if matches!(review, Review::Cleanup | Review::ProviderRemoval) && id == "intake.keep" {
+            if matches!(
+                review,
+                Review::Cleanup | Review::ProviderRemoval | Review::Send
+            ) && id == "intake.keep"
+            {
                 self.review = None;
                 return None;
             }
@@ -1799,6 +1940,9 @@ impl Intake {
                 if self.container {
                     if self.expired() {
                         self.notice = "Preview expired. Read the file again.".into();
+                        return None;
+                    }
+                    if self.invalid_container_destination() {
                         return None;
                     }
                     let preview = self.preview.as_ref()?;

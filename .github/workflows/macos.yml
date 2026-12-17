@@ -200,7 +200,9 @@ jobs:
           case "$ARCH" in arm64) target=aarch64-apple-darwin ;; x64) target=x86_64-apple-darwin ;; esac
           export MACOSX_DEPLOYMENT_TARGET=12.0
           cargo test --release --locked --manifest-path src/DownloadManager.Desktop.Rust/Cargo.toml --target "$target" --lib -- \
-            activation:: ipc::unix:: sites::device_read:: unix_list_ unix_inputs_ local_unix_source_ local_delete_is_hidden unix_linked_folders
+            activation:: ipc::unix:: sites::device_read:: unix_list_ unix_inputs_ local_unix_source_ unix_local_trash unix_linked_folders floating:: desktop::mini::
+          cargo test --release --locked --manifest-path src/DownloadManager.Desktop.Rust/Cargo.toml --target "$target" --test floating_unix --test trash_unix
+          cargo test --release --locked --manifest-path src/DownloadManager.Desktop.Rust/Cargo.toml --target "$target" --test floating_unix -- --ignored --exact native_first_frame_is_shown_then_eof_closes_window
           dotnet test tests/DownloadManager.Core.Tests -c Release --filter FullyQualifiedName~DesktopServerBridgeTests
 
       - name: Darwin-only unit tests (hard-link count for extraction)
@@ -372,6 +374,11 @@ jobs:
           "$launcher" --page settings
           test "$(window_pids)" = "$pid"
           "$RUNNER_TEMP/visible" "$pid"
+
+      - name: Check packaged drag tile and private pasteboard
+        run: |
+          swiftc -O -o "$RUNNER_TEMP/inbound-drag-smoke" native/macos-drag/DragFile.swift native/macos-drag/Smoke.swift
+          "$RUNNER_TEMP/inbound-drag-smoke" "artifacts/macos/$ARCH/Inbound.app/Contents/Resources/host/inbound-drag"
 
       - name: Keep them as run artifacts
         if: always()

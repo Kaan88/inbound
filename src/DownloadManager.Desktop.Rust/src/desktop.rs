@@ -6,7 +6,6 @@ mod graph;
 mod lifecycle;
 mod limit;
 mod managed;
-#[cfg(windows)]
 mod mini;
 mod options_guard;
 mod panels;
@@ -46,7 +45,6 @@ struct FileRead {
 
 #[derive(Default)]
 pub struct Desktop {
-    #[cfg(windows)]
     floating: Option<crate::floating::Floating>,
     pub dark: bool,
     acrylic: bool,
@@ -878,7 +876,6 @@ impl Desktop {
     pub fn apply(&mut self, update: Update) {
         match update {
             Update::FileIconsReady => {}
-            #[cfg(windows)]
             Update::Floating(..) => {}
             Update::ExitResult(ok) if self.lifecycle.exit_pending => {
                 self.lifecycle.exit_pending = false;
@@ -1870,7 +1867,6 @@ impl Desktop {
                 }
                 "theme" => {
                     self.dark = !self.dark;
-                    #[cfg(windows)]
                     if let (Some(f), Some(post)) = (&self.floating, &self.managed.notify) {
                         post(Update::Floating(f.token, crate::floating::Action::Redraw));
                     }
@@ -1923,7 +1919,6 @@ impl Desktop {
                     }
                 }
                 "rail.toggle" => self.compact = !self.compact,
-                #[cfg(windows)]
                 "inspector.float" => self.open_mini(),
                 "inspector.close" => {
                     self.hide_inspector = true;
@@ -2000,7 +1995,7 @@ impl Desktop {
         self.list.contrast = self.contrast;
         self.list.quick_enabled = self.quick_available();
         self.list.quick_folder = !self.managed.remote() && crate::local_desktop(&self.hello);
-        self.list.quick_float = cfg!(windows);
+        self.list.quick_float = true;
         self.list.archive_actions = self.supports("archives");
         self.cancel_obscured_cleanup();
         let mut hits = Vec::new();
@@ -2137,7 +2132,7 @@ impl Desktop {
                 one.is_some_and(|j| self.shell_file_allowed(j, id == "open"))
             }
             "properties" => one.is_some(),
-            "inspector.float" => one.is_some() && self.list.package.is_none(),
+            "inspector.float" => self.mini_target().is_some(),
             "inspector.retry" => one.is_some_and(|j| j["state"] == "failed"),
             "inspector.refreshUrl" => one.is_some_and(filters::can_refresh_url),
             "delete" => !self.list.selected.is_empty(),
@@ -2577,7 +2572,7 @@ impl Desktop {
                 pane.w += extra;
             }
             self.pane = pane;
-            self.inspector.float_disabled = self.list.selected.len() != 1 || package.is_some();
+            self.inspector.float_disabled = self.mini_target().is_none();
             self.inspector.queue_name = job["queueId"]
                 .as_i64()
                 .filter(|_| job["isQueued"] == true)
@@ -2913,7 +2908,12 @@ impl host::App for Desktop {
             self.visible(),
             &self.list,
             focused,
-            self.inspector.tab,
+            crate::access::View {
+                sites: &self.sites,
+                inspector_tab: self.inspector.tab,
+                search_enabled: self.shell_input(),
+                palette_query: self.overlay.palette_query_bounds(),
+            },
         );
         self.announcements.attach(
             tree,
@@ -2942,7 +2942,6 @@ impl host::App for Desktop {
             self.connect_selected();
         }
     }
-    #[cfg(windows)]
     fn raw(&mut self, cx: &mut Cx<'_, Update>, event: &winit::event::WindowEvent) {
         if matches!(
             event,
@@ -2953,7 +2952,6 @@ impl host::App for Desktop {
         }
     }
     fn message(&mut self, cx: &mut Cx<'_, Update>, update: Update) {
-        #[cfg(windows)]
         if let Update::Floating(token, action) = update {
             self.mini_action(cx, token, action);
             self.sync_mini(cx);
@@ -2976,7 +2974,6 @@ impl host::App for Desktop {
         self.managed.ui.invalidate_glass();
         let plan = self.frame_plan(&update);
         self.apply(update);
-        #[cfg(windows)]
         self.sync_mini(cx);
         if self.lifecycle.exiting {
             self.save_window(cx);
@@ -3137,6 +3134,10 @@ impl host::App for Desktop {
             cx.request_redraw_all();
         }
         self.screens.timer(cx, name);
+        if let Some(message) = self.screens.sites.take_recycle_notice() {
+            self.notice = message.into();
+            cx.request_redraw_all();
+        }
         if name == "sites.retry" {
             self.screen_action("sites.retryTick");
         }
@@ -3344,14 +3345,12 @@ impl host::App for Desktop {
         match &event {
             Event::Theme { dark } => {
                 self.dark = self.lifecycle.local_theme.unwrap_or(*dark);
-                #[cfg(windows)]
                 self.sync_mini(cx);
                 cx.request_redraw_all();
                 return;
             }
             Event::Contrast(_) => {
                 self.contrast = mdshared_ui::platform::system_contrast_colors();
-                #[cfg(windows)]
                 self.sync_mini(cx);
                 cx.request_redraw_all();
                 return;
@@ -3369,8 +3368,41 @@ impl host::App for Desktop {
             _ => {}
         }
         if let Event::Action(request) = &event {
-            if request.action == mdshared_ui::a11y::accesskit::Action::Click
-                && cx.accessibility_accepts(request.target_node)
+            use mdshared_ui::a11y::{
+                self,
+                accesskit::{Action, ActionData},
+            };
+            if !cx.accessibility_accepts(request.target_node) {
+                return;
+            }
+            let edit = match (&request.action, &request.data) {
+                (Action::Focus, _) => Some(None),
+                (Action::SetValue, Some(ActionData::Value(value))) => Some(Some(value.as_ref())),
+                _ => None,
+            };
+            let edited = edit.is_some_and(|value| {
+                if request.target_node == a11y::id("search")
+                    && self.shell_input()
+                    && self.hits.iter().any(|(_, key)| key == "search")
+                {
+                    self.set_shell_focus("search");
+                    self.searching = true;
+                    self.pressed = None;
+                    if let Some(value) = value {
+                        self.search(value);
+                    }
+                    true
+                } else {
+                    request.target_node == a11y::id("palette.query")
+                        && self.overlay.edit_palette_query(value)
+                }
+            });
+            if edited {
+                if edit.is_some_and(|value| value.is_some()) {
+                    cx.cancel_ime_composition();
+                }
+                cx.request_redraw_all();
+            } else if request.action == Action::Click
                 && let Some(id) = crate::access::action(&self.hits, request.target_node)
             {
                 match id.as_str() {
@@ -3805,7 +3837,6 @@ impl host::App for Desktop {
                         self.search("");
                     }
                     _ if self.searching => {}
-                    #[cfg(windows)]
                     Some(KeyName::Char('p'))
                         if !key.repeat
                             && !key.mods.ctrl

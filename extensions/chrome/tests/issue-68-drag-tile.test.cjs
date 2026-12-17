@@ -54,15 +54,16 @@ test('issue #68: the Drag button sits left of the folder button and calls its ha
   } finally { page.restore(); }
 });
 
-async function openPopup(jobs, handlers = {}) {
+async function openPopup(jobs, handlers = {}, os = 'win', fileDrag) {
   const status = { ok: true, enabled: true, autoIntercept: true, automaticSending: true, connected: true, lastError: '', localMissing: false,
-    server: null, automaticTarget: 'local', pauseUntil: 0, settings: { enabled: true, autoIntercept: true }, leftInBrowser: [], jobs };
+    server: null, automaticTarget: 'local', pauseUntil: 0, settings: { enabled: true, autoIntercept: true }, leftInBrowser: [], jobs, fileDrag };
   const page = installDom('popup.html', { handlers: {
     'dm.status': async () => status,
     'dm.jobs': async () => ({ ok: true, jobs }),
     'dm.askQueue': async () => ({ ok: true, items: [] }),
     ...handlers,
   } });
+  page.window.chrome.runtime.getPlatformInfo = async () => ({ os });
   page.load('popup.ts');
   await page.ready();
   await flush(12);
@@ -93,6 +94,65 @@ test('issue #68: the popup sends drag and closes on success, and shows the refus
     assert.equal(doc.getElementById('errorText').textContent, 'Update Inbound to drag files from here.');
     assert.equal(closed, 1, 'a refusal keeps the popup open');
   } finally { page.window.close = realClose; page.restore(); }
+});
+
+for (const [os, supported] of [['linux', undefined], ['mac', undefined], ['win', false], ['linux', false]]) {
+  test(`issue #68: ${os} with fileDrag=${supported} offers file-manager reveal without Drag`, async () => {
+    const page = await openPopup([finished()], { 'dm.jobCommand': async () => ({ ok: true }) }, os, supported);
+    try {
+      const row = page.document.querySelector('.job');
+      assert.equal(row.querySelector('[data-action="drag"]'), null);
+      assert.ok(row.querySelector('[data-action="reveal"]'));
+      row.dispatchEvent(new page.window.MouseEvent('contextmenu',
+        { bubbles: true, cancelable: true, clientX: 20, clientY: 20, button: 2 }));
+      const items = [...page.document.querySelectorAll('.popup-menu .menu-item')];
+      assert.equal(items.some((item) => item.textContent === 'Drag file'), false);
+      assert.equal(page.sent.some((message) => message.type === 'dm.jobCommand'), false);
+      items.find((item) => item.textContent === 'Open containing folder').click();
+      await flush();
+      assert.deepEqual(page.sent.filter((message) => message.type === 'dm.jobCommand'),
+        [{ type: 'dm.jobCommand', command: 'reveal', jobId: JOB, target: 'local' }]);
+    } finally { page.restore(); }
+  });
+}
+
+for (const os of ['linux', 'mac']) {
+  test(`issue #68: ${os} sends job.drag when advertised and never falls back after a refusal`, async () => {
+    const refusal = 'Dragging files is not supported on this system.';
+    const page = await openPopup([finished()], { 'dm.jobCommand': async () => ({ ok: false, error: refusal }) }, os, true);
+    try {
+      const row = page.document.querySelector('.job');
+      const buttons = row.querySelectorAll('[data-action="drag"]');
+      assert.equal(buttons.length, 1);
+      row.dispatchEvent(new page.window.MouseEvent('contextmenu',
+        { bubbles: true, cancelable: true, clientX: 20, clientY: 20, button: 2 }));
+      const items = [...page.document.querySelectorAll('.popup-menu .menu-item')];
+      assert.equal(items.filter((item) => item.textContent === 'Drag file').length, 1);
+      assert.equal(page.sent.some((message) => message.type === 'dm.jobCommand'), false);
+      items.find((item) => item.textContent === 'Drag file').click();
+      await flush();
+      assert.deepEqual(page.sent.filter((message) => message.type === 'dm.jobCommand'),
+        [{ type: 'dm.jobCommand', command: 'drag', jobId: JOB, target: 'local' }]);
+      assert.equal(page.document.getElementById('errorText').textContent, refusal);
+    } finally { page.restore(); }
+  });
+}
+
+test('issue #68: popup status carries only an explicit boolean capability from a successful local Host ping', async () => {
+  const { harness } = capturingChrome(catching);
+  await withBackground(harness, async () => {
+    for (const [payload, expected] of [
+      [{ ok: true, fileDrag: true }, true],
+      [{ ok: true, fileDrag: false }, false],
+      [{ ok: true }, undefined],
+      [{ ok: true, fileDrag: 'true' }, undefined],
+      [{ ok: false, fileDrag: true }, undefined],
+    ]) {
+      const status = sendRuntimeMessage(harness, { type: 'dm.status' }, ownPage('popup.html'));
+      await answerNative(harness, 'host.ping', payload);
+      assert.equal((await status).fileDrag, expected);
+    }
+  });
 });
 
 test('issue #68: the background sends job.drag with only the job id, never for the server', async () => {

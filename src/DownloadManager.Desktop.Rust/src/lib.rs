@@ -18,8 +18,9 @@ mod feedback;
 mod field_input;
 mod file_icons;
 pub mod filters;
-#[cfg(windows)]
 mod floating;
+#[cfg(unix)]
+pub use floating::run_floating_helper;
 pub mod info;
 pub mod inspector;
 pub mod intake;

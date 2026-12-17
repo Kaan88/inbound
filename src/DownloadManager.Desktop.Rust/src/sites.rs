@@ -26,7 +26,6 @@ mod gestures;
 mod home;
 mod local_navigation;
 mod mutation;
-#[cfg(windows)]
 mod recycle;
 mod second;
 mod setup;
@@ -354,7 +353,6 @@ pub struct Sites {
     home: home::Home,
     gestures: gestures::Gestures,
     device: Option<device::Transfer>,
-    #[cfg(windows)]
     recycle: recycle::Recycle,
     activity: activity::Activity,
     drops: drops::Drops,
@@ -512,7 +510,6 @@ impl Sites {
         self.set_field(key, value);
     }
     pub fn local_pending(&self) -> bool {
-        #[cfg(windows)]
         if self.recycle_pending() {
             return true;
         }
@@ -544,7 +541,6 @@ impl Sites {
         }
         self.count_id = None;
         self.device = None;
-        #[cfg(windows)]
         self.cancel_recycle_review();
         self.oauth = Default::default();
         self.setup = setup::Setup::default();
@@ -643,14 +639,24 @@ impl Sites {
         };
         Some((wire, b))
     }
-    pub fn open(&mut self, id: &str, hello: &Value, sites: &[Value]) -> Option<Command> {
-        // The preferences outlive a page or Host switch; a disk probe never does.
+    pub(crate) fn leave_workspace(&mut self) {
         self.cancel_local_follow();
+        self.cancel_recycle_review();
         *self = Self {
             local_nav: std::mem::take(&mut self.local_nav),
+            recycle: std::mem::take(&mut self.recycle),
             transfer_height: self.transfer_height,
             ..Default::default()
         };
+    }
+    pub(crate) fn leave_host(&mut self) {
+        self.leave_workspace();
+        // A replacement Host can advertise an identical site. Its pane is unrelated.
+        #[cfg(windows)]
+        self.recycle.detach_host();
+    }
+    pub fn open(&mut self, id: &str, hello: &Value, sites: &[Value]) -> Option<Command> {
+        self.leave_workspace();
         self.visible = matches!(id, "sites-home" | "sites-add" | "sites-transfers")
             || id.starts_with("remote:");
         if !self.visible {
@@ -1111,9 +1117,8 @@ impl Sites {
         if self.device_action(id) {
             return self.next_command();
         }
-        #[cfg(windows)]
         if self.recycle_action(id) {
-            return self.next_command();
+            return None;
         }
         if self.activity_action(id) {
             return self.next_command();
@@ -1142,7 +1147,6 @@ impl Sites {
                     self.visible = false
                 } else {
                     self.cancel_local_follow();
-                    #[cfg(windows)]
                     self.cancel_recycle_review();
                     self.local.picked.clear();
                     self.local_rx = None;
@@ -1181,6 +1185,7 @@ impl Sites {
             "home" => {
                 self.site = Value::Null;
                 self.cancel_local_follow();
+                self.cancel_recycle_review();
                 self.local_rx = None;
                 self.push("sites.list", json!({}))
             }

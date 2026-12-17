@@ -1,6 +1,6 @@
 # Roadmap and executable work
 
-2026-12-17: Desktop 0.10.0 published on Windows, Linux x64 and macOS Intel/Apple Silicon (PROGRESS, Desktop 0.10.0). Separate Docker image blocked on 7-Zip fetch.
+2026-12-17: Desktop 0.10.0 published on Windows, Linux x64 and macOS Intel/Apple Silicon (PROGRESS, Desktop 0.10.0). Docker 0.10.0 and its signed manifest verified after the packaging repair. Post-release desktop work is tracked in PROGRESS and the [parity checklist](docs/plans/mdshared-port-antigravity/parity-gaps.md).
 
 2026-12-16: Private comparison refresh with markdown-shared-rs 32a97446. The earlier CPU measurements apply to 1e060a6a.
 

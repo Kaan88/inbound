@@ -1182,10 +1182,8 @@ pub fn draw(
     } else {
         0.
     };
-    let floating = cfg!(windows)
-        && !package
-        && !state.float_disabled
-        && (tor || state.tab != 0 || status != "downloading");
+    let floating =
+        !package && !state.float_disabled && (tor || state.tab != 0 || status != "downloading");
     crate::shell::heading(
         d.p,
         Rect::new(
@@ -1846,7 +1844,7 @@ fn overview(
             d.p.fill(Rect::new(r.x, r.y, r.w, 1.), d.line);
             r.y += 15.;
             let width = (r.w - 6.) / 2.;
-            let float = cfg!(windows) && !s.float_disabled;
+            let float = !s.float_disabled;
             let pause = j["canPause"] == true;
             if pause {
                 d.button(
@@ -3781,7 +3779,6 @@ mod tests {
         assert!(last.unwrap().contains(80., 405.));
     }
 
-    #[cfg(windows)]
     #[test]
     fn main_http_actions_follow_reference_flow_and_clip_to_viewport() {
         use mdshared_text::Bitmap;

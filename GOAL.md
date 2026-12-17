@@ -1,6 +1,8 @@
 # Goal — Build a private Windows download manager
 
-## Current objectives (2026-12-16)
+## Current objectives (2026-12-17)
+
+Close the remaining Rust desktop gaps with isolated workflow checks and native Unix package tests. Keep Unix Trash unavailable until operations can exclude overlapping transfers and recover safely.
 
 Keep the private WinUI comparison option separate from the public Rust payload.
 

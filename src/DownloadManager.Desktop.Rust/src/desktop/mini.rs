@@ -1,15 +1,17 @@
 use super::*;
 use crate::floating::{Action, Command, Floating};
 impl Desktop {
-    fn mini_target(&self) -> Option<String> {
-        if !self.online || self.list.package.is_some() || self.list.selected.len() != 1 {
+    pub(super) fn mini_target(&self) -> Option<&str> {
+        if !self.online
+            || self.list.has_package_selection()
+            || !self.list.provider_selected.is_empty()
+            || self.list.selected.len() != 1
+        {
             return None;
         }
-        self.detail_id()
-            .filter(|id| {
-                self.list.selected.contains(*id) && self.jobs.iter().any(|j| j["id"] == *id)
-            })
-            .map(str::to_owned)
+        self.detail_id().filter(|id| {
+            self.list.selected.contains(*id) && self.visible().iter().any(|j| j["id"] == *id)
+        })
     }
     fn mini_command(&self, job: &Value) -> Command {
         let enabled = self.online
@@ -23,7 +25,7 @@ impl Desktop {
         let Some(notify) = self.managed.notify.clone() else {
             return;
         };
-        if let Some(f) = Floating::open(id, move |token, action| {
+        if let Some(f) = Floating::open(id.to_owned(), move |token, action| {
             notify(Update::Floating(token, action))
         }) {
             self.floating = Some(f);
@@ -38,7 +40,11 @@ impl Desktop {
             return;
         };
         let command = self.mini_command(job);
-        let away = cx.hidden() || cx.window().is_minimized() == Some(true);
+        #[cfg(unix)]
+        let supports_management = crate::floating::supports_window_management(cx.window());
+        #[cfg(windows)]
+        let supports_management = true;
+        let away = supports_management && (cx.hidden() || cx.window().is_minimized() == Some(true));
         if let Some(gfx) = cx.gfx() {
             let f = self.floating.as_mut().unwrap();
             f.sync(
@@ -61,17 +67,29 @@ impl Desktop {
         let Some(f) = self.floating.as_mut().filter(|f| f.token == token) else {
             return;
         };
+        #[cfg(unix)]
+        let supports_management = crate::floating::supports_window_management(cx.window());
+        #[cfg(windows)]
+        let supports_management = true;
         let id = f.job.clone();
+        #[cfg(windows)]
         let displayed = f.displayed();
+        #[cfg(unix)]
+        let displayed = match action {
+            Action::Primary => return,
+            Action::PrimaryAt(revision) => f.primary_at(revision),
+            _ => None,
+        };
         match action {
             Action::Close => self.floating = None,
-            Action::Pin => f.pinned = !f.pinned,
+            Action::Pin if supports_management => f.pinned = !f.pinned,
+            Action::Pin => return,
             Action::Redraw => f.invalidate(),
-            Action::Primary | Action::Locate => {
+            _ => {
                 let Some(job) = self.jobs.iter().find(|j| j["id"] == id) else {
                     return;
                 };
-                if action == Action::Primary {
+                if action != Action::Locate {
                     let current = self.mini_command(job);
                     if Some(current) != displayed {
                         return;
@@ -87,13 +105,15 @@ impl Desktop {
                         return;
                     }
                 }
-                if cx.hidden() {
-                    cx.show_window();
+                if supports_management {
+                    if cx.hidden() {
+                        cx.show_window();
+                    }
+                    if cx.window().is_minimized() == Some(true) {
+                        cx.restore();
+                    }
+                    cx.window().focus_window();
                 }
-                if cx.window().is_minimized() == Some(true) {
-                    cx.restore();
-                }
-                cx.window().focus_window();
                 if self.shell_input() {
                     self.reveal_job(&id);
                 }
@@ -113,9 +133,9 @@ fn popout_actions_follow_the_original_job_and_stop_on_disconnect() {
         ]}),
     });
     ui.command("row:first");
-    let target = ui.mini_target().unwrap();
+    let target = ui.mini_target().unwrap().to_owned();
     ui.command("row:second");
-    assert_eq!(ui.mini_target().as_deref(), Some("second"));
+    assert_eq!(ui.mini_target(), Some("second"));
     let action = |ui: &Desktop| {
         ui.jobs
             .iter()
@@ -128,4 +148,25 @@ fn popout_actions_follow_the_original_job_and_stop_on_disconnect() {
     ui.apply(Update::Offline);
     assert_eq!(action(&ui), Some(Command::Details));
     assert_eq!(ui.mini_target(), None);
+}
+
+#[test]
+fn popout_requires_one_visible_job_without_mixed_provider_selection() {
+    let mut ui = Desktop::default();
+    ui.apply(Update::Ready {
+        hello: json!({"capabilities":["jobs"]}),
+        snapshot: json!({"settings":{},"jobs":[
+            {"id":"one","state":"paused","fileName":"one.zip","canResume":true}
+        ]}),
+    });
+    ui.command("row:one");
+    assert_eq!(ui.mini_target(), Some("one"));
+    assert!(ui.strip_enabled("inspector.float"));
+    ui.list.provider_selected.insert("remote".into());
+    assert_eq!(ui.mini_target(), None);
+    assert!(!ui.strip_enabled("inspector.float"));
+    ui.list.provider_selected.clear();
+    ui.search("unmatched");
+    assert_eq!(ui.mini_target(), None);
+    assert!(!ui.strip_enabled("inspector.float"));
 }

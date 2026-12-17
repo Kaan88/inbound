@@ -72,8 +72,7 @@ public sealed record PlatformCapabilities
     public bool SupportsReveal { get; init; }
 
     /// <summary>
-    /// Issue #68: <c>job.drag</c> shows a drag tile for a download's file on this machine's screen. Only the Windows
-    /// desktop Host so far; the hello lists <c>fileDrag</c> when on.
+    /// Issue #68: <c>job.drag</c> shows a drag tile for a download's file on this machine's screen. Desktop Hosts only; the hello lists <c>fileDrag</c> when on.
     /// </summary>
     public bool SupportsFileDrag { get; init; }
 

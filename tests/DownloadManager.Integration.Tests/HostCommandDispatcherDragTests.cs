@@ -7,6 +7,19 @@ namespace DownloadManager.Integration.Tests;
 /// <summary>Issue #68: <c>job.drag</c>, the extension popup's Drag button, through a fake platform.</summary>
 public sealed partial class HostCommandDispatcherTests
 {
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task PingReflectsFileDragCapability(bool enabled)
+    {
+        var (service, _) = await SeededAsync(Finished("drag.bin"));
+        var platform = new FakePlatform(PlatformCapabilities.Desktop with { SupportsFileDrag = enabled }, _timeline);
+        var pong = (await AskAsync(Dispatcher(service, platform), Session(), MessageTypes.HostPing, new { }))
+            .GetPayload<HostActionResult>();
+        Assert.True(pong.Ok);
+        Assert.Equal(enabled, pong.FileDrag);
+    }
+
     [Fact]
     public async Task DragShowsTheTileOnlyForAFinishedFileThatIsThere()
     {
@@ -54,10 +67,10 @@ public sealed partial class HostCommandDispatcherTests
     }
 
     [Fact]
-    public async Task DragIsNotSupportedOffWindowsNorForAWebSessionAndOnlyTheDesktopHelloListsIt()
+    public async Task DragRequiresPlatformSupportAndIsExcludedFromWebSessions()
     {
         var (service, jobs) = await SeededAsync(Finished("linux.bin"));
-        // A Linux or macOS Host, or a server: no drag tile.
+        // A desktop without a drag helper.
         var platform = new FakePlatform(PlatformCapabilities.Desktop with { SupportsFileDrag = false }, _timeline);
         var reply = (await AskAsync(Dispatcher(service, platform), Session(), MessageTypes.JobDrag, new { jobId = jobs[0].Id }))
             .GetPayload<HostActionResult>();

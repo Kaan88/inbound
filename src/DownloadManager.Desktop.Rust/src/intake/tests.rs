@@ -1259,7 +1259,7 @@ fn stopped_or_uncertain_handoff_stays_visible_without_replay() {
         }
         assert!(s.visible());
         assert!(s.action("intake.next").is_none());
-        let retry = matches!(status, "rejected" | "notRunning" | "invalidInput");
+        let retry = matches!(status, "rejected" | "notRunning");
         assert_eq!(s.action("intake.send"), retry.then_some(sent));
         assert!(s.action("intake.read").is_none());
     }

@@ -111,6 +111,13 @@ mod window_icon {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(unix)]
+    if std::env::args_os().len() == 2
+        && std::env::args_os().nth(1).as_deref()
+            == Some(std::ffi::OsStr::new("--floating-progress"))
+    {
+        return inbound_desktop::run_floating_helper();
+    }
     let Some(mut desktop) = Desktop::launch()? else {
         return Ok(());
     };

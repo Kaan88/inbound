@@ -422,7 +422,7 @@ public sealed partial class HostCommandDispatcher
             {
                 case MessageTypes.HostPing:
                     await Reply(client, message, MessageTypes.HostActionResult,
-                        new HostActionResult { Ok = true, Message = "pong" }).ConfigureAwait(false);
+                        new HostActionResult { Ok = true, Message = "pong", FileDrag = caller is null && platform.SupportsFileDrag }).ConfigureAwait(false);
                     break;
 
                 case MessageTypes.HostStatus:

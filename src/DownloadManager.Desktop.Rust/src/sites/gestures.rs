@@ -151,7 +151,6 @@ impl Sites {
             return true;
         };
         self.focus_grid(left);
-        #[cfg(windows)]
         {
             self.recycle.list_focus =
                 left && !self.has_second() && self.local_allowed() && self.local.ready;

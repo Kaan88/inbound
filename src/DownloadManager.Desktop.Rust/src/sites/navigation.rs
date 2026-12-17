@@ -51,6 +51,7 @@ struct Press {
     descending: bool,
     query: String,
     expanded: bool,
+    transfer_bulk: Vec<(&'static str, &'static str)>,
     detail: String,
     transfers: Vec<(String, String, String)>,
     files: Vec<(String, String)>,
@@ -124,6 +125,11 @@ impl Sites {
             descending: self.remote.desc,
             query: self.query(),
             expanded: self.expanded,
+            transfer_bulk: self
+                .bulk_actions()
+                .into_iter()
+                .filter(|(op, _)| self.expanded || *op == "pause")
+                .collect(),
             detail: if self.expanded {
                 self.detail.clone()
             } else {
@@ -600,6 +606,14 @@ impl Sites {
         }
         self.nav.focused = false;
         self.cancel_filter_input();
+        if id == "bulk:pause" && !self.expanded {
+            // The toolbar can request the existing bulk review without
+            // opening the drawer that normally owns this action.
+            self.expanded = true;
+            let handled = self.activity_action(id);
+            self.expanded = false;
+            return handled;
+        }
         if id.starts_with("pick:") || id.starts_with("dir:") {
             let i = id
                 .split_once(':')
@@ -1110,14 +1124,18 @@ mod tests {
         })];
         let base = s.press_anchor();
 
-        // Collapsed transfer state transitions do not shift remote-pane hits.
-        s.transfers[0]["state"] = json!("done");
+        // Byte ticks leave the collapsed toolbar alone, but losing Pause
+        // transfers can shift neighboring controls.
+        s.transfers[0]["bytesDone"] = json!(200);
         assert!(s.press_anchor() == base);
+        s.transfers[0]["state"] = json!("done");
+        let collapsed = s.press_anchor();
+        assert!(collapsed != base);
 
         // Expanding the drawer invalidates a pre-expand press.
         s.expanded = true;
         let expanded = s.press_anchor();
-        assert!(expanded != base);
+        assert!(expanded != collapsed);
 
         // Live byte/speed ticks in the expanded drawer keep the same button layout.
         s.transfers[0]["bytesDone"] = json!(600);
@@ -1127,6 +1145,9 @@ mod tests {
         // A state change or expanded-file state change invalidates the press.
         s.transfers[0]["state"] = json!("failed");
         assert!(s.press_anchor() != expanded);
+        let no_retry = s.press_anchor();
+        s.transfers[0]["filesFailed"] = json!(1);
+        assert!(s.press_anchor() != no_retry);
         let failed = s.press_anchor();
         s.detail = "b1".into();
         s.files = vec![json!({"path":"a.bin","state":"running"})];

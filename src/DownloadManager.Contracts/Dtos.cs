@@ -952,6 +952,8 @@ public sealed class HostActionRequest
 
 public sealed class HostActionResult
 {
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public bool? FileDrag { get; set; }
     public bool Ok { get; set; }
     public string? Message { get; set; }
 }

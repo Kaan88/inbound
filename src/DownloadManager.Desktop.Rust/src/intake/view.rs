@@ -47,7 +47,13 @@ impl Form<'_, '_> {
             || self.locked
                 && !matches!(
                     id,
-                    "intake.cancel" | "intake.stop" | "intake.up" | "intake.down" | "intake.next"
+                    "intake.cancel"
+                        | "intake.stop"
+                        | "intake.up"
+                        | "intake.down"
+                        | "intake.next"
+                        | "intake.first"
+                        | "intake.last"
                 )
         {
             return;
@@ -73,7 +79,13 @@ impl Form<'_, '_> {
             && (!self.locked
                 || matches!(
                     id,
-                    "intake.cancel" | "intake.stop" | "intake.up" | "intake.down" | "intake.next"
+                    "intake.cancel"
+                        | "intake.stop"
+                        | "intake.up"
+                        | "intake.down"
+                        | "intake.next"
+                        | "intake.first"
+                        | "intake.last"
                 ));
         let pal = self.pal;
         if primary && enabled {
@@ -331,7 +343,11 @@ impl Form<'_, '_> {
                 Face::Ui,
                 12.,
                 text_x,
-                line.cy(),
+                if item.container_note.is_empty() {
+                    line.cy()
+                } else {
+                    line.y + 8.
+                },
                 &item.name,
                 if item.enabled {
                     self.pal.text
@@ -340,7 +356,12 @@ impl Form<'_, '_> {
                 },
                 available,
             );
-            if let Some(bytes) = item.size {
+            if !item.container_note.is_empty() {
+                self.label(
+                    Rect::new(text_x, line.y + 16., available, 14.),
+                    &item.container_note,
+                );
+            } else if let Some(bytes) = item.size {
                 self.label(
                     Rect::new(text_x + width, line.y, available - width, 31.),
                     &format!(" · The container says {}.", size(bytes)),
@@ -742,11 +763,23 @@ impl Intake {
                 count(files, ".torrent file")
             )
         };
-        ui.label(line(108., 21.), &summary);
-        if self.container {
-            ui.label(line(129.,21.),if review==Review::Send{"The server will hand the file to JDownloader. Confirm there to complete the handoff."}
-                else{"The server will read the file for a preview. Adding links is a separate step."});
+        let card_top = if self.container {
+            let purpose = if review == Review::Send {
+                "The server will hand the file to JDownloader. Confirm there to complete the handoff. The links stay in JDownloader."
+            } else {
+                "The server will read the file for a preview. Adding links is a separate step."
+            };
+            let mut top = 108.;
+            for paragraph in [summary.as_str(), purpose] {
+                for row in crate::updates::wrap(ui.p, paragraph, 12., w - 40.) {
+                    ui.label(line(top, 16.), &row);
+                    top += 16.;
+                }
+                top += 5.;
+            }
+            top
         } else {
+            ui.label(line(108., 21.), &summary);
             ui.label(
                 line(129., 21.),
                 "Full magnet links and file contents may include private trackers and passkeys.",
@@ -759,8 +792,17 @@ impl Intake {
                     "The server will inspect these inputs. Adding downloads is a separate step."
                 },
             );
-        }
-        let card = line(180., h - 290.);
+            180.
+        };
+        let full_review = !self.container || (w >= 310. && card_top + 34. <= h - 79.);
+        let card = line(
+            card_top,
+            if self.container {
+                (h - 79. - card_top).max(0.)
+            } else {
+                h - 290.
+            },
+        );
         ui.p.frame(card, 7., pal.field, pal.line);
         self.page = ((card.h - 8.) / 26.).floor().max(1.) as usize;
         self.max_scroll = total.saturating_sub(self.page);
@@ -782,7 +824,7 @@ impl Intake {
                 input
             };
             ui.label(
-                line(184. + (i - self.scroll) as f32 * 26., 26.).inset(6.),
+                line(card_top + 4. + (i - self.scroll) as f32 * 26., 26.).inset(6.),
                 &format!("{}. {item}", i + 1),
             );
         }
@@ -813,10 +855,12 @@ impl Intake {
             );
         }
         ui.p.fill(line(h - 70., 1.), pal.line);
-        if let Some(problem) =
-            self.review_problem(review).or((!fits)
+        let problem = self
+            .review_problem(review)
+            .or((!fits)
                 .then_some("The server name is too long to display. Shorten it before sending."))
-        {
+            .or((!full_review).then_some("Enlarge the window to review what will be sent."));
+        if let Some(problem) = problem {
             ui.label(Rect::new(x, y + h - 55., w - 150., 32.), problem);
         } else {
             ui.button(
@@ -836,8 +880,16 @@ impl Intake {
         }
         ui.button(
             Rect::new(x + w - 136., y + h - 51., 96., 32.),
-            "intake.cancel",
-            "Cancel",
+            if review == Review::Send {
+                "intake.keep"
+            } else {
+                "intake.cancel"
+            },
+            if review == Review::Send {
+                "Back"
+            } else {
+                "Cancel"
+            },
             false,
         );
     }
@@ -929,7 +981,7 @@ impl Intake {
             p,
             pal,
             hit,
-            locked: self.busy(),
+            locked: self.busy() || (c && self.finished),
             sheet: self.review.is_none() && !self.cleanup_sent,
             viewport: bounds,
         };
@@ -1044,24 +1096,36 @@ impl Intake {
                 format!("Read {name} ({format}): {}.{expiry}", count(total, "link"))
             };
             ui.label(line(72., 16.), &summary);
-            ui.label(
-                rect(0., 100., w - 92., 16.),
-                &format!(
-                    "About this file: {}. Adding lets the provider fetch uncached links.",
-                    count(self.package_count, "package")
-                ),
-            );
+            let about = if let Some((first, rest)) = self.container_notes.split_first() {
+                if rest.is_empty() {
+                    format!("About this file: {first}")
+                } else {
+                    format!("About this file: {first} (+{} more)", rest.len())
+                }
+            } else {
+                format!("About this file: {}.", count(self.package_count, "package"))
+            };
+            ui.label(rect(0., 100., w - 92., 16.), &about);
+            if self.preview.is_some() {
+                ui.label(
+                    line(115., 12.),
+                    "Adding lets the provider fetch uncached links.",
+                );
+            }
             ui.link(rect(w - 85., 97., 85., 22.), "intake.read", "Read again");
-            let selectable = self.groups.iter().any(|g| g.enabled);
             ui.button(
                 rect(0., 128., 69., 26.),
-                if selectable { "intake.all" } else { "" },
+                if n + refused < total {
+                    "intake.all"
+                } else {
+                    ""
+                },
                 "Select all",
                 false,
             );
             ui.button(
                 rect(77., 128., 83., 26.),
-                if selectable { "intake.none" } else { "" },
+                if n > 0 { "intake.none" } else { "" },
                 "Select none",
                 false,
             );
@@ -1237,22 +1301,29 @@ impl Intake {
             row_y += height;
         }
         if self.groups.is_empty() {
-            ui.label(
-                card.inset(12.),
-                if matches!(self.pending, Some((SEND, _))) {
-                    "Waiting for JDownloader…"
-                } else if self.pending.is_some() {
-                    "Reading…"
-                } else if c && !self.notice.is_empty() {
-                    &self.notice
-                } else if c {
-                    "Choose a .dlc, .ccf or .rsdf file."
-                } else if !self.local && !self.can_provider() {
-                    "No torrent download route is available."
-                } else {
-                    "Paste or choose torrents, then inspect the files."
-                },
-            );
+            let status = if matches!(self.pending, Some((SEND, _))) {
+                "Waiting for JDownloader…"
+            } else if self.pending.is_some() {
+                "Reading…"
+            } else if c && !self.notice.is_empty() {
+                &self.notice
+            } else if c {
+                "Choose a .dlc, .ccf or .rsdf file."
+            } else if !self.local && !self.can_provider() {
+                "No torrent download route is available."
+            } else {
+                "Paste or choose torrents, then inspect the files."
+            };
+            let area = card.inset(12.);
+            if c {
+                let lines = crate::updates::wrap(ui.p, status, 12., area.w);
+                let top = (area.cy() - lines.len() as f32 * 7.5).max(area.y);
+                for (i, row) in lines.iter().enumerate() {
+                    ui.label(Rect::new(area.x, top + i as f32 * 15., area.w, 15.), row);
+                }
+            } else {
+                ui.label(area, status);
+            }
         }
         ui.p.restore(list_clip);
         ui.viewport = bounds;
@@ -1328,6 +1399,16 @@ impl Intake {
             "★",
             false,
         );
+        let invalid_destination = self.invalid_container_destination();
+        if invalid_destination {
+            ui.label(
+                line(folder + 50., 12.),
+                &format!(
+                    "Enter a full destination path, e.g. {}.",
+                    self.folder_style.example()
+                ),
+            );
+        }
         if !c && let Some((description, msg)) = self.space_summary() {
             if compact {
                 let left = if self.managed.is_some() { 195. } else { 60. };
@@ -1431,7 +1512,11 @@ impl Intake {
             ui.button(
                 rect(12., controls, send_w, 26.),
                 if self.send { "intake.send" } else { "" },
-                "Open in JDownloader and wait for an answer there, for up to five minutes",
+                if compact || send_w < 400. {
+                    "Open in JDownloader"
+                } else {
+                    "Open in JDownloader and wait for an answer there, for up to five minutes"
+                },
                 false,
             );
             ui.button(
@@ -1450,11 +1535,11 @@ impl Intake {
                 "Adding… Closing won't undo an add. Check the download list before retrying."
             }
             Some((SEND, _)) => "Waiting for JDownloader…",
-            Some((SPACE, _)) => &self.notice,
+            Some((SPACE | SETTINGS_GET | SETTINGS_UPDATE, _)) => &self.notice,
             Some(_) => "Reading…",
             None => &self.notice,
         };
-        let cancel_w = if waiting { 100. } else { 65. };
+        let cancel_w = if waiting { 108. } else { 65. };
         let cancel = rect(w - cancel_w, foot + 13., cancel_w, 30.);
         let mut status_w = w - cancel_w - 14.;
         if !self.finished && (c || self.local || self.can_provider()) {
@@ -1472,7 +1557,7 @@ impl Intake {
                 ("intake.add", "Review…".into())
             } else {
                 (
-                    if n > 0 && !self.expired() {
+                    if n > 0 && !self.expired() && !invalid_destination {
                         "intake.add"
                     } else {
                         ""
@@ -1495,7 +1580,17 @@ impl Intake {
         }
         // Empty container previews already show the status in the list.
         if !c || !self.groups.is_empty() {
-            ui.label(rect(0., foot + 8., status_w, 40.), status);
+            if c {
+                for (i, row) in crate::updates::wrap(ui.p, status, 12., status_w)
+                    .iter()
+                    .take(3)
+                    .enumerate()
+                {
+                    ui.label(rect(0., foot + 5. + i as f32 * 15., status_w, 15.), row);
+                }
+            } else {
+                ui.label(rect(0., foot + 8., status_w, 40.), status);
+            }
         }
         if crate::feedback::keyboard() {
             ui.p.rbox(
@@ -1507,15 +1602,11 @@ impl Intake {
         }
         ui.button(
             cancel,
-            if waiting {
-                "intake.stop"
-            } else {
-                "intake.cancel"
-            },
+            "intake.cancel",
             if self.finished {
                 "Close"
             } else if waiting {
-                "Stop waiting"
+                "Stop and close"
             } else {
                 "Cancel"
             },
@@ -1549,8 +1640,10 @@ impl Intake {
         if !self.visible {
             return false;
         }
-        let busy =
-            (self.busy() && !self.inspecting()) || self.review.is_some() || self.cleanup_sent;
+        let busy = (self.busy() && !self.inspecting())
+            || self.review.is_some()
+            || self.cleanup_sent
+            || (self.container && self.finished);
         let e = &mut self.editors;
         if !busy {
             cx.set_ime_focus(e.caret);

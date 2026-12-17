@@ -43,7 +43,7 @@ impl Desktop {
             return;
         }
         let command = match action {
-            "float" if cfg!(windows) => "inspector.float",
+            "float" => "inspector.float",
             "queue"
                 if self.supports("settings")
                     && queue_menu::waiting_note(&self.settings, job).is_some() =>
