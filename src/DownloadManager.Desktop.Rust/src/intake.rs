@@ -214,20 +214,7 @@ fn local_source(path: &str) -> bool {
         // SAFETY: name is NUL terminated and statfs initializes info on success.
         unsafe {
             libc::statfs(name.as_ptr(), info.as_mut_ptr()) == 0
-                && matches!(
-                    info.assume_init().f_type as u32,
-                    // ext, XFS, Btrfs, tmpfs, overlay, F2FS, ZFS, FAT, exFAT, NTFS
-                    0xef53
-                        | 0x58465342
-                        | 0x9123683e
-                        | 0x01021994
-                        | 0x794c7630
-                        | 0xf2f52010
-                        | 0x2fc12fc1
-                        | 0x4d44
-                        | 0x2011bab0
-                        | 0x5346544e
-                )
+                && local_fs(info.assume_init().f_type as u32)
         }
     }
     #[cfg(target_os = "macos")]
@@ -2039,4 +2026,22 @@ impl Intake {
             && !self.provider
             && !self.groups.is_empty()
     }
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn local_fs(kind: u32) -> bool {
+    matches!(
+        kind,
+        // ext, XFS, Btrfs, tmpfs, overlay, F2FS, ZFS, FAT, exFAT, NTFS
+        0xef53
+            | 0x58465342
+            | 0x9123683e
+            | 0x01021994
+            | 0x794c7630
+            | 0xf2f52010
+            | 0x2fc12fc1
+            | 0x4d44
+            | 0x2011bab0
+            | 0x5346544e
+    )
 }

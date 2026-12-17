@@ -9,7 +9,7 @@
           "items": [
             { "text": "Drag a divider to resize a download column. Right-click the header to choose columns. A third click on the same heading restores newest downloads first.", "tags": ["desktop"] },
             { "text": "On macOS and Linux, select one download and press P to open its progress in a separate window. Pinning is unavailable on Wayland.", "tags": ["macos", "linux"] },
-            { "text": "The desktop app can show a drag tile for finished local downloads when the browser extension offers Drag file. On Linux, this requires GTK 3 and a graphical session.", "tags": ["macos", "linux"] },
+            { "text": "Drag a finished local download by its name or icon on macOS and Linux (X11). On Wayland or from the browser extension, drag from the tile that opens. Linux requires GTK 3.", "tags": ["macos", "linux"] },
             { "text": "In Remote files, you can pause active transfers from the toolbar without opening the transfers panel.", "tags": ["desktop"] }
           ]
         },

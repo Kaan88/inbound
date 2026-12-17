@@ -159,6 +159,7 @@ jobs:
           test -f "$f"
           ls -la "$f"; sha256sum "$f"
           echo "APPIMAGE=$f" >> "$GITHUB_ENV"
+          bash scripts/smoke-linux-desktop.sh artifacts/linux/AppDir/AppRun --row-drag
           bash scripts/smoke-linux-desktop.sh artifacts/linux/AppDir/AppRun --torrent-dispatch
           APPIMAGE_EXTRACT_AND_RUN=1 bash scripts/smoke-linux-desktop.sh "$f" --torrent-dispatch
 

@@ -14,6 +14,12 @@ pub mod charts;
 pub mod desktop;
 #[cfg(windows)]
 mod drag;
+#[cfg(target_os = "macos")]
+#[path = "drag_macos.rs"]
+mod drag;
+#[cfg(target_os = "linux")]
+#[path = "drag_x11.rs"]
+mod drag;
 mod feedback;
 mod field_input;
 mod file_icons;

@@ -147,7 +147,7 @@ pub struct Desktop {
 }
 
 fn can_drag(hello: &Value, job: &Value) -> bool {
-    hello["hostKind"] == "windows"
+    crate::local_desktop(hello)
         && hello["capabilities"]
             .as_array()
             .is_some_and(|caps| caps.iter().any(|v| v == "fileDrag"))
@@ -2930,6 +2930,7 @@ impl Desktop {
         }
         if !self.press_ctrl
             && self.online
+            && !self.managed.remote()
             && let Some(key) = id.strip_prefix("row:")
             && self.list.file_drag_origin(sx)
             && self
@@ -3747,15 +3748,35 @@ impl host::App for Desktop {
                     cx.request_redraw_all();
                     return;
                 }
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
                 if (x - self.press_origin.0).hypot(y - self.press_origin.1) >= 6.
+                    && !self.press_ctrl
+                    && self.shell_input()
+                    && !self.managed.remote()
+                    && self.list.file_drag_origin(self.press_origin.0)
                     && let Some(key) = self.pressed.as_deref().and_then(|s| s.strip_prefix("row:"))
                     && let Some(job) = self.jobs.iter().find(|j| j["id"] == key)
                     && self.online
                     && can_drag(&self.hello, job)
                     && let Some(path) = job["finalFilePath"].as_str()
                 {
+                    #[cfg(target_os = "linux")]
+                    let key = key.to_owned();
                     self.pressed = None;
+                    // winit does not expose the Wayland pointer serial required
+                    // by start_drag. The Host tile gets its own real gesture.
+                    #[cfg(target_os = "linux")]
+                    {
+                        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+                        if matches!(
+                            cx.window().window_handle().map(|h| h.as_raw()),
+                            Ok(RawWindowHandle::Wayland(_))
+                        ) {
+                            self.send("job.drag", json!({"jobId":key}), true);
+                            cx.request_redraw_all();
+                            return;
+                        }
+                    }
                     if !crate::drag::begin(cx.window(), path) {
                         self.notice = "Could not start the file drag.".into();
                     }
@@ -4620,6 +4641,16 @@ mod tests {
         let hello = json!({"hostKind":"windows","capabilities":["fileDrag"]});
         let mut job = json!({"state":"completed","finalFilePath":"C:\\downloads\\data.zip"});
         assert!(can_drag(&hello, &job));
+        for host in ["windows", "linux"] {
+            let mut local = json!({"hostKind":host,"capabilities":["fileDrag"]});
+            assert_eq!(can_drag(&local, &job), host == "windows" || cfg!(unix));
+            local["managed"] = json!(true);
+            assert!(!can_drag(&local, &job));
+        }
+        assert!(!can_drag(
+            &json!({"hostKind":"server","capabilities":["fileDrag"]}),
+            &job
+        ));
         assert!(!can_drag(&json!({"hostKind":"windows"}), &job));
         job["torrent"] = json!({});
         assert!(!can_drag(&hello, &job));

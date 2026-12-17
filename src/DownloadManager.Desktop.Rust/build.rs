@@ -16,8 +16,46 @@ struct Props {
     copyright: String,
 }
 
+fn build_macos_drag() {
+    println!("cargo:rerun-if-changed=src/drag_macos.m");
+    println!("cargo:rerun-if-env-changed=MACOSX_DEPLOYMENT_TARGET");
+    println!("cargo:rerun-if-env-changed=SDKROOT");
+    let arch = match env::var("CARGO_CFG_TARGET_ARCH").unwrap().as_str() {
+        "aarch64" => "arm64",
+        "x86_64" => "x86_64",
+        arch => panic!("unsupported macOS architecture: {arch}"),
+    };
+    let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    let object = out.join("drag_macos.o");
+    let archive = out.join("libinbound_drag.a");
+    let status = Command::new("xcrun")
+        .args(["--sdk", "macosx", "clang", "-arch", arch])
+        .args(["-fobjc-arc", "-fblocks", "-c", "src/drag_macos.m", "-o"])
+        .arg(&object)
+        .status()
+        .expect("run macOS SDK clang");
+    assert!(status.success(), "could not compile AppKit drag source");
+    let status = Command::new("xcrun")
+        .args(["--sdk", "macosx", "libtool", "-static", "-o"])
+        .arg(archive)
+        .arg(object)
+        .status()
+        .expect("run macOS SDK libtool");
+    assert!(status.success(), "could not archive AppKit drag source");
+    println!("cargo:rustc-link-search=native={}", out.display());
+    println!("cargo:rustc-link-lib=static=inbound_drag");
+    println!("cargo:rustc-link-lib=framework=AppKit");
+    println!("cargo:rustc-link-lib=framework=Foundation");
+    println!("cargo:rustc-link-lib=objc");
+}
+
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
+
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        build_macos_drag();
+        return;
+    }
 
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;

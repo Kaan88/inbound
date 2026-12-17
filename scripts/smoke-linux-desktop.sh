@@ -150,6 +150,9 @@ for _ in {1..120}; do
   if xwininfo -name 'Inbound Download Manager' 2>/dev/null | grep 'Map State: IsViewable' >/dev/null && connected; then
     [[ $(readlink "/proc/$ui/exe") == */desktop/inbound-desktop ]]
     cli host status
+    if [[ ${3:-} == --row-drag ]]; then
+      /usr/bin/python3 "$(dirname "$0")/../native/linux-drag/row.py" "$launcher"
+    fi
     timeout 15s "$launcher" --page settings
     cli list
     connected
