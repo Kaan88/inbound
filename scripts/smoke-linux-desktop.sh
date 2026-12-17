@@ -74,6 +74,12 @@ PY
     trap - EXIT
   )
 fi
+if [[ ${3:-} == --row-drag ]]; then
+  # Keep the first row at a predictable position and the delayed CLI
+  # completion dialog out of the pointer gesture.
+  mkdir -m 700 "$DOWNLOADMANAGER_DATA"
+  printf '%s\n' '{"browserIntegrationEnabled":false,"showCompletionDialog":false}' > "$DOWNLOADMANAGER_DATA/settings.json"
+fi
 # A group-writable umask must not prevent the window opening on first launch.
 umask 0002
 if [[ ${3:-} != --torrent-dispatch ]]; then
