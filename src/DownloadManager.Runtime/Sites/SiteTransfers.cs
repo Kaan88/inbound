@@ -137,6 +137,7 @@ public sealed class SiteTransfers : IAsyncDisposable
     private readonly Func<CancellationToken, Task>? _afterExclusiveOpen;
     private Task? _executionDrain;
     private Running? _sweepRun;
+    internal Func<Task>? BeforePartialDelete { get; init; }
     /// <summary>A batch is running and Sites is on, as last reported through <see cref="ActivityChanged"/>.</summary>
     private bool _active;
     /// <summary>The share of the overall speed limit (bytes/s; null for none), and what rclone was last told, by process.</summary>
@@ -288,7 +289,7 @@ public sealed class SiteTransfers : IAsyncDisposable
         {
             var result = SnapshotLocked();
             result.LocalRemovalReady = !_disposed && !_drainingExecution && _uncertainCopies.All(t => t.IsCompletedSuccessfully) &&
-                _localChanges == 0 && RemovalPending() == true &&
+                _sweepRun is null && _localChanges == 0 && RemovalPending() == true &&
                 !_batches.Any(b => b.Record.Direction != SiteTransferDirections.Between &&
                     (b.Active.Count != 0 || b.Sweeping || b.Record.State == SiteTransferStates.Running));
             return result;
@@ -733,17 +734,20 @@ public sealed class SiteTransfers : IAsyncDisposable
     {
         using var cleanup = BeginLocalChange();
         if (cleanup is null) return Fail(Removing);
+        // Cancel can finish before recovery has stopped touching the batch's files.
+        static bool CanClear(Batch b) => SiteTransferStates.IsFinished(b.Record.State) && b.Active.Count == 0 && !b.Sweeping;
+
         List<Batch> gone;
         lock (_sync)
         {
             if (string.IsNullOrEmpty(id))
             {
-                gone = [.. _batches.Where(b => SiteTransferStates.IsFinished(b.Record.State) && b.Active.Count == 0)];
+                gone = [.. _batches.Where(CanClear)];
             }
             else
             {
                 if (Find(id) is not { } batch) return Fail("That transfer is no longer listed.");
-                if (!SiteTransferStates.IsFinished(batch.Record.State) || batch.Active.Count > 0) return Fail("Stop the transfer before removing it from the list.");
+                if (!CanClear(batch)) return Fail("Stop the transfer before removing it from the list.");
                 gone = [batch];
             }
 
@@ -1169,10 +1173,12 @@ public sealed class SiteTransfers : IAsyncDisposable
             DateTimeOffset? nextRetry = null;
             // A sweep runs alone: nothing new starts while one waits or runs, so it never takes a partial file that a
             // copy of this run is writing (two batches may share a target folder).
+            // A paused or canceled batch no longer matches the search below, even during its sweep.
+            if (_sweepRun is not null) return;
             var sweep = _batches.FirstOrDefault(b => b.Record.State == SiteTransferStates.Running && b.Record.SweepPending);
             if (sweep is not null)
             {
-                if (_running == 0 && !_batches.Any(b => b.Sweeping))
+                if (_running == 0)
                 {
                     sweep.Sweeping = true;
                     _running++;
@@ -1954,6 +1960,7 @@ public sealed class SiteTransfers : IAsyncDisposable
                         var name = Path.GetFileName(file);
                         if (!names.Any(n => SiteTransferPaths.IsPartialOf(name, n))) continue;
                         token.ThrowIfCancellationRequested();
+                        if (BeforePartialDelete is { } beforeDelete) await beforeDelete().ConfigureAwait(false);
                         File.Delete(file);
                         removed++;
                     }

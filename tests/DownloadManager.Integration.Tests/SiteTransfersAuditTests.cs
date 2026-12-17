@@ -86,6 +86,54 @@ public sealed class SiteTransfersAuditTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task CanceledRecoveryBlocksClearAndLocalRemovalUntilPartialDeleteFinishes()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var id = SiteTransferStore.NewId();
+        var record = new SiteTransferRecord
+        {
+            Id = id, SiteId = SiteId, LocalFolder = Local, Direction = SiteTransferDirections.Download,
+            State = SiteTransferStates.Running,
+            Items = [new SiteTransferItem { Path = "a.txt", State = SiteTransferItemStates.Running }],
+        };
+        await new SiteTransferStore(State).WriteAsync(id, SiteTransferStore.Serialize(record));
+        var partial = Path.Combine(Local, "a.txt.12345678.partial");
+        await File.WriteAllTextAsync(partial, "unfinished");
+        var deleting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var transfers = new SiteTransfers(State, (_, _) => Task.FromResult<SiteRecord?>(Site),
+            _ => throw new InvalidOperationException("No copy should start."), () => true, () => 2, _ => { })
+        {
+            RemovalEventName = @"Local\Inbound.Test." + Guid.NewGuid().ToString("N"),
+            BeforePartialDelete = () => { deleting.TrySetResult(); return release.Task; },
+        };
+        transfers.Pump();
+        try
+        {
+            await deleting.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.True((await transfers.CancelAsync(id).WaitAsync(TimeSpan.FromSeconds(10))).Ok);
+            Assert.False((await transfers.ClearAsync(id)).Ok);
+            Assert.True((await transfers.ClearAsync("")).Ok);
+            Assert.Equal(id, Assert.Single(transfers.List().Transfers).Id);
+
+            using var guard = new EventWaitHandle(false, EventResetMode.AutoReset, transfers.RemovalEventName);
+            Assert.False(transfers.List().LocalRemovalReady);
+            Assert.True(File.Exists(partial));
+            release.TrySetResult();
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            while (!transfers.List().LocalRemovalReady) await Task.Delay(10, timeout.Token);
+            Assert.False(File.Exists(partial));
+        }
+        finally
+        {
+            release.TrySetResult();
+        }
+
+        Assert.True((await transfers.ClearAsync(id)).Ok);
+        Assert.Empty(transfers.List().Transfers);
+    }
+
+    [Fact]
     public async Task AHungCopyIsRetriedAndItsGroupIsAskedToStop()
     {
         // rclone accepts the copy but never answers: the answer-token timeout fires and the file must be retried, not fail.
