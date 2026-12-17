@@ -107,6 +107,18 @@ impl View {
     fn draw(&self, p: &mut Painter<'_>, window_management: bool) {
         let [bg, ink, line, accent] = self.colors;
         p.fill(Rect::new(0., 0., WIDTH, HEIGHT), bg);
+        #[cfg(target_os = "macos")]
+        crate::desktop::mac_title::draw(
+            p,
+            Rect::new(0., 0., BUTTONS[0].1.x, 38.),
+            if self.pinned {
+                "Always on top"
+            } else {
+                "Hide with app"
+            },
+            ink,
+        );
+        #[cfg(not(target_os = "macos"))]
         p.text(
             Ui,
             12.,

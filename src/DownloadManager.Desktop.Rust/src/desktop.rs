@@ -5,6 +5,8 @@ mod footer;
 mod graph;
 mod lifecycle;
 mod limit;
+#[cfg(any(target_os = "macos", test))]
+pub(crate) mod mac_title;
 mod managed;
 mod mini;
 mod options_guard;
@@ -3180,10 +3182,7 @@ impl host::App for Desktop {
         if !self.rescaling && !cx.maximized() && w >= 700. && h >= 560. {
             self.stable_size = Some((w, h));
         }
-        use mdshared_ui::{
-            appearance::Scheme,
-            chrome::{self, WinButton},
-        };
+        use mdshared_ui::{appearance::Scheme, chrome};
         let mut pal = if let Some(colors) = &self.contrast {
             mdshared_ui::tokens::Tokens::high_contrast_with(Some(colors), self.dark).palette
         } else {
@@ -3284,26 +3283,32 @@ impl host::App for Desktop {
         );
         let title = Rect::new(0., 0., w, top);
         p.fill(title, mdshared_ui::frost::key_colour(&pal));
-        p.text(Face::Ui, 12., 12., top / 2., cx.title(), pal.text, w - 156.);
-        for (i, (kind, id)) in [
-            (WinButton::Close, "window.close"),
-            (WinButton::Max, "window.max"),
-            (WinButton::Min, "window.min"),
-        ]
-        .into_iter()
-        .enumerate()
+        #[cfg(target_os = "macos")]
+        mac_title::draw(p, title, cx.title(), pal.text);
+        #[cfg(not(target_os = "macos"))]
         {
-            let rect = chrome::win_button_rect(w, i);
-            chrome::draw_win_button(
-                p,
-                &pal,
-                kind,
-                rect,
-                cx.maximized(),
-                self.hover == id,
-                self.pressed.as_deref() == Some(id),
-            );
-            self.hits.push((rect, id.into()));
+            use chrome::WinButton;
+            p.text(Face::Ui, 12., 12., top / 2., cx.title(), pal.text, w - 156.);
+            for (i, (kind, id)) in [
+                (WinButton::Close, "window.close"),
+                (WinButton::Max, "window.max"),
+                (WinButton::Min, "window.min"),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let rect = chrome::win_button_rect(w, i);
+                chrome::draw_win_button(
+                    p,
+                    &pal,
+                    kind,
+                    rect,
+                    cx.maximized(),
+                    self.hover == id,
+                    self.pressed.as_deref() == Some(id),
+                );
+                self.hits.push((rect, id.into()));
+            }
         }
         cx.frost(p, title);
     }

@@ -2,6 +2,8 @@
 
 ## 2026-12-17 - Post-release desktop checks
 
+macOS: reserve 88 points for AppKit controls, then show the bundle icon and title. Use the same inset for floating progress. The [pixel test](src/DownloadManager.Desktop.Rust/src/desktop/mac_title.rs) passed at 1x and 2x on Windows; native appearance still requires comparison.
+
 Docker packaging repair cb6c8867: [image](https://github.com/Kaan88/inbound/actions/runs/50000307744/job/154124717641) and [signing](https://github.com/Kaan88/inbound/actions/runs/50000307744/job/154127781425) passed; GHCR 0.10.0 and latest resolve to sha256:9ef656b28e6f345d3331a0e272d51e47358f707f3bc7cafe932f504de26d6e77, matching build output. Verified manifest signature, version, repository and seven signed notes.
 
 [Release baseline](docs/plans/mdshared-port-antigravity/parity-gaps.md) reconciled. Local follow-up: Options limits, Scheduler layout, Remote files controls, TorBox choices, container confirmation, shell and accessibility. Windows intermediate run: 1,045 Rust tests, 413 extension tests, 14 focused Host checks. Unix progress and native drag need package checks. Unix Trash remains disabled: no Host reservation across active and resumable transfers, macOS native restore unverified. No live TorBox credentials available.
