@@ -54,8 +54,8 @@ def run_case(root, mode, kind, source):
                  "DOWNLOADMANAGER_INSTANCE": f"mac-{os.getpid()}-{data.name}",
                  "INBOUND_TORRENT_REVIEW_SMOKE": "1"}
     env = {**os.environ, **overrides}
-    def cli(*args):
-        return subprocess.check_output([launcher, "--cli", *args, "--no-start"], env=env, timeout=15)
+    def cli(*args, stderr=None):
+        return subprocess.check_output([launcher, "--cli", *args, "--no-start"], env=env, timeout=15, stderr=stderr)
     if processes():
         raise RuntimeError("Expected a clean packaged application before launch")
     try:
@@ -64,7 +64,24 @@ def run_case(root, mode, kind, source):
             subprocess.Popen([launcher], env=env)
             owner = wait_for(visible_pid, "original window")
             wait_for(lambda: len(pids(helper)) == 1, "Host's menu helper")
-            cli("host", "status")
+            # Seeing the window and helper does not prove the CLI can connect.
+            # Retry only HostUnavailable, before dispatching the input once.
+            original_host, = pids(host)
+            original_helper, = pids(helper)
+            def ready():
+                if (pids(window) != [owner] or pids(host) != [original_host]
+                        or pids(helper) != [original_helper]):
+                    raise RuntimeError("Original package processes changed before delivery")
+                try:
+                    cli("host", "status", stderr=subprocess.PIPE)
+                    return True
+                except subprocess.CalledProcessError as error:
+                    if error.returncode != 3 or error.stderr.strip() != b"Inbound's background program is not running.":
+                        print(error.stderr.decode(errors="replace"), file=sys.stderr)
+                        raise
+                    print("Original Host not yet reachable", flush=True)
+                    return False
+            wait_for(ready, "original Host accepting local CLI requests", 20)
         if receipt.exists() or any(queue.iterdir()):
             raise RuntimeError("Unexpected existing review or request")
 
