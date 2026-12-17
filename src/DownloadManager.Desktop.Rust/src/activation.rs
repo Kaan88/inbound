@@ -97,6 +97,18 @@ pub(crate) fn root() -> std::io::Result<std::path::PathBuf> {
 #[cfg(unix)]
 pub(crate) fn review_smoke(input: &str) {
     use sha2::{Digest, Sha256};
+    smoke_receipt(
+        "torrent-review-smoke",
+        &format!(
+            "{} {:x}\n",
+            std::process::id(),
+            Sha256::digest(input.as_bytes())
+        ),
+    );
+}
+
+#[cfg(unix)]
+pub(crate) fn smoke_receipt(name: &str, line: &str) {
     use std::{env, io::Write, os::unix::fs::OpenOptionsExt};
     if env::var("INBOUND_TORRENT_REVIEW_SMOKE").as_deref() != Ok("1")
         || !env::var("DOWNLOADMANAGER_INSTANCE").is_ok_and(|v| !v.trim().is_empty())
@@ -110,13 +122,8 @@ pub(crate) fn review_smoke(input: &str) {
             .write(true)
             .create_new(true)
             .mode(0o600)
-            .open(dir.join("torrent-review-smoke"))
+            .open(dir.join(name))
     {
-        let line = format!(
-            "{} {:x}\n",
-            std::process::id(),
-            Sha256::digest(input.as_bytes())
-        );
         let _ = receipt.write_all(line.as_bytes());
     }
 }

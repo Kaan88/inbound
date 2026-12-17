@@ -1,10 +1,25 @@
 using DownloadManager.Host;
+using DownloadManager.Contracts;
 
 namespace DownloadManager.Integration.Tests;
 
 /// <summary>MAC.5: the Mac's own tools for what the Linux Host does over D-Bus.</summary>
 public sealed class MacDesktopTests
 {
+    [Fact]
+    public void BothMacSocketsUseTheEffectiveUidAndInstanceOnly()
+    {
+        if (!OperatingSystem.IsMacOS()) return;
+        var identity = FormattableString.Invariant($"mac-uid:{UnixSockets.EffectiveUserId()}");
+        var instance = Environment.GetEnvironmentVariable("DOWNLOADMANAGER_INSTANCE");
+        if (!string.IsNullOrWhiteSpace(instance) && !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("DOWNLOADMANAGER_DATA")))
+            identity += "\nInstance:" + instance.Trim();
+        var hash = System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(identity));
+        var expected = $"DownloadManager-{Convert.ToHexStringLower(hash.AsSpan(0, 8))}";
+        Assert.Equal(expected, PipeNames.HostPipe());
+        Assert.Equal(expected + "-hello", PipeNames.HostHelloPipe());
+    }
+
     [Fact]
     public void ANotificationsTextIsAnArgumentNotPartOfTheScript()
     {

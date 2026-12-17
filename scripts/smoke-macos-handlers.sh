@@ -82,6 +82,32 @@ def run_case(root, mode, kind, source):
                     print("Original Host not yet reachable", flush=True)
                     return False
             wait_for(ready, "original Host accepting local CLI requests", 20)
+            # The CLI alone only exercises one socket. Require Rust's Ready
+            # notification after the snapshot and the second lane's hello.
+            connected = data / "local-ready-smoke"
+            def connected_window():
+                pid = visible_pid()
+                return pid if pid and connected.exists() and connected.read_text() == str(pid) else None
+            if wait_for(connected_window, "initial Rust handshake") != owner:
+                raise RuntimeError("Initial UI changed")
+            key = f"mac-uid:{os.geteuid()}\nInstance:{overrides['DOWNLOADMANAGER_INSTANCE']}"
+            expected_name = "DownloadManager-" + hashlib.sha256(key.encode()).hexdigest()[:16]
+            path = Path(subprocess.check_output([host, "--desktop-socket"], env=env, text=True).strip())
+            if path.stem != expected_name or not path.is_socket() or not path.with_name(expected_name + "-hello.sock").is_socket():
+                raise RuntimeError("Host sockets do not match the stable account and instance identity")
+            # Terminate only this fixture's UI, leaving its background processes alone.
+            os.kill(owner, signal.SIGTERM)
+            wait_for(lambda: not pids(window), "window exit")
+            connected.unlink()
+            if kind == "magnet":
+                cli("host", "open")
+            else:
+                subprocess.Popen([launcher], env=env)
+            previous = owner
+            owner = wait_for(connected_window, "reopened Rust window connected to both sockets")
+            if owner == previous or not ready():
+                raise RuntimeError("Reopening changed the Host or helper")
+            print(f"Reopened UI {previous} -> {owner} with original Host {original_host} and menu {original_helper}", flush=True)
         if receipt.exists() or any(queue.iterdir()):
             raise RuntimeError("Unexpected existing review or request")
 

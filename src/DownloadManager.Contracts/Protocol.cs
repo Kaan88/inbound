@@ -1,4 +1,4 @@
-﻿using System.Buffers.Binary;
+using System.Buffers.Binary;
 using System.IO.Pipes;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
@@ -325,9 +325,18 @@ public static class IpcFraming
 
 public static class PipeNames
 {
-    public static string CurrentUserKey()
+    // macOS UserDomainName is the current hostname. It can change while the
+    // menu-bar Host stays alive (e.g. after joining another network).
+    public static string CurrentUserKey() => OperatingSystem.IsMacOS()
+        ? Key(FormattableString.Invariant($"mac-uid:{UnixSockets.EffectiveUserId()}"))
+        : Key(DomainIdentity());
+
+    private static string DomainIdentity() => $"{Environment.UserDomainName}\\{Environment.UserName}";
+
+    internal static string LegacyMacHostPipe() => $"DownloadManager-{Key(DomainIdentity())}";
+
+    private static string Key(string identity)
     {
-        var identity = $"{Environment.UserDomainName}\\{Environment.UserName}";
         var instance = Environment.GetEnvironmentVariable("DOWNLOADMANAGER_INSTANCE");
         if (!string.IsNullOrWhiteSpace(instance) && !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("DOWNLOADMANAGER_DATA")))
             identity += "\nInstance:" + instance.Trim();
@@ -454,6 +463,13 @@ public sealed class IpcClient : IIpcConnection
     /// <summary>A named pipe on Windows; on Linux, the Host's Unix socket of that name (<see cref="UnixSockets"/>).</summary>
     private static async Task<Stream> OpenAsync(string name, TimeSpan? timeout, CancellationToken cancellationToken)
     {
+        // The Mac launcher asks an older running Host to exit before replacing
+        // it. Only probe its exact previous address, with the usual peer checks.
+        if (OperatingSystem.IsMacOS() && !File.Exists(UnixSockets.PathFor(name)))
+        {
+            var old = PipeNames.LegacyMacHostPipe() + (name == PipeNames.HostHelloPipe() ? "-hello" : "");
+            if (File.Exists(UnixSockets.PathFor(old))) name = old;
+        }
         if ((OperatingSystem.IsLinux() || OperatingSystem.IsMacOS()))
             return await UnixSockets.ConnectAsync(name, timeout ?? TimeSpan.FromSeconds(5), cancellationToken).ConfigureAwait(false);
 

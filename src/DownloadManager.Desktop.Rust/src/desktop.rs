@@ -1004,6 +1004,11 @@ impl Desktop {
                 self.pairing_ended = false;
                 if !self.managed.remote() {
                     self.managed.local_exit = None;
+                    #[cfg(target_os = "macos")]
+                    crate::activation::smoke_receipt(
+                        "local-ready-smoke",
+                        &std::process::id().to_string(),
+                    );
                 }
                 self.managed.bind(&mut hello);
                 self.archive.configure(
