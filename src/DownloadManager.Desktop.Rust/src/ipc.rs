@@ -371,6 +371,13 @@ impl std::error::Error for PairingEnded {}
 
 fn request_timeout(msg: &Value, limit: Duration) -> Duration {
     match msg["type"].as_str() {
+        // The Host replies after transfer, hashing or staging. Match the
+        // previous desktop's half-hour download budget for both steps.
+        Some("update.download" | "update.install" | "job.update" | "job.remove") => {
+            Duration::from_secs(30 * 60)
+        }
+        // A device piece alone can take two minutes on the Host.
+        Some("sites.device.read" | "sites.device.write") => Duration::from_secs(150),
         Some("host.pickFolder") => Duration::from_secs(600),
         // JDownloader can take five minutes to acknowledge the handoff.
         Some("remote.container.sendToJd") => Duration::from_secs(330),
@@ -418,7 +425,11 @@ async fn drive_until(
     // Register before writing. Even a response to a very short command
     // cannot race its registration. A deadline retires both lanes: a timed
     // out write may still have committed and must never be retried here.
-    let deadlines = std::cell::RefCell::new(std::collections::HashMap::new());
+    // The Host dispatches requests serially per connection. A ping queued
+    // behind a download must not expire before the download itself. Keep
+    // the original send time for ordinary pipelined traffic, but give the
+    // next request its own budget after any long operation completes.
+    let deadlines = std::cell::RefCell::new(std::collections::VecDeque::new());
     let changed = tokio::sync::Notify::new();
     let writer = async {
         while let Some(msg) = rx.recv().await {
@@ -426,7 +437,7 @@ async fn drive_until(
             let wait = request_timeout(&msg, limit);
             deadlines
                 .borrow_mut()
-                .insert(id, tokio::time::Instant::now() + wait);
+                .push_back((id, tokio::time::Instant::now() + wait, wait));
             changed.notify_one();
             timeout(Duration::from_secs(15), write(&mut w, &msg)).await??;
         }
@@ -434,12 +445,12 @@ async fn drive_until(
     };
     let expiry = async {
         loop {
-            let next = deadlines.borrow().values().copied().min();
+            let next = deadlines.borrow().front().map(|entry| entry.1);
             if let Some(at) = next {
                 tokio::select! {
                     _=changed.notified()=>{},
                     _=tokio::time::sleep_until(at)=>{
-                        if deadlines.borrow().values().any(|t|*t<=tokio::time::Instant::now()){
+                        if deadlines.borrow().front().is_some_and(|entry| entry.1 <= tokio::time::Instant::now()){
                             return Err(io::ErrorKind::TimedOut.into());
                         }
                     }
@@ -467,7 +478,16 @@ async fn drive_until(
                 }
             };
             if let Some(id) = msg["replyTo"].as_str() {
-                if deadlines.borrow_mut().remove(id).is_some() {
+                let mut queue = deadlines.borrow_mut();
+                if let Some(index) = queue.iter().position(|entry| entry.0 == id) {
+                    let (_, _, wait) = queue.remove(index).unwrap();
+                    if index == 0 && wait > limit {
+                        let now = tokio::time::Instant::now();
+                        for (_, at, budget) in queue.iter_mut() {
+                            *at = now + *budget;
+                        }
+                    }
+                    drop(queue);
                     changed.notify_one();
                     if !batch.is_empty() {
                         notify(Update::Events(std::mem::take(&mut batch)));
@@ -560,6 +580,57 @@ async fn lifecycle_edges_survive_progress_coalescing_before_reply() {
     })
     .await
     .unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn slow_update_survives_the_ordinary_deadline_and_reaches_ready() {
+    let mut dialog = crate::updates::Updates::default();
+    dialog.open(&json!({"hostKind":"windows","hostVersion":"0.10.0","capabilities":["updater"]}));
+    dialog.reply(
+        "update.checkResult",
+        &json!({"ok":true,"status":"updateAvailable",
+        "availableVersion":"0.10.2","size":1024,"sha256":"ab".repeat(32)}),
+    );
+    let (stream, mut peer) = tokio::io::duplex(8192);
+    let (tx, rx) = mpsc::channel(4);
+    let (updates, mut received) = mpsc::unbounded_channel();
+    let check = async {
+        for action in ["update.download", "update.install"] {
+            let (kind, payload) = dialog.action(action).expect("update action available");
+            assert_eq!(kind, action);
+            tx.send(request(&kind, payload)).await.unwrap();
+            tx.send(request("host.ping", json!({}))).await.unwrap();
+            let req = read(&mut peer).await.unwrap();
+            let ping = read(&mut peer).await.unwrap();
+            sleep(Duration::from_secs(61)).await;
+            let result = format!("{kind}Result");
+            write(
+                &mut peer,
+                &json!({"v":1,"type":result,"replyTo":req["id"],
+                "payload":{"ok":true,"size":1024,"sha256":"ab".repeat(32)}}),
+            )
+            .await
+            .unwrap();
+            let Some(Update::Reply(reply)) = received.recv().await else {
+                panic!("lost update")
+            };
+            assert_eq!(reply["type"], result);
+            dialog.reply(&result, &reply["payload"]);
+            sleep(Duration::from_secs(2)).await;
+            write(
+                &mut peer,
+                &json!({"v":1,"type":"host.actionResult","replyTo":ping["id"]}),
+            )
+            .await
+            .unwrap();
+            assert!(matches!(received.recv().await, Some(Update::Reply(_))));
+        }
+    };
+    let notify = |u| updates.send(u).unwrap();
+    tokio::select! {
+        result = drive(stream, rx, &notify) => panic!("pipe stopped: {result:?}"),
+        _ = check => (),
+    }
 }
 
 #[tokio::test]

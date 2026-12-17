@@ -1,5 +1,7 @@
 # Goal — Build a private Windows download manager
 
+Desktop 0.10.2 supersedes the held 0.10.1 draft. Verify the corrected updater and signed packages before publication.
+
 ## Current objectives (2026-12-17)
 
 [Eliminate C# across Inbound](docs/plans/rust-migration.md), including the Host, Android, server, test infrastructure and tooling. Require equal or better behavior in every function against the C# reference. This is a separate program from the pending patch release.

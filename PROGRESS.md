@@ -1,5 +1,11 @@
 # Progress - session handoff
 
+## Desktop 0.10.2 candidate (2026-12-17)
+
+Fable held the unpublished 0.10.1 tag c52f1d8b for F-UPD1. Its 24 draft assets matched GitHub digests, four update manifests verified, and forced rollback restored 535/535 and 444/444 paths from 0.9.3 and 0.10.0 (429/429 on retry; local artifacts/signed174.log). Repeat for 0.10.2.
+
+[Slow update regression](src/DownloadManager.Desktop.Rust/src/ipc.rs) with paused Tokio time, 61 seconds per update step and a trailing ping: TimedOut before, 9 IPC tests passed after. The 30-minute download/install budget also covers long move/removal commands; device reads/writes get 150 seconds. A real deadline still retires both lanes. Existing 0.10.0 clients may need a manual upgrade. Publish the signed Firefox asset before advancing main.
+
 ## Complete Rust migration — planning, 2026-12-17
 
 [Plan](docs/plans/rust-migration.md) · [inventory](docs/plans/rust-migration-inventory.md) · [Host comparisons](docs/plans/rust-host-acceptance.md). At 8d10ba99: 48 projects, 1,148 tracked C# files and 237 distinct wire names across five message classes. The HTTP-01 digest was calculated from the fixture algorithm independently of either Host. No replacement Host, migration, benchmark or acceptance run is claimed.

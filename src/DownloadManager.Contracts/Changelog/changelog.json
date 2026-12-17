@@ -1,7 +1,7 @@
 {
   "versions": [
     {
-      "version": "0.10.1",
+      "version": "0.10.2",
       "date": "2026-12-17",
       "sections": [
         {
@@ -16,6 +16,7 @@
         {
           "title": "Fixes",
           "items": [
+            { "text": "Future updates can take up to 30 minutes to download and verify without the old one-minute timeout.", "tags": ["desktop"] },
             { "text": "Hovering over a sidebar entry no longer highlights the matching filter above the download list.", "tags": ["desktop"] },
             { "text": "Resuming a torrent uses your latest file priorities. The completed size counts the files you chose, excluding bytes that belong to skipped files.", "tags": ["desktop", "torrents"] },
             { "text": "Before removing local files in Remote files, Inbound checks active transfers again after you confirm. You can cancel while it checks.", "tags": ["windows"] },

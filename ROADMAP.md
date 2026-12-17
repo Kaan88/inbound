@@ -1,5 +1,7 @@
 # Roadmap and executable work
 
+2026-12-17: Desktop 0.10.2 — slow updater regression fixed in local IPC checks; platform and package gates remain. See [progress](PROGRESS.md).
+
 2026-12-17: [Complete Rust migration](docs/plans/rust-migration.md) — planning only. First gate: freeze the C# baseline, reconcile the [inventory](docs/plans/rust-migration-inventory.md) and prove the [comparison driver](docs/plans/rust-host-acceptance.md) detects incorrect downloads and recovery before switching any production component.
 
 2026-12-17: [Desktop 0.10.1 candidate](PROGRESS.md#desktop-0101-candidate) in testing. Firefox 0.7.3 signed and feed staged. Require the packaged Linux drag check and verify all signed desktop payloads before publication.

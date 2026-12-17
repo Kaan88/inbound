@@ -4,7 +4,7 @@
       "updates": [
         {
           "version": "0.7.3",
-          "update_link": "https://github.com/Kaan88/inbound/releases/download/v0.10.1/inbound-bridge-0.7.3-firefox.xpi",
+          "update_link": "https://github.com/Kaan88/inbound/releases/download/v0.10.2/inbound-bridge-0.7.3-firefox.xpi",
           "update_hash": "sha256:76c1e0a7f644af607336eb6c550b19f2f9c93ff62aa52e023cbbd54cfede1665",
           "applications": { "gecko": { "strict_min_version": "140.0" } }
         }
