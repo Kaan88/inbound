@@ -76,13 +76,13 @@ public sealed class CapturedDownload
             ? source : from.GetLeftPart(UriPartial.Authority) + "/";
     }
 
-    private static string SafeFileName(string? name)
+    internal static string SafeFileName(string? name)
     {
         var leaf = (name ?? "").Replace('\\', '/').Split('/').Last();
         return LinkRules.Name(leaf).TrimEnd(' ', '.');
     }
 
-    private static string? Header(string? value, int maximum)
+    internal static string? Header(string? value, int maximum)
     {
         if (string.IsNullOrWhiteSpace(value)) return null;
         if (value.Length > maximum || value.Any(char.IsControl)) throw new ArgumentException("Browser request data is invalid or too large.");

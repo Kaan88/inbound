@@ -20,6 +20,10 @@ coverage/
 node_modules/
 extensions/chrome/dist/
 extensions/chrome/dist-firefox/
+extensions/edge-android/dist/
+extensions/edge-android/dist-shots/
+*.crx
+*.pem
 extensions/chrome/test-build-*/
 extensions/chrome/.parcel-cache/
 *.tsbuildinfo

@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Inbound (test)</title>
+    <link rel="stylesheet" href="tokens.css" />
+    <link rel="stylesheet" href="mobile.css" />
+  </head>
+  <body class="popup">
+    <main>
+      <h1>Inbound (test)</h1>
+      <label class="switch"><input id="on" type="checkbox" checked /> Catch downloads</label>
+      <section id="waiting" hidden>
+        <h2>Waiting for you</h2>
+        <div id="list" class="buttons"></div>
+      </section>
+      <div class="buttons"><button id="report">Copy test report</button></div>
+      <textarea id="text" rows="8" readonly hidden></textarea>
+      <p id="message" role="status"></p>
+    </main>
+    <script type="module" src="popup.js"></script>
+  </body>
+</html>

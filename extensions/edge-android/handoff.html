@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Send to Inbound</title>
+    <link rel="stylesheet" href="tokens.css" />
+    <link rel="stylesheet" href="mobile.css" />
+  </head>
+  <body>
+    <main id="main" hidden>
+      <h1 id="title">Send to Inbound</h1>
+      <p id="name" class="name"></p>
+      <p id="detail" class="muted"></p>
+      <p id="edge"></p>
+      <p id="steps" class="muted">Pick Inbound in the list, then <b>Add file</b>. If the file needs a sign-in, pick <b>Open page</b> there.</p>
+      <div class="buttons">
+        <button id="sent" class="primary" hidden></button>
+        <button id="share" class="primary">Send to Inbound</button>
+        <button id="copy" hidden>Copy link</button>
+        <button id="keep">Download in Edge instead</button>
+      </div>
+      <p id="message" role="status"></p>
+    </main>
+    <main id="gone" hidden>
+      <h1>Nothing waiting here</h1>
+      <p class="muted">This download was already answered. You can close this page.</p>
+    </main>
+    <script type="module" src="handoff.js"></script>
+  </body>
+</html>

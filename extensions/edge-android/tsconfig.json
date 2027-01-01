@@ -1,0 +1,10 @@
+{
+  "extends": "../chrome/tsconfig.json",
+  "compilerOptions": {
+    "typeRoots": ["../chrome/node_modules/@types"],
+    "allowImportingTsExtensions": true,
+    "erasableSyntaxOnly": true,
+    "verbatimModuleSyntax": true
+  },
+  "include": ["src/**/*.ts"]
+}

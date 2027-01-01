@@ -1,5 +1,9 @@
 # Progress - session handoff
 
+## Edge on Android, automatic handoff (test branch, 2027-01-02)
+
+Branch `edge-android-auto`, cut from 27f68aef (the last tree with the phone app; main dropped it in 5e4d48c4). Not merged, not released. [Design and limits](docs/plans/android-edge-link.md): the phone app listens on 127.0.0.1 for its paired [extension](extensions/edge-android/README.md), and Edge's copy of a download goes only after the Host accepted it. Unverified on the owner's phone.
+
 Desktop 0.10.2 artwork rebuild: use Inbound artwork in main and floating titles on every platform, About and the empty download list. Same-version replacement requested; no separate test pass.
 
 ## Desktop 0.10.2 candidate (2026-12-17)
