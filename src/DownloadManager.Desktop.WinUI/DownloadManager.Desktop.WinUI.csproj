@@ -28,7 +28,7 @@
     <PackageReference Include="Microsoft.WindowsAppSDK.WinUI" Version="2.7.2" />
     <!-- Needed by the framework-dependent dev build; the self-contained publish takes nothing from it. -->
     <PackageReference Include="Microsoft.WindowsAppSDK.Runtime" Version="2.7.2" />
-    <PackageReference Include="Microsoft.Windows.SDK.BuildTools" Version="10.0.28000.2957" />
+    <PackageReference Include="Microsoft.Windows.SDK.BuildTools" Version="10.0.28000.3231" />
   </ItemGroup>
 
   <ItemGroup>
