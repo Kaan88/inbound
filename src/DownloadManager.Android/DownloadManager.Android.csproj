@@ -37,6 +37,14 @@
     <DefineConstants>$(DefineConstants);INBOUND_RELEASE_ENV</DefineConstants>
   </PropertyGroup>
 
+  <!-- A test app for the Edge extension (docs/plans/android-edge-link.md): a release build with its own package ID and name, so
+       it installs beside Inbound and never touches its data. No test hooks; the app's own updater is off. -->
+  <PropertyGroup Condition="'$(InboundEdgeTest)' == 'true'">
+    <DefineConstants>$(DefineConstants);INBOUND_EDGE_TEST</DefineConstants>
+    <ApplicationId>app.inbound.android.edgetest</ApplicationId>
+    <ApplicationTitle>Inbound Edge test</ApplicationTitle>
+  </PropertyGroup>
+
   <!-- The probe has its own package ID and hook; the standard arm64 Release bundles only the verified executable. -->
   <PropertyGroup Condition="'$(InboundRcloneProbePath)' != '' And '$(InboundTestBuild)' == 'true'">
     <DefineConstants>$(DefineConstants);INBOUND_RCLONE_PROBE</DefineConstants>

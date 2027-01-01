@@ -1,36 +1,46 @@
-// Edge on Android: pause a download, open a page that hands its link to the Inbound app, and keep Edge's copy until the
-// user says Inbound has it. The app takes links only from Android's share list (ACTION_SEND without the BROWSABLE
-// category, so an intent: link from a browser can't reach it), and a share needs a tap on a page.
+// Edge on Android: hands each download to the Inbound app on the same phone, without a tap. The download is paused, the app
+// proves it is the paired one, and Edge's copy goes only after the app has stored the download. When the app does not answer,
+// a page offers to open it and sends the download as soon as it does.
 //
-// Nothing is lost on any path: if the page can't open, or is closed unused, Edge carries on. No cookie is ever read.
+// Nothing is lost on any path: whenever Inbound does not take a download, Edge carries on with it.
 
+import { browserCookieHeaders } from "../../chrome/src/browser-cookies.ts";
 import { removeAcceptedBrowserDownload } from "../../chrome/src/browser-download-cleanup.ts";
 import { responseDownload } from "../../chrome/src/response-download.ts";
-import type { CopyState, Reply, Request, Waiting } from "./messages.ts";
+import type { CopyState, HandoffPayload, Reply, Request, Waiting } from "./messages.ts";
+import { greet, pair, PhoneAway, PhoneUnpaired, send, unpair, type Pairing } from "./phone.ts";
 import { choose, describe } from "./rules.ts";
 
-interface Record_ {
+/** A download that was caught and is not settled yet. Kept in storage, so a stopped service worker loses none. */
+interface Held {
+  /** Also the request id: the app takes a repeat of the same one as the same download. */
   id: string;
   url: string;
+  finalUrl?: string;
+  referrer?: string;
+  mime?: string;
+  /** For the page. The app is told a name only when the browser or the site gave one. */
   name: string;
+  givenName?: string;
   size: number;
-  shared: boolean;
   downloadId: number | null;
   tabId: number | null;
   openerTabId: number | null;
   at: number;
 }
-interface Stored { on: boolean; records: Record_[]; log: string[] }
+interface Stored { on: boolean; cookies: boolean; pairing: Pairing | null; problem: string; held: Held[]; log: string[] }
 
-/** How long a response may go without its download event before the page opens anyway. */
+/** How long a response may go without its download event before it is sent anyway. */
 const NO_EVENT_MS = 2500;
-/** A download event this much later still belongs to the page opened for its response. */
+/** A download event this much later still belongs to a response already sent. */
 const SAME_DOWNLOAD_MS = 60_000;
 const LOG_LINES = 60;
 
 const errorText = (error: unknown) => error instanceof Error ? error.message : String(error);
+const origin = () => `chrome-extension://${chrome.runtime.id}`;
 
-// One change at a time, so two downloads at once can't overwrite each other's record.
+// Storage is changed one step at a time, so two downloads at once can't overwrite each other's record. The network is never
+// waited for inside.
 let queue: Promise<unknown> = Promise.resolve();
 function locked<T>(work: () => Promise<T>): Promise<T> {
   const result = queue.then(work);
@@ -39,68 +49,150 @@ function locked<T>(work: () => Promise<T>): Promise<T> {
 }
 
 async function load(): Promise<Stored> {
-  const stored = await chrome.storage.local.get(["on", "records", "log"]) as Partial<Stored>;
+  const stored = await chrome.storage.local.get(["on", "cookies", "pairing", "problem", "held", "log"]) as Partial<Stored>;
   return {
     on: stored.on !== false,
-    records: Array.isArray(stored.records) ? stored.records : [],
+    cookies: stored.cookies !== false,
+    pairing: typeof stored.pairing?.token === "string" ? stored.pairing : null,
+    problem: typeof stored.problem === "string" ? stored.problem : "",
+    held: Array.isArray(stored.held) ? stored.held : [],
     log: Array.isArray(stored.log) ? stored.log : [],
   };
 }
 
-async function note(text: string): Promise<void> {
-  const { log } = await load();
-  log.push(`${new Date().toISOString().slice(11, 19)} ${text}`);
-  await chrome.storage.local.set({ log: log.slice(-LOG_LINES) });
+const save = (values: Partial<Stored>) => chrome.storage.local.set(values);
+
+function note(text: string): Promise<void> {
+  return locked(async () => {
+    const { log } = await load();
+    await save({ log: [...log, `${new Date().toISOString().slice(11, 19)} ${text}`].slice(-LOG_LINES) });
+  });
 }
 
-async function put(record: Record_): Promise<void> {
-  const { records } = await load();
-  await chrome.storage.local.set({ records: [...records.filter((item) => item.id !== record.id), record] });
-}
+const put = (held: Held) => locked(async () => save({ held: [...(await load()).held.filter((item) => item.id !== held.id), held] }));
+const drop = (id: string) => locked(async () => save({ held: (await load()).held.filter((item) => item.id !== id) }));
+const find = async (id: string) => (await load()).held.find((item) => item.id === id);
 
-async function drop(id: string): Promise<void> {
-  const { records } = await load();
-  await chrome.storage.local.set({ records: records.filter((item) => item.id !== id) });
-}
-
-async function find(id: string): Promise<Record_ | undefined> {
-  return (await load()).records.find((item) => item.id === id);
-}
-
-async function copyState(record: Record_): Promise<CopyState> {
-  if (record.downloadId === null) return "none";
-  const [item] = await chrome.downloads.search({ id: record.downloadId });
+async function copyState(held: Held): Promise<CopyState> {
+  if (held.downloadId === null) return "none";
+  const [item] = await chrome.downloads.search({ id: held.downloadId });
   if (!item) return "none";
   if (item.state === "complete") return "complete";
   if (item.state === "interrupted") return "stopped";
   return item.paused ? "paused" : "running";
 }
 
-async function view(record: Record_): Promise<Waiting> {
-  const { id, url, name, size, shared } = record;
-  return { id, url, name, size, shared, copy: await copyState(record) };
+async function view(held: Held): Promise<Waiting> {
+  const { id, url, name, size } = held;
+  return { id, url, name, size, copy: await copyState(held) };
 }
 
-/** Tells an open page to look again. No page open is fine. */
-function changed(): void {
-  void chrome.runtime.sendMessage({ type: "changed" }).catch(() => undefined);
+/** Lets Edge finish the download itself. Throws when neither its own copy nor a new one could be started. */
+async function keepInEdge(held: Held): Promise<void> {
+  const copy = await copyState(held);
+  // Finished, still going, or not ours to see: nothing to start.
+  if (copy !== "paused" && copy !== "stopped") return;
+  try {
+    await chrome.downloads.resume(held.downloadId!);
+    return;
+  } catch (error) {
+    await note(`resume failed: ${errorText(error)}`);
+  }
+  await chrome.downloads.download({ url: held.url });
 }
 
-async function openPage(record: Record_): Promise<void> {
-  const url = chrome.runtime.getURL(`handoff.html?id=${record.id}`);
+/** Removes Edge's unfinished copy. A finished file is the user's and stays. */
+async function removeCopy(held: Held): Promise<boolean> {
+  const copy = await copyState(held);
+  if (copy === "complete" || copy === "none") return true;
+  return removeAcceptedBrowserDownload(chrome.downloads, held.downloadId!);
+}
+
+/** Sends a held download. Resolves when the app has stored it; throws PhoneAway when the app has to be opened first. */
+async function handOver(held: Held): Promise<void> {
+  const { pairing, cookies } = await load();
+  if (!pairing) throw new PhoneUnpaired("This browser isn't paired with Inbound.");
+  await greet(pairing, origin());
+  const payload: HandoffPayload = {
+    requestId: held.id,
+    extensionId: chrome.runtime.id,
+    url: held.url,
+    finalUrl: held.finalUrl,
+    pageUrl: held.referrer,
+    referrer: held.referrer,
+    userAgent: navigator.userAgent,
+    suggestedFileName: held.givenName,
+    mimeType: held.mime,
+    totalBytes: held.size || undefined,
+    startMode: "startNow",
+    isAutoIntercept: true,
+    // Read after the app has proved itself, and only for the file's own site.
+    headers: cookies ? await browserCookieHeaders(held.url, {}, held.finalUrl) : {},
+  };
+  try {
+    await send(pairing, payload);
+  } catch (error) {
+    // The answer may have been lost after the app stored it; the same request id makes asking again safe.
+    if (error instanceof PhoneUnpaired || !(error instanceof TypeError || (error as Error)?.name === "TimeoutError")) throw error;
+    await greet(pairing, origin());
+    await send(pairing, payload);
+  }
+}
+
+// One attempt at a time for each download: the page asks again every moment.
+const attempts = new Map<string, Promise<boolean>>();
+
+/** Whether the download is settled: the app has it, or Edge keeps it. False when the app still has to be opened. */
+function settle(held: Held): Promise<boolean> {
+  const running = attempts.get(held.id);
+  if (running) return running;
+  const attempt = (async () => {
+    try {
+      await handOver(held);
+    } catch (error) {
+      if (error instanceof PhoneAway) return false;
+      const problem = errorText(error);
+      await note(`not taken: ${error instanceof PhoneUnpaired ? "not paired" : "refused or failed"}, kept in Edge`);
+      await locked(() => save({ problem }));
+      // The user may have chosen something else meanwhile.
+      if (await find(held.id)) await keepInEdge(await find(held.id) ?? held);
+      return finish(held.id);
+    }
+    await locked(() => save({ problem: "" }));
+    // Accepted: from here on Edge must not start it again, whatever fails.
+    const latest = await find(held.id) ?? held;
+    if (latest.downloadId === null) sentFromResponse.set(held.url, Date.now());
+    const removed = await removeCopy(latest).catch(() => false);
+    await note(`sent to Inbound${latest.downloadId === null ? ", Edge's copy not seen" : removed ? ", Edge's copy removed" : ", but Edge's copy could not be removed"}`);
+    return finish(held.id);
+  })().finally(() => attempts.delete(held.id));
+  attempts.set(held.id, attempt);
+  return attempt;
+}
+
+async function finish(id: string): Promise<true> {
+  const held = await find(id);
+  await drop(id);
+  if (held) await closePage(held);
+  return true;
+}
+
+async function openPage(held: Held): Promise<void> {
+  const url = chrome.runtime.getURL(`handoff.html?id=${held.id}`);
   let tab: chrome.tabs.Tab;
   try {
-    tab = await chrome.tabs.create({ url, active: true, ...(record.openerTabId === null ? {} : { openerTabId: record.openerTabId }) });
+    tab = await chrome.tabs.create({ url, active: true, ...(held.openerTabId === null ? {} : { openerTabId: held.openerTabId }) });
   } catch {
     // The page that started the download may have closed itself, or the browser may not take an opener.
     tab = await chrome.tabs.create({ url, active: true });
   }
-  await put({ ...record, tabId: tab.id ?? null });
+  if (await find(held.id)) await put({ ...held, tabId: tab.id ?? null });
 }
 
-async function closePage(record: Record_): Promise<void> {
-  if (record.tabId !== null) await chrome.tabs.remove(record.tabId).catch(() => undefined);
-  if (record.openerTabId !== null) await chrome.tabs.update(record.openerTabId, { active: true }).catch(() => undefined);
+async function closePage(held: Held): Promise<void> {
+  if (held.tabId === null) return;
+  await chrome.tabs.remove(held.tabId).catch(() => undefined);
+  if (held.openerTabId !== null) await chrome.tabs.update(held.openerTabId, { active: true }).catch(() => undefined);
 }
 
 async function activeTab(): Promise<number | null> {
@@ -112,33 +204,28 @@ async function activeTab(): Promise<number | null> {
   }
 }
 
-async function newRecord(url: string, name: string, size: number | undefined, downloadId: number | null): Promise<Record_> {
-  return {
-    id: crypto.randomUUID(), url, name, size: size && size > 0 ? size : 0, shared: false, downloadId,
-    tabId: null, openerTabId: await activeTab(), at: Date.now(),
-  };
-}
-
-/** Lets Edge finish the download itself. Throws when neither its own copy nor a new one could be started. */
-async function keepInEdge(record: Record_): Promise<void> {
-  const copy = await copyState(record);
-  // Finished, still going, or not ours to see: nothing to start.
-  if (copy !== "paused" && copy !== "stopped") return;
+/** Sends it, or opens the page that waits for Inbound. */
+async function dispatch(held: Held): Promise<void> {
+  if (await settle(held)) return;
+  await note("Inbound did not answer, page opened");
   try {
-    await chrome.downloads.resume(record.downloadId!);
-    return;
+    await openPage(held);
   } catch (error) {
-    await note(`resume failed: ${errorText(error)}`);
+    await note(`page did not open: ${errorText(error)}`);
+    await keepInEdge(held);
+    await drop(held.id);
   }
-  await chrome.downloads.download({ url: record.url });
 }
 
-// Addresses whose download event arrived, so the response watcher below stays out of the way.
+// Kept for a minute, by address. seen: its download event arrived. sentFromResponse: Inbound has it, and its event has not
+// come. names: the name the site gave.
 const seen = new Map<string, number>();
-function rememberSeen(...urls: Array<string | undefined>): void {
-  const now = Date.now();
-  for (const [url, at] of seen) if (now - at > SAME_DOWNLOAD_MS) seen.delete(url);
-  for (const url of urls) if (url) seen.set(url, now);
+const sentFromResponse = new Map<string, number>();
+const names = new Map<string, { at: number; name: string }>();
+function forgetOld(): void {
+  const old = Date.now() - SAME_DOWNLOAD_MS;
+  for (const map of [seen, sentFromResponse]) for (const [url, at] of map) if (at < old) map.delete(url);
+  for (const [url, { at }] of names) if (at < old) names.delete(url);
 }
 
 async function onCreated(item: chrome.downloads.DownloadItem): Promise<void> {
@@ -147,142 +234,176 @@ async function onCreated(item: chrome.downloads.DownloadItem): Promise<void> {
   const started = Date.parse(item.startTime);
   if (item.state === "interrupted" || (Number.isFinite(started) && Date.now() - started > SAME_DOWNLOAD_MS)) return;
 
-  const choice = choose(item);
-  const stored = await load();
+  const address = item.finalUrl || item.url;
+  const siteName = names.get(address)?.name;
+  const choice = choose({ ...item, filename: item.filename || siteName });
+  const { on, pairing } = await load();
   await note(`download event: ${describe(choice.take ? choice.name : item.filename || item.url, item.mime)}, ${item.state}` +
-    (!stored.on ? ", catching is off" : choice.take ? "" : `, left in Edge: ${choice.why}`));
-  if (!stored.on || !choice.take) return;
+    (!pairing ? ", not paired" : !on ? ", catching is off" : choice.take ? "" : `, left in Edge: ${choice.why}`));
+  if (!pairing || !on || !choice.take || item.state !== "in_progress") return;
 
-  const waiting = stored.records.find((record) => record.downloadId === null && record.url === choice.url && Date.now() - record.at < SAME_DOWNLOAD_MS);
-  const record = waiting
-    ? { ...waiting, downloadId: item.id }
-    : await newRecord(choice.url, choice.name, item.totalBytes, item.id);
-  await put(record);
+  const given = item.filename && !/^content:/i.test(item.filename) ? item.filename.split(/[\\/]/).pop() : undefined;
+  const held: Held = {
+    id: crypto.randomUUID(), url: item.url, finalUrl: item.finalUrl || undefined, referrer: item.referrer || undefined,
+    mime: item.mime || undefined, name: choice.name, givenName: siteName || given || undefined,
+    size: item.totalBytes > 0 ? item.totalBytes : 0, downloadId: item.id, tabId: null, openerTabId: await activeTab(), at: Date.now(),
+  };
+  // Already sent from its response (below): only Edge's copy is left to remove. Once: the same link tapped again is new.
+  if (sentFromResponse.delete(address)) {
+    await note(`late download event, ${await removeCopy(held) ? "Edge's copy removed" : "Edge's copy could not be removed"}`);
+    return;
+  }
+  const waiting = (await load()).held.find((other) => other.downloadId === null && other.url === address);
+  await put(waiting ? { ...waiting, downloadId: item.id } : held);
   try {
     await chrome.downloads.pause(item.id);
-    await note(`pause: ${await copyState(record)}`);
+    await note(`pause: ${await copyState(held)}`);
   } catch (error) {
     await note(`pause failed: ${errorText(error)}`);
   }
-  if (waiting) return changed();
-  try {
-    await openPage(record);
-  } catch (error) {
-    await note(`page did not open: ${errorText(error)}`);
-    await keepInEdge(record);
-    await drop(record.id);
+  // Its response is being sent, or its page is open: that settles this copy too.
+  if (!waiting) await dispatch(held);
+}
+
+/** Gives back to Edge what a stopped service worker or browser left held with no page to answer on. */
+async function sweep(): Promise<void> {
+  for (const held of (await load()).held) {
+    if (attempts.has(held.id) || Date.now() - held.at < SAME_DOWNLOAD_MS) continue;
+    if (held.tabId !== null && await chrome.tabs.get(held.tabId).then(() => true, () => false)) continue;
+    await note("left over, kept in Edge");
+    await keepInEdge(held).catch(failed("left over"));
+    await drop(held.id);
   }
 }
 
+const failed = (what: string) => (error: unknown) => void note(`${what}: ${errorText(error)}`);
+
 // Edge on Android may lack one of these events. A missing one is skipped, so the rest and the test report still work.
 chrome.downloads?.onCreated?.addListener((item) => {
-  rememberSeen(item.url, item.finalUrl);
-  void locked(() => onCreated(item)).catch((error) => locked(() => note(`catch failed: ${errorText(error)}`)));
+  forgetOld();
+  for (const url of [item.url, item.finalUrl]) if (url) seen.set(url, Date.now());
+  onCreated(item).then(sweep).catch(failed("catch failed"));
 });
 
-chrome.downloads?.onChanged?.addListener(() => changed());
-chrome.downloads?.onErased?.addListener(() => changed());
-
-// If Edge on Android shows a download's response but never reports the download, the link can still be sent; Edge's own
-// copy then can't be stopped from here, and the page says so.
+// The site's own file name comes with the response, before the browser's download has one. And if Edge on Android never
+// reports a download, its response is what sends it: then Edge's own copy can't be stopped from here. Only a response the
+// site itself marks as a file counts for that, since Edge may show the others.
 chrome.webRequest?.onHeadersReceived?.addListener((details) => {
   const found = responseDownload(details as Parameters<typeof responseDownload>[0]);
   if (!found) return undefined;
+  forgetOld();
+  if (found.fileName) names.set(details.url, { at: Date.now(), name: found.fileName });
+  const attachment = details.responseHeaders?.some(({ name, value }) => name.toLowerCase() === "content-disposition" && /^\s*attachment\b/i.test(value ?? ""));
+  const referrer = (details as { initiator?: string }).initiator;
   const choice = choose({ url: details.url, filename: found.fileName, mime: found.mime });
-  if (!choice.take) return undefined;
+  if (!attachment || !choice.take) return undefined;
   setTimeout(() => {
-    if (seen.has(details.url)) return;
-    void locked(async () => {
-      if (seen.has(details.url) || !(await load()).on) return;
+    void (async () => {
+      const { on, pairing } = await load();
+      if (!pairing || !on || seen.has(details.url)) return;
       await note(`no download event after ${NO_EVENT_MS / 1000} s: ${describe(choice.name, found.mime)}`);
-      const record = await newRecord(choice.url, choice.name, found.totalBytes, null);
-      await put(record);
-      try {
-        await openPage(record);
-      } catch (error) {
-        await note(`page did not open: ${errorText(error)}`);
-        await drop(record.id);
-      }
-    }).catch(() => undefined);
+      const held: Held = {
+        id: crypto.randomUUID(), url: details.url, referrer: referrer && /^https?:/.test(referrer) ? `${referrer}/` : undefined, mime: found.mime || undefined,
+        name: choice.name, givenName: found.fileName || undefined, size: found.totalBytes ?? 0, downloadId: null, tabId: null, openerTabId: await activeTab(), at: Date.now(),
+      };
+      await put(held);
+      await dispatch(held);
+    })().catch(failed("response failed"));
   }, NO_EVENT_MS);
   return undefined;
 }, { urls: ["http://*/*", "https://*/*"], types: ["main_frame", "sub_frame"] }, ["responseHeaders"]);
 
 chrome.tabs?.onRemoved?.addListener((tabId) => {
-  void locked(async () => {
-    const record = (await load()).records.find((item) => item.tabId === tabId);
-    if (!record) return;
-    const copy = await copyState(record);
-    // After a share the app may have it, so Edge's paused copy waits in the popup for an answer.
-    if (record.shared && copy === "paused") {
-      await note("page closed after a share, copy left paused");
-      return put({ ...record, tabId: null });
-    }
-    await note(`page closed, copy ${copy}`);
-    // Stopped here means the user stopped it in Edge's own list.
-    if (copy === "paused") await keepInEdge(record);
-    await drop(record.id);
-  }).catch((error) => locked(() => note(`after closing: ${errorText(error)}`)));
+  void (async () => {
+    const open = (await load()).held.find((item) => item.tabId === tabId);
+    if (!open) return;
+    // A running attempt may still hand it over.
+    await attempts.get(open.id);
+    const held = await find(open.id);
+    if (!held) return;
+    await note("page closed, kept in Edge");
+    await keepInEdge(held);
+    await drop(held.id);
+  })().catch(failed("after closing"));
+});
+
+chrome.runtime.onStartup?.addListener(() => void sweep().catch(failed("left over")));
+
+chrome.runtime.onInstalled?.addListener(({ reason }) => {
+  // Pairing comes first: without it every download stays in Edge.
+  if (reason === "install") void chrome.tabs.create({ url: chrome.runtime.getURL("popup.html") }).catch(() => undefined);
 });
 
 async function answer(request: Request): Promise<Reply> {
-  if (request.type === "log") {
-    await note(request.text.slice(0, 200));
-    return { ok: true };
-  }
-  if (request.type === "setOn") {
-    await chrome.storage.local.set({ on: request.on });
-    return { ok: true };
-  }
-  if (request.type === "state") {
-    const { on, records, log } = await load();
-    return { ok: true, state: { on, log, waiting: await Promise.all(records.map(view)) } };
+  switch (request.type) {
+    case "log":
+      await note(request.text.slice(0, 200));
+      return { ok: true };
+    case "set":
+      await locked(() => save({ ...(typeof request.on === "boolean" ? { on: request.on } : {}), ...(typeof request.cookies === "boolean" ? { cookies: request.cookies } : {}) }));
+      return { ok: true };
+    case "state": {
+      const { pairing, on, cookies, problem, held, log } = await load();
+      return { ok: true, state: { paired: pairing !== null, on, cookies, problem, log, waiting: await Promise.all(held.map(view)) } };
+    }
+    case "pair": {
+      const pairing = await pair(request.code);
+      await locked(() => save({ pairing, cookies: request.cookies, problem: "" }));
+      await note("paired");
+      return { ok: true };
+    }
+    case "unpair": {
+      const { pairing } = await load();
+      await locked(() => save({ pairing: null, problem: "" }));
+      if (pairing) await unpair(pairing, origin());
+      await note("unpaired");
+      return { ok: true };
+    }
+    case "check": {
+      const { pairing } = await load();
+      if (!pairing) return { ok: false, error: "Not paired." };
+      await greet(pairing, origin());
+      return { ok: true };
+    }
   }
 
-  const record = await find(request.id);
-  if (!record) return { ok: true, item: null };
+  const held = await find(request.id);
+  if (!held) return { ok: true, item: null };
   switch (request.type) {
-    case "get":
-      return { ok: true, item: await view(record) };
-    case "shared":
-      await put({ ...record, shared: true });
-      return { ok: true };
+    case "try": {
+      if (await settle(held)) return { ok: true, item: null };
+      const now = await find(held.id);
+      return { ok: true, item: now ? await view(now) : null };
+    }
     case "open":
       // Its page may still be open behind the popup.
       try {
-        if (record.tabId === null) throw new Error("closed");
-        await chrome.tabs.update(record.tabId, { active: true });
+        if (held.tabId === null) throw new Error("closed");
+        await chrome.tabs.update(held.tabId, { active: true });
       } catch {
-        await openPage({ ...record, openerTabId: null });
+        await openPage({ ...held, openerTabId: null });
       }
       return { ok: true };
     case "keep":
       try {
-        await keepInEdge(record);
+        await keepInEdge(held);
       } catch (error) {
         await note(`keep failed: ${errorText(error)}`);
         return { ok: false, error: "Edge could not start it again. Tap the link on the page once more." };
       }
       await note("kept in Edge");
       break;
-    case "sent": {
-      const copy = await copyState(record);
-      // A finished file is the user's; only an unfinished copy is removed.
-      if (copy !== "complete" && copy !== "none" && !await removeAcceptedBrowserDownload(chrome.downloads, record.downloadId!)) {
-        await note("sent, but Edge's copy could not be removed");
-        return { ok: false, error: "Edge kept its copy. Cancel it in Edge's Downloads." };
-      }
-      await note(`sent, copy was ${copy}`);
+    case "sent":
+      if (!await removeCopy(held)) return { ok: false, error: "Edge kept its copy. Cancel it in Edge's Downloads." };
+      await note("shared by hand, Edge's copy removed");
       break;
-    }
   }
-  await drop(record.id);
-  await closePage(record);
-  return { ok: true };
+  await finish(held.id);
+  return { ok: true, item: null };
 }
 
 chrome.runtime.onMessage.addListener((request: Request, sender, reply: (value: Reply) => void) => {
   if (sender.id !== chrome.runtime.id) return false;
-  locked(() => answer(request)).then(reply, (error) => reply({ ok: false, error: errorText(error) }));
+  answer(request).then(reply, (error) => reply({ ok: false, error: errorText(error) }));
   return true;
 });

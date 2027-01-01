@@ -47,6 +47,11 @@ internal static partial class AndroidUpdates
         };
         Service.Log = message => Android.Util.Log.Info("InboundUpdates", message);
         Service.Withdrawn += _ => ((NotificationManager)_app.GetSystemService(Context.NotificationService)!).Cancel(NotificationId);
+#if INBOUND_EDGE_TEST
+        // The Edge test app has its own package name: a release of Inbound is no update for it.
+        return;
+#pragma warning disable CS0162
+#endif
         var scheduler = (JobScheduler)_app.GetSystemService(Context.JobSchedulerService)!;
         // A pending job from an older version with another definition is replaced (review A7).
         var pending = scheduler.GetPendingJob(DailyJobId);
@@ -74,7 +79,11 @@ internal static partial class AndroidUpdates
         }
     }
 
+#if INBOUND_EDGE_TEST
+    public static Task CheckNowAsync() => Task.CompletedTask;
+#else
     public static Task CheckNowAsync() => Service.CheckAsync();
+#endif
 
     public static bool TryClaimPrompt(string version)
     {

@@ -12,12 +12,14 @@ internal static class Notifications
 {
     public const string OngoingChannel = "downloads";
     public const string FinishedChannel = "finished";
+    public const string BrowserLinkChannel = "browser_link";
     public const int OngoingId = 1001;
     public const int PausedId = 1002;
     public const int WaitingId = 1003;
     public const int BootId = 1004;
     public const int GuardId = 1005;
     public const int FinishedSummaryId = 1006;
+    public const int BrowserLinkId = 1007;
     public const string FinishedGroup = "app.inbound.android.FINISHED";
 
     /// <summary>Test build only: MainActivity's <c>--ez resume_all true</c> runs what the notifications' Resume does.</summary>
@@ -28,6 +30,7 @@ internal static class Notifications
 
     public const string PauseAllAction = "app.inbound.android.PAUSE_ALL";
     public const string UseDataAction = "app.inbound.android.USE_DATA";
+    public const string BrowserLinkOffAction = "app.inbound.android.BROWSER_LINK_OFF";
     public const string StopNoResumeAction = "app.inbound.android.STOP_NO_RESUME";
 
     private static bool _channels;
@@ -40,6 +43,7 @@ internal static class Notifications
         var nm = Manager(c);
         nm.CreateNotificationChannel(new NotificationChannel(OngoingChannel, "Downloads in progress", NotificationImportance.Low));
         nm.CreateNotificationChannel(new NotificationChannel(FinishedChannel, "Finished downloads", NotificationImportance.Default));
+        nm.CreateNotificationChannel(new NotificationChannel(BrowserLinkChannel, "Ready for downloads from Edge", NotificationImportance.Low));
         _channels = true;
     }
 
@@ -103,6 +107,19 @@ internal static class Notifications
             b.AddAction(new Notification.Action.Builder(null, "Stop", Broadcast(c, typeof(StopNoResumeReceiver), StopNoResumeAction, 14)).Build());
         }
 
+        return b.Build()!;
+    }
+
+    /// <summary>While "Downloads from Edge" is on: says what it is for, and turns it off.</summary>
+    public static Notification BrowserLink(Context c)
+    {
+        var b = Builder(c, BrowserLinkChannel, "Ready for downloads from Edge", "Inbound waits for links from its Edge extension");
+        b.SetSmallIcon(Android.Resource.Drawable.StatSysDownloadDone); // still: nothing is transferring
+        b.SetOngoing(true);
+        b.SetOnlyAlertOnce(true);
+        b.SetCategory(Notification.CategoryService);
+        b.SetContentIntent(OpenApp(c, false));
+        b.AddAction(new Notification.Action.Builder(null, "Turn off", Broadcast(c, typeof(BrowserLinkOffReceiver), BrowserLinkOffAction, 15)).Build());
         return b.Build()!;
     }
 

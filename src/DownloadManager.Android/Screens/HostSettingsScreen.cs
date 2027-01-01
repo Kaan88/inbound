@@ -175,6 +175,7 @@ internal sealed class HostSettingsScreen : IDisposable
     private void PageClosed(int generation)
     {
         if (generation != _pageGeneration) return;
+        StopWatchingEdgeLink();
         _dialog?.Dismiss(); _dialog = null; _page = null; OpenDetailId = null; _error = null;
         _render.Clear(); _controls.Clear(); _pageGeneration++;
     }
@@ -283,6 +284,80 @@ internal sealed class HostSettingsScreen : IDisposable
         var browser = ValueRow(list, "Built-in browser", Resource.Drawable.ic_flow_globe, () => _activity.OpenBrowserFromSettings(root), settingsWrite: false); browser.Text = "Browse a page and choose its downloads";
         var clip = ValueRow(list, "Clipboard links", Resource.Drawable.ic_paste, null); clip.Text = "Offer a copied link while Inbound is open";
         Note(body, "Clipboard links are not monitored in the background.");
+        if (!_activity.Capabilities.IsRemote) EdgeLink(body);
+    }
+
+    /// <summary>The Edge extension on this phone: the switch, and the code that pairs it.</summary>
+    private void EdgeLink(LinearLayout body)
+    {
+        var list = DetailCard(body, "Downloads from Edge");
+        var row = new LinearLayout(_activity) { Orientation = Orientation.Horizontal }; row.SetGravity(GravityFlags.CenterVertical);
+        row.SetMinimumHeight(Dp(72)); row.SetPadding(Dp(16), Dp(8), Dp(16), Dp(8));
+        var well = new FrameLayout(_activity); well.SetBackgroundResource(Resource.Drawable.bg_circle_dark);
+        var image = new ImageView(_activity); image.SetImageResource(Resource.Drawable.ic_flow_download); image.ImportantForAccessibility = ImportantForAccessibility.No;
+        image.ImageTintList = Android.Content.Res.ColorStateList.ValueOf(new Color(Attr(Resource.Attribute.colorOnSurface)));
+        well.AddView(image, new FrameLayout.LayoutParams(Dp(22), Dp(22), GravityFlags.Center)); row.AddView(well, new LinearLayout.LayoutParams(Dp(40), Dp(40)) { MarginEnd = Dp(16) });
+        var text = new LinearLayout(_activity) { Orientation = Orientation.Vertical };
+        text.AddView(Label("Take downloads from Edge", 17, Resource.Attribute.colorOnSurface));
+        var status = Label("", 14, Resource.Attribute.colorOnSurfaceVariant); status.AccessibilityLiveRegion = AccessibilityLiveRegion.Polite; text.AddView(status);
+        row.AddView(text, new LinearLayout.LayoutParams(0, -2, 1));
+        var toggle = new MaterialSwitch(_activity) { ContentDescription = "Take downloads from Edge" }; row.AddView(toggle); list.AddView(row);
+        toggle.CheckedChange += (_, e) => { if (!_rendering && !_disposed) BrowserLink.SetOn(e.IsChecked); };
+        var pair = ValueRow(list, "Pair Edge", Resource.Drawable.ic_link, PairEdge, settingsWrite: false);
+        _render.Add(() =>
+        {
+            toggle.Checked = BrowserLink.On;
+            status.Text = !BrowserLink.On ? "Off" : BrowserLink.Error ?? (BrowserLink.Listening ? "On. A notification shows while it waits" : "Starting");
+            pair.Text = BrowserLink.Pairing.Current is { } browser ? "Paired with " + browser.Name : "Not paired";
+        });
+        Note(body, "Needs the Inbound extension in Edge. Edge sends the link and, if you leave that on in the extension, your sign-in for the file's site. Both stay on this phone.");
+        BrowserLink.Changed += OnEdgeLinkChanged;
+        BrowserLink.Pairing.Changed += OnEdgeLinkChanged;
+    }
+
+    private void OnEdgeLinkChanged() => _activity.RunOnUiThread(Refresh);
+
+    private void StopWatchingEdgeLink()
+    {
+        BrowserLink.Changed -= OnEdgeLinkChanged;
+        BrowserLink.Pairing.Changed -= OnEdgeLinkChanged;
+    }
+
+    private void PairEdge()
+    {
+        if (_page is null || _dialog is not null) return;
+        if (!BrowserLink.On) BrowserLink.SetOn(true);
+        var pairing = BrowserLink.Pairing;
+        var code = pairing.NewCode();
+        var shown = code[..4] + " " + code[4..];
+        var words = "Open the Inbound extension in Edge and enter this code. It works once, for 10 minutes." +
+            (pairing.Current is null ? "" : "\n\nThis replaces the browser paired now.");
+        var builder = new MaterialAlertDialogBuilder(_activity).SetTitle(shown)!.SetMessage(words)!
+            .SetPositiveButton("Copy code", (IDialogInterfaceOnClickListener?)null)!
+            .SetNegativeButton("Close", (IDialogInterfaceOnClickListener?)null)!;
+        if (pairing.Current is not null) builder.SetNeutralButton("Unpair", (_, _) => pairing.Remove());
+        var dialog = builder.Create()!;
+        _dialog = dialog;
+        void Paired() => _activity.RunOnUiThread(() =>
+        {
+            if (!ReferenceEquals(_dialog, dialog)) return;
+            dialog.Dismiss();
+            if (pairing.Current is { } browser) _activity.ShowMessage("Paired with " + browser.Name);
+        });
+        pairing.Changed += Paired;
+        dialog.DismissEvent += (_, _) =>
+        {
+            pairing.Changed -= Paired;
+            pairing.CancelCode();
+            if (ReferenceEquals(_dialog, dialog)) _dialog = null;
+        };
+        dialog.Show();
+        // The dialog stays: the code is still needed after it was copied.
+        dialog.GetButton((int)DialogButtonType.Positive)!.Click += (_, _) =>
+        {
+            if (_activity.GetSystemService(Context.ClipboardService) is Android.Content.ClipboardManager clipboard)
+                clipboard.PrimaryClip = ClipData.NewPlainText("Pairing code", code);
+        };
     }
     private void Hosts(LinearLayout body)
     {
@@ -478,7 +553,7 @@ internal sealed class HostSettingsScreen : IDisposable
     }
     public void Dispose()
     {
-        if (_disposed) return; _disposed = true; _downloads.SettingsChanged -= Refresh; _downloads.HostHelloChanged -= ShowTorBoxRow; _life.Cancel(); _dialog?.Dismiss(); _dialog = null; _life.Dispose();
+        if (_disposed) return; _disposed = true; StopWatchingEdgeLink(); _downloads.SettingsChanged -= Refresh; _downloads.HostHelloChanged -= ShowTorBoxRow; _life.Cancel(); _dialog?.Dismiss(); _dialog = null; _life.Dispose();
         _render.Clear(); _controls.Clear(); _page = null; OpenDetailId = null;
     }
 }

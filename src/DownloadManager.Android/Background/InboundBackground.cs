@@ -45,7 +45,7 @@ internal static class InboundBackground
     public static IKeepAlive KeepAlive => _keep ?? throw new InvalidOperationException("not initialised");
 
     public static bool KeepAliveRunning => _keep?.Running ?? false;
-    internal static bool TransferExecutionAllowed => Visible || KeepAliveRunning || QueueWorkScheduler.Running;
+    internal static bool TransferExecutionAllowed => Visible || KeepAliveRunning || QueueWorkScheduler.Running || BrowserLink.Running;
     private static readonly object PermissionGate = new();
     private static DownloadManager.Runtime.DownloadManagerService? _permissionService;
     internal static void RegisterStartingService(DownloadManager.Runtime.DownloadManagerService service)
@@ -69,7 +69,7 @@ internal static class InboundBackground
         {
             if ((_permissionService ?? _host?.Service) is not { } service) return;
             var allowed = TransferExecutionAllowed;
-            var armState = (Visible, KeepAliveRunning, QueueWorkScheduler.Running, CrashGuardStore.Tripped);
+            var armState = (Visible, KeepAliveRunning || BrowserLink.Running, QueueWorkScheduler.Running, CrashGuardStore.Tripped);
             rearm = _armedFor != armState;
             _armedFor = armState;
             _host?.SetRemoteFilesExecutionAllowed(Visible || _keep?.Attached == true || QueueWorkScheduler.Running);
@@ -234,6 +234,9 @@ internal static class InboundBackground
                 LogState("flip");
             }
 #endif
+
+            // A download sent by the browser while the app is hidden: no session can start, the browser link's service holds the process.
+            BrowserLink.ShowProgress(app, s.KeepAlive && !_visible && !_keep.Running ? NotificationText.Ongoing(s) : null);
 
             if (s.KeepAlive || (_keep.Attached && _host.RemoteFilesExecutionIntent))
             {

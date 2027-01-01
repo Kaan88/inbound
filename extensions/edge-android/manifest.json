@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Inbound for Edge on Android (test)",
-  "version": "0.1.0",
-  "description": "Pauses a download in Edge on Android and hands its link to the Inbound app through Android's share list.",
+  "version": "0.2.0",
+  "description": "Hands downloads in Edge on Android to the Inbound app on the same phone. Needs the matching Inbound app.",
   "minimum_chrome_version": "120",
   "incognito": "not_allowed",
   "icons": {
@@ -19,6 +19,14 @@
     "service_worker": "background.js",
     "type": "module"
   },
-  "permissions": ["downloads", "storage", "webRequest"],
-  "host_permissions": ["http://*/*", "https://*/*"]
+  "permissions": [
+    "cookies",
+    "downloads",
+    "storage",
+    "webRequest"
+  ],
+  "host_permissions": [
+    "http://*/*",
+    "https://*/*"
+  ]
 }

@@ -21,6 +21,8 @@ internal sealed class BootReceiver : BroadcastReceiver
     public override void OnReceive(Context? context, Intent? intent)
     {
         if (context is null || intent?.Action != Intent.ActionBootCompleted) return;
+        // "Downloads from Edge" was on before the reboot: a boot is one of the moments a service may start from.
+        if (!CrashGuardStore.Tripped) BrowserLink.StartIfOn();
         if (OperatingSystem.IsAndroidVersionAtLeast(34))
         {
             Log.Info(InboundApplication.Tag, "boot: API 34+, nothing to do here (the persisted session job resumes downloads)");

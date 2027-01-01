@@ -10,14 +10,30 @@
   <body class="popup">
     <main>
       <h1>Inbound (test)</h1>
-      <label class="switch"><input id="on" type="checkbox" checked /> Catch downloads</label>
+      <section id="unpaired" hidden>
+        <p>In Inbound, open Settings, then Catching links, and tap <b>Pair Edge</b>. Enter the code here.</p>
+        <form id="pairForm">
+          <input id="code" type="text" aria-label="Pairing code" placeholder="Code" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="12" />
+          <label class="switch"><input id="pairCookies" type="checkbox" checked /> Send my sign-in for the file's site, so private files work. It stays on this phone.</label>
+          <div class="buttons"><button class="primary">Pair</button></div>
+        </form>
+      </section>
+      <section id="paired" hidden>
+        <p id="status" class="muted">Looking for Inbound…</p>
+        <label class="switch"><input id="on" type="checkbox" /> Send downloads to Inbound</label>
+        <label class="switch"><input id="cookies" type="checkbox" /> Send my sign-in for the file's site</label>
+        <p id="problem"></p>
+        <div class="buttons"><button id="unpair">Unpair</button></div>
+      </section>
       <section id="waiting" hidden>
         <h2>Waiting for you</h2>
         <div id="list" class="buttons"></div>
       </section>
-      <div class="buttons"><button id="report">Copy test report</button></div>
-      <textarea id="text" rows="8" readonly hidden></textarea>
       <p id="message" role="status"></p>
+      <div class="buttons">
+        <button id="report">Copy test report</button>
+      </div>
+      <textarea id="text" rows="8" readonly hidden></textarea>
     </main>
     <script type="module" src="popup.js"></script>
   </body>

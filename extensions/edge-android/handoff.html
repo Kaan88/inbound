@@ -3,28 +3,29 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Send to Inbound</title>
+    <title>Waiting for Inbound</title>
     <link rel="stylesheet" href="tokens.css" />
     <link rel="stylesheet" href="mobile.css" />
   </head>
   <body>
     <main id="main" hidden>
-      <h1 id="title">Send to Inbound</h1>
+      <h1>Inbound isn't running</h1>
       <p id="name" class="name"></p>
       <p id="detail" class="muted"></p>
       <p id="edge"></p>
-      <p id="steps" class="muted">Pick Inbound in the list, then <b>Add file</b>. If the file needs a sign-in, pick <b>Open page</b> there.</p>
+      <p id="help" class="muted" hidden>Still here? In Inbound, open Settings, then Catching links, and check that <b>Take downloads from Edge</b> is on.</p>
       <div class="buttons">
-        <button id="sent" class="primary" hidden></button>
-        <button id="share" class="primary">Send to Inbound</button>
-        <button id="copy" hidden>Copy link</button>
-        <button id="keep">Download in Edge instead</button>
+        <!-- An ordinary link: the browser opens the app only from a tap. It carries no address and no sign-in. -->
+        <a id="openApp" class="button primary" href="intent://open#Intent;scheme=inbound;end">Open Inbound</a>
+        <button id="keep">Download in Edge</button>
+        <button id="share">Share the link instead</button>
+        <button id="sent" hidden>Inbound has it, remove Edge's copy</button>
       </div>
       <p id="message" role="status"></p>
     </main>
     <main id="gone" hidden>
       <h1>Nothing waiting here</h1>
-      <p class="muted">This download was already answered. You can close this page.</p>
+      <p class="muted">This download is settled. You can close this page.</p>
     </main>
     <script type="module" src="handoff.js"></script>
   </body>

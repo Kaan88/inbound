@@ -23,10 +23,15 @@ namespace Inbound.App;
 [Activity(Name = "app.inbound.android.MainActivity", Label = MainActivity.ActivityLabel, MainLauncher = true, Exported = true,
     LaunchMode = Android.Content.PM.LaunchMode.SingleTop, WindowSoftInputMode = SoftInput.AdjustResize)]
 [IntentFilter([Intent.ActionSend], Categories = [Intent.CategoryDefault], DataMimeType = "text/*")]
+// inbound://open, from the Edge extension's "Open Inbound": it only opens the app, which starts listening again. Nothing in the
+// address is read, so a web page that uses it gets no more than that.
+[IntentFilter([Intent.ActionView], Categories = [Intent.CategoryDefault, Intent.CategoryBrowsable], DataScheme = "inbound", DataHost = "open")]
 public sealed partial class MainActivity : AppCompatActivity
 {
 #if INBOUND_RCLONE_PROBE
     internal const string ActivityLabel = "Inbound Probe";
+#elif INBOUND_EDGE_TEST
+    internal const string ActivityLabel = "Inbound Edge test";
 #else
     internal const string ActivityLabel = "Inbound";
 #endif
@@ -768,6 +773,7 @@ public sealed partial class MainActivity : AppCompatActivity
     {
         base.OnStart();
         InboundBackground.SetVisible(true);
+        BrowserLink.StartIfOn();
         _updateScreen?.Start();
 #if INBOUND_TEST_BUILD
         ResumeUpdatePreview();
