@@ -20,6 +20,7 @@
     "type": "module"
   },
   "permissions": [
+    "alarms",
     "cookies",
     "downloads",
     "storage",

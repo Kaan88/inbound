@@ -10,7 +10,7 @@ namespace DownloadManager.Mobile.BrowserLink;
 /// <summary>
 /// The phone app's listener for the browser extension on the same phone: a small HTTP/1.1 server on 127.0.0.1 only, speaking
 /// the part of the server's protocol the extension needs (<c>/api/pair</c>, <c>/api/ipc</c> with <c>host.ping</c> and
-/// <c>handoff.request</c>, <c>DELETE /api/pair/self</c>) plus <c>/api/hello</c>.
+/// <c>handoff.request</c>, <c>DELETE /api/pair/self</c>) plus <c>/api/hello</c> and <c>/api/pair/hello</c>, where the app proves itself first.
 /// <para>Every app and web page on the phone can reach a loopback port. So a request is answered only when it addresses
 /// 127.0.0.1 by that name (no DNS rebinding) and comes from an extension's origin, which no web page can claim; and a command
 /// runs only with the paired token from the paired origin. Anything else gets an error and changes nothing. Addresses, cookies
@@ -22,8 +22,8 @@ public sealed class BrowserLinkServer : IAsyncDisposable
     public const int DefaultPort = 47631;
     private const int MaxHead = 16 * 1024;
     private const int MaxBody = 128 * 1024;
-    private const int MaxConnections = 8;
-    private static readonly TimeSpan ReadTimeout = TimeSpan.FromSeconds(10);
+    private const int MaxConnections = 16;
+    private static readonly TimeSpan ReadTimeout = TimeSpan.FromSeconds(3);
 
     private readonly BrowserPairing _pairing;
     private readonly Func<AddJobRequest, CancellationToken, Task<AddJobResponse>> _add;
@@ -137,8 +137,17 @@ public sealed class BrowserLinkServer : IAsyncDisposable
     {
         switch (request.Method, request.Path)
         {
-            case ("OPTIONS", "/api/pair" or "/api/pair/self" or "/api/hello" or "/api/ipc"):
+            case ("OPTIONS", "/api/pair" or "/api/pair/hello" or "/api/pair/self" or "/api/hello" or "/api/ipc"):
                 return new Answer(204);
+
+            case ("POST", "/api/pair/hello"):
+            {
+                var nonce = Text(request.Body, "nonce");
+                if (nonce is not { Length: >= 16 and <= 128 }) return new Answer(400, Error("A nonce is needed."));
+                return _pairing.ProveCode(nonce, origin) is { } proof
+                    ? new Answer(200, Json(w => w.WriteString("proof", proof)))
+                    : new Answer(403, Error("Inbound shows no code now."));
+            }
 
             case ("POST", "/api/pair"):
             {
@@ -206,7 +215,8 @@ public sealed class BrowserLinkServer : IAsyncDisposable
         HandoffAck ack;
         try
         {
-            var result = await _add(add, _stop.Token).ConfigureAwait(false);
+            // Not stopped halfway when the listener is turned off: a job stored but not answered for would be added twice.
+            var result = await _add(add, CancellationToken.None).ConfigureAwait(false);
             // The job itself stays here: the browser only needs to know that it was taken.
             ack = new HandoffAck { Accepted = result.Accepted, Duplicate = result.Duplicate, JobId = result.Job?.Id ?? Guid.Empty, Error = result.Error, ErrorCode = result.ErrorCode };
         }

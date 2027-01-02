@@ -1,7 +1,7 @@
 // The service worker against a stand-in browser and a stand-in app that speaks the real protocol: what happens to Edge's copy
 // and to the sign-in on every way out. Run scripts/build.mjs first.
 import assert from "node:assert/strict";
-import { createHash, createHmac } from "node:crypto";
+import { createHash, createHmac, pbkdf2Sync } from "node:crypto";
 import path from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
@@ -15,18 +15,21 @@ function event() {
   const listeners = [];
   return { addListener: (listener) => listeners.push(listener), fire: (...args) => listeners.map((listener) => listener(...args)) };
 }
-const settle = async () => { for (let i = 0; i < 60; i++) await new Promise((resolve) => setImmediate(resolve)); };
+// Real time, also where a test sets the clock: the signatures are made on other threads.
+const realTimeout = setTimeout;
+const settle = async () => { for (let i = 0; i < 12; i++) await new Promise((resolve) => realTimeout(resolve, 5)); };
 
 /** Loads the service worker with its own browser and app. Options make one part fail. */
-async function start({ tabsFail = false, pauseFails = false, resumeFails = false, paired = true, storage = {}, missing = [], cookies } = {}) {
+async function start({ tabsFail = false, finishesFirst = false, existing = [], pauseFails = false, resumeFails = false, paired = true, storage = {}, missing = [], cookies, mode = "on" } = {}) {
   const store = structuredClone({ ...(paired ? { pairing: { token: TOKEN, pairedAt: 1 } } : {}), ...(cookies === undefined ? {} : { cookies }), ...storage });
-  const downloads = new Map();
+  const downloads = new Map(existing);
   const calls = [], opened = [];
   const tabs = new Set([1]);
   let nextTab = 10;
   const need = (id) => { const item = downloads.get(id); if (!item) throw new Error("Invalid download id"); return item; };
   const chrome = {
     runtime: { id: SELF, getURL: (file) => `chrome-extension://${SELF}/${file}`, onMessage: event(), onInstalled: event(), onStartup: event() },
+    alarms: { names: new Set(), onAlarm: event(), create: async (name) => { chrome.alarms.names.add(name); }, clear: async (name) => chrome.alarms.names.delete(name) },
     storage: { local: {
       get: async (keys) => structuredClone(Object.fromEntries(keys.filter((key) => key in store).map((key) => [key, store[key]]))),
       set: async (values) => { Object.assign(store, structuredClone(values)); },
@@ -35,7 +38,7 @@ async function start({ tabsFail = false, pauseFails = false, resumeFails = false
     downloads: {
       onCreated: event(),
       search: async ({ id }) => downloads.has(id) ? [structuredClone(downloads.get(id))] : [],
-      pause: async (id) => { calls.push(`pause ${id}`); if (pauseFails) throw new Error("not in progress"); need(id).paused = true; },
+      pause: async (id) => { calls.push(`pause ${id}`); if (finishesFirst) { need(id).state = "complete"; throw new Error("not in progress"); } if (pauseFails) throw new Error("not in progress"); need(id).paused = true; },
       resume: async (id) => { calls.push(`resume ${id}`); if (resumeFails) throw new Error("cannot resume"); Object.assign(need(id), { paused: false, state: "in_progress" }); },
       cancel: async (id) => { calls.push(`cancel ${id}`); if (need(id).state === "in_progress") Object.assign(need(id), { state: "interrupted", paused: false }); },
       erase: async ({ id }) => { calls.push(`erase ${id}`); downloads.delete(id); return [id]; },
@@ -53,7 +56,7 @@ async function start({ tabsFail = false, pauseFails = false, resumeFails = false
   };
 
   // mode: how the app behaves. "on" is the paired app; "impostor" answers the port without knowing the token.
-  const app = { mode: "on", requests: [], ack: { accepted: true } };
+  const app = { mode, requests: [], ack: { accepted: true } };
   const fetch = async (url, init) => {
     assert.ok(url.startsWith("http://127.0.0.1:47631/api/"), url);
     assert.equal(init.credentials, "omit");
@@ -62,6 +65,10 @@ async function start({ tabsFail = false, pauseFails = false, resumeFails = false
     if (app.mode === "off") throw new TypeError("Failed to fetch");
     app.requests.push({ where, body, authorization: init.headers.Authorization });
     const reply = (status, value) => ({ status, text: async () => value === undefined ? "" : JSON.stringify(value) });
+    if (where === "/api/pair/hello") {
+      const key = pbkdf2Sync(app.mode === "impostor" ? "GUESSED2" : "GOODCODE", "inbound-pair", 100_000, 32, "sha256");
+      return reply(200, { proof: createHmac("sha256", key).update(`inbound-pair\nchrome-extension://${SELF}\n${body.nonce}`).digest("hex") });
+    }
     if (where === "/api/pair") return body.code === "GOODCODE" ? reply(200, { ok: true, token: TOKEN }) : reply(403, { error: "That code is wrong." });
     if (app.mode === "unpaired") return reply(401, { error: "no" });
     if (where === "/api/hello") {
@@ -226,6 +233,27 @@ test("a file Edge already finished is never removed", async () => {
   assert.ok(!browser.calls.some((call) => /^(cancel|erase)/.test(call)));
 });
 
+test("a file Edge finished before it could be paused stays there and is not sent", async () => {
+  const browser = await start({ finishesFirst: true });
+  await browser.begin();
+  assert.deepEqual(browser.calls, ["pause 7"]);
+  assert.equal(browser.app.requests.length, 0);
+  assert.ok(browser.downloads.has(7));
+  assert.deepEqual(browser.held(), []);
+});
+
+test("the answer to a form stays in Edge, and a file it only led to is asked for by its own address", async () => {
+  const browser = await start();
+  const url = "https://files.example/export.zip";
+  browser.chrome.webRequest.onHeadersReceived.fire({ ...response, url, method: "POST" });
+  await browser.begin({ url, finalUrl: url });
+  assert.deepEqual(browser.calls, []);
+  const final = "https://files.example/made.zip";
+  browser.chrome.webRequest.onHeadersReceived.fire({ ...response, url: final });
+  await browser.begin({ url, finalUrl: final });
+  assert.equal(browser.sent()[0].url, final);
+});
+
 test("left in Edge: unpaired, off, pages, images, blob addresses, its own restarts and old downloads", async () => {
   const unpaired = await start({ paired: false });
   await unpaired.begin();
@@ -267,17 +295,59 @@ test("a response with no download event is sent, its late event only removes Edg
   assert.equal(browser.sent().length, 2);
 });
 
-test("what a stopped browser left held goes back to Edge", async () => {
-  const first = await start();
-  first.app.mode = "off";
-  await first.begin();
-  const held = first.held().map((item) => ({ ...item, at: Date.now() - 120_000 }));
-  const again = await start({ storage: { held } });
-  again.downloads.set(7, first.downloads.get(7));
-  again.chrome.runtime.onStartup.fire();
+test("once a download event came, a response without one is a download Edge did not allow", async (context) => {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  const browser = await start();
+  browser.chrome.webRequest.onHeadersReceived.fire({ ...response, type: "sub_frame" });
+  context.mock.timers.tick(2500);
   await settle();
-  assert.ok(again.calls.includes("resume 7"));
-  assert.deepEqual(again.held(), []);
+  assert.equal(browser.sent().length, 0, "a frame is never enough");
+  await browser.begin();
+  browser.chrome.webRequest.onHeadersReceived.fire(response);
+  context.mock.timers.tick(2500);
+  await settle();
+  assert.equal(browser.sent().length, 1);
+});
+
+test("a late event while the page waits belongs to the same download, which can still go back to Edge", async (context) => {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  const browser = await start({ mode: "off" });
+  browser.chrome.webRequest.onHeadersReceived.fire(response);
+  context.mock.timers.tick(2500);
+  await settle();
+  await browser.begin({ url: response.url, finalUrl: response.url });
+  const [held] = browser.held();
+  assert.deepEqual([held.downloadId, held.tabId, browser.held().length], [7, 10, 1]);
+  await browser.send({ type: "keep", id: held.id });
+  await settle();
+  assert.equal(browser.downloads.get(7).paused, false);
+});
+
+test("what a stopped service worker left held goes to Inbound under the same id, or back to Edge", async () => {
+  const first = await start({ mode: "off" });
+  await first.begin();
+  assert.ok(first.chrome.alarms.names.has("sweep"), "something wakes it again");
+  const held = first.held();
+  const options = { storage: { held }, existing: first.downloads };
+  const away = await start({ ...structuredClone(options), mode: "off" });
+  await settle();
+  assert.ok(away.calls.includes("resume 7"));
+  assert.deepEqual(away.held(), []);
+  const there = await start(structuredClone(options));
+  await settle();
+  assert.equal(there.sent()[0].requestId, held[0].id);
+  assert.equal(there.downloads.size, 0);
+  assert.deepEqual(there.held(), []);
+  there.chrome.alarms.onAlarm.fire({ name: "sweep" });
+  await settle();
+  assert.ok(!there.chrome.alarms.names.has("sweep"));
+});
+
+test("an app that took the port is not paired with and never gets the code", async () => {
+  const browser = await start({ paired: false, mode: "impostor" });
+  assert.equal((await browser.send({ type: "pair", code: "GOODCODE", cookies: true })).ok, false);
+  assert.deepEqual(browser.app.requests.map(({ where, body }) => [where, Object.keys(body)]), [["/api/pair/hello", ["nonce"]]]);
+  assert.equal((await browser.send({ type: "state" })).state.paired, false);
 });
 
 test("pairing stores the token, unpairing forgets it here and in the app", async () => {

@@ -67,6 +67,7 @@ public sealed partial class MainActivity : AppCompatActivity
     protected override void OnCreate(Bundle? savedInstanceState)
     {
         base.OnCreate(savedInstanceState);
+        OnlyOpens(Intent);
         _pickKind = savedInstanceState?.GetString("pick_kind");
         // The .torrent chooser of Add torrent: registered now, before the activity starts, as the result API requires.
         _torrentPicker = RegisterForActivityResult(new ActivityResultContracts.StartActivityForResult(), new TorrentPickResult(this));
@@ -735,6 +736,12 @@ public sealed partial class MainActivity : AppCompatActivity
         bar.Show();
     }
 
+    /// <summary>inbound://open can come from any web page, which can add extras too: it opens the app and asks for nothing else.</summary>
+    private static void OnlyOpens(Intent? intent)
+    {
+        if (intent?.Action == Intent.ActionView) intent.ReplaceExtras((Bundle?)null);
+    }
+
     private void ShowUpdatesIfRequested(Intent? intent)
     {
         if (intent?.GetBooleanExtra(Updates.AndroidUpdates.ShowUpdatesExtra, false) != true) return;
@@ -754,6 +761,7 @@ public sealed partial class MainActivity : AppCompatActivity
     protected override void OnNewIntent(Intent? intent)
     {
         base.OnNewIntent(intent);
+        OnlyOpens(intent);
         ShowUpdatesIfRequested(intent);
         ReceiveShare(intent, (intent?.Flags & ActivityFlags.LaunchedFromHistory) != 0);
 #if INBOUND_TEST_BUILD

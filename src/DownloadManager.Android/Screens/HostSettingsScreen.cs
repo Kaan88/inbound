@@ -315,10 +315,20 @@ internal sealed class HostSettingsScreen : IDisposable
         BrowserLink.Pairing.Changed += OnEdgeLinkChanged;
     }
 
-    private void OnEdgeLinkChanged() => _activity.RunOnUiThread(Refresh);
+    private bool _pairWhenListening;
+
+    private void OnEdgeLinkChanged() => _activity.RunOnUiThread(() =>
+    {
+        Refresh();
+        if (!_pairWhenListening || _disposed) return;
+        // Turned off again, or it can't listen: the row above says why.
+        if (!BrowserLink.On || BrowserLink.Error is not null) _pairWhenListening = false;
+        else if (BrowserLink.Listening) PairEdge();
+    });
 
     private void StopWatchingEdgeLink()
     {
+        _pairWhenListening = false;
         BrowserLink.Changed -= OnEdgeLinkChanged;
         BrowserLink.Pairing.Changed -= OnEdgeLinkChanged;
     }
@@ -326,7 +336,10 @@ internal sealed class HostSettingsScreen : IDisposable
     private void PairEdge()
     {
         if (_page is null || _dialog is not null) return;
-        if (!BrowserLink.On) BrowserLink.SetOn(true);
+        // The code is shown only while this app is the one listening: before that, another app could be the one that gets it.
+        _pairWhenListening = !BrowserLink.Listening;
+        if (_pairWhenListening) { BrowserLink.SetOn(true); return; }
+
         var pairing = BrowserLink.Pairing;
         var code = pairing.NewCode();
         var shown = code[..4] + " " + code[4..];

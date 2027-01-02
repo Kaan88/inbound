@@ -19,7 +19,8 @@ public sealed class BrowserLinkTests
     {
         public readonly Dictionary<string, string> Values = new();
         public bool Broken;
-        public string? Read(string name) => Values.GetValueOrDefault(name);
+        public bool Unreadable;
+        public string? Read(string name) => Unreadable ? null : Values.GetValueOrDefault(name);
         public void Write(string name, string secret) { if (Broken) throw new IOException("no"); Values[name] = secret; }
         public void Delete(string name) => Values.Remove(name);
     }
@@ -188,6 +189,34 @@ public sealed class BrowserLinkTests
         Assert.Equal(Convert.ToHexStringLower(expected), JsonDocument.Parse(body).RootElement.GetProperty("proof").GetString());
         Assert.Equal(401, (await phone.SendAsync("POST", "/api/hello", $$"""{"nonce":"{{nonce}}"}""", OtherExtension)).Status);
         Assert.Equal(400, (await phone.SendAsync("POST", "/api/hello", """{"nonce":"short"}""")).Status);
+    }
+
+    [Fact] public async Task TheAppProvesThatItShowsTheCodeBeforeItIsSent()
+    {
+        await using var phone = new Phone();
+        const string nonce = "0123456789abcdef0123456789abcdef";
+        Assert.Equal(403, (await phone.SendAsync("POST", "/api/pair/hello", $$"""{"nonce":"{{nonce}}"}""")).Status);
+        var code = phone.Pairing.NewCode();
+        var (status, _, body) = await phone.SendAsync("POST", "/api/pair/hello", $$"""{"nonce":"{{nonce}}"}""");
+        Assert.Equal(200, status);
+        var key = Rfc2898DeriveBytes.Pbkdf2(code, "inbound-pair"u8, 100_000, HashAlgorithmName.SHA256, 32);
+        var expected = HMACSHA256.HashData(key, Encoding.UTF8.GetBytes($"inbound-pair\n{Extension}\n{nonce}"));
+        Assert.Equal(Convert.ToHexStringLower(expected), JsonDocument.Parse(body).RootElement.GetProperty("proof").GetString());
+        Assert.Equal(400, (await phone.SendAsync("POST", "/api/pair/hello", """{"nonce":"short"}""")).Status);
+        Assert.NotNull(phone.Pairing.Redeem(code, Extension, null)); // asking uses nothing up
+        Assert.Null(phone.Pairing.ProveCode(nonce, Extension));
+    }
+
+    [Fact] public void APairingThatCouldNotBeReadJustNowIsNotForgotten()
+    {
+        var secrets = new Secrets();
+        var first = new BrowserPairing(secrets);
+        var token = first.Redeem(first.NewCode(), Extension, null);
+        var restarted = new BrowserPairing(secrets);
+        secrets.Unreadable = true;
+        Assert.False(restarted.Authenticate(token, Extension));
+        secrets.Unreadable = false;
+        Assert.True(restarted.Authenticate(token, Extension));
     }
 
     [Fact] public async Task TheExtensionCanUnpairItselfAndANewPairingReplacesTheOld()

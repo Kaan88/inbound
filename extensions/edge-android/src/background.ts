@@ -28,7 +28,7 @@ interface Held {
   openerTabId: number | null;
   at: number;
 }
-interface Stored { on: boolean; cookies: boolean; pairing: Pairing | null; problem: string; held: Held[]; log: string[] }
+interface Stored { on: boolean; cookies: boolean; pairing: Pairing | null; problem: string; held: Held[]; log: string[]; sawEvent: boolean }
 
 /** How long a response may go without its download event before it is sent anyway. */
 const NO_EVENT_MS = 2500;
@@ -49,7 +49,7 @@ function locked<T>(work: () => Promise<T>): Promise<T> {
 }
 
 async function load(): Promise<Stored> {
-  const stored = await chrome.storage.local.get(["on", "cookies", "pairing", "problem", "held", "log"]) as Partial<Stored>;
+  const stored = await chrome.storage.local.get(["on", "cookies", "pairing", "problem", "held", "log", "sawEvent"]) as Partial<Stored>;
   return {
     on: stored.on !== false,
     cookies: stored.cookies !== false,
@@ -57,6 +57,7 @@ async function load(): Promise<Stored> {
     problem: typeof stored.problem === "string" ? stored.problem : "",
     held: Array.isArray(stored.held) ? stored.held : [],
     log: Array.isArray(stored.log) ? stored.log : [],
+    sawEvent: stored.sawEvent === true,
   };
 }
 
@@ -69,8 +70,27 @@ function note(text: string): Promise<void> {
   });
 }
 
-const put = (held: Held) => locked(async () => save({ held: [...(await load()).held.filter((item) => item.id !== held.id), held] }));
-const drop = (id: string) => locked(async () => save({ held: (await load()).held.filter((item) => item.id !== id) }));
+// Downloads this run of the service worker looks after. One that is held but not in here was left by a run that was stopped.
+const mine = new Set<string>();
+const SWEEP = "sweep";
+
+async function add(held: Held): Promise<void> {
+  mine.add(held.id);
+  await locked(async () => save({ held: [...(await load()).held, held] }));
+  // Wakes the service worker if the browser stops it before this one is settled.
+  void chrome.alarms?.create(SWEEP, { periodInMinutes: 1 });
+}
+/** Changes a held download as it is stored now. Undefined when it was settled meanwhile. */
+const change = (id: string, values: Partial<Held>) => locked(async () => {
+  const { held } = await load();
+  const now = held.find((item) => item.id === id);
+  if (now) await save({ held: held.map((item) => item.id === id ? { ...item, ...values } : item) });
+  return now && { ...now, ...values };
+});
+async function drop(id: string): Promise<void> {
+  await locked(async () => save({ held: (await load()).held.filter((item) => item.id !== id) }));
+  mine.delete(id);
+}
 const find = async (id: string) => (await load()).held.find((item) => item.id === id);
 
 async function copyState(held: Held): Promise<CopyState> {
@@ -186,7 +206,7 @@ async function openPage(held: Held): Promise<void> {
     // The page that started the download may have closed itself, or the browser may not take an opener.
     tab = await chrome.tabs.create({ url, active: true });
   }
-  if (await find(held.id)) await put({ ...held, tabId: tab.id ?? null });
+  await change(held.id, { tabId: tab.id ?? null });
 }
 
 async function closePage(held: Held): Promise<void> {
@@ -212,19 +232,20 @@ async function dispatch(held: Held): Promise<void> {
     await openPage(held);
   } catch (error) {
     await note(`page did not open: ${errorText(error)}`);
-    await keepInEdge(held);
+    await keepInEdge(await find(held.id) ?? held);
     await drop(held.id);
   }
 }
 
 // Kept for a minute, by address. seen: its download event arrived. sentFromResponse: Inbound has it, and its event has not
-// come. names: the name the site gave.
+// come. names: the name the site gave. posted: the answer to a form, which a link alone can't ask for again.
 const seen = new Map<string, number>();
 const sentFromResponse = new Map<string, number>();
+const posted = new Map<string, number>();
 const names = new Map<string, { at: number; name: string }>();
 function forgetOld(): void {
   const old = Date.now() - SAME_DOWNLOAD_MS;
-  for (const map of [seen, sentFromResponse]) for (const [url, at] of map) if (at < old) map.delete(url);
+  for (const map of [seen, sentFromResponse, posted]) for (const [url, at] of map) if (at < old) map.delete(url);
   for (const [url, { at }] of names) if (at < old) names.delete(url);
 }
 
@@ -237,40 +258,55 @@ async function onCreated(item: chrome.downloads.DownloadItem): Promise<void> {
   const address = item.finalUrl || item.url;
   const siteName = names.get(address)?.name;
   const choice = choose({ ...item, filename: item.filename || siteName });
-  const { on, pairing } = await load();
-  await note(`download event: ${describe(choice.take ? choice.name : item.filename || item.url, item.mime)}, ${item.state}` +
-    (!pairing ? ", not paired" : !on ? ", catching is off" : choice.take ? "" : `, left in Edge: ${choice.why}`));
-  if (!pairing || !on || !choice.take || item.state !== "in_progress") return;
+  const { on, pairing, sawEvent } = await load();
+  if (!sawEvent) await locked(() => save({ sawEvent: true }));
+  const why = !pairing ? "not paired" : !on ? "catching is off" : !choice.take ? choice.why : posted.has(address) ? "the answer to a form" : "";
+  const event = `download event: ${describe(choice.take ? choice.name : item.filename || item.url, item.mime)}, ${item.state}${why && `, left in Edge: ${why}`}`;
+  if (why || !choice.take || item.state !== "in_progress") return note(event);
 
   const given = item.filename && !/^content:/i.test(item.filename) ? item.filename.split(/[\\/]/).pop() : undefined;
   const held: Held = {
-    id: crypto.randomUUID(), url: item.url, finalUrl: item.finalUrl || undefined, referrer: item.referrer || undefined,
+    // A link that only led on from a form is not asked for again: the file's own address is.
+    id: crypto.randomUUID(), url: posted.has(item.url) ? address : item.url, finalUrl: item.finalUrl || undefined, referrer: item.referrer || undefined,
     mime: item.mime || undefined, name: choice.name, givenName: siteName || given || undefined,
-    size: item.totalBytes > 0 ? item.totalBytes : 0, downloadId: item.id, tabId: null, openerTabId: await activeTab(), at: Date.now(),
+    size: item.totalBytes > 0 ? item.totalBytes : 0, downloadId: item.id, tabId: null, openerTabId: null, at: Date.now(),
   };
   // Already sent from its response (below): only Edge's copy is left to remove. Once: the same link tapped again is new.
-  if (sentFromResponse.delete(address)) {
-    await note(`late download event, ${await removeCopy(held) ? "Edge's copy removed" : "Edge's copy could not be removed"}`);
-    return;
-  }
-  const waiting = (await load()).held.find((other) => other.downloadId === null && other.url === address);
-  await put(waiting ? { ...waiting, downloadId: item.id } : held);
-  try {
-    await chrome.downloads.pause(item.id);
-    await note(`pause: ${await copyState(held)}`);
-  } catch (error) {
-    await note(`pause failed: ${errorText(error)}`);
-  }
+  const late = async () => note(`late download event, ${await removeCopy(held) ? "Edge's copy removed" : "Edge's copy could not be removed"}`);
+  if (sentFromResponse.delete(address)) return late();
   // Its response is being sent, or its page is open: that settles this copy too.
-  if (!waiting) await dispatch(held);
+  const waiting = (await load()).held.find((other) => other.downloadId === null && other.url === address);
+  if (waiting && !await change(waiting.id, { downloadId: item.id })) return sentFromResponse.delete(address) ? late() : undefined;
+
+  // Recorded before it is paused, so a stopped service worker leaves nothing paused and forgotten. Nothing else comes first:
+  // a small file is finished in a moment.
+  if (!waiting) await add(held);
+  const pause = await chrome.downloads.pause(item.id).then(() => "", (error) => `pause failed: ${errorText(error)}`);
+  const copy = await copyState(held);
+  await note(event);
+  await note(pause || `pause: ${copy}`);
+  if (waiting) return;
+  if (copy === "complete") {
+    await note("already finished, left in Edge");
+    return drop(held.id);
+  }
+  const openerTabId = await activeTab();
+  await dispatch(await change(held.id, { openerTabId }) ?? held);
 }
 
-/** Gives back to Edge what a stopped service worker or browser left held with no page to answer on. */
+/** Settles what a stopped service worker or browser left held with no page to answer on. */
 async function sweep(): Promise<void> {
-  for (const held of (await load()).held) {
-    if (attempts.has(held.id) || Date.now() - held.at < SAME_DOWNLOAD_MS) continue;
+  const { held: all } = await load();
+  if (all.length === 0) void chrome.alarms?.clear(SWEEP);
+  for (const held of all) {
+    if (mine.has(held.id)) continue;
     if (held.tabId !== null && await chrome.tabs.get(held.tabId).then(() => true, () => false)) continue;
-    await note("left over, kept in Edge");
+    if (mine.has(held.id)) continue;
+    mine.add(held.id);
+    await note("left over");
+    // Inbound may have it already: the same request id makes asking again safe, and then Edge must not finish it too.
+    if (await settle(held)) continue;
+    await note("kept in Edge");
     await keepInEdge(held).catch(failed("left over"));
     await drop(held.id);
   }
@@ -287,8 +323,11 @@ chrome.downloads?.onCreated?.addListener((item) => {
 
 // The site's own file name comes with the response, before the browser's download has one. And if Edge on Android never
 // reports a download, its response is what sends it: then Edge's own copy can't be stopped from here. Only a response the
-// site itself marks as a file counts for that, since Edge may show the others.
+// site itself marks as a file counts for that, since Edge may show the others, and only one the page itself went to. The
+// first download event ends this for good: from then on a response without one is a download Edge did not allow.
 chrome.webRequest?.onHeadersReceived?.addListener((details) => {
+  if (details.method === "GET") posted.delete(details.url);
+  else posted.set(details.url, Date.now());
   const found = responseDownload(details as Parameters<typeof responseDownload>[0]);
   if (!found) return undefined;
   forgetOld();
@@ -296,17 +335,17 @@ chrome.webRequest?.onHeadersReceived?.addListener((details) => {
   const attachment = details.responseHeaders?.some(({ name, value }) => name.toLowerCase() === "content-disposition" && /^\s*attachment\b/i.test(value ?? ""));
   const referrer = (details as { initiator?: string }).initiator;
   const choice = choose({ url: details.url, filename: found.fileName, mime: found.mime });
-  if (!attachment || !choice.take) return undefined;
+  if (!attachment || !choice.take || details.method !== "GET" || details.type !== "main_frame") return undefined;
   setTimeout(() => {
     void (async () => {
-      const { on, pairing } = await load();
-      if (!pairing || !on || seen.has(details.url)) return;
+      const { on, pairing, sawEvent } = await load();
+      if (!pairing || !on || sawEvent || seen.has(details.url)) return;
       await note(`no download event after ${NO_EVENT_MS / 1000} s: ${describe(choice.name, found.mime)}`);
       const held: Held = {
         id: crypto.randomUUID(), url: details.url, referrer: referrer && /^https?:/.test(referrer) ? `${referrer}/` : undefined, mime: found.mime || undefined,
         name: choice.name, givenName: found.fileName || undefined, size: found.totalBytes ?? 0, downloadId: null, tabId: null, openerTabId: await activeTab(), at: Date.now(),
       };
-      await put(held);
+      await add(held);
       await dispatch(held);
     })().catch(failed("response failed"));
   }, NO_EVENT_MS);
@@ -327,7 +366,10 @@ chrome.tabs?.onRemoved?.addListener((tabId) => {
   })().catch(failed("after closing"));
 });
 
+// At every start of the service worker, and every minute while something is held.
 chrome.runtime.onStartup?.addListener(() => void sweep().catch(failed("left over")));
+chrome.alarms?.onAlarm?.addListener(({ name }) => { if (name === SWEEP) void sweep().catch(failed("left over")); });
+void sweep().catch(failed("left over"));
 
 chrome.runtime.onInstalled?.addListener(({ reason }) => {
   // Pairing comes first: without it every download stays in Edge.
@@ -347,7 +389,7 @@ async function answer(request: Request): Promise<Reply> {
       return { ok: true, state: { paired: pairing !== null, on, cookies, problem, log, waiting: await Promise.all(held.map(view)) } };
     }
     case "pair": {
-      const pairing = await pair(request.code);
+      const pairing = await pair(request.code, origin());
       await locked(() => save({ pairing, cookies: request.cookies, problem: "" }));
       await note("paired");
       return { ok: true };

@@ -28,6 +28,7 @@ public sealed class BrowserPairing(ISecretStore store, TimeProvider? time = null
     private readonly TimeProvider _time = time ?? TimeProvider.System;
     private readonly object _gate = new();
     private string? _code;
+    private byte[]? _codeKey;
     private DateTimeOffset _codeExpires;
     private int _wrongTries;
     private Saved? _saved;
@@ -48,6 +49,7 @@ public sealed class BrowserPairing(ISecretStore store, TimeProvider? time = null
         lock (_gate)
         {
             _code = code;
+            _codeKey = null;
             _codeExpires = _time.GetUtcNow() + CodeLifetime;
             _wrongTries = 0;
         }
@@ -58,6 +60,21 @@ public sealed class BrowserPairing(ISecretStore store, TimeProvider? time = null
     public void CancelCode()
     {
         lock (_gate) _code = null;
+    }
+
+    /// <summary>
+    /// Proves to an extension that this app shows the code, before the extension sends it: another app that took the port would
+    /// otherwise get the code, pair itself and be handed every link. The key is made slowly from the code, so that the answer
+    /// does not help anyone guess it. Null when no code is shown.
+    /// </summary>
+    public string? ProveCode(string nonce, string origin)
+    {
+        lock (_gate)
+        {
+            if (_code is null || _time.GetUtcNow() >= _codeExpires) return null;
+            _codeKey ??= Rfc2898DeriveBytes.Pbkdf2(Encoding.UTF8.GetBytes(_code), "inbound-pair"u8.ToArray(), 100_000, HashAlgorithmName.SHA256, 32);
+            return Convert.ToHexStringLower(HMACSHA256.HashData(_codeKey, Encoding.UTF8.GetBytes($"inbound-pair\n{origin}\n{nonce}")));
+        }
     }
 
     /// <summary>The token for the extension at <paramref name="origin"/>, or null for a wrong, used or expired code.</summary>
@@ -126,11 +143,12 @@ public sealed class BrowserPairing(ISecretStore store, TimeProvider? time = null
 
     private Saved? Read()
     {
+        // Nothing found is asked again: the phone's secret store also says "nothing" when it could not read just now.
         if (_read) return _saved;
-        _read = true;
         var parts = store.Read(SecretName)?.Split('\n');
         if (parts is not { Length: 4 } || parts[0].Length != 64 || !parts[0].All(char.IsAsciiHexDigit)
             || !long.TryParse(parts[2], NumberStyles.None, CultureInfo.InvariantCulture, out var at)) return null;
+        _read = true;
         return _saved = new Saved(Convert.FromHexString(parts[0]), parts[1], parts[3], DateTimeOffset.FromUnixTimeSeconds(at));
     }
 

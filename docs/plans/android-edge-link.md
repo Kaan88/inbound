@@ -13,19 +13,20 @@ Code: [listener, pairing and mapping](../../src/DownloadManager.Mobile/BrowserLi
 
 ## Protocol
 
-The paired server's, so far as it is needed: `POST /api/pair`, `POST /api/ipc` with `host.ping` and `handoff.request`, `DELETE /api/pair/self`. New: `POST /api/hello {nonce}` answers `HMAC-SHA256(SHA256(token), "inbound-phone\n" + origin + "\n" + nonce)`.
+The paired server's, so far as it is needed: `POST /api/pair`, `POST /api/ipc` with `host.ping` and `handoff.request`, `DELETE /api/pair/self`. New: `POST /api/pair/hello {nonce}` answers an HMAC keyed with PBKDF2-SHA256(code, "inbound-pair", 100,000), checked before the code is sent. `POST /api/hello {nonce}` answers `HMAC-SHA256(SHA256(token), "inbound-phone\n" + origin + "\n" + nonce)`.
 
 ## Who can reach it
 
 - Any app or page on the phone can reach a loopback port. A request must name `127.0.0.1` or `localhost` with the port as its Host (no DNS rebinding) and come from a `chrome-extension://` origin, which a web page can't claim. Commands also need the token, from the origin that paired.
-- Another app could hold the port while Inbound is closed. The extension sends nothing but a nonce until `/api/hello` proves the app knows the token.
+- Another app could hold the port while Inbound is closed. The extension sends nothing but a nonce until the app proves that it shows the code (pairing) or knows the token (every download). The app shows a code only while it is the one listening.
 - Only the token's SHA-256 is kept, sealed with the Keystore key. One browser at a time.
 - Of what the browser sends, the Host gets the address, name, type, referrer, user agent and Cookie. Never a folder, queue or package.
 - Cookies go only to this app, over loopback, when the extension's switch is on (shown when pairing). They are never in an intent, a share or a log. This differs from a remote host, where the app asks each time (see [link catching](android-links.md)).
-- `inbound://open` opens the app and nothing else, so a page that uses it gains nothing.
+- `inbound://open` opens the app and nothing else (any extras are dropped), so a page that uses it gains nothing.
 
 ## Limits
 
 - After Android ends the service, or a force stop, the app has to be opened once. After a restart of the phone it starts by itself, unless the crash guard stopped downloads.
-- A download that needs a form POST, or that the page makes itself (`blob:`), stays in Edge or fails as it does for the desktop extension.
+- The answer to a form (POST) and a file the page makes itself (`blob:`) stay in Edge. So does a small file that Edge finished before it could be paused.
+- Another app on the phone can keep the listener busy or use up a code with wrong tries. Downloads then stay in Edge or wait; nothing is given away.
 - The test app is a release build with package `app.inbound.android.edgetest`, debug-signed, its updater off. It installs beside Inbound and shares nothing with it but the Download folder.

@@ -26,6 +26,8 @@ internal static class BrowserLink
     private static BrowserLinkService? _service;
     private static OngoingText? _shown;
     private static bool _listening;
+    private static bool _stopping;
+    private static bool _startAgain;
     private static string? _error;
 
     /// <summary>The switch, the listener or its error changed. Any thread.</summary>
@@ -60,7 +62,13 @@ internal static class BrowserLink
             // A service asked for but not started yet sees the switch and stops itself: stopping it from here before it called
             // StartForeground would crash the app.
             bool running;
-            lock (Gate) running = _service is not null;
+            lock (Gate)
+            {
+                running = _service is not null;
+                _stopping |= running;
+                _startAgain = false;
+            }
+
             if (running) Android.App.Application.Context.StopService(Intent);
         }
 
@@ -70,7 +78,13 @@ internal static class BrowserLink
     /// <summary>Called when the app is opened, and after a reboot: the two moments Android lets a service start.</summary>
     public static void StartIfOn()
     {
-        if (!On || Running) return;
+        if (!On) return;
+        lock (Gate)
+        {
+            // Still ending: turned off and on again at once. It starts again when the old one is gone.
+            if (_service is not null) { _startAgain = _stopping; return; }
+        }
+
         try { Android.App.Application.Context.StartForegroundService(Intent); }
         catch (System.Exception ex)
         {
@@ -94,16 +108,26 @@ internal static class BrowserLink
 
     internal static void Detach(BrowserLinkService service)
     {
+        bool again;
         lock (Gate)
         {
             if (!ReferenceEquals(_service, service)) return;
             _service = null;
             _listening = false;
             _shown = null;
+            again = _startAgain;
+            _startAgain = _stopping = false;
         }
 
         InboundBackground.Evaluate();
         Changed?.Invoke();
+        if (again) StartIfOn();
+    }
+
+    /// <summary>The service ends itself: a start asked for meanwhile waits for <see cref="Detach"/>.</summary>
+    internal static void Stopping()
+    {
+        lock (Gate) _stopping = _service is not null;
     }
 
     internal static void Report(bool listening, string? error)
@@ -198,6 +222,7 @@ internal sealed class BrowserLinkService : Service
     private void Fail(string words)
     {
         if (_life.IsCancellationRequested) return;
+        BrowserLink.Stopping();
         BrowserLink.Report(false, words);
         StopSelf();
     }
