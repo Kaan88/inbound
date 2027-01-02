@@ -68,7 +68,7 @@ function shot(name) {
   const words = screen().filter((node) => node.text || node.label).map((node) => `${node.top}-${node.bottom} ${(node.text || `(${node.label})${node.checked ? " on" : ""}`).replaceAll("\n", " / ")}`);
   console.log(`${name}:\n  ${words.join("\n  ")}`);
 }
-const phoneHash = (file) => shell(`sha256sum "/sdcard/Download/${file}" 2>/dev/null`).split(" ")[0];
+const phoneHash = (file) => shell(`sha256sum "/sdcard/Download/${file}" 2>/dev/null || true`).split(" ")[0];
 
 // --- the site: one file is only for a signed-in browser ---
 const body = Buffer.alloc(9 * 1024 * 1024 + 17, "inbound edge ");
