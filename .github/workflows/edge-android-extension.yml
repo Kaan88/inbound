@@ -132,10 +132,13 @@ jobs:
           # Only with the licences the runner image already accepted: an empty answer to a prompt is a no.
           image="system-images;android-35;google_apis;x86_64"
           echo '' | "$tools/sdkmanager" --install "emulator" "platform-tools" "$image" > /dev/null
+          # The two tools look for it in different places on this runner unless told.
+          export ANDROID_AVD_HOME="$HOME/.android/avd"; mkdir -p "$ANDROID_AVD_HOME"
           echo no | "$tools/avdmanager" create avd --name phone --package "$image" --device pixel_7
           echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
           nohup "$ANDROID_HOME/emulator/emulator" -avd phone -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -memory 4096 > "$RUNNER_TEMP/emulator.log" 2>&1 &
-          timeout 300 "$ANDROID_HOME/platform-tools/adb" wait-for-device shell 'while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 2; done'
+          timeout 240 "$ANDROID_HOME/platform-tools/adb" wait-for-device shell 'while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 2; done' \
+            || { tail -40 "$RUNNER_TEMP/emulator.log"; exit 1; }
       - name: Extension and app together
         working-directory: extensions/edge-android
         run: |
