@@ -285,7 +285,11 @@ async function onCreated(item: chrome.downloads.DownloadItem): Promise<void> {
   const copy = await copyState(held);
   await note(event);
   await note(pause || `pause: ${copy}`);
-  if (waiting) return;
+  if (waiting) {
+    // Settled while this one was being paused: it goes the same way.
+    if (await find(waiting.id)) return;
+    return sentFromResponse.delete(address) ? late() : keepInEdge(held);
+  }
   if (copy === "complete") {
     await note("already finished, left in Edge");
     return drop(held.id);

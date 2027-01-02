@@ -47,6 +47,12 @@ async function tap(name) {
   shell(`input tap ${Math.round(node.x)} ${Math.round(node.y)}`);
   await sleep(700);
 }
+/** The switch itself: the words beside it do nothing, as in the app's other settings. */
+async function flip(name) {
+  const node = await until(`the switch "${name}"`, () => screen().find((item) => item.label === name));
+  shell(`input tap ${Math.round(node.x)} ${Math.round(node.y)}`);
+  await sleep(700);
+}
 async function scrollTo(name) {
   for (let i = 0; i < 6; i++) {
     const node = named(screen(), name);
@@ -56,7 +62,12 @@ async function scrollTo(name) {
   }
   throw new Error(`"${name}" not found`);
 }
-const shot = (name) => writeFileSync(path.join(shots, `${name}.png`), execFileSync("adb", ["exec-out", "screencap", "-p"], { maxBuffer: 64 * 1024 * 1024 }));
+/** A picture for the artifact, and what it says for the log. */
+function shot(name) {
+  writeFileSync(path.join(shots, `${name}.png`), execFileSync("adb", ["exec-out", "screencap", "-p"], { maxBuffer: 64 * 1024 * 1024 }));
+  const words = screen().filter((node) => node.text || node.label).map((node) => `${node.top}-${node.bottom} ${(node.text || `(${node.label})${node.checked ? " on" : ""}`).replaceAll("\n", " / ")}`);
+  console.log(`${name}:\n  ${words.join("\n  ")}`);
+}
 const phoneHash = (file) => shell(`sha256sum "/sdcard/Download/${file}" 2>/dev/null`).split(" ")[0];
 
 // --- the site: one file is only for a signed-in browser ---
@@ -204,7 +215,7 @@ try {
   await scrollTo("Catching links");
   await tap("Catching links");
   await scrollTo("Pair Edge");
-  await tap("Take downloads from Edge");
+  await flip("Take downloads from Edge");
   await until("the listener to stop", () => raw(local).then(() => false, () => true));
   const again = context.waitForEvent("page");
   await page.click("#third");
@@ -226,7 +237,7 @@ try {
   console.log(lines);
 } catch (error) {
   try { shot("phone-failed"); console.log(screen().map((node) => node.text || node.label).filter(Boolean).join(" | ")); } catch { /* no screen */ }
-  try { console.log(adb("logcat", "-d", "-s", "Inbound:*", "AndroidRuntime:E", "DOTNET:*", "ActivityManager:W").split("\n").slice(-120).join("\n")); } catch { /* no log */ }
+  try { console.log(adb("logcat", "-d", "-s", "Inbound:*", "AndroidRuntime:E").split("\n").slice(-120).join("\n")); } catch { /* no log */ }
   throw error;
 } finally {
   await context?.close();
